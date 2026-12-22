@@ -5,7 +5,7 @@ import { lazyStream } from '@earendil-works/pi-ai'
 import { safeDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
 import { diagnosticResponseType, diagnosticTransportCode } from '../../../shared/diagnostics/providerRequestDiagnostic'
 import { diagnosticContext } from '../diagnostics/diagnosticContext'
-import { MODEL_REQUEST_FAILURE_DIAGNOSTIC } from './modelRequestFailure'
+import { MODEL_REQUEST_FAILURE_DIAGNOSTIC, SOCKET_TERMINATION } from './modelRequestFailure'
 import { readOpenAiUsage, reconcileOpenAiUsage } from './providerUsage'
 
 export const MODEL_PROGRESS_TIMEOUT_MS = 5 * 60 * 1000
@@ -22,8 +22,18 @@ export function withProviderStream(provider: Provider, record?: ApplicationDiagn
 
 function complete<T extends StreamOptions>(model: Model<Api>, options: T | undefined, start: (options?: T) => AssistantMessageEventStream, report: ApplicationDiagnosticReporter): AssistantMessageEventStream {
   const context = { ...diagnosticContext.getStore(), providerId: model.provider, requestId: crypto.randomUUID(), component: 'runtime.providers' }
-  const evidence: ProviderRequestDiagnostic = { operation: 'completion', api: model.api === 'openai-completions' ? 'openai-completions' : model.api === 'openai-responses' ? 'openai-responses' : 'other', responseObserved: false, responseCount: 0, contentEvents: 0, doneMarker: 'unknown', completion: 'unknown' }
+  const api: string = model.api
+  const evidence: ProviderRequestDiagnostic = {
+    operation: 'completion',
+    api: api === 'openai-completions' || api === 'openai-responses' || api === 'openai-codex-responses' ? api : 'other',
+    responseObserved: false,
+    responseCount: 0,
+    contentEvents: 0,
+    doneMarker: 'unknown',
+    completion: 'unknown',
+  }
   let startedAt = performance.now()
+  let lastProgressAt = startedAt
   let receivedDone = false
   let finished = false
   let reportedUsage: ReturnType<typeof readOpenAiUsage>
@@ -84,8 +94,10 @@ function complete<T extends StreamOptions>(model: Model<Api>, options: T | undef
     if (finished)
       return
     finished = true
+    if (failed && !cancelled)
+      evidence.idleMs = Math.round(performance.now() - lastProgressAt)
     if (failed && !evidence.failureStage)
-      evidence.failureStage = evidence.status && evidence.status >= 400 ? 'http' : evidence.doneMarker !== 'unknown' || evidence.contentEvents! > 0 ? 'stream' : 'unknown'
+      evidence.failureStage = evidence.status && evidence.status >= 400 ? 'http' : evidence.completion === 'incomplete' ? 'stream' : 'unknown'
     report({ ...context, event: `provider.request.${cancelled ? 'cancelled' : failed ? 'failed' : 'completed'}`, level: cancelled ? 'info' : failed ? 'error' : evidence.completion === 'inferred' || evidence.usage?.reconciliation === 'inconsistent' ? 'warn' : 'info', durationMs: Math.round(performance.now() - startedAt), providerRequest: { ...evidence } })
   }
 
@@ -93,8 +105,16 @@ function complete<T extends StreamOptions>(model: Model<Api>, options: T | undef
     if (message.stopReason !== 'error')
       return message
     const status = evidence.status && evidence.status >= 400 ? evidence.status : undefined
+    const socketClosed = SOCKET_TERMINATION.test(message.errorMessage ?? '')
+    if (!status && socketClosed && (!evidence.transportCode || evidence.transportCode === 'UNKNOWN'))
+      evidence.transportCode = 'UND_ERR_SOCKET'
     const transportCode = evidence.transportCode
-    if (status === undefined && (!transportCode || transportCode === 'UNKNOWN'))
+    const interruptedWebSocket = message.diagnostics?.some(item => item.type === 'provider_transport_failure' && item.details?.phase === 'after_message_stream_start')
+    const streaming = socketClosed || interruptedWebSocket || evidence.doneMarker !== 'unknown' || evidence.contentEvents! > 0
+      || (evidence.responseObserved && (transportCode === 'UND_ERR_SOCKET' || transportCode === 'ECONNRESET'))
+    if (!status && streaming)
+      evidence.failureStage ??= 'stream'
+    if (status === undefined && !interruptedWebSocket && evidence.failureStage !== 'idle_timeout' && (!transportCode || transportCode === 'UNKNOWN'))
       return message
     return {
       ...message,
@@ -103,6 +123,7 @@ function complete<T extends StreamOptions>(model: Model<Api>, options: T | undef
         timestamp: Date.now(),
         ...(transportCode && transportCode !== 'UNKNOWN' ? { error: { code: transportCode, message: 'Provider transport failure' } } : {}),
         details: {
+          ...(evidence.failureStage ? { failureStage: evidence.failureStage } : {}),
           ...(status !== undefined ? { status } : {}),
           ...(transportCode && transportCode !== 'UNKNOWN' ? { transportCode } : {}),
         },
@@ -132,6 +153,7 @@ function complete<T extends StreamOptions>(model: Model<Api>, options: T | undef
       if (ended)
         return
       clearTimeout(timer)
+      lastProgressAt = performance.now()
       timer = setTimeout(() => {
         const error = new Error('Model stream timeout: no model progress for 300 seconds')
         deadline.abort(error)
@@ -215,7 +237,7 @@ function complete<T extends StreamOptions>(model: Model<Api>, options: T | undef
           evidence.textCharacters = message.content.reduce((count, block) => count + (block.type === 'text' ? block.text.length : 0), 0)
           evidence.toolCalls = message.content.filter(block => block.type === 'toolCall').length
           evidence.completion = event.type === 'error'
-            ? evidence.doneMarker !== 'unknown' || evidence.contentEvents! > 0 ? 'incomplete' : 'unknown'
+            ? evidence.failureStage === 'stream' ? 'incomplete' : 'unknown'
             : message.diagnostics?.some(item => item.type === INFERRED_STREAM_COMPLETION) ? 'inferred' : 'sdk'
           recordEnd(event.type === 'error', options?.signal?.aborted)
         }
@@ -223,10 +245,12 @@ function complete<T extends StreamOptions>(model: Model<Api>, options: T | undef
       }
     }
     catch (error) {
-      evidence.transportCode ??= diagnosticTransportCode(error)
+      if (deadline.signal.aborted)
+        evidence.failureStage = 'idle_timeout'
+      else
+        evidence.transportCode ??= diagnosticTransportCode(error)
       ended = true
       clearTimeout(timer)
-      evidence.completion = evidence.contentEvents! > 0 ? 'incomplete' : 'unknown'
       const message = failureEvidence(reconcileUsage({
         ...latest ?? {
           role: 'assistant',
@@ -240,6 +264,7 @@ function complete<T extends StreamOptions>(model: Model<Api>, options: T | undef
         stopReason: options?.signal?.aborted ? 'aborted' : 'error',
         errorMessage: options?.signal?.aborted ? 'Request aborted' : error instanceof Error ? error.message : String(error),
       }))
+      evidence.completion = evidence.failureStage === 'stream' || evidence.contentEvents! > 0 ? 'incomplete' : 'unknown'
       recordEnd(true, options?.signal?.aborted)
       yield { type: 'error', reason: options?.signal?.aborted ? 'aborted' : 'error', error: message }
     }

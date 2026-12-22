@@ -9,6 +9,43 @@ import { describe, expect, it, vi } from 'vitest'
 import { PiEventBridge } from '../PiEventBridge'
 
 describe('piEventBridge', () => {
+  it.each([true, false, undefined])('settles streamed commentary and answers using the actual retry decision (%s)', async (willRetry) => {
+    const { appended, channel, emit } = createProjectionHarness()
+    const commentary = { type: 'text' as const, text: 'progress', textSignature: JSON.stringify({ v: 1, id: 'progress', phase: 'commentary' }) }
+    const answer = { type: 'text' as const, text: 'fragment', textSignature: JSON.stringify({ v: 1, id: 'answer', phase: 'final_answer' }) }
+    const message: AssistantMessage = {
+      api: 'openai-codex-responses',
+      provider: 'fixture',
+      model: 'fixture',
+      role: 'assistant',
+      timestamp: 1,
+      usage: usage(),
+      content: [commentary, answer],
+      stopReason: 'error',
+      errorMessage: 'terminated: other side closed (UND_ERR_SOCKET)',
+    }
+    emit({ type: 'message_start', message })
+    emit({ type: 'message_update', message, assistantMessageEvent: { type: 'text_end', partial: message, contentIndex: 0, content: commentary.text } })
+    emit({ type: 'message_update', message, assistantMessageEvent: { type: 'text_delta', partial: message, contentIndex: 1, delta: answer.text } })
+    emit({ type: 'message_end', message })
+    if (willRetry !== undefined)
+      emit({ type: 'agent_end', messages: [message], willRetry })
+    await channel.flush()
+    expect(appended.filter(event => event.type === 'message.block.completed').at(-1)?.payload).toMatchObject({ content: willRetry ? '' : 'progress' })
+    expect(appended.filter(event => event.type === 'message.completed').map(event => event.payload)).toEqual([
+      expect.objectContaining({ stopReason: 'failed', content: expect.objectContaining({ text: willRetry ? '' : 'fragment' }) }),
+    ])
+    expect(message.content).toEqual([commentary, answer])
+    expect(channel.outcome.failureCode).toBe('MODEL_STREAM_INCOMPLETE')
+    if (willRetry) {
+      emit({ type: 'auto_retry_start', attempt: 1, delayMs: 100, maxAttempts: 1, errorMessage: message.errorMessage! })
+      emit({ type: 'message_end', message: { ...message, content: [{ type: 'text', text: 'recovered' }], stopReason: 'stop', errorMessage: undefined } })
+      await channel.flush()
+      expect(channel.outcome.failureCode).toBeUndefined()
+      expect(appended.at(-1)?.payload).toMatchObject({ content: { text: 'recovered' } })
+    }
+  })
+
   it('fills a settled tool outcome without reopening phase durations or accepting later updates', async () => {
     const { appended, channel } = createProjectionHarness()
     const identity = { toolCallId: 'cancelled', toolName: 'bash' }

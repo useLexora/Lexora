@@ -15,6 +15,7 @@ import { PiApplicationObserver } from './PiApplicationObserver'
 import { observePiToolInput } from './piToolInputProgress'
 import {
   createPiEventProjectionState,
+  projectAssistantMessageEnd,
   projectPiEvent,
   projectPiToolInput,
   projectToolExecutionAuthorized,
@@ -138,6 +139,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
   readonly #toolPhases = new Map<string, ToolExecutionTiming & { since: number }>()
   #eventTail = Promise.resolve()
   #outcome: PiTurnEventOutcome = {}
+  #pendingFailedMessage?: Extract<AgentSessionEvent, { type: 'message_end' }>
   #pendingTerminalToolUpdates = new Map<string, PiToolExecutionUpdateEvent>()
   #terminalToolUpdateTimer: NodeJS.Timeout | undefined
 
@@ -167,6 +169,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
 
   async flush(): Promise<void> {
     this.#flushPendingTerminalToolUpdates()
+    this.#finishFailedMessage(false)
     await this.#eventTail
     await this.#eventWriter.drain()
   }
@@ -215,6 +218,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
 
   async settle(): Promise<PiEventBridgeSettlement> {
     this.#flushPendingTerminalToolUpdates()
+    this.#finishFailedMessage(false)
     const eventError = await settledError(this.#eventTail)
     const writerError = await settledError(this.#eventWriter.drain())
     this.#observer.settle()
@@ -229,8 +233,23 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
         return
       }
       this.#flushPendingTerminalToolUpdates()
+      if (event.type === 'agent_end' || event.type === 'agent_settled' || event.type === 'message_start' || event.type === 'message_end')
+        this.#finishFailedMessage(event.type === 'agent_end' && event.willRetry)
+      // Pi announces the retry decision at agent_end, after the failed message_end.
+      if (event.type === 'message_end' && event.message.role === 'assistant' && event.message.stopReason === 'error' && event.message.content.some(block => block.type === 'text')) {
+        this.#pendingFailedMessage = event
+        return
+      }
       this.#enqueueEvent(event)
     })
+  }
+
+  #finishFailedMessage(retrying: boolean): void {
+    const pending = this.#pendingFailedMessage
+    if (!pending)
+      return
+    this.#pendingFailedMessage = undefined
+    this.#eventTail = this.#eventTail.then(() => this.#handleEvent(pending, Date.now(), retrying))
   }
 
   #enqueueEvent(event: AgentSessionEvent): void {
@@ -291,8 +310,10 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
     this.#terminalToolUpdateTimer.unref()
   }
 
-  async #handleEvent(event: AgentSessionEvent, observedAt: number): Promise<void> {
-    const projected = projectPiEvent(event, this.#projectionState, observedAt)
+  async #handleEvent(event: AgentSessionEvent, observedAt: number, retrying = false): Promise<void> {
+    const projected = retrying && event.type === 'message_end' && event.message.role === 'assistant'
+      ? projectAssistantMessageEnd(event.message, this.#projectionState, true)
+      : projectPiEvent(event, this.#projectionState, observedAt)
     if (projected.failureCode) {
       const { failureCode, failureMessage, launchFailure } = projected
       this.#outcome = { failureCode, failureMessage, launchFailure }

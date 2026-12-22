@@ -570,9 +570,10 @@ function projectMessageEnd(
   return { events: [] }
 }
 
-function projectAssistantMessageEnd(
+export function projectAssistantMessageEnd(
   message: AssistantMessage,
   state: PiEventProjectionState,
+  retrying = false,
 ): PiEventProjection {
   const messageId = state.assistantMessageId ?? randomUUID()
   state.assistantMessageId = null
@@ -582,19 +583,16 @@ function projectAssistantMessageEnd(
       ? [{ content, contentIndex, phase: resolvePiTextPhase(content) }]
       : []
   ))
-  const content = selectCompletedText(textBlocks)
-  const phase = resolveCompletedTextPhase(textBlocks)
+  const visibleBlocks = retrying ? [] : textBlocks
+  const content = selectCompletedText(visibleBlocks)
+  const phase = resolveCompletedTextPhase(visibleBlocks)
     ?? (message.stopReason === 'toolUse' && content.text.trim() ? 'commentary' : undefined)
-  const missingTextBlockEvents: BuddyProjectedEvent[] = textBlocks.flatMap((block) => {
-    if (
-      block.phase !== 'commentary'
-      || state.completedCommentaryBlockIndexes.has(block.contentIndex)
-    ) {
+  const commentaryEvents: BuddyProjectedEvent[] = textBlocks.flatMap((block) => {
+    if (block.phase !== 'commentary' || (!retrying && state.completedCommentaryBlockIndexes.has(block.contentIndex)))
       return []
-    }
     return [{
       payload: {
-        content: block.content.text.slice(0, MAX_BUDDY_MESSAGE_TEXT_LENGTH),
+        content: retrying ? '' : block.content.text.slice(0, MAX_BUDDY_MESSAGE_TEXT_LENGTH),
         contentIndex: block.contentIndex,
         kind: 'text',
         messageId,
@@ -613,7 +611,7 @@ function projectAssistantMessageEnd(
   const abandonedInput = isAbandonedPiToolInput(state.progress, message)
   return {
     events: [
-      ...missingTextBlockEvents,
+      ...commentaryEvents,
       {
         payload: {
           content: {

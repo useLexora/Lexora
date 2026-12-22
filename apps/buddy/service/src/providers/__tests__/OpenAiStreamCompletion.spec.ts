@@ -207,6 +207,7 @@ describe('openAI stream completion compatibility', () => {
     ['ERR_TLS_CERT_ALTNAME_INVALID', 'MODEL_SERVICE_UNREACHABLE', false],
     ['CERTIFICATE_VERIFY_FAILED', 'MODEL_SERVICE_UNREACHABLE', false],
     ['ECONNRESET', 'MODEL_SERVICE_UNREACHABLE', true],
+    ['UND_ERR_SOCKET', 'MODEL_SERVICE_UNREACHABLE', true],
     ['ETIMEDOUT', 'MODEL_REQUEST_TIMED_OUT', true],
   ] as const)('preserves the structured %s cause through the SDK', async (code, expected, retryable) => {
     const result = await stream('', {

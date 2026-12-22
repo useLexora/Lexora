@@ -1,4 +1,5 @@
 import type { AssistantMessage, Model, Provider, StreamOptions } from '@earendil-works/pi-ai'
+import type { ApplicationDiagnostic } from '../../../../shared/diagnostics/applicationDiagnostic'
 import { createAssistantMessageEventStream, isRetryableAssistantError, normalizeContext, retryAssistantCall } from '@earendil-works/pi-ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { normalizeModelRequestFailure } from '../modelRequestFailure'
@@ -9,18 +10,20 @@ const context = normalizeContext({ messages: [{ role: 'user', content: 'hello', 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
-function fixture(signal?: AbortSignal) {
+function fixture(signal?: AbortSignal, api: AssistantMessage['api'] = model.api) {
   const source = createAssistantMessageEventStream()
-  const partial: AssistantMessage = { role: 'assistant', api: model.api, provider: model.provider, model: model.id, timestamp: 1, stopReason: 'stop', content: [], usage: { input: 1, output: 0, totalTokens: 1, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }
+  const partial: AssistantMessage = { role: 'assistant', api, provider: model.provider, model: model.id, timestamp: 1, stopReason: 'stop', content: [], usage: { input: 1, output: 0, totalTokens: 1, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }
   let options!: StreamOptions
   const stream: Provider['stream'] = (_model, _context, value) => {
     options = value!
     source.push({ type: 'start', partial })
     return source
   }
-  const provider = withProviderStream({ id: 'fixture', name: 'Fixture', stream, streamSimple: stream } as Provider)
-  const result = provider.stream(model, context, { signal }).result()
+  const diagnostics: ApplicationDiagnostic[] = []
+  const provider = withProviderStream({ id: 'fixture', name: 'Fixture', stream, streamSimple: stream } as Provider, record => diagnostics.push(record))
+  const result = provider.stream({ ...model, api }, context, { signal }).result()
   return {
+    diagnostics,
     result,
     source,
     partial,
@@ -36,6 +39,41 @@ function fixture(signal?: AbortSignal) {
 }
 
 describe('provider stream progress deadline', () => {
+  it.each([false, true])('recognizes a dropped response body even before its first delta (text: %s)', async (withText) => {
+    const api = 'openai-codex-responses'
+    const f = fixture(undefined, api)
+    await vi.advanceTimersByTimeAsync(0)
+    await f.options().onResponse?.({ status: 200, headers: {} }, { ...model, api })
+    if (withText) {
+      await vi.advanceTimersByTimeAsync(200_000)
+      f.text('private draft')
+    }
+    await vi.advanceTimersByTimeAsync(2300)
+    f.source.push({ type: 'error', reason: 'error', error: { ...f.partial, stopReason: 'error', errorMessage: 'terminated: other side closed (UND_ERR_SOCKET)' } })
+    const result = await f.result
+    expect(normalizeModelRequestFailure(result).code).toBe('MODEL_STREAM_INCOMPLETE')
+    expect(isRetryableAssistantError(result)).toBe(true)
+    expect(f.diagnostics.at(-1)?.providerRequest).toMatchObject({ api, status: 200, failureStage: 'stream', transportCode: 'UND_ERR_SOCKET', completion: 'incomplete', idleMs: 2300 })
+    expect(JSON.stringify(f.diagnostics)).not.toContain('private draft')
+  })
+
+  it('recognizes a Codex WebSocket interruption after streaming starts without an HTTP status', async () => {
+    const f = fixture(undefined, 'openai-codex-responses')
+    await vi.advanceTimersByTimeAsync(0)
+    f.source.push({
+      type: 'error',
+      reason: 'error',
+      error: {
+        ...f.partial,
+        stopReason: 'error',
+        errorMessage: 'WebSocket closed',
+        diagnostics: [{ type: 'provider_transport_failure', timestamp: 1, details: { phase: 'after_message_stream_start' } }],
+      },
+    })
+    expect(normalizeModelRequestFailure(await f.result).code).toBe('MODEL_STREAM_INCOMPLETE')
+    expect(f.diagnostics.at(-1)?.providerRequest).toMatchObject({ responseObserved: false, failureStage: 'stream', completion: 'incomplete' })
+  })
+
   it('does not let empty transport heartbeats extend the deadline and aborts the producer', async () => {
     const f = fixture()
     await vi.advanceTimersByTimeAsync(0)
@@ -46,6 +84,8 @@ describe('provider stream progress deadline', () => {
     await vi.advanceTimersByTimeAsync(100_000)
     expect(await f.result).toMatchObject({ stopReason: 'error', errorMessage: 'Model stream timeout: no model progress for 300 seconds' })
     expect(f.options().signal?.aborted).toBe(true)
+    expect(normalizeModelRequestFailure(await f.result).code).toBe('MODEL_REQUEST_TIMED_OUT')
+    expect(f.diagnostics.at(-1)?.providerRequest).toMatchObject({ failureStage: 'idle_timeout', idleMs: MODEL_PROGRESS_TIMEOUT_MS })
     expect(vi.getTimerCount()).toBe(0)
   })
 

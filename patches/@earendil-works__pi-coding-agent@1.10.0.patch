@@ -33,15 +33,6 @@ index 38d0081..2cca084 100644
                      afterToolCall: (context) => this._afterToolCall(context, parentId),
                      signal,
                      onUpdate,
-@@ -3202,6 +3203,8 @@ export class AgentSession {
-      * Context overflow errors are NOT retryable (handled by compaction instead).
-      */
-     _isRetryableError(message) {
-+        if (message.content.some((block) => block.type === "toolCall" || block.type === "text" && block.text.trim()))
-+            return false;
-         // Context overflow is handled by compaction, not retry.
-         if (isContextOverflow(message, (this._modelForMessage(message) ?? this.model)?.contextWindow ?? 0))
-             return false;
 diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compaction.js
 index 495f1ad..f8e8949 100644
 --- a/dist/core/compaction/compaction.js
