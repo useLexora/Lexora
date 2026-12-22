@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.cos
 import kotlin.math.sin
 
-internal enum class SkinGlyph { Settings, Service, Down, Next, Arrow, Add, Approval, Question, Unread, Marked, All }
+internal enum class SkinGlyph { Settings, Down, Next, Arrow, Add, Approval, Question, Unread, Marked, All }
 
 @Composable
 internal fun SkinIcon(glyph: SkinGlyph, style: String, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) {
@@ -72,12 +72,6 @@ internal fun SkinIcon(glyph: SkinGlyph, style: String, modifier: Modifier = Modi
                     }
                     outline(gear, 2.4f, filled = technical)
                     if (!technical) drawCircle(ink, 3.2f, Offset(12f, 12f), style = Stroke(2.4f))
-                }
-                SkinGlyph.Service -> {
-                    drawRoundRect(ink, Offset(3.5f, 3f), Size(17f, 13f), CornerRadius(1.6f), style = Stroke(2.6f))
-                    drawRect(ink, Offset(9f, 16f), Size(6f, 3f))
-                    drawRoundRect(ink, Offset(1.5f, 18.5f), Size(21f, 3f), CornerRadius(1.2f))
-                    drawLine(Color.White.copy(alpha = .8f), Offset(10f, 19.5f), Offset(14f, 19.5f), 1f, StrokeCap.Round)
                 }
                 SkinGlyph.Down -> if (technical) {
                     outline(Path().apply {

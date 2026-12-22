@@ -40,7 +40,7 @@ internal fun PairingStatusPanel(state: MobileUiState, action: (MobileAction) -> 
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 val scan = connectionFailure?.scanLabel
                 if (phase == "failed") state.retryPairing?.let { retry -> TextButton(onClick = retry) { Text(mobileText(R.string.label_retry)) } }
-                if (connectionFailure.requiresRelaySettings) TextButton(onClick = { action(MobileAction.ClosePairing); action(MobileAction.ShowDevices) }) { Text(mobileText(R.string.relay_manage)) }
+                if (connectionFailure.requiresRelaySettings) TextButton(onClick = { action(MobileAction.ClosePairing); action(MobileAction.ShowRelay) }) { Text(mobileText(R.string.relay_manage)) }
                 else if (phase == "failed" || scan != null) TextButton(onClick = { action(MobileAction.ClosePairing); action(MobileAction.ScanDevice) }) { Text(mobileText(scan ?: R.string.label_scan_to_connect)) }
                 else if (phase == "syncing" && failed) TextButton(onClick = { action(if (state.connected) MobileAction.Refresh else MobileAction.Reconnect) }) { Text(mobileText(R.string.label_retry)) }
                 TextButton(onClick = { action(MobileAction.ClosePairing) }) { Text(mobileText(R.string.review_close)) }

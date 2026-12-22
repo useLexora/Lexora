@@ -11,20 +11,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONObject
 
-enum class MobileScreen { Workbench, Spaces, Tasks, Devices, Conversation }
+enum class MobileScreen { Workbench, Spaces, Tasks, Conversation }
 
 enum class MobileTaskFilter { All, Approvals, Questions, Unread, Marked }
 
 enum class MobileAction {
     LoadTaskPage, RetryTaskPage, SearchTasks, OpenSearchHit, ToggleArchives, OpenArchivedTask, RestoreArchivedTask,
     ShowMembers, AddMember, RemoveMember, SelectBuddy, ReturnLatest, ExitHistoryInput, ClosePairing,
-    NewTask, OpenTask, OpenTaskQuestions, OpenRunningTask, OpenTaskResult, ShowTasks, ShowPending, ShowDevices,
+    NewTask, OpenTask, OpenTaskQuestions, OpenRunningTask, OpenTaskResult, ShowTasks, ShowPending,
     ShowWorkbench, ShowSpaces, OpenSpace, ChooseSpaceFilter, ShowTaskFilter, Back, ReviewTaskApproval,
-    ScanDevice, PairWithPin, ResumePairing, SelectDevice, ManageDevice,
+    ScanDevice, PairWithPin, ResumePairing, SelectDevice, RenameDevice, RemoveDevice,
     Approvals, InspectOrphanDownloads, RecoverDownloads, Files, DraftAttachments, LocalFileRecords, AttachImages, AttachFile, TakePhoto, OpenResource, ResourceActions, MoreFiles,
     ChooseModel, ToggleFast, ApplyModel, ChooseExecution, ApplyExecution, ChooseSpace, Send,
     MoreHistory, Refresh, Reconnect, TaskControls, TaskQueue,
-    QueueInput, CheckInputReceipt, OpenOnDesktop, ReadState, Disconnect, LoginCloud, EnableRelay, RelayChanged, MessageActions, DismissNotice,
+    QueueInput, CheckInputReceipt, OpenOnDesktop, ReadState, Disconnect, LoginCloud, ShowRelay, EnableRelay, RelayChanged, MessageActions, DismissNotice,
     CopyMessage, EditMessage, ContinueMessage, RegenerateMessage, OpenMessageDetail, JumpToMessageBranch,
     StopRun, ReviewApproval, AnswerQuestion, OpenAttachment, RemoveAttachment,
 }
@@ -32,12 +32,15 @@ enum class MobileAction {
 data class MobileDeviceItem(
     val id: String,
     val label: String,
-    val address: String,
+    val address: String?,
     val selected: Boolean = false,
     val connected: Boolean = false,
     val platform: String? = null,
     val usingRelay: Boolean = false,
-)
+    val relayEnabled: Boolean = false,
+) {
+    val connectionLabel get() = if (usingRelay) R.string.relay_active else R.string.relay_direct
+}
 
 enum class AttachmentRetry(val labelRes: Int) {
     Resume(R.string.incoming_retry), ChooseFile(R.string.attachment_choose_again),
@@ -124,6 +127,8 @@ class MobileUiState {
     var pairingError by mutableStateOf("")
     internal var pairingPrompt by mutableStateOf<PairingPrompt?>(null)
     internal var relayRevision by mutableStateOf(0)
+    internal var servicesOpen by mutableStateOf(false)
+    internal var relayDeviceId by mutableStateOf<String?>(null)
     internal var retryPairing by mutableStateOf<(() -> Unit)?>(null)
     internal var hasPendingPairing by mutableStateOf(false)
     var incomingMaterial by mutableStateOf<IncomingMaterial?>(null)

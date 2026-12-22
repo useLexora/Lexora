@@ -56,7 +56,7 @@ import java.time.Instant
 
 internal val LocalReaderExposed = androidx.compose.runtime.compositionLocalOf { true }
 
-private enum class MobileSheet { Task, TaskMore, Queue, Attachments, InputSettings, Devices, Questions, PendingQuestions, UndeliveredResults, Approvals, Runs }
+private enum class MobileSheet { Task, TaskMore, Queue, Attachments, InputSettings, Questions, PendingQuestions, UndeliveredResults, Approvals, Runs }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -155,13 +155,12 @@ fun MobileShell(
                 } else {
                     savedPages.SaveableStateProvider("${state.partition}:${state.screen}:${app.uselexora.mobile.protocol.workbenchOverviewTopic(state.selectedSpaceId)}:${state.taskFilter}") {
                         when (state.screen) {
-                            MobileScreen.Workbench -> PaperWorkbench(state, onAction, devices = { sheet = MobileSheet.Devices }, settings = { appearanceSettings = true })
+                            MobileScreen.Workbench -> PaperWorkbench(state, onAction, devices = { state.servicesOpen = true }, settings = { appearanceSettings = true })
                             MobileScreen.Spaces -> SpaceList(state, onAction)
                             MobileScreen.Tasks -> TaskDiscoveryPage(state, header = { updating ->
                                 ShellHeader(state, act, updating) { appearanceSettings = true }
                                 if (showNotice) Notice(state.notice) { act(MobileAction.DismissNotice) }
                             }, onAction = onAction)
-                            MobileScreen.Devices -> DeviceList(state, onAction)
                             MobileScreen.Conversation -> Unit
                         }
                     }
@@ -210,15 +209,14 @@ fun MobileShell(
         ResourceActionsSheet(menu, state.downloadRecords, onDownloadAction) { state.resourceMenu = null }
     }
     if (state.pairingPhase != null) PairingStatusPanel(state, act)
-    state.pairingPrompt?.let { prompt -> key(prompt) { PairingDialog(prompt) { act(MobileAction.ClosePairing) } } }
     if (state.membersOpen) TaskMembersPanel(state, avatarContext, onAction)
     if (state.executionPickerOpen) ConversationPermissionPicker(state, onAction)
     if (state.modelPickerOpen) ConversationModelPicker(state, onAction)
     state.messageMenu?.let { ConversationMessageMenu(it, state.connected, onAction) { state.messageMenu = null } }
-    if (sheet == MobileSheet.Devices) ServiceSwitcher(state, { action, payload ->
+    if (state.servicesOpen || state.pairingPrompt != null || state.relayDeviceId != null) ServiceSwitcher(state, { action, payload ->
         manualReconnect = state.screen == MobileScreen.Workbench && !state.connected && action == MobileAction.SelectDevice && payload?.optString("id") == deviceId
         onAction(action, payload)
-    }) { sheet = null }
+    }) { state.servicesOpen = false }
     else sheet?.let { current ->
         SkinnedBottomSheet(
             onDismissRequest = { sheet = null },
@@ -232,7 +230,6 @@ fun MobileShell(
                             MobileSheet.Queue -> mobileText(R.string.label_queued_messages)
                             MobileSheet.Attachments -> mobileText(R.string.label_add_to_input)
                             MobileSheet.InputSettings -> mobileText(R.string.label_input_settings)
-                            MobileSheet.Devices -> mobileText(R.string.label_switch_service)
                             MobileSheet.Questions -> mobileText(R.string.label_questions_answers)
                             MobileSheet.PendingQuestions -> mobileText(R.string.label_needs_your_answer)
                             MobileSheet.UndeliveredResults -> mobileText(R.string.inbox_undelivered_results)
@@ -323,7 +320,6 @@ private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, updat
         MobileScreen.Workbench -> mobileText(R.string.label_workspace)
         MobileScreen.Spaces -> mobileText(R.string.label_spaces)
         MobileScreen.Tasks -> if (state.discovery.archived) mobileText(R.string.mobile_archived_tasks) else taskFilterTitle(state.taskFilter)
-        MobileScreen.Devices -> mobileText(R.string.label_my_services)
         MobileScreen.Conversation -> state.selectedTask?.let(::taskTitle) ?: mobileText(R.string.label_new_task)
     }
     Box(Modifier.fillMaxWidth()) {
@@ -334,10 +330,6 @@ private fun ShellHeader(state: MobileUiState, act: (MobileAction) -> Unit, updat
             HeaderAction(mobileText(R.string.label_back), if (conversation) desktopSymbol(DesktopSymbol.Back) else Icons.AutoMirrored.Outlined.ArrowBack, plain = conversation) { act(MobileAction.Back) }
             Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             when (state.screen) {
-                MobileScreen.Devices -> if (state.devices.isNotEmpty()) {
-                    HeaderAction(mobileText(R.string.pin_pair), Icons.Outlined.Dialpad, Modifier.testTag("pair-with-pin")) { act(MobileAction.PairWithPin) }
-                    HeaderAction(mobileText(R.string.label_scan_to_add_service), Icons.Outlined.QrCodeScanner) { act(MobileAction.ScanDevice) }
-                }
                 MobileScreen.Tasks -> {
                     SpaceFilterAction(state) { act(MobileAction.ChooseSpaceFilter) }
                     if (state.discovery.archiveSupported || state.discovery.archived || !state.connected && state.devices.any { it.selected }) IconToggleButton(
@@ -397,7 +389,7 @@ private fun SpaceFilterAction(state: MobileUiState, choose: () -> Unit) {
 @Composable
 private fun SpaceList(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
     if (state.devices.isEmpty()) {
-        EmptyPane(mobileText(R.string.label_keep_your_spaces_with_you), mobileText(R.string.mobile_connect_to_find_tasks_in_your_desktop_spaces), mobileText(R.string.label_connect_service)) { onAction(MobileAction.ScanDevice, null) }
+        EmptyPane(mobileText(R.string.label_keep_your_spaces_with_you), mobileText(R.string.mobile_connect_to_find_tasks_in_your_desktop_spaces), mobileText(R.string.label_connect_service)) { state.servicesOpen = true }
         return
     }
     LazyColumn(state = rememberLazyListState(), modifier = Modifier.fillMaxSize().testTag("space-list"), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
@@ -478,48 +470,6 @@ private fun SectionHeading(title: String, actionLabel: String? = null, action: (
 
 
 @Composable
-private fun DeviceList(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit) {
-    if (state.devices.isEmpty()) {
-        EmptyPane(mobileText(R.string.label_no_saved_services), mobileText(R.string.service_scan_desktop_code), mobileText(R.string.label_scan_to_connect), extra = {
-            TextButton(onClick = { onAction(MobileAction.PairWithPin, null) }, modifier = Modifier.testTag("pair-with-pin")) { Text(mobileText(R.string.pin_pair)) }
-            if (state.hasPendingPairing) TextButton(onClick = { onAction(MobileAction.ResumePairing, null) }) { Text(mobileText(R.string.pairing_resume)) }
-        }) { onAction(MobileAction.ScanDevice, null) }
-    } else LazyColumn(state = rememberLazyListState(), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
-        if (state.hasPendingPairing) item { ActionRow(mobileText(R.string.pairing_resume), Icons.Outlined.Link) { onAction(MobileAction.ResumePairing, null) } }
-        items(state.devices, key = { it.id }) { device ->
-            val payload = JSONObject().put("id", device.id)
-            val recovery = state.serviceAttention.takeIf { device.selected }
-            Row(
-                Modifier.fillMaxWidth().clickable(role = Role.Button) {
-                    if (recovery?.scanLabel != null) onAction(MobileAction.ScanDevice, null) else onAction(MobileAction.SelectDevice, payload)
-                }.padding(start = 20.dp, end = 4.dp, top = 16.dp, bottom = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Outlined.Dns, null, Modifier.size(24.dp), tint = if (device.selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(device.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (state.devices.count { it.label == device.label } > 1) Text(device.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (device.selected) Text(recovery?.connectionMessage() ?: mobileText(state.workbenchServiceLabel), style = MaterialTheme.typography.labelMedium, color = if (device.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                    recovery?.scanLabel?.let { Text(mobileText(it), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
-                }
-                if (device.selected) Icon(Icons.Outlined.Check, mobileText(R.string.label_current_service), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                IconButton(onClick = { onAction(MobileAction.ManageDevice, payload) }, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.MoreHoriz, mobileText(R.string.mobile_manage, device.label)) }
-            }
-            RowDivider()
-        }
-        state.devices.firstOrNull { it.selected }?.let { device ->
-            item(key = "relay-${device.id}") {
-                val payload = JSONObject().put("id", device.id)
-                RelaySettings(device, state.connectionFailure?.code, state.relayRevision,
-                    enable = { onAction(MobileAction.EnableRelay, payload) }, changed = { onAction(MobileAction.RelayChanged, payload) })
-            }
-        }
-        if (state.connected) item { ActionRow(mobileText(R.string.label_disconnect), Icons.Outlined.LinkOff, modifier = Modifier.padding(horizontal = 8.dp)) { onAction(MobileAction.Disconnect, null) } }
-    }
-}
-
-@Composable
 private fun ConversationActions(state: MobileUiState, onAction: (MobileAction, JSONObject?) -> Unit, openGroup: (ConversationTodo) -> Unit) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         ConversationInboxActions(state, false, onAction, openGroup)
@@ -584,7 +534,7 @@ private fun Notice(text: String, dismiss: () -> Unit) {
 }
 
 @Composable
-private fun EmptyPane(title: String, body: String, actionLabel: String? = null, extra: @Composable () -> Unit = {}, onAction: () -> Unit = {}) {
+private fun EmptyPane(title: String, body: String, actionLabel: String, onAction: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val showCompanion = maxHeight >= 320.dp
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp), verticalArrangement = Arrangement.Center) {
@@ -592,13 +542,10 @@ private fun EmptyPane(title: String, body: String, actionLabel: String? = null, 
             Text(title, style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(12.dp))
             Text(body, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (actionLabel != null) {
-                Spacer(Modifier.height(16.dp))
-                TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 0.dp), modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(actionLabel); Spacer(Modifier.width(8.dp)); Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(18.dp))
-                }
+            Spacer(Modifier.height(16.dp))
+            TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 0.dp), modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(actionLabel); Spacer(Modifier.width(8.dp)); Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(18.dp))
             }
-            extra()
         }
     }
 }
