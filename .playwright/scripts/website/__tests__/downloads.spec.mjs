@@ -4,21 +4,13 @@ const proxyHosts = ['ghfast.top', 'gh-proxy.com', 'gh.monlor.com']
 const releaseUrl = 'https://github.com/useLexora/Lexora/releases/tag/v99.1.0'
 const assetBase = 'https://github.com/useLexora/Lexora/releases/download/v99.1.0/'
 const assetNames = ['Lexora-Buddy-99.1.0-windows-x64.exe', 'Lexora-Buddy-99.1.0-arch-x86_64.pkg.tar.zst']
-const release = {
-  draft: false,
-  prerelease: false,
-  tag_name: 'v99.1.0',
-  html_url: releaseUrl,
-  published_at: '2026-03-01T00:00:00Z',
-  assets: assetNames.map(name => ({ name, state: 'uploaded', size: 1024, browser_download_url: `${assetBase}${name}` })),
-}
 
 test.beforeEach(async ({ context }) => {
+  await context.route('https://api.github.com/**', route => route.abort())
   await context.route('https://github.com/useLexora/Lexora/releases/download/**', route => route.abort())
 })
 
 test('proxy download is opt-in and follows the selected package', async ({ page }) => {
-  await page.route('https://api.github.com/repos/useLexora/Lexora/releases/latest', route => route.fulfill({ json: release }))
   await page.goto('/')
   const trigger = page.getByRole('button', { name: '下载 Lexora', exact: true })
   const help = page.getByRole('button', { name: '下载未开始？尝试代理下载', exact: true })
@@ -55,23 +47,22 @@ test('proxy download is opt-in and follows the selected package', async ({ page 
   await expect(dialog.getByRole('link', { name: proxyHosts[0], exact: true })).toHaveAttribute('href', `https://${proxyHosts[0]}/${assetBase}${assetNames[1]}`)
 })
 
-test('Linux users can choose a distribution package when release metadata is unavailable', async ({ page }) => {
+test('Linux users can download the published distribution packages without GitHub API access', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 900 })
   await page.addInitScript(() => {
     const values = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', platform: 'Linux x86_64', userAgentData: { platform: 'Linux', mobile: false } }
     for (const [name, value] of Object.entries(values))
       Object.defineProperty(navigator, name, { configurable: true, value })
   })
-  await page.route('https://api.github.com/repos/useLexora/Lexora/releases/latest', route => route.fulfill({ status: 503, body: '' }))
   await page.goto('/en/')
   await page.getByRole('button', { name: 'Download Lexora', exact: true }).click()
   const menu = page.getByRole('dialog', { name: 'Download Lexora', exact: true })
   await expect(menu.getByText('Linux detected. Choose a package for your distribution.', { exact: true })).toBeVisible()
   await expect(menu.getByText('Current OS', { exact: true })).toHaveCount(0)
   const deb = menu.getByRole('link', { name: /^Ubuntu \/ Debian/ })
-  await expect(deb).toHaveAttribute('href', /^https:\/\/github\.com\/useLexora\/Lexora\/releases\/download\/[^/]+\/Lexora-Buddy-[^/]+-linux-amd64\.deb$/)
-  await expect(menu.getByRole('link', { name: /^Arch Linux/ })).toHaveAttribute('href', /^https:\/\/github\.com\/useLexora\/Lexora\/releases\/download\/[^/]+\/Lexora-Buddy-[^/]+-arch-x86_64\.pkg\.tar\.zst$/)
-  const originalUrl = await deb.getAttribute('href')
+  const originalUrl = `${assetBase}Lexora-Buddy-99.1.0-linux-amd64.deb`
+  await expect(deb).toHaveAttribute('href', originalUrl)
+  await expect(menu.getByRole('link', { name: /^Arch Linux/ })).toHaveAttribute('href', `${assetBase}${assetNames[1]}`)
   await deb.click()
   const dialog = page.getByRole('dialog', { name: 'Download not starting?', exact: true })
   await expect(dialog).toBeVisible({ timeout: 8000 })
@@ -82,31 +73,20 @@ test('Linux users can choose a distribution package when release metadata is una
   await expect(dialog.getByRole('link', { name: proxyHosts[0], exact: true })).toHaveAttribute('href', `https://${proxyHosts[0]}/${originalUrl}`)
 })
 
-test('late release metadata does not change the package already selected for proxy download', async ({ page }) => {
-  let resolveRelease
-  const releaseRequested = new Promise((resolve) => {
-    resolveRelease = resolve
-  })
-  await page.route('https://api.github.com/repos/useLexora/Lexora/releases/latest', route => resolveRelease(route))
+test('the mobile menu opens with one published release and the independent Android version', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 })
   await page.goto('/')
-  const releaseRoute = await releaseRequested
-  const trigger = page.getByRole('button', { name: '下载 Lexora', exact: true })
-  await trigger.click()
+  await page.getByRole('button', { name: '下载 Lexora', exact: true }).click()
   const menu = page.getByRole('dialog', { name: '下载 Lexora', exact: true })
-  const windows = menu.getByRole('link', { name: /^Windows/ })
-  const originalUrl = await windows.getAttribute('href')
-  const [, tag, name] = new URL(originalUrl).pathname.match(/\/releases\/download\/([^/]+)\/([^/]+)$/)
-  await windows.click()
-  await releaseRoute.fulfill({ json: release })
-  await expect(page.getByRole('dialog', { name: '下载未开始？', exact: true })).toBeVisible({ timeout: 8000 })
-  await page.keyboard.press('Escape')
-  await trigger.click()
-  await expect(menu.getByRole('link', { name: /^Windows/ })).toHaveAttribute('href', `${assetBase}${assetNames[0]}`)
-  await page.keyboard.press('Escape')
+  await expect(menu.getByRole('link', { name: /查看全部版本与校验文件/ })).toContainText('(v99.1.0)')
+  await expect(menu.getByRole('link', { name: /^macOS/ })).toHaveAttribute('href', `${assetBase}Lexora-Buddy-99.1.0-macos-arm64.dmg`)
+  const apk = 'Lexora-Android-4.1.2.apk'
+  const android = menu.getByRole('link', { name: /^Android/ })
+  await expect(android).toHaveAttribute('href', `${assetBase}${apk}`)
+  await android.click()
   await page.getByRole('button', { name: '下载未开始？尝试代理下载', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '下载未开始？', exact: true })
-  await expect(dialog.getByText(name, { exact: true })).toBeVisible()
-  await expect(dialog.getByRole('link', { name: proxyHosts[0], exact: true })).toHaveAttribute('href', `https://${proxyHosts[0]}/${originalUrl}`)
-  await expect(dialog.getByRole('link', { name: '重试 GitHub 直连', exact: true })).toHaveAttribute('href', originalUrl)
-  await expect(dialog.getByRole('link', { name: '查看此版本与校验文件', exact: true })).toHaveAttribute('href', `https://github.com/useLexora/Lexora/releases/tag/${tag}`)
+  await expect(dialog.getByText(apk, { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('link', { name: proxyHosts[0], exact: true })).toHaveAttribute('href', `https://${proxyHosts[0]}/${assetBase}${apk}`)
+  await expect(dialog.getByRole('link', { name: '查看此版本与校验文件', exact: true })).toHaveAttribute('href', releaseUrl)
 })

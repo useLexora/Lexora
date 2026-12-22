@@ -1,0 +1,39 @@
+{
+  "draft": false,
+  "prerelease": false,
+  "tag_name": "v99.1.0",
+  "html_url": "https://github.com/useLexora/Lexora/releases/tag/v99.1.0",
+  "published_at": "2026-03-01T00:00:00Z",
+  "assets": [
+    {
+      "name": "Lexora-Buddy-99.1.0-windows-x64.exe",
+      "state": "uploaded",
+      "size": 1024,
+      "browser_download_url": "https://github.com/useLexora/Lexora/releases/download/v99.1.0/Lexora-Buddy-99.1.0-windows-x64.exe"
+    },
+    {
+      "name": "Lexora-Buddy-99.1.0-macos-arm64.dmg",
+      "state": "uploaded",
+      "size": 1024,
+      "browser_download_url": "https://github.com/useLexora/Lexora/releases/download/v99.1.0/Lexora-Buddy-99.1.0-macos-arm64.dmg"
+    },
+    {
+      "name": "Lexora-Buddy-99.1.0-linux-amd64.deb",
+      "state": "uploaded",
+      "size": 1024,
+      "browser_download_url": "https://github.com/useLexora/Lexora/releases/download/v99.1.0/Lexora-Buddy-99.1.0-linux-amd64.deb"
+    },
+    {
+      "name": "Lexora-Buddy-99.1.0-arch-x86_64.pkg.tar.zst",
+      "state": "uploaded",
+      "size": 1024,
+      "browser_download_url": "https://github.com/useLexora/Lexora/releases/download/v99.1.0/Lexora-Buddy-99.1.0-arch-x86_64.pkg.tar.zst"
+    },
+    {
+      "name": "Lexora-Android-4.1.2.apk",
+      "state": "uploaded",
+      "size": 1024,
+      "browser_download_url": "https://github.com/useLexora/Lexora/releases/download/v99.1.0/Lexora-Android-4.1.2.apk"
+    }
+  ]
+}
