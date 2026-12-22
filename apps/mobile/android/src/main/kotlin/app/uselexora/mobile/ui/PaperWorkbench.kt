@@ -40,10 +40,10 @@ import androidx.compose.ui.unit.sp
 import app.uselexora.mobile.R
 import org.json.JSONObject
 
-private data class PaperPalette(val sheet: List<Color>, val folder: List<Color>, val ribbon: List<Color>, val rule: Color)
+internal data class PaperPalette(val sheet: List<Color>, val folder: List<Color>, val ribbon: List<Color>, val rule: Color)
 
 @Composable
-private fun paperPalette(): PaperPalette = if (MaterialTheme.colorScheme.background.luminance() < .5f) {
+internal fun paperPalette(): PaperPalette = if (MaterialTheme.colorScheme.background.luminance() < .5f) {
     PaperPalette(listOf(Color(0xFF33303D), Color(0xFF26232E)), listOf(Color(0xFF47414F), Color(0xFF36313F)), listOf(Color(0xFF65517E), Color(0xFF57456D)), Color(0xFF82718F))
 } else {
     PaperPalette(listOf(Color.White, Color(0xFFEEE9F4)), listOf(Color(0xFFF9F5FD), Color(0xFFE6DEEF)), listOf(Color(0xFFE5D9F6), Color(0xFFD4C4EC)), Color(0xFFC7B9DB))

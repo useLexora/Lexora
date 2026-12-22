@@ -26,11 +26,13 @@ import java.io.File
 class SettingsUiInstrumentedTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private var originalSkin = MobileSkinCatalog.DEFAULT_ID
     private var originalTheme = "system"
     private var originalLanguage = "zh"
 
     @Before fun preferences() {
         compose.runOnUiThread {
+            originalSkin = MobileAppearance.skinId
             originalTheme = MobileAppearance.theme
             originalLanguage = MobileAppearance.language
             MobileAppearance.selectTheme(context, "light")
@@ -40,6 +42,7 @@ class SettingsUiInstrumentedTest {
 
     @After fun restore() {
         compose.runOnUiThread {
+            MobileAppearance.selectSkin(context, originalSkin)
             MobileAppearance.selectTheme(context, originalTheme)
             MobileAppearance.selectLanguage(context, originalLanguage)
         }
@@ -59,12 +62,58 @@ class SettingsUiInstrumentedTest {
         finally { bitmap.recycle() }
     }
 
-    @Test fun themeSelectionKeepsBoundsAndLanguagePickerDoesNotApplyOnDismiss() {
+    private fun verifyAccountSkins(signedIn: Boolean) {
+        val account = compose.onNodeWithTag("cloud-account")
+        val scope = if (signedIn) "signed-in" else "sign-in"
+        for (skin in BuiltinSkins.list(context)) for (mode in listOf("light", "dark")) {
+            compose.runOnIdle {
+                MobileAppearance.selectSkin(context, skin.id)
+                MobileAppearance.selectTheme(context, mode)
+            }
+            account.assertIsDisplayed().assertHasClickAction().assertTextContains(mobileText(R.string.cloud_title))
+            if (skin.variant(mode == "dark").home != null) {
+                compose.waitUntil(5_000) {
+                    val images = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SkinImageReady), useUnmergedTree = true).fetchSemanticsNodes()
+                    images.isNotEmpty() && images.all { it.config[SkinImageReady] }
+                }
+                account.assert(SemanticsMatcher.expectValue(SkinImageReady, true))
+            }
+            if (signedIn) account.assertTextContains(mobileText(R.string.cloud_signed_in))
+            else account.assertTextContains(mobileText(R.string.cloud_sign_in_short))
+            capture("settings-$scope-${skin.id}-$mode.png")
+        }
+    }
+
+    @Test fun cloudAccountPrecedesThemeAndOpensSignInConfirmation() {
         compose.setContent {
             LexoraTheme {
-                Box(Modifier.width(360.dp).height(740.dp)) { AppearanceSettings {} }
+                AppearanceSettings(openDownloads = {}, account = { CloudAccountSettings(0, signIn = {}) {} }) {}
             }
         }
+        val signIn = mobileText(R.string.cloud_sign_in_short)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(signIn).fetchSemanticsNodes().isNotEmpty() }
+        val account = compose.onNodeWithTag("cloud-account").assertIsDisplayed().assertTextContains(signIn)
+        val theme = compose.onNodeWithText(mobileText(R.string.label_theme))
+        assertTrue(account.getUnclippedBoundsInRoot().bottom <= theme.getUnclippedBoundsInRoot().top)
+        verifyAccountSkins(signedIn = false)
+        account.performClick()
+        compose.onNodeWithTag("cloud-sign-in").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText(mobileText(R.string.relay_cancel)).performClick()
+        account.assertIsDisplayed()
+    }
+
+    @Test fun themeSelectionKeepsBoundsAndLanguagePickerDoesNotApplyOnDismiss() {
+        compose.runOnUiThread { MobileAppearance.selectSkin(context, "color-play") }
+        compose.setContent {
+            LexoraTheme {
+                Box(Modifier.width(360.dp).height(740.dp)) {
+                    AppearanceSettings(openDownloads = {}, account = {
+                        CloudAccountCard(mobileText(R.string.cloud_signed_in), signedIn = true, enabled = true) {}
+                    }) {}
+                }
+            }
+        }
+        compose.onNodeWithText(mobileText(R.string.cloud_sign_in_short)).assertDoesNotExist()
         val bounds = compose.onNodeWithTag("theme-dark").fetchSemanticsNode().boundsInRoot
         capture("settings-phone-light.png")
         val lightPreviewInk = previewInk()
@@ -73,6 +122,7 @@ class SettingsUiInstrumentedTest {
         assertEquals(bounds, compose.onNodeWithTag("theme-dark").fetchSemanticsNode().boundsInRoot)
         capture("settings-phone-dark.png")
         assertEquals("A fixed light preview must keep its text color when the app changes theme", lightPreviewInk, previewInk())
+        verifyAccountSkins(signedIn = true)
         compose.onNodeWithTag("language-selector").performClick()
         compose.onNodeWithTag("language-en").assertIsDisplayed().assertIsNotSelected()
         InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)

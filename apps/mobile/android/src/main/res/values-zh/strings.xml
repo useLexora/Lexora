@@ -879,6 +879,7 @@
     <string name="cloud_optional">未登录 · 可选</string>
     <string name="cloud_signed_in">已登录</string>
     <string name="cloud_expired">登录已失效</string>
+    <string name="cloud_sign_in_short">登录</string>
     <string name="cloud_sign_in">登录 Lexora Cloud</string>
     <string name="cloud_sign_in_again">重新登录</string>
     <string name="cloud_sign_out">退出账号</string>

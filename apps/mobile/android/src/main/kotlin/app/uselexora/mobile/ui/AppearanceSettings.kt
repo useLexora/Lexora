@@ -59,6 +59,7 @@ internal fun AppearanceSettings(openDownloads: (() -> Unit)? = null, account: @C
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
+                account()
                 SettingsSection(mobileText(R.string.label_theme)) {
                     Row(Modifier.fillMaxWidth().padding(12.dp).height(IntrinsicSize.Min).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("light" to R.string.label_light, "dark" to R.string.label_dark, "system" to R.string.label_system).forEach { (mode, label) ->
@@ -74,7 +75,6 @@ internal fun AppearanceSettings(openDownloads: (() -> Unit)? = null, account: @C
                         mobileText(if (MobileAppearance.language == "zh") R.string.mobile_language_chinese else R.string.language_english),
                         kind = SettingsRowKind.Selection, tag = "language-selector", divider = false) { languagePicker = true }
                 }
-                account()
                 if (openDownloads != null) DownloadsSettingsRow(openDownloads)
                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     SettingsRow(mobileText(R.string.settings_notifications_title), Icons.Outlined.Notifications,
