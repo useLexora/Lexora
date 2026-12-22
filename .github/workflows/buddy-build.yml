@@ -246,6 +246,7 @@ jobs:
           sudo apparmor_parser --replace "$RUNNER_TEMP/lexora-arch-install.apparmor"
           node_root="$(dirname "$(dirname "$(command -v node)")")"
           docker run --detach --name lexora-arch-install \
+            --shm-size=256m \
             --security-opt seccomp=unconfined \
             --security-opt systempaths=unconfined \
             --security-opt apparmor=lexora-arch-install \
