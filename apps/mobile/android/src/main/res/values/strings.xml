@@ -894,6 +894,7 @@
     <string name="cloud_optional">Not signed in · Optional</string>
     <string name="cloud_signed_in">Signed in</string>
     <string name="cloud_expired">Sign-in expired</string>
+    <string name="cloud_sign_in_short">Sign in</string>
     <string name="cloud_sign_in">Sign in to Lexora Cloud</string>
     <string name="cloud_sign_in_again">Sign in again</string>
     <string name="cloud_sign_out">Sign out</string>
