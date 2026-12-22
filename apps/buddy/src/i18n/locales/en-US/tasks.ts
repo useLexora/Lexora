@@ -50,6 +50,7 @@ export default {
 
   'desktop.fileLink.open': 'Open',
   'desktop.fileLink.openWith': 'Open with',
+  'desktop.fileLink.unavailable': 'Could not open this file link. Check the path and folder permissions.',
   'desktop.webLink.openInNewTab': 'Open in new in-app tab',
   'desktop.webLink.openInSystemBrowser': 'Open in system browser',
   'desktop.webLink.copyLink': 'Copy link',
