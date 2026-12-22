@@ -163,19 +163,55 @@ describe('model retry policy', () => {
     release()
   })
 
-  it.each([
-    [[{ type: 'text' as const, text: 'Already delivered output' }]],
-    [[{ type: 'toolCall' as const, id: 'side-effect', name: 'write', arguments: { path: 'result', content: 'written' } }]],
-  ])('preserves committed output without replaying a failed request', async (content) => {
+  it('retries interrupted output without dispatching unfinished calls or replaying completed tools', async () => {
+    const fixture = await createFixture(() => undefined)
+    const executed: string[] = []
+    const inputs: string[] = []
+    const call = { type: 'toolCall' as const, id: 'completed-call', name: 'ls', arguments: { path: '.' } }
+    fixture.session.subscribe((event) => {
+      if (event.type === 'tool_execution_start')
+        executed.push(event.toolCallId)
+    })
+    vi.spyOn(fixture.runtime, 'streamSimple').mockImplementation((model, context) => {
+      inputs.push(JSON.stringify(context.messages))
+      if (inputs.length === 1) {
+        const stream = createAssistantMessageEventStream()
+        void response(model).result().then(message => stream.push({ type: 'done', reason: 'toolUse', message: { ...message, stopReason: 'toolUse', content: [call] } }))
+        return stream
+      }
+      if (inputs.length === 2) {
+        return response(model, 'terminated: other side closed (UND_ERR_SOCKET)', [
+          { type: 'text', text: 'discarded draft' },
+          { ...call, id: 'unfinished-call' },
+        ])
+      }
+      return response(model)
+    })
+    const release = await fixture.activate(1)
+    await fixture.reusable.prompt('Inspect once and summarize')
+    expect(inputs).toHaveLength(3)
+    expect(inputs[2]).toContain('completed-call')
+    expect(inputs[2]).toContain('toolResult')
+    expect(inputs[2]).not.toMatch(/discarded draft|unfinished-call/)
+    expect(executed).toEqual(['completed-call'])
+    expect(fixture.session.messages.at(-1)).toMatchObject({ stopReason: 'stop', content: [{ text: 'Recovered' }] })
+    const journal = fixture.session.sessionManager.getEntries().filter(entry => entry.type === 'message')
+    expect(journal.filter(entry => entry.message.role === 'user')).toHaveLength(1)
+    expect(journal.filter(entry => entry.message.role === 'toolResult')).toMatchObject([
+      { message: { toolCallId: 'completed-call', isError: false } },
+    ])
+    expect(journal.some(entry => entry.message.role === 'assistant' && entry.message.stopReason === 'error')).toBe(true)
+    release()
+  })
+
+  it.each([0, 2])('preserves the last partial answer when %i retries are exhausted', async (limit) => {
     let requests = 0
-    const fixture = await createFixture(() => {
-      requests++
-      return '503 service unavailable'
-    }, content)
-    const release = await fixture.activate('unlimited')
+    const fixture = await createFixture(() => undefined)
+    vi.spyOn(fixture.runtime, 'streamSimple').mockImplementation(model => response(model, 'terminated: other side closed (UND_ERR_SOCKET)', [{ type: 'text', text: `attempt ${++requests}` }]))
+    const release = await fixture.activate(limit)
     await fixture.reusable.prompt('Keep partial progress')
-    expect(requests).toBe(1)
-    expect(fixture.session.messages.at(-1)).toMatchObject({ stopReason: 'error', content })
+    expect(requests).toBe(limit + 1)
+    expect(fixture.session.messages.at(-1)).toMatchObject({ stopReason: 'error', content: [{ text: `attempt ${limit + 1}` }] })
     release()
   })
 
@@ -204,12 +240,12 @@ describe('model retry policy', () => {
     release()
   })
 
-  it('cancels unlimited backoff without sending another request', async () => {
+  it.each(['429 rate limit', 'terminated: other side closed (UND_ERR_SOCKET)'])('cancels unlimited backoff after %s without sending another request', async (failure) => {
     let requests = 0
     const fixture = await createFixture(() => {
       requests++
-      return '429 rate limit'
-    })
+      return failure
+    }, failure.startsWith('429') ? [] : [{ type: 'text', text: 'partial answer' }])
     const release = await fixture.activate('unlimited')
     const waiting = Promise.withResolvers<void>()
     fixture.session.subscribe((event) => {

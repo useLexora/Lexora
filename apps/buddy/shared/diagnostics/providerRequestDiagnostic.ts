@@ -4,7 +4,7 @@ const tokenCount = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).o
 
 export const providerRequestDiagnosticSchema = z.object({
   operation: z.enum(['completion', 'models']),
-  api: z.enum(['openai-completions', 'openai-responses', 'other']),
+  api: z.enum(['openai-completions', 'openai-responses', 'openai-codex-responses', 'other']),
   responseObserved: z.boolean(),
   status: z.number().int().min(100).max(599).optional(),
   responseType: z.enum(['sse', 'json', 'html', 'text', 'other', 'missing']).optional(),
@@ -20,7 +20,8 @@ export const providerRequestDiagnosticSchema = z.object({
     normalized: z.object({ inputTokens: tokenCount, outputTokens: tokenCount, reasoningTokens: tokenCount, cacheReadTokens: tokenCount, cacheWriteTokens: tokenCount, totalTokens: tokenCount }).strict(),
     reconciliation: z.enum(['unchanged', 'reasoning_included', 'inconsistent']),
   }).strict().optional(),
-  failureStage: z.enum(['request', 'http', 'decode', 'schema', 'stream', 'unknown']).optional(),
+  failureStage: z.enum(['request', 'http', 'decode', 'schema', 'stream', 'idle_timeout', 'unknown']).optional(),
+  idleMs: z.number().int().nonnegative().optional(),
   transportCode: z.enum(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET', 'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'ERR_TLS_CERT_ALTNAME_INVALID', 'CERTIFICATE_VERIFY_FAILED', 'ABORTED', 'UNKNOWN']).optional(),
 }).strict()
 
