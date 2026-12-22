@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { documentRelativePath } from '../documentRelativePath'
+import { documentLinkPath, documentRelativePath } from '../documentRelativePath'
+
+describe('documentLinkPath', () => {
+  it('resolves document links and decodes the path exactly once', () => {
+    expect(documentLinkPath('specs/template.md', '0001-jobnet-picker/spec.md')).toBe('specs/0001-jobnet-picker/spec.md')
+    expect(documentLinkPath('specs/feature/spec.md', '../计划%20%231%2520.md?raw#detail')).toBe('specs/计划 #1%20.md')
+    expect(documentLinkPath('docs/readme.md', 'file:///project/plan%20A.md')).toBe('/project/plan A.md')
+    expect(documentLinkPath('C:\\docs\\readme.md', '..\\plan.md')).toBe('C:\\plan.md')
+  })
+
+  it('never interprets remote URLs, anchors or paths escaping the binding as sibling files', () => {
+    for (const href of ['#section', '?mode=1', '//cdn.test/plan.md', 'file://remote/doc.md', 'https://example.org/doc.md', 'javascript:alert(1)', '../../plan.md', '%2e%2e/%2e%2e/plan.md', '%2Fdoc.md', 'C%3A%5Cdoc.md', '%00.md', 'a%zz.md'])
+      expect(documentLinkPath('docs/readme.md', href)).toBeNull()
+  })
+})
 
 describe('documentRelativePath', () => {
   it('resolves an image beside a document inside a root and decodes its path', () => {

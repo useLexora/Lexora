@@ -310,6 +310,7 @@ const resources = useTaskResourcePanel({
   changeSets: computed(() => selectedTask.value?.workspace.transcript.changeSets.value ?? []),
   runOutputs: computed(() => selectedTask.value?.workspace.transcript.runOutputs.value ?? []),
   onError: error => message.error(error ? resolveLocalChatErrorMessage(error, stores.applicationSettings.language.value) : translateBuddy(stores.applicationSettings.language.value, 'desktop.context.controlFailed')),
+  onInvalidFileLink: () => message.error(translateBuddy(stores.applicationSettings.language.value, 'desktop.fileLink.unavailable')),
 })
 onScopeDispose(registerResourceContributions(workbench.controller.registry, () => resources, () => stores.applicationSettings.language.value))
 provideExecutionEnvironment({

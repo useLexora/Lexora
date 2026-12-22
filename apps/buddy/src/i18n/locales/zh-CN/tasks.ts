@@ -48,6 +48,7 @@ export default {
 
   'desktop.fileLink.open': '打开',
   'desktop.fileLink.openWith': '打开方式',
+  'desktop.fileLink.unavailable': '无法打开此文件链接，请检查路径和目录权限。',
   'desktop.webLink.openInNewTab': '在应用内新标签打开',
   'desktop.webLink.openInSystemBrowser': '用系统浏览器打开',
   'desktop.webLink.copyLink': '复制链接',

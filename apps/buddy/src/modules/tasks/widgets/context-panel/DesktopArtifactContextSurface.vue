@@ -34,7 +34,7 @@ const props = defineProps<{
   resolveTaskFile?: LocalChatApi['taskFiles']['resolve']
   writeClipboardText: (text: string) => Promise<void>
 }>()
-const emit = defineEmits<{ position: [id: string, version: string, change: Partial<DocumentReadingPosition>] }>()
+const emit = defineEmits<{ position: [id: string, version: string, change: Partial<DocumentReadingPosition>], openLink: [href: string] }>()
 function savePosition(change: Partial<DocumentReadingPosition>) {
   emit('position', props.tabId, props.artifact.updatedAt, change)
 }
@@ -120,7 +120,7 @@ watch(textPreview, selection.close, { flush: 'sync' })
       <DesktopDocumentContent
         v-else-if="textPreview && (!image || viewMode === 'source')"
         ref="document" :position="position" :mode="markdown ? viewMode : 'source'" :name="artifact.name" :text="textPreview.text" :resolve-image="imageResolver" :language="language" :write-clipboard-text="writeClipboardText" :quote-source="selection.enabled ? quoteSource : undefined"
-        :prepare-quote="selection.prepare" @position="savePosition"
+        :prepare-quote="selection.prepare" @position="savePosition" @open-link="emit('openLink', $event)"
       />
       <div v-else class="desktop-artifact-context-surface__fallback grid max-w-96 gap-2 text-muted text-center">
         <FolderIcon

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
 import type { BuddyFileQuote } from '@buddy-shared/conversation/buddyUserContent'
-import type { LocalSpaceFilePreview } from '@buddy-shared/spaces/spaceFileApi'
+import type { TaskFileTarget } from '@buddy-shared/files/taskFileApi'
+import type { LocalSpaceFilePreview, SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { WorkbenchView } from '@/workbench/common/workbench'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { taskFileTargetSchema } from '@buddy-shared/files/taskFileApi'
@@ -25,6 +26,7 @@ import { useFileOpening } from '../state/fileOpeningContext'
 import { filePreviewRenderer } from './filePreviewRenderers'
 
 const props = withDefaults(defineProps<{ view: WorkbenchView, files: LocalChatApi['spaces'], taskFiles?: LocalChatApi['taskFiles'], language: 'zh-CN' | 'en-US', writeClipboardText: (text: string) => Promise<void>, toolbarTarget?: HTMLElement | null, visible?: boolean }>(), { visible: true })
+const emit = defineEmits<{ openLink: [document: SpaceFileTarget | TaskFileTarget, href: string] }>()
 const { toolbarHost } = useContentWindowScope(() => props.toolbarTarget)
 const { labels, controller } = useWorkbench()
 const preview = shallowRef<LocalSpaceFilePreview | null>(null)
@@ -98,6 +100,11 @@ useResourceQuoteReveal({
 function loadPreview() {
   attempt.value++
 }
+function openLink(href: string) {
+  const file = taskTarget.value ?? target.value
+  if (file)
+    emit('openLink', file, href)
+}
 function captureResource() {
   return { resource: spaceFileTargetSchema.strip().parse(props.view.resource.data) }
 }
@@ -130,6 +137,7 @@ function captureResource() {
       v-else
       ref="document" :mode="mode" :name="view.title" :text="preview?.text" :image-url="preview?.imageUrl" :media-kind="preview?.kind === 'audio' || preview?.kind === 'video' ? preview.kind : null" :media-url="preview?.mediaUrl" :resolve-image="imageResolver" :visible="visible" :wrap="view.state.wrap !== false" :language="language" :write-clipboard-text="writeClipboardText"
       :quote-source="selection.enabled ? quoteSource : undefined" :prepare-quote="selection.prepare" @preview-error="failed = true" @scroll.capture="selection.close"
+      @open-link="openLink"
     >
       <template v-if="previewRenderer" #preview>
         <component :is="previewRenderer.component" v-bind="previewRenderer.props" @error="failed = true" />

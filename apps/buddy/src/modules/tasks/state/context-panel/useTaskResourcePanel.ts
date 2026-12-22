@@ -5,7 +5,8 @@ import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { ExtensionFileOpeningSource } from '@buddy-shared/extensions/extensionFileOpening'
 import type { FileOpeningProvider } from '@buddy-shared/files/fileOpening'
-import type { TaskFile, TaskFileLink } from '@buddy-shared/files/taskFileApi'
+import type { TaskFile, TaskFileLink, TaskFileTarget } from '@buddy-shared/files/taskFileApi'
+import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { Ref } from 'vue'
 import type { FileSelection } from '../../model/context-panel/fileDocuments'
 import type { ContextPanelScope } from '../../model/context-panel/taskContextPanel'
@@ -18,10 +19,12 @@ import type { WorkbenchContextTarget } from '@/workbench/common/workbench'
 import { INCOGNITO_TAB_PREFIX } from '@buddy-shared/browser/browserDesktopApi'
 import { localFileLinkPath } from '@buddy-shared/files/fileLink'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
+import { isAbsolutePath } from '@buddy-shared/runtime/apiValidation'
 import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
+import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
 import { computed, onScopeDispose, readonly, shallowRef, watch, watchEffect } from 'vue'
-import { fileOpeningHandler } from '@/modules/files'
+import { documentLinkPath, fileOpeningHandler } from '@/modules/files'
 import { artifactFileTarget } from '../../model/artifacts/artifactFileTarget'
 import { browserTaskId, snapshotBrowserTab } from '../../model/context-panel/browserTabRestore'
 import { browserTabId, contextTabSource, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
@@ -30,6 +33,14 @@ import { useContextPanelWindows } from './useContextPanelWindows'
 import { useTaskBrowserSessions } from './useTaskBrowserSessions'
 import { useTaskContextPanel } from './useTaskContextPanel'
 import { useTaskTerminalSessions } from './useTaskTerminalSessions'
+
+function splitFileLink(href: string) {
+  const match = /(?:#L|:)([1-9]\d{0,7})(?:(?:C|:)([1-9]\d{0,7}))?(?:-L?\d+)?$/i.exec(href)
+  return {
+    path: match ? href.slice(0, match.index) : href,
+    selection: match ? { line: Number(match[1]), column: Number(match[2] ?? 1) } : undefined,
+  }
+}
 
 export interface FileOpeningResource {
   name: string
@@ -55,6 +66,7 @@ interface TaskResourcePanelOptions extends UseTaskContextPanelOptions {
   files: { resolve: (input: TaskFileLink) => Promise<TaskFile> }
   openFile: (file: TaskFile, source: ContextPanelSource | undefined, provider: FileOpeningProvider | null, current: () => boolean, signal: AbortSignal) => Promise<void>
   onError: (error?: unknown) => void
+  onInvalidFileLink: () => void
   autoCollapse: Readonly<Ref<boolean>>
   linkOpening: Readonly<Ref<BrowserPreferences['linkOpening']>>
   closeFileViews?: (tabId: string, paths: readonly string[], windowId: string) => Promise<boolean>
@@ -498,10 +510,31 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     })
   }
 
+  function openDocumentLink(tabId: string, document: SpaceFileTarget | TaskFileTarget, href: string) {
+    const group = taskContext.groupOf(tabId)
+    const tab = taskContext.groupActiveTab(group)
+    if (tab?.id !== tabId || closingTabs.has(tabId) || !href || /^[#?]/.test(href))
+      return
+    const link = splitFileLink(href)
+    const path = documentLinkPath(document.path, link.path)
+    const source = contextTabSource(tab) ?? undefined
+    if (!path)
+      return options.onInvalidFileLink()
+    if ('conversationId' in document)
+      return openTaskFile({ conversationId: document.conversationId, href: encodeURIComponent(path) }, source, link.selection)
+
+    const target = isAbsolutePath(path)
+      ? artifactFileTarget(taskContext.fileSpaces.value.find(space => space.id === document.spaceId) ?? null, path)
+      : { ...document, path }
+    if (!target?.path || !spaceFileTargetSchema.safeParse(target).success)
+      return options.onInvalidFileLink()
+    if (tab.kind === 'files' && tab.target.spaceId === target.spaceId && tab.target.directoryId === target.directoryId && tab.target.revision === target.revision)
+      return actInGroup(group, () => taskContext.selectFile(tabId, target.path, link.selection))
+    return act(() => taskContext.locateFile(target, 'file', source, link.selection, false))
+  }
+
   async function openFileLink(href: string, source?: ContextPanelSource, providerId?: string) {
-    const match = /(?:#L|:)([1-9]\d{0,7})(?:(?:C|:)([1-9]\d{0,7}))?(?:-L?\d+)?$/i.exec(href)
-    const path = match ? href.slice(0, match.index) : href
-    const selection = match ? { line: Number(match[1]), column: Number(match[2] ?? 1) } : undefined
+    const { path, selection } = splitFileLink(href)
     const artifact = fileArtifact(path, source)
     if (artifact) {
       await dispatchArtifact(artifact, providerId, { selection })
@@ -513,18 +546,23 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
       return
     }
     const context = source ?? (options.activeRunId.value ? { conversationId, runId: options.activeRunId.value } : undefined)
+    return openTaskFile({ conversationId, href: path }, context, selection, providerId)
+  }
+
+  async function openTaskFile(link: TaskFileLink, context: ContextPanelSource | undefined, selection: FileSelection, providerId?: string) {
+    const { conversationId, href } = link
     operation.value += 1
     const isCurrent = currentOperation()
     try {
       const space = conversationSpace(conversationId)
       if (space && linuxWorkspaceOf(space)) {
-        const target = resolveChatToolFileTarget(space, path)
+        const target = resolveChatToolFileTarget(space, href)
         if (!target)
           throw new Error('FILE_DIRECTORY_UNAVAILABLE')
-        act(() => taskContext.locateFile(target, path.endsWith('/') ? 'directory' : 'file', context, selection, false))
+        act(() => taskContext.locateFile(target, href.endsWith('/') ? 'directory' : 'file', context, selection, false))
         return
       }
-      const file = await options.files.resolve({ conversationId, href: path })
+      const file = await options.files.resolve(link)
       if (isCurrent()) {
         await openResource({ name: file.name, kind: file.kind, source: { kind: 'task', target: file.target }, context }, (provider, current, signal) => {
           const target = space && !providerId && artifactFileTarget(space, file.target.path)
@@ -600,6 +638,7 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     canPreviewFile,
     conversationSpace,
     previewFile,
+    openDocumentLink,
     closeTab,
     closeDocuments,
     closeTabs,

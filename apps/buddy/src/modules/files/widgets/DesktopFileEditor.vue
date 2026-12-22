@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { BuddyFileQuote, BuddyTextQuote } from '@buddy-shared/conversation/buddyUserContent'
+import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { JsonValue } from '@buddy-shared/workbench/workbenchState'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { TextEditorPool } from '@/workbench/browser/TextEditorPool'
@@ -33,6 +34,7 @@ import { useFileOpening } from '../state/fileOpeningContext'
 import { filePreviewRenderer } from './filePreviewRenderers'
 
 const props = withDefaults(defineProps<{ view: WorkbenchView, models: TextModelPool, editors: TextEditorPool, language: 'zh-CN' | 'en-US', writeClipboardText: (text: string) => Promise<void>, toolbarTarget?: HTMLElement | null, visible?: boolean }>(), { visible: true })
+const emit = defineEmits<{ openLink: [document: SpaceFileTarget, href: string] }>()
 const { toolbarHost } = useContentWindowScope(() => props.toolbarTarget)
 const { copies, controller, labels, autoSave } = useWorkbench()
 const autoSaveSwitchTheme = { railWidthSmall: '26px', railHeightSmall: '14px', buttonWidthSmall: '10px', buttonHeightSmall: '10px' }
@@ -305,6 +307,7 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
       ref="document" :source-ready="editorReady" :reveal-source="revealSource"
       :mode="mode" :name="view.title" :text="copy?.text ?? ''" :resolve-image="imageResolver" :language="language" :write-clipboard-text="writeClipboardText"
       :quote-source="selection.enabled ? quoteSource('markdown') : undefined" :prepare-quote="selection.prepare" @scroll.capture="selection.close"
+      @open-link="emit('openLink', target, $event)"
     >
       <template v-if="previewRenderer" #preview>
         <component :is="previewRenderer.component" v-bind="previewRenderer.props" @error="failed = true" />

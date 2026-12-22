@@ -14,7 +14,8 @@ export function contextPanelFixture(overrides: Partial<UseTaskContextPanelOption
   const scope = effectScope()
   onTestFinished(() => scope.stop())
   const activeConversationId = overrides.activeConversationId ?? shallowRef(null)
-  const options: UseTaskContextPanelOptions & { terminal: TerminalPanelPort } = {
+  const options: UseTaskContextPanelOptions & { terminal: TerminalPanelPort, onInvalidFileLink: () => void } = {
+    onInvalidFileLink: vi.fn(),
     terminal: {
       api: { create: async () => null, snapshot: async () => null, onEvent: () => () => {}, write: async () => {}, resize: async () => {}, close: async () => {} },
       confirmClose: async () => false,

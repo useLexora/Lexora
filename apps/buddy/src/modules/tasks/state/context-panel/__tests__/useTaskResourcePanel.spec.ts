@@ -3,6 +3,7 @@ import type { DesktopBrowserChildTab } from '@buddy-shared/browser/browserDeskto
 import type { TaskFile } from '@buddy-shared/files/taskFileApi'
 import type { LocalRunOutput } from '@buddy-shared/runs/runApi'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
+import { localFileLinkPath } from '@buddy-shared/files/fileLink'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
@@ -254,6 +255,20 @@ describe('browser child tabs', () => {
 })
 
 describe('resource panel operations', () => {
+  it('resolves artifact links under the original task even when another task is active', async () => {
+    const f = fixture()
+    f.mode.value = 'independent'
+    const artifact = { ...f.runOutputs.value[0]!.artifacts[0]!, name: 'readme.md', path: '/workspace/docs/readme.md', mimeType: 'text/markdown' }
+    await f.panel.openArtifact(artifact)
+    const id = f.panel.activeTab.value!.id
+    f.activeConversationId.value = 'other'
+    await f.panel.openDocumentLink(id, artifact, '../notes/part%20%231.md#intro')
+    const [file, source] = f.openFile.mock.calls[0]!
+    expect(file.target.conversationId).toBe(artifact.conversationId)
+    expect(localFileLinkPath(file.name)).toBe('/workspace/notes/part #1.md')
+    expect(source).toEqual({ conversationId: artifact.conversationId, runId: artifact.runId })
+  })
+
   it.each(['ssh', 'wsl'] as const)('opens a bound %s link in the space editor and does not fall back to local previews outside the root', async (transport) => {
     const timestamp = '2026-09-08T00:00:00.000Z'
     const f = fixture([{
