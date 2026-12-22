@@ -202,7 +202,7 @@ private fun SkinServiceSelector(home: SkinHome, state: MobileUiState, modifier: 
         SkinContentRegion(home.layout.serviceContentBounds, home.layout.serviceHeight, Modifier.testTag("service-selector-surface")) {
             if (compact) {
                 Row(Modifier.fillMaxWidth().testTag("service-selector-content"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SkinIcon(SkinGlyph.Service, home.iconStyle, Modifier.size(20.dp), Color(style.icon))
+                    ServiceIcon(Modifier.size(20.dp), tint = Color(style.icon))
                     Text(state.deviceLabel, Modifier.weight(1f), fontFamily = fonts.body, fontSize = home.typography.serviceSize.sp,
                         fontWeight = FontWeight(home.typography.weight), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     ServiceConnectionMark(state, muted = Color(style.muted), technical = home.iconStyle == "technical")
@@ -240,7 +240,7 @@ private fun SkinSpaceFilter(home: SkinHome, state: MobileUiState, modifier: Modi
 }
 
 @Composable
-private fun SkinContentRegion(region: SkinRegion, minimumHeight: Float, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun SkinContentRegion(region: SkinRegion, minimumHeight: Float, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     SubcomposeLayout(modifier.fillMaxWidth()) { constraints ->
         val width = constraints.maxWidth
         val child = subcompose("content", content).single().measure(Constraints.fixedWidth((width * region.width).roundToInt().coerceAtLeast(1)))

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -154,13 +153,14 @@ class PaperWorkbenchInstrumentedTest {
         }
         compose.onNodeWithTag("new-task").performClick()
         compose.onNodeWithTag("service-switcher").assertIsDisplayed()
+        compose.onNodeWithTag("add-service").performClick()
         compose.onNodeWithTag("scan-service").performClick()
         compose.runOnIdle {
             assertEquals(listOf(MobileAction.ScanDevice to null), actions)
             state.devices = listOf(MobileDeviceItem("studio", "Studio", "studio.invalid"))
         }
         compose.onNodeWithTag("new-task").performClick()
-        compose.onNodeWithTag("service-studio").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("connect-service-studio").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(listOf(MobileAction.ScanDevice to null, MobileAction.SelectDevice to "studio"), actions) }
     }
 
@@ -184,18 +184,18 @@ class PaperWorkbenchInstrumentedTest {
         compose.onNodeWithText(mobileText(R.string.service_restored)).assertIsDisplayed()
     }
 
-    @Test fun serviceSwitcherCentersItsEmptyMessageBelowTheHeader() {
-        showServiceSwitcher(MobileUiState())
-        compose.onNodeWithText(mobileText(R.string.label_no_saved_services)).assertDoesNotExist()
-        compose.onNodeWithText(mobileText(R.string.service_scan_desktop_code)).assertIsDisplayed()
-        compose.onNodeWithTag("manage-services").assertIsDisplayed().assertHasClickAction()
-        val area = compose.onNodeWithTag("service-empty-area").fetchSemanticsNode().boundsInRoot
-        val message = compose.onNodeWithTag("service-empty-message").fetchSemanticsNode().boundsInRoot
-        assertEquals(area.center.x, message.center.x, 1f)
-        assertEquals(area.center.y, message.center.y, 1f)
-        compose.onNodeWithTag("scan-service").assert(hasAnyAncestor(hasTestTag("service-empty-area")))
-            .assertTextContains(mobileText(R.string.label_scan_to_connect)).assertIsDisplayed().assertHasClickAction()
-        captureSwitcher("service-switcher-empty.png")
+    @Test fun firstPairingOffersBothMethodsAndPreservesPendingPairing() {
+        val state = MobileUiState().apply { hasPendingPairing = true }
+        val actions = mutableListOf<MobileAction>()
+        showServiceSwitcher(state) { action, _ -> actions.add(action) }
+        compose.onNodeWithTag("manage-services").assertDoesNotExist()
+        compose.onNodeWithTag("resume-pairing").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("add-service").assertTextContains(mobileText(R.string.service_add_hint)).performClick()
+        compose.onNodeWithText(mobileText(R.string.service_desktop_path)).assertIsDisplayed()
+        compose.onNodeWithTag("scan-service").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithTag("pair-with-pin").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle { assertEquals(listOf(MobileAction.ResumePairing, MobileAction.PairWithPin), actions) }
+        captureSwitcher("service-add.png")
     }
 
     @Test fun serviceSwitcherSeparatesSwitchingFromReconnectingAndKeepsCompactTouchTargets() {
@@ -212,16 +212,16 @@ class PaperWorkbenchInstrumentedTest {
         }
         compose.onNodeWithTag("service-first").assertIsSelected().assertHasNoClickAction()
         captureSwitcher("service-switcher-offline.png")
-        compose.onNodeWithTag("service-second").assertIsNotSelected().assertHasClickAction().assertTextContains(mobileText(R.string.service_switch)).performClick()
+        compose.onNodeWithTag("service-second").assertIsNotSelected().assertHasNoClickAction()
+        compose.onNodeWithTag("connect-service-second").assertHeightIsAtLeast(48.dp).assertTextContains(mobileText(R.string.service_switch)).performClick()
         val button = compose.onNodeWithTag("connect-service-first").assertIsEnabled().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
-        compose.onNodeWithTag("service-action-surface-first", useUnmergedTree = true).assertHeightIsEqualTo(32.dp)
         val row = compose.onNodeWithTag("service-first").fetchSemanticsNode().boundsInRoot
         val bounds = button.fetchSemanticsNode().boundsInRoot
         assertTrue(row.contains(bounds.topLeft) && bounds.right <= row.right && bounds.bottom <= row.bottom)
         button.performClick()
         compose.runOnIdle { assertEquals(listOf("second", "first"), targets) }
         compose.runOnIdle { state.devices = state.devices.map { it.copy(selected = false) } }
-        for (id in listOf("first", "second")) compose.onNodeWithTag("service-$id").assertIsNotSelected().assertHasClickAction().assertTextContains(mobileText(R.string.service_connect))
+        for (id in listOf("first", "second")) compose.onNodeWithTag("connect-service-$id").assertHasClickAction().assertTextContains(mobileText(R.string.service_connect))
     }
 
     @Test fun serviceSwitcherOffersOnlyTheRecoveryThatAppliesToTheSelectedService() {
@@ -232,29 +232,26 @@ class PaperWorkbenchInstrumentedTest {
         }
         val actions = mutableListOf<Pair<MobileAction, String?>>()
         showServiceSwitcher(state) { action, payload -> actions.add(action to payload?.optString("id")) }
-        val rowText = SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) and hasAnyAncestor(hasTestTag("service-studio"))
-        compose.onAllNodes(rowText, useUnmergedTree = true).assertCountEquals(2)
         val button = compose.onNodeWithTag("connect-service-studio")
-        button.assertTextContains(mobileText(R.string.service_connect)).performClick()
+        button.assertTextContains(mobileText(R.string.service_reconnect)).performClick()
         compose.runOnIdle { assertEquals(listOf(MobileAction.SelectDevice to "studio"), actions) }
         for ((code, reason, scan) in listOf(
             Triple("NOT_AUTHORIZED", R.string.service_authorization_expired, R.string.service_pair_again),
             Triple("TLS_IDENTITY_MISMATCH", R.string.service_identity_mismatch, R.string.service_check_code),
         )) {
             compose.runOnIdle { state.connectionFailure = failure(code); actions.clear() }
-            compose.onAllNodes(rowText, useUnmergedTree = true).assertCountEquals(3)
             compose.onNodeWithText(mobileText(reason)).assertIsDisplayed()
             button.assertTextContains(mobileText(scan)).performClick()
             compose.runOnIdle { assertEquals(listOf(MobileAction.ScanDevice to null), actions) }
         }
     }
 
-    @Test fun serviceSwitcherShowsLiveConnectionStateIndependentlyOfTheSelectedBorder() {
+    @Test fun serviceSwitcherShowsOnlyTheActualRouteAndSuppressesDuplicateReconnect() {
         val state = state().apply { devices = devices.map { it.copy(platform = "linux") } + MobileDeviceItem("other", "家庭服务", "other.invalid", platform = "darwin") }
         showServiceSwitcher(state)
-        compose.onNodeWithText(mobileText(R.string.label_connected)).assertIsDisplayed()
+        compose.onNodeWithText(mobileText(R.string.relay_direct)).assertIsDisplayed()
         compose.onNodeWithTag("service-fixture").assertIsSelected().assertHasNoClickAction()
-        compose.onNodeWithTag("service-other").assertIsNotSelected().assertHasClickAction().assertTextContains(mobileText(R.string.service_switch))
+        compose.onNodeWithTag("connect-service-other").assertHasClickAction().assertTextContains(mobileText(R.string.service_switch))
         captureSwitcher("service-switcher-connected.png")
         compose.runOnIdle {
             state.devices = state.devices.map { it.copy(connected = false) }
@@ -262,16 +259,17 @@ class PaperWorkbenchInstrumentedTest {
         }
         compose.onNodeWithText(mobileText(R.string.service_connecting)).assertIsDisplayed()
         compose.onNodeWithTag("service-fixture").assertIsSelected().assertHasNoClickAction()
-        compose.onNodeWithTag("service-other").assertHasClickAction()
+        compose.onNodeWithTag("connect-service-fixture").assertDoesNotExist()
+        compose.onNodeWithTag("connect-service-other").assertHasClickAction()
         captureSwitcher("service-switcher-connecting.png")
         compose.runOnIdle { state.connectionPhase = app.uselexora.mobile.session.MobileConnectionPhase.Idle }
         compose.onNodeWithTag("service-fixture").assertIsSelected()
-        compose.onNodeWithTag("connect-service-fixture").assertIsEnabled().assertTextContains(mobileText(R.string.service_connect))
+        compose.onNodeWithTag("connect-service-fixture").assertIsEnabled().assertTextContains(mobileText(R.string.service_reconnect))
         compose.runOnIdle {
             state.devices = state.devices.map { it.copy(selected = it.id == "other") }
             state.connectionPhase = app.uselexora.mobile.session.MobileConnectionPhase.Connecting
         }
-        compose.onNodeWithTag("service-fixture").assertIsNotSelected().assertHasClickAction()
+        compose.onNodeWithTag("service-fixture").assertIsNotSelected().assertHasNoClickAction()
         compose.onNodeWithTag("service-other").assertIsSelected().assertHasNoClickAction()
         compose.onNodeWithText(mobileText(R.string.service_connecting)).assertIsDisplayed()
     }
@@ -287,9 +285,9 @@ class PaperWorkbenchInstrumentedTest {
             showServiceSwitcher(state, dark = true, fontScale = 1.5f)
             val row = compose.onNodeWithTag("service-long").fetchSemanticsNode().boundsInRoot
             val button = compose.onNodeWithTag("connect-service-long").assertIsDisplayed().assertIsEnabled().fetchSemanticsNode().boundsInRoot
-            val name = compose.onNodeWithTag("service-name-long").fetchSemanticsNode().boundsInRoot
-            compose.onNodeWithTag("connect-service-long").assertTextContains("Connect").assertHeightIsAtLeast(48.dp)
-            assertTrue(name.right <= button.left && button.right <= row.right && button.bottom <= row.bottom)
+            val name = compose.onNodeWithTag("service-name-long", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            compose.onNodeWithTag("connect-service-long").assertTextContains("Reconnect").assertHeightIsAtLeast(48.dp)
+            assertTrue(name.bottom <= button.top && button.right <= row.right && button.bottom <= row.bottom)
             captureSwitcher("service-switcher-dark-large-en.png")
         } finally { compose.runOnUiThread { MobileAppearance.selectLanguage(context, original) } }
     }

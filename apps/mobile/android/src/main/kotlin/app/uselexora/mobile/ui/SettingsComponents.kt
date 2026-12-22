@@ -18,12 +18,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 
@@ -73,10 +75,12 @@ internal fun SettingsRow(
     tag: String? = null,
     divider: Boolean = true,
     value: String? = null,
+    iconWidth: Dp = 20.dp,
+    tint: Color? = null,
     action: () -> Unit = {},
 ) {
     val interactive = kind != SettingsRowKind.ReadOnly
-    val color = if (interactive && !enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+    val color = if (interactive && !enabled) MaterialTheme.colorScheme.onSurfaceVariant else tint ?: MaterialTheme.colorScheme.onSurface
     Column {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp)
@@ -86,7 +90,7 @@ internal fun SettingsRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(icon, null, Modifier.size(iconWidth), tint = tint ?: MaterialTheme.colorScheme.onSurfaceVariant)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(title, style = MaterialTheme.typography.bodyLarge, color = color)
                 if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

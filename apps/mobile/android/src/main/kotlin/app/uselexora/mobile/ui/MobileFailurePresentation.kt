@@ -11,7 +11,7 @@ internal val MobileOperationFailure.scanLabel: Int? get() = when (code) {
 }
 
 internal val MobileOperationFailure?.requiresRelaySettings: Boolean get() =
-    this?.code in setOf("RELAY_DISABLED", "RELAY_CREDENTIAL_UNAVAILABLE", "RELAY_LOGIN_REQUIRED", "RELAY_FORBIDDEN")
+    this?.code in setOf("RELAY_DISABLED", "RELAY_CREDENTIAL_UNAVAILABLE", "RELAY_LOGIN_REQUIRED", "RELAY_FORBIDDEN", "RELAY_ACCOUNT_MISMATCH")
 
 internal val MobileUiState.serviceAttention: MobileOperationFailure? get() =
     connectionFailure?.takeIf { !connected && (it.scanLabel != null || it.code == "PROTOCOL_INCOMPATIBLE" || it.code?.startsWith("RELAY_") == true) }

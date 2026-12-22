@@ -1,6 +1,12 @@
 package app.uselexora.mobile
 
+import android.content.Intent
+import android.os.Build
+import androidx.test.core.app.ActivityScenario
+import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.protocol.MobileContentAdapter
+import app.uselexora.mobile.ui.MainActivity
+import app.uselexora.mobile.ui.MobileAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.uselexora.mobile.network.MobileConnection
@@ -19,6 +25,7 @@ import okhttp3.tls.HeldCertificate
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -91,6 +98,41 @@ class PairingLifecycleInstrumentedTest {
                 assertEquals(unavailable, secrets.read()!!.getString("alternateEndpoint"))
             }
         } finally { secrets.clear() }
+    }
+
+    @Test fun serviceSheetPreservesTheSelectedIdentityUntilLocalRemovalIsConfirmed() {
+        assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val secrets = SecretStore(context)
+        assumeTrue(secrets.devices { it.savedDevices().isEmpty() && it.pending() == null && it.cloudSession == null })
+        val connection = (context.applicationContext as MobileApplication).connection
+        val record = JSONObject().put("stage", "active").put("endpoint", "https://127.0.0.1:1")
+            .put("serviceId", UUID.randomUUID().toString()).put("profileId", "fixture").put("dataGeneration", "fixture")
+            .put("deviceId", "fixture").put("credential", "fixture").put("spkiPin", "sha256/" + "a".repeat(43) + "=")
+        secrets.write(record)
+        try {
+            val id = requireNotNull(connection.activeDeviceId())
+            ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+                scenario.onActivity {
+                    it.handleAction(MobileAction.RemoveDevice, JSONObject().put("id", id).put("selected", false).put("revoke", false))
+                }
+                assertEquals(id, connection.activeDeviceId())
+                with(MobileUiTestDriver) {
+                    clickTag("service-selector"); clickTag("relay-settings")
+                    waitUntil { existsTag("relay-enable") }
+                    clickTag("service-back"); clickTag("manage-services"); clickTag("rename-service")
+                    setTextTag("service-name-input", "办公室")
+                    clickTag("service-save")
+                    waitUntil { connection.savedDevices().single().name == "办公室" }
+                    clickTag("remove-service"); clickTag("remove-local"); clickTag("cancel-remove")
+                    waitUntil { existsTag("rename-service") }
+                    assertEquals(id, connection.activeDeviceId())
+                    clickTag("remove-service"); clickTag("remove-local"); clickTag("confirm-remove")
+                    waitUntil { contains(mobileText(R.string.service_local_removed)) }
+                }
+                assertNull(connection.activeDeviceId())
+                assertTrue(connection.savedDevices().isEmpty())
+            }
+        } finally { secrets.clearIfMatches(record) }
     }
 
     @Test fun localRemovalPreservesDraftsPendingCommandsAndDownloadedFiles() {

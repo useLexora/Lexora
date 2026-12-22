@@ -8,7 +8,7 @@ import java.util.UUID
 
 data class SavedDevice(
     val id: String, val name: String, val endpoint: String?, val lastConnectedAt: Long, val selected: Boolean,
-    val platform: String? = null,
+    val platform: String? = null, val relayEnabled: Boolean = false,
 )
 
 private fun JSONObject.address(): String = opt("endpoint") as? String ?: getString("relayOrigin")
@@ -70,7 +70,7 @@ internal class DeviceDirectory(stored: JSONObject?) {
             else -> name
         }
         SavedDevice(it.getString("id"), display, endpoint, it.optLong("lastConnectedAt"), it.getString("id") == selectedId(),
-            it.optString("platform").takeIf(String::isNotBlank))
+            it.optString("platform").takeIf(String::isNotBlank), relayEnabled = it.optJSONObject("relaySession") != null)
     }.sortedWith(compareByDescending<SavedDevice> { it.selected }.thenByDescending { it.lastConnectedAt })
     fun select(id: String): Boolean {
         requireEntry(id)

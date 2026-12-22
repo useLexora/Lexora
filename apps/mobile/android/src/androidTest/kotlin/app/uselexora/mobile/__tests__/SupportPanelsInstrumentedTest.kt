@@ -69,8 +69,9 @@ class SupportPanelsInstrumentedTest {
         compose.onNodeWithTag("service-a").assertIsSelected()
         compose.onNodeWithTag("service-b").assertIsNotSelected()
         compose.onNodeWithTag("manage-services").assertIsDisplayed()
-        compose.onNodeWithTag("scan-service").assertIsDisplayed()
-        compose.onNodeWithTag("service-b").performClick()
+        compose.onNodeWithTag("add-service").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("service-b").assertHasNoClickAction()
+        compose.onNodeWithTag("connect-service-b").performScrollTo().performClick()
         assertEquals("b", selected)
         compose.runOnIdle { selected = null; closed = false }
         InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)

@@ -290,7 +290,7 @@ class MainActivity : ComponentActivity() {
             status = { phase, failure ->
                 ui.connectionPhase = phase; ui.connectionFailure = failure
                 if (foreground && !demo) WatchRuntime.display.reportForeground(WatchStatus.Offline(phase))
-                if (client?.isConnected != true && ui.devices.any { it.connected }) ui.devices = ui.devices.map { it.copy(connected = false) }
+                if (client?.isConnected != true && ui.devices.any { it.connected }) ui.devices = ui.devices.map { it.copy(connected = false, usingRelay = false) }
                 syncUi()
             },
             synchronization = { state ->
@@ -456,12 +456,18 @@ class MainActivity : ComponentActivity() {
             MobileAction.Back -> goBack()
             MobileAction.ReviewTaskApproval -> payload?.optString("id")?.let { operations.approvalsForTask(it) }
             MobileAction.ShowPending -> showRoot(MobileScreen.Workbench)
-            MobileAction.ShowDevices -> { navigate(MobileScreen.Devices); refreshDevices() }
             MobileAction.ScanDevice -> IntentIntegrator(this).setCaptureActivity(PairingCaptureActivity::class.java).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE).setPrompt(mobileText(R.string.mobile_scan_the_pairing_qr_code_from_your_lexora_service)).setBeepEnabled(false).initiateScan()
             MobileAction.PairWithPin -> if (!pairingActive) showPinPairing()
             MobileAction.ResumePairing -> onPairingCode(null)
             MobileAction.SelectDevice -> payload?.optString("id")?.let(::switchDevice)
-            MobileAction.ManageDevice -> payload?.optString("id")?.let(::manageDevice)
+            MobileAction.RenameDevice -> if (payload != null && !disconnecting && !demo) {
+                val id = payload.getString("id")
+                if (ui.devices.any { it.id == id }) {
+                    connection.renameDevice(id, payload.getString("name"))
+                    refreshDevices()
+                }
+            }
+            MobileAction.RemoveDevice -> if (payload != null) removeDevice(payload.getString("id"), payload.getBoolean("selected"), payload.getBoolean("revoke"))
             MobileAction.Approvals -> showApprovals()
             MobileAction.InspectOrphanDownloads -> inspectOrphanDownloads()
             MobileAction.RecoverDownloads -> showLocalFiles()
@@ -502,8 +508,9 @@ class MainActivity : ComponentActivity() {
             MobileAction.QueueInput -> if (selectedTask != null && scope.startsWith("conversation:")) send("chat.queue.enqueue")
             MobileAction.OpenOnDesktop -> openOnDesktop()
             MobileAction.ReadState -> selectedTask?.let { operations.readState(JSONObject(it.toString())) }
-            MobileAction.Disconnect -> disconnect()
+            MobileAction.Disconnect -> if (payload == null || payload.optString("id") == connection.activeDeviceId()) disconnect()
             MobileAction.LoginCloud -> startRelaySignIn(RelayDestination.Account)
+            MobileAction.ShowRelay -> ui.relayDeviceId = ui.devices.firstOrNull { it.selected && (payload == null || it.id == payload.optString("id")) }?.id
             MobileAction.EnableRelay -> payload?.optString("id")?.let { startRelaySignIn(RelayDestination.Service(it)) }
             MobileAction.RelayChanged -> {
                 ui.relayRevision++
@@ -757,9 +764,11 @@ class MainActivity : ComponentActivity() {
         }
         val devices = connection.savedDevices()
         ui.hasPendingPairing = connection.hasPendingPairing()
-        ui.devices = devices.map { MobileDeviceItem(it.id, it.name, it.endpoint ?: mobileText(R.string.relay_title), it.selected,
-            it.selected && client?.isConnected == true, platform = it.platform, usingRelay = it.selected && client?.usingRelay == true) }
+        ui.devices = devices.map { MobileDeviceItem(it.id, it.name, it.endpoint, it.selected,
+            it.selected && client?.isConnected == true, platform = it.platform, usingRelay = it.selected && client?.usingRelay == true,
+            relayEnabled = it.relayEnabled) }
         val selected = devices.firstOrNull { it.selected }
+        if (ui.relayDeviceId != selected?.id) ui.relayDeviceId = null
         ui.deviceLabel = selected?.name ?: mobileText(R.string.label_connect_service)
         ui.devicePlatform = selected?.platform
         if (foreground && client?.isConnected == true) WatchRuntime.display.reportForeground(WatchStatus.Connected(selected?.name))
@@ -804,60 +813,6 @@ class MainActivity : ComponentActivity() {
                 }
             } finally { onUi { if (disconnecting) { disconnecting = false; restoreInput() } } }
         }
-    }
-    private fun manageDevice(id: String) {
-        val device = connection.savedDevices().firstOrNull { it.id == id } ?: return
-        val actions = if (device.selected) arrayOf(R.string.mobile_rename, R.string.mobile_connection_settings, R.string.mobile_unpair) else arrayOf(R.string.mobile_connect_to_this_service, R.string.mobile_rename, R.string.mobile_remove_phone_connection)
-        MobileDialog.showList(
-            activity = this,
-            title = device.name,
-            subtitle = device.endpoint.takeUnless { device.selected },
-            icon = Icons.Outlined.Dns,
-            items = actions.map { actionId ->
-                MobileDialogListItem(
-                    title = mobileText(actionId),
-                    icon = when (actionId) {
-                        R.string.mobile_connect_to_this_service -> Icons.Outlined.Link
-                        R.string.mobile_rename -> Icons.Outlined.Edit
-                        R.string.mobile_connection_settings -> Icons.Outlined.Settings
-                        else -> Icons.Outlined.LinkOff
-                    },
-                )
-            },
-            negative = MobileDialogAction(mobileText(R.string.review_close)),
-            onSelect = { index ->
-                when (actions[index]) {
-                    R.string.mobile_connect_to_this_service -> switchDevice(id)
-                    R.string.mobile_connection_settings -> showConnection()
-                    R.string.mobile_unpair -> leavePairing(connection.description())
-                    R.string.mobile_rename -> {
-                        MobileDialog.showInput(
-                            activity = this,
-                            title = mobileText(R.string.mobile_service_name),
-                            initialValue = device.name,
-                            maxLength = 80,
-                            confirmLabel = mobileText(R.string.save_file),
-                            cancelLabel = mobileText(R.string.label_cancel),
-                            icon = Icons.Outlined.Edit,
-                        ) { name ->
-                            connection.renameDevice(id, name)
-                            refreshDevices()
-                        }
-                    }
-                    else -> MobileDialog.showMessage(
-                        activity = this,
-                        title = mobileText(R.string.mobile_remove, device.name),
-                        message = mobileText(R.string.mobile_only_the_connection_on_this_phone_will_be_removed),
-                        icon = Icons.Outlined.DeleteOutline,
-                        negative = MobileDialogAction(mobileText(R.string.mobile_keep)),
-                        positive = MobileDialogAction(mobileText(R.string.mobile_remove_2), destructive = true) {
-                            connection.forgetDevice(id)
-                            refreshDevices()
-                        },
-                    )
-                }
-            },
-        )
     }
     private fun disconnect() {
         session.disconnect()
@@ -1786,80 +1741,39 @@ class MainActivity : ComponentActivity() {
         apply(mode)
     }
 
-    private fun showConnection() = work {
-        val current = connection.description()
-        val hasSaved = connection.hasSavedIdentity()
-        onUi {
-            MobileDialog.showMessage(
-                activity = this,
-                title = mobileText(R.string.label_current_service),
-                message = if (current == null) {
-                    mobileText(R.string.mobile_pairing_incomplete_scan_the_service_s_pairing_qr_code)
-                } else {
-                    val status = ui.connectionFailure?.connectionMessage() ?: mobileText(ui.workbenchServiceLabel)
-                    (current.opt("endpoint") as? String)?.let { mobileText(R.string.mobile_address, it, status) } ?: status
-                },
-                icon = Icons.Outlined.Dns,
-                selectable = true,
-                negative = MobileDialogAction(mobileText(R.string.review_close)),
-                positive = when {
-                    current == null && ui.hasPendingPairing -> MobileDialogAction(mobileText(R.string.pairing_resume)) { handleAction(MobileAction.ResumePairing, null) }
-                    ui.connectionFailure?.code?.startsWith("RELAY_") == true -> MobileDialogAction(mobileText(R.string.relay_title)) { handleAction(MobileAction.ShowDevices, null) }
-                    current != null && client?.isConnected != true -> MobileDialogAction(mobileText(ui.connectionFailure?.scanLabel ?: R.string.label_scan_to_connect)) { handleAction(MobileAction.ScanDevice, null) }
-                    else -> null
-                },
-                neutral = if (hasSaved) {
-                    MobileDialogAction(
-                        label = if (current == null) mobileText(R.string.mobile_cancel_pairing) else mobileText(R.string.mobile_unpair),
-                        destructive = true,
-                    ) { leavePairing(current) }
-                } else null,
-            )
+    private fun removeDevice(id: String, selected: Boolean, revoke: Boolean) {
+        if (demo || disconnecting || pairingActive || selected != (id == connection.activeDeviceId())) return
+        if (!selected) {
+            if (revoke || ui.devices.none { it.id == id }) return
+            connection.forgetDevice(id)
+            refreshDevices()
+            return
         }
-    }
-    private fun leavePairing(expected: JSONObject?) {
-        val actions = if (expected == null) arrayOf(mobileText(R.string.mobile_remove_incomplete_pairing)) else arrayOf(mobileText(R.string.mobile_revoke_service_access_and_unpair), mobileText(R.string.mobile_remove_phone_connection_only))
-        MobileDialog.showList(
-            activity = this,
-            title = mobileText(R.string.mobile_unpair_from_this_service),
-            icon = Icons.Outlined.LinkOff,
-            items = actions.map { MobileDialogListItem(title = it, icon = Icons.Outlined.LinkOff) },
-            negative = MobileDialogAction(mobileText(R.string.label_cancel)),
-            onSelect = { index ->
-                val revoke = expected != null && index == 0
-                MobileDialog.showMessage(
-                    activity = this,
-                    title = if (revoke) mobileText(R.string.mobile_revoke_access_and_unpair) else mobileText(R.string.mobile_remove_phone_connection_2),
-                    message = if (revoke) mobileText(R.string.mobile_this_revokes_this_phone_s_access_to_the_service) else mobileText(R.string.mobile_this_deletes_the_local_connection_credentials_and_keeps_local),
-                    icon = Icons.Outlined.WarningAmber,
-                    negative = MobileDialogAction(mobileText(R.string.label_cancel)),
-                    positive = MobileDialogAction(
-                        label = if (revoke) mobileText(R.string.mobile_revoke_and_unpair) else mobileText(R.string.mobile_remove_connection),
-                        destructive = true,
-                    ) {
-                        if (disconnecting) return@MobileDialogAction
-                        disconnecting = true
-                        session.invalidate()
-                        ui.notice = if (revoke) mobileText(R.string.mobile_revoking_service_access) else mobileText(R.string.mobile_removing_phone_connection)
-                        work {
-                            try {
-                                val revoked = if (revoke) connection.logout(expected!!) else { connection.forget(expected); false }
-                                onUi {
-                                    app.uselexora.mobile.notifications.MobileNotifier(this).clearAll()
-                                    partition = "unpaired-local"; scope = "global"; selectedTask = null; conversationTarget = null
-                                    navigation++; acceptedEchoes.clear(); displayedMessages = null; taskPager.clear(); materialPager.clear(); messageItems = emptyList()
-                                    ui.overview = null; ui.overviewError = ""; ui.workbenchUnsupported = false; overviewScope = null
-                                    ui.selectedSpaceId = null; ui.spaces = emptyList(); ui.taskFilter = MobileTaskFilter.All; syncUi()
-                                    ui.screen = MobileScreen.Devices; refreshDevices(); restoreInput()
-                                    ui.connectionPhase = MobileConnectionPhase.Idle; ui.connectionFailure = null
-                                    ui.notice = if (revoked) mobileText(R.string.mobile_service_access_revoked_local_inputs_remain_available_in_draft) else mobileText(R.string.mobile_phone_connection_removed_service_access_revocation_is_unconfirmed)
-                                }
-                            } finally { onUi { disconnecting = false } }
-                        }
-                    },
-                )
-            },
-        )
+        val expected = connection.description() ?: return
+        val pending = input.flush()
+        disconnecting = true
+        disconnect()
+        ui.notice = mobileText(if (revoke) R.string.mobile_revoking_service_access else R.string.mobile_removing_phone_connection)
+        work {
+            try {
+                pending?.get()
+                val revoked = if (revoke) connection.logout(expected) else { connection.forget(expected); false }
+                onUi {
+                    app.uselexora.mobile.notifications.MobileNotifier(this).clearAll()
+                    partition = "unpaired-local"; scope = "global"; selectedTask = null; conversationTarget = null
+                    navigation++; acceptedEchoes.clear(); displayedMessages = null; taskPager.clear(); materialPager.clear(); messageItems = emptyList()
+                    ui.overview = null; ui.overviewError = ""; ui.workbenchUnsupported = false; overviewScope = null
+                    ui.selectedSpaceId = null; ui.spaces = emptyList(); ui.taskFilter = MobileTaskFilter.All
+                    screenHistory.clear(); ui.screen = MobileScreen.Workbench; refreshDevices(); restoreInput()
+                    ui.connectionPhase = MobileConnectionPhase.Idle; ui.connectionFailure = null
+                    ui.notice = mobileText(when {
+                        revoked -> R.string.mobile_service_access_revoked_local_inputs_remain_available_in_draft
+                        revoke -> R.string.mobile_phone_connection_removed_service_access_revocation_is_unconfirmed
+                        else -> R.string.service_local_removed
+                    })
+                }
+            } finally { onUi { disconnecting = false } }
+        }
     }
     private fun showApprovals() {
         if (demo) {
@@ -2672,7 +2586,7 @@ class MainActivity : ComponentActivity() {
     private fun chooseMaterialDestination(choice: String, task: JSONObject?) {
         val material = ui.incomingMaterial ?: return
         if (ui.importingMaterial) return
-        if (choice == "connect") { ui.incomingMaterial = null; navigate(MobileScreen.Devices); refreshDevices(); return }
+        if (choice == "connect") { ui.incomingMaterial = null; refreshDevices(); ui.servicesOpen = true; return }
         when (choice) {
             "list" -> {
                 if (demo) { ui.materialPage.rows = taskItems; ui.materialPage.loaded = true }
@@ -2728,7 +2642,7 @@ class MainActivity : ComponentActivity() {
         if (disconnecting || pairingActive || !foreground) return
         try {
             relaySignIn.start(this, destination, connection)
-            ui.pairingPrompt = null
+            ui.pairingPrompt = null; ui.relayDeviceId = null; ui.servicesOpen = false
         } catch (error: Exception) { showNotice(relayError(error)) }
     }
     private fun finishRelaySignIn(attempt: RelaySignIn.Attempt) {
@@ -2737,10 +2651,14 @@ class MainActivity : ComponentActivity() {
         val service = (destination as? RelayDestination.Service)?.takeIf { account != null }
         handleAction(MobileAction.RelayChanged, service?.let { JSONObject().put("id", it.id) })
         when (destination) {
-            RelayDestination.Account, is RelayDestination.Service -> Unit
+            RelayDestination.Account -> Unit
+            is RelayDestination.Service -> if (destination.id == connection.activeDeviceId()) {
+                ui.servicesOpen = true
+                ui.relayDeviceId = destination.id
+            }
             is RelayDestination.Scan -> if (account == null) promptRelayPairing(destination.code)
                 else onPairingCode(destination.code, account, attempt.binding)
-            RelayDestination.Pin -> showPinPairing(account, attempt.binding)
+            RelayDestination.Pin -> { ui.servicesOpen = true; showPinPairing(account, attempt.binding) }
         }
     }
     private fun promptRelayPairing(value: String?) {
@@ -2758,7 +2676,7 @@ class MainActivity : ComponentActivity() {
         val previous = connection.activeDeviceId()
         val generation = session.invalidate()
         pairingActive = true
-        ui.pairingPrompt = null; ui.retryPairing = null
+        ui.servicesOpen = false; ui.pairingPrompt = null; ui.retryPairing = null
         ui.connectionPhase = MobileConnectionPhase.Idle; ui.connectionFailure = null
         ui.pairingPhase = "verifying"; ui.pairingError = ""
         work {

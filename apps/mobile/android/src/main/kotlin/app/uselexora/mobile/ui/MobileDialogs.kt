@@ -579,6 +579,7 @@ internal fun SkinnedBottomSheet(
     onDismissRequest: () -> Unit,
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     containerColor: Color? = null,
+    properties: ModalBottomSheetProperties = ModalBottomSheetDefaults.properties,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val skin = rememberMobileDialogSkin()
@@ -592,6 +593,7 @@ internal fun SkinnedBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
+        properties = properties,
         shape = skin.sheetShape,
         containerColor = sheetBg,
         contentColor = colors.onSurface,
