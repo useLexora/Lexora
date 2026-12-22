@@ -56,7 +56,7 @@ func TestHeartbeatAccountingAndRevocation(t *testing.T) {
 	f.update(config)
 	h := f.report()
 	slices.Sort(h.Sessions)
-	if h.Controls != 1 || h.Tunnels != 2 || h.BytesIn != "3" || h.BytesOut != "6" || h.Rejected != 1 || !slices.Equal(h.Sessions, []string{"desktop-a", "phone-a", "phone-c"}) {
+	if !slices.Equal(h.Routes, []string{hostA.Route}) || h.Tunnels != 2 || h.BytesIn != "3" || h.BytesOut != "6" || h.Rejected != 1 || !slices.Equal(h.Sessions, []string{"desktop-a", "phone-a", "phone-c"}) {
 		t.Fatal("wrong heartbeat counters or session set")
 	}
 	phone.closed()
@@ -67,13 +67,32 @@ func TestHeartbeatAccountingAndRevocation(t *testing.T) {
 	config.Revoked = []string{hostA.SessionID}
 	f.update(config)
 	h = f.report()
-	if h.Controls != 1 || h.Tunnels != 1 || h.BytesIn != "4" || h.BytesOut != "6" || h.Rejected != 2 || len(h.Sessions) != 2 || slices.Contains(h.Sessions, clientA.SessionID) {
+	if !slices.Equal(h.Routes, []string{hostA.Route}) || h.Tunnels != 1 || h.BytesIn != "4" || h.BytesOut != "6" || h.Rejected != 2 || len(h.Sessions) != 2 || slices.Contains(h.Sessions, clientA.SessionID) {
 		t.Fatal("counters not cumulative or revoked session not removed")
 	}
 	otherPhone.closed()
 	otherWork.closed()
 	control.controlClosed()
 	f.open(hostA, "", nil).status(401)
+}
+
+func TestReassignedRouteDoesNotRevokeOtherProfiles(t *testing.T) {
+	t.Parallel()
+	config := online()
+	f := relay(t, config)
+	first := f.control(hostA)
+	other := grant("host", "b", hostA.SessionID, hostA.AccountID)
+	second := f.control(other)
+	config.RevokedRoutes = []string{hostA.Route}
+	f.update(config)
+	h := f.report()
+	if len(h.Routes) != 2 || !slices.Contains(h.Routes, hostA.Route) || !slices.Contains(h.Routes, other.Route) {
+		t.Fatal("missing control routes")
+	}
+	first.controlClosed()
+	phone, work := f.pair(second, other, grant("client", "b", "phone-b", hostA.AccountID))
+	phone.send([]byte("ok"))
+	work.receive([]byte("ok"))
 }
 
 func (p peer) controlClosed() {

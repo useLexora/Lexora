@@ -77,8 +77,10 @@ class RelaySession internal constructor(
             }
             permit?.check()
             validCloudResponse {
-                require(result.opt("origin") == RELAY_ORIGIN)
-                (result.get("ticket") as String).also { require(secret.matches(it)) }
+                val origin = result.get("origin") as String
+                val ticket = result.get("ticket") as String
+                require(isTrustedRelayOrigin(origin) && secret.matches(ticket))
+                RelayTicket(origin, ticket)
             }
         }
         return PinnedTransport(null, pin, relay = sockets, permit = permit).also { permit?.attach(it) }

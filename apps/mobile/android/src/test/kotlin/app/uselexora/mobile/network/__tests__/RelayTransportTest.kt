@@ -4,6 +4,7 @@ import app.uselexora.mobile.protocol.ProtocolFailure
 import okhttp3.Call
 import okhttp3.CertificatePinner
 import okhttp3.EventListener
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -22,6 +23,8 @@ import java.time.Instant
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.ExtendedSSLSession
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 
 class RelayTransportTest {
@@ -67,13 +70,58 @@ class RelayTransportTest {
                     }
                 }
             }
-            val factory = RelaySocketFactory(edgeClient(listener.localPort)) { "relay-ticket" }
+            val factory = RelaySocketFactory(edgeClient(listener.localPort)) { RelayTicket(RELAY_ORIGIN, "relay-ticket") }
             val transport = PinnedTransport("https://saved.invalid", pin, relay = factory)
             try {
                 fun read() = transport.request("/v1/device", credential = "device-credential", timeoutMs = 5000).use { it.body!!.string() }
                 if (accepted) assertEquals("{}", read()) else assertThrows(IOException::class.java) { read() }
                 result.get(6, TimeUnit.SECONDS)
             } finally { transport.close() }
+        }
+    }
+
+    @Test fun eachNewTunnelUsesItsOwnNodeForDnsTlsAndUpgrade() {
+        val grants = listOf("west-1", "east-2", "wrong-name").mapIndexed { index, name ->
+            RelayTicket("https://$name.relay.uselexora.app", index.toString().repeat(43))
+        }
+        val certificate = HeldCertificate.Builder().apply {
+            for (grant in grants.take(2)) addSubjectAlternativeName(grant.origin.toHttpUrl().host)
+        }.build()
+        val server = HandshakeCertificates.Builder().heldCertificate(certificate).build().sslContext().serverSocketFactory
+        val trust = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        server.createServerSocket(0, 1, InetAddress.getByName(address)).use { listener ->
+            listener.soTimeout = 5000
+            var expected = grants.first().origin.toHttpUrl()
+            val client = OkHttpClient.Builder().sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
+                .build().routeRelay(listener.localPort) { expected }
+            val issued = grants.iterator()
+            RelaySocketFactory(client) { issued.next() }.use { factory ->
+                for (grant in grants) factory.createSocket().use { socket ->
+                    expected = grant.origin.toHttpUrl()
+                    val connecting = CompletableFuture.supplyAsync {
+                        runCatching { socket.connect(InetSocketAddress(address, 443), 5000) }.exceptionOrNull()
+                    }
+                    (listener.accept() as SSLSocket).use { outer ->
+                        outer.soTimeout = 5000
+                        if (grant === grants.last()) {
+                            val request = try { outer.headers() } catch (_: IOException) { emptyList() }
+                            assertTrue(request.isEmpty())
+                            assertEquals("RELAY_TLS_FAILED", connecting.get(5, TimeUnit.SECONDS)?.relayFailure()?.code)
+                        } else {
+                            val request = outer.headers()
+                            val sni = (outer.session as ExtendedSSLSession).requestedServerNames.single() as SNIHostName
+                            assertEquals(expected.host, sni.asciiName)
+                            assertEquals("GET /v1/tunnel HTTP/1.1", request.first())
+                            assertTrue(request.contains("Host: ${expected.host}"))
+                            assertTrue(request.contains("Connection: Upgrade"))
+                            assertTrue(request.contains("Upgrade: lexora-relay-v1"))
+                            assertTrue(request.contains("Authorization: Bearer ${grant.value}"))
+                            outer.outputStream.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: lexora-relay-v1\r\n\r\n".toByteArray())
+                            assertNull(connecting.get(5, TimeUnit.SECONDS))
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -193,7 +241,7 @@ class RelayTransportTest {
         val target = InetSocketAddress(address, 443)
         server.createServerSocket(0, 2, InetAddress.getByName(address)).use { listener ->
             listener.soTimeout = 4000
-            RelaySocketFactory(edgeClient(listener.localPort)) { "fixture" }.use { factory ->
+            RelaySocketFactory(edgeClient(listener.localPort)) { RelayTicket(RELAY_ORIGIN, "fixture") }.use { factory ->
                 val old = factory.createSocket()
                 val waiting = CompletableFuture.supplyAsync { runCatching { old.connect(target, 8000) }.exceptionOrNull() }
                 (listener.accept() as SSLSocket).use { previous ->
@@ -228,7 +276,7 @@ class RelayTransportTest {
         val server = HandshakeCertificates.Builder().heldCertificate(edge).build().sslContext().serverSocketFactory
         server.createServerSocket(0, 1, InetAddress.getByName(address)).use { listener ->
             listener.soTimeout = 3000
-            RelaySocketFactory(edgeClient(listener.localPort)) { "fixture" }.use { factory ->
+            RelaySocketFactory(edgeClient(listener.localPort)) { RelayTicket(RELAY_ORIGIN, "fixture") }.use { factory ->
                 val socket = factory.createSocket()
                 val failure = CompletableFuture.supplyAsync {
                     assertThrows(IOException::class.java) { socket.connect(InetSocketAddress(address, 443), 1500) }

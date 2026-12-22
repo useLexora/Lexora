@@ -25,6 +25,10 @@ internal fun JSONObject.connectionEndpoints(): List<String> =
 
 internal const val CLOUD_ORIGIN = BuildConfig.CLOUD_ORIGIN
 internal const val RELAY_ORIGIN = BuildConfig.RELAY_ORIGIN
+private val officialRelayNode = Regex("""https://[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.relay\.uselexora\.app""")
+
+internal fun isTrustedRelayOrigin(origin: String, configured: String = RELAY_ORIGIN): Boolean =
+    origin == configured || configured == "https://relay.uselexora.app" && officialRelayNode.matches(origin)
 
 internal fun JSONObject.relayOrigin(): String? {
     if (!has("relayOrigin")) return null

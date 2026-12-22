@@ -4,7 +4,7 @@ import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from 'undici'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { privateNetworkManagement } from '../../../../shared/privateNetwork/management'
 import { getCloudAccount, loginCloud } from '../cloudSession'
-import { resolveRelayOrigins } from '../relayOrigins'
+import { isTrustedRelayOrigin, resolveRelayOrigins } from '../relayOrigins'
 
 const original = getGlobalDispatcher()
 const origin = 'https://cloud.uselexora.app'
@@ -52,6 +52,18 @@ describe('relay environments', () => {
     expect(resolveRelayOrigins({})).toEqual({ cloud: 'http://127.0.0.1:9080', relay: 'https://127.0.0.1:8443' })
     expect(resolveRelayOrigins({ LEXORA_CLOUD_ORIGIN: 'http://127.0.0.1:3301', LEXORA_RELAY_ORIGIN: 'https://relay.example.org' }))
       .toEqual({ cloud: 'http://127.0.0.1:3301', relay: 'https://relay.example.org' })
+  })
+
+  it('pins development tickets to the exact relay unless the official primary is configured', () => {
+    const primary = 'https://relay.uselexora.app'
+    const node = 'https://eu-west-1.relay.uselexora.app'
+    for (const environment of [resolveRelayOrigins({}), resolveRelayOrigins({ LEXORA_RELAY_ORIGIN: 'https://relay.example.org' }), resolveRelayOrigins({ LEXORA_RELAY_ORIGIN: node })]) {
+      expect(isTrustedRelayOrigin(environment.relay, environment)).toBe(true)
+      expect(isTrustedRelayOrigin(`${environment.relay}/`, environment)).toBe(false)
+      expect(isTrustedRelayOrigin(primary, environment)).toBe(false)
+      expect(isTrustedRelayOrigin('https://other.relay.uselexora.app', environment)).toBe(false)
+    }
+    expect(isTrustedRelayOrigin(node, resolveRelayOrigins({ LEXORA_RELAY_ORIGIN: primary }))).toBe(true)
   })
 
   it.each(['http://cloud.example.org', 'https://u@example.org', 'https://example.org:0', 'https://example.org/authorize', 'https://example.org?q=1', 'https://example.org#x', ''])('rejects invalid development origin %s', (value) => {

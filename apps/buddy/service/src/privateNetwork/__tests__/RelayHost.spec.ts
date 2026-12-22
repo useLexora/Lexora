@@ -19,10 +19,10 @@ async function fixture(status = 200, lifetime = 60_000, origin = 'https://relay.
   const auth = { origin: 'https://cloud.uselexora.app', token: 't'.repeat(43), login: 'test', expiresAt: new Date(Date.now() + lifetime).toISOString() } as const
   const controls: Duplex[] = []
   const work = new Map<string, Duplex>()
-  const tickets = new Set<string>()
+  const tickets = new Map<string, string>()
   const received: Buffer[][] = []
   const pongs: Buffer[] = []
-  const state = { status, issuing: 0, hold: false, issueDelay: 0, upgrades: 0 }
+  const state = { status, origin, issuing: 0, hold: false, issueDelay: 0, upgrades: 0 }
   const server = createServer(async (request, response) => {
     let body = ''
     for await (const part of request) body += part
@@ -36,17 +36,18 @@ async function fixture(status = 200, lifetime = 60_000, origin = 'https://relay.
       return
     }
     const ticket = String(state.issuing).padStart(43, 'a')
-    tickets.add(ticket)
+    const issuedOrigin = state.origin
+    tickets.set(ticket, issuedOrigin)
     if (state.issueDelay)
       await delay(state.issueDelay)
-    response.end(JSON.stringify({ origin, ticket, expiresAt: auth.expiresAt }))
+    response.end(JSON.stringify({ origin: issuedOrigin, ticket, expiresAt: auth.expiresAt }))
   })
   server.on('upgrade', (request, socket) => {
     state.upgrades++
     socket.on('error', () => socket.destroy())
     const id = request.headers['x-lexora-request']
     const token = request.headers.authorization?.slice(7)
-    if (request.headers.host !== 'relay.uselexora.app' || request.url !== '/v1/tunnel' || request.headers.upgrade !== 'lexora-relay-v1' || !token || !tickets.delete(token)) {
+    if (request.url !== '/v1/tunnel' || request.headers.upgrade !== 'lexora-relay-v1' || !token || tickets.get(token) !== `https://${request.headers.host}` || !tickets.delete(token)) {
       socket.destroy()
       return
     }
@@ -70,7 +71,9 @@ async function fixture(status = 200, lifetime = 60_000, origin = 'https://relay.
   const connect = buildConnector({})
   const dispatcher = new Agent({ connect: (options, callback) => connect({ ...options, hostname: '127.0.0.1', port: String(address.port), protocol: 'http:' }, callback) })
   setGlobalDispatcher(dispatcher)
-  const host = new RelayHost(auth, identity, (socket) => {
+  const nodes: string[] = []
+  const host = new RelayHost(auth, identity, (socket, node) => {
+    nodes.push(node)
     const chunks: Buffer[] = []
     received.push(chunks)
     socket.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -82,7 +85,7 @@ async function fixture(status = 200, lifetime = 60_000, origin = 'https://relay.
     await dispatcher.destroy()
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
-  return { host, controls, work, received, pongs, state }
+  return { host, controls, work, received, pongs, state, nodes }
 }
 
 describe('relayHost', () => {
@@ -107,6 +110,41 @@ describe('relayHost', () => {
     await vi.waitFor(() => expect(host.status()).toEqual({ state: 'offline', tunnels: 0 }))
     await vi.waitFor(() => expect(host.status()).toEqual({ state: 'online', tunnels: 0 }), { timeout: 3000 })
     expect(controls).toHaveLength(2)
+  })
+
+  it.each(['https://eu-west-1.relay.uselexora.app', 'https://relay.invalid'])('drops a control instead of forwarding its request ID to %s and rediscovers the node', async (origin) => {
+    const { host, controls, work, received, state, nodes } = await fixture(200, 60_000, 'https://a.relay.uselexora.app')
+    await vi.waitFor(() => expect(host.status().state).toBe('online'))
+    state.origin = origin
+    controls[0]!.write(Buffer.concat([Buffer.from([1]), Buffer.alloc(16, 10)]))
+    await vi.waitFor(() => expect(host.status()).toEqual({ state: 'offline', tunnels: 0 }))
+    expect(state.issuing).toBe(2)
+    expect(state.upgrades).toBe(1)
+    expect(work.size).toBe(0)
+
+    state.origin = `https://${'x'.repeat(30)}-9.relay.uselexora.app`
+    await vi.waitFor(() => expect(host.status().state).toBe('online'), { timeout: 3000 })
+    expect(controls).toHaveLength(2)
+    expect(state.issuing).toBe(3)
+    controls[1]!.write(Buffer.concat([Buffer.from([1]), Buffer.alloc(16, 11)]))
+    await vi.waitFor(() => expect(Buffer.concat(received.flat())).toEqual(Buffer.from([22, 3, 1, 11])))
+    expect([...work.keys()]).toEqual(['0b'.repeat(16)])
+    expect(nodes).toEqual([new URL(state.origin).host])
+    expect(state.issuing).toBe(4)
+    expect(state.upgrades).toBe(3)
+  })
+
+  it('keeps the session and accepts the next work request after a temporary ticket failure', async () => {
+    const { host, controls, work, state } = await fixture()
+    await vi.waitFor(() => expect(host.status().state).toBe('online'))
+    state.status = 503
+    controls[0]!.write(Buffer.concat([Buffer.from([1]), Buffer.alloc(16, 12)]))
+    await vi.waitFor(() => expect(state.issuing).toBe(2))
+    state.status = 200
+    controls[0]!.write(Buffer.concat([Buffer.from([1]), Buffer.alloc(16, 13)]))
+    await vi.waitFor(() => expect(host.status()).toEqual({ state: 'online', tunnels: 1 }))
+    expect([...work.keys()]).toEqual(['0d'.repeat(16)])
+    expect(state.issuing).toBe(3)
   })
 
   it('aborts pending work on close, even when the work upgrade has not completed', async () => {
@@ -165,7 +203,31 @@ describe('relayHost', () => {
     await vi.waitFor(() => expect(host.status()).toEqual({ state: 'online', tunnels: 0 }), { timeout: 3000 })
   })
 
-  it.each(['https://relay.invalid', 'https://relay.uselexora.app:8443'])('rejects a ticket naming %s before upgrading', async (origin) => {
+  it.each([
+    'https://relay.invalid',
+    'https://relay.uselexora.app:8443',
+    'https://relay.uselexora.app:443',
+    'https://relay.uselexora.app/',
+    'http://a.relay.uselexora.app',
+    'HTTPS://a.relay.uselexora.app',
+    'https://A.relay.uselexora.app',
+    'https://a.relay.uselexora.app.',
+    'https://a.relay.uselexora.app.invalid',
+    'https://a.b.relay.uselexora.app',
+    'https://.relay.uselexora.app',
+    'https://-a.relay.uselexora.app',
+    'https://a-.relay.uselexora.app',
+    'https://a_b.relay.uselexora.app',
+    `https://${'x'.repeat(33)}.relay.uselexora.app`,
+    'https://%61.relay.uselexora.app',
+    'https://user@a.relay.uselexora.app',
+    'https://a.relay.uselexora.app:443',
+    'https://a.relay.uselexora.app/path',
+    'https://a.relay.uselexora.app?q=1',
+    'https://a.relay.uselexora.app#fragment',
+    ' https://a.relay.uselexora.app',
+    'https://a.relay.uselexora.app\n',
+  ])('rejects a ticket naming %j before upgrading', async (origin) => {
     const { host, state } = await fixture(200, 60_000, origin)
     await vi.waitFor(() => expect(host.status().state).toBe('offline'))
     expect(state.issuing).toBe(1)

@@ -49,6 +49,7 @@ type policy struct {
 	DisconnectGeneration int32    `json:"disconnectGeneration"`
 	State                string   `json:"state"`
 	Revoked              []string `json:"revoked"`
+	RevokedRoutes        []string `json:"revokedRoutes"`
 	MaxTunnels           int      `json:"maxTunnels"`
 	MaxAccountTunnels    int      `json:"maxAccountTunnels"`
 	NodeBps              int      `json:"nodeBps"`
@@ -57,7 +58,7 @@ type policy struct {
 }
 
 func online() policy {
-	return policy{State: "online", Revoked: []string{}, MaxTunnels: 128, MaxAccountTunnels: 64}
+	return policy{State: "online", Revoked: []string{}, RevokedRoutes: []string{}, MaxTunnels: 128, MaxAccountTunnels: 64}
 }
 
 type heartbeat struct {
@@ -65,7 +66,7 @@ type heartbeat struct {
 	PolicyAgeMs       int64    `json:"policyAgeMs"`
 	PendingSessions   []string `json:"pendingSessions"`
 	Version           string   `json:"version"`
-	Controls          int      `json:"controls"`
+	Routes            []string `json:"routes"`
 	Tunnels           int      `json:"tunnels"`
 	BytesIn           string   `json:"bytesIn"`
 	BytesOut          string   `json:"bytesOut"`
@@ -100,7 +101,7 @@ func relay(t *testing.T, config policy) *fixture {
 		switch req.URL.Path {
 		case "/internal/relay/heartbeat":
 			var h heartbeat
-			if dec.Decode(&h) != nil || h.Version != "1" || h.Sessions == nil || h.PendingSessions == nil || len(h.Sessions) > 4096 || len(h.PendingSessions) > 128 {
+			if dec.Decode(&h) != nil || h.Version != "1" || h.Sessions == nil || h.PendingSessions == nil || h.Routes == nil || len(h.Routes) > 1024 || len(h.Sessions) > 4096 || len(h.PendingSessions) > 128 {
 				w.WriteHeader(400)
 				return
 			}
@@ -147,7 +148,7 @@ func relay(t *testing.T, config policy) *fixture {
 	f.hub = handler
 	f.addr = server.Listener.Addr().String()
 	h := f.report()
-	if h.AppliedGeneration != -1 || h.PolicyAgeMs != -1 || len(h.PendingSessions) != 0 || h.Controls != 0 || h.Tunnels != 0 || h.BytesIn != "0" || h.BytesOut != "0" || h.Rejected != 0 || len(h.Sessions) != 0 {
+	if h.AppliedGeneration != -1 || h.PolicyAgeMs != -1 || len(h.PendingSessions) != 0 || len(h.Routes) != 0 || h.Tunnels != 0 || h.BytesIn != "0" || h.BytesOut != "0" || h.Rejected != 0 || len(h.Sessions) != 0 {
 		t.Fatal("unexpected startup counters")
 	}
 	return f

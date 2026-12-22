@@ -19,7 +19,7 @@ type report struct {
 	AppliedGeneration int32    `json:"appliedGeneration"`
 	PolicyAgeMs       int64    `json:"policyAgeMs"`
 	Version           string   `json:"version"`
-	Controls          int      `json:"controls"`
+	Routes            []string `json:"routes"`
 	Tunnels           int      `json:"tunnels"`
 	BytesIn           string   `json:"bytesIn"`
 	BytesOut          string   `json:"bytesOut"`
@@ -31,6 +31,7 @@ type policy struct {
 	DisconnectGeneration int32    `json:"disconnectGeneration"`
 	State                string   `json:"state"`
 	Revoked              []string `json:"revoked"`
+	RevokedRoutes        []string `json:"revokedRoutes"`
 	MaxTunnels           int      `json:"maxTunnels"`
 	MaxAccountTunnels    int      `json:"maxAccountTunnels"`
 	NodeBps              int64    `json:"nodeBps"`
@@ -96,9 +97,13 @@ func (h *Hub) report() report {
 			pending = append(pending, id)
 		}
 	}
+	routes := make([]string, 0, len(h.routes))
+	for route := range h.routes {
+		routes = append(routes, route)
+	}
 	return report{
 		Version:           "1",
-		Controls:          len(h.routes),
+		Routes:            routes,
 		Tunnels:           h.node.tunnels,
 		Sessions:          sessions,
 		PendingSessions:   pending,
@@ -118,6 +123,7 @@ func (p policy) valid() bool {
 		return true
 	}
 	return (p.State == "online" || p.State == "draining") && p.Revoked != nil && len(p.Revoked) <= maxSessions &&
+		p.RevokedRoutes != nil && len(p.RevokedRoutes) <= maxControls &&
 		p.MaxTunnels >= 0 && p.MaxAccountTunnels >= 0 && p.NodeBps >= 0 && p.AccountBps >= 0 && p.SessionBps >= 0
 }
 
@@ -161,6 +167,11 @@ func (h *Hub) heartbeat(ctx context.Context) {
 	// A consume request already in flight may return after the revocation.
 	for _, id := range p.Revoked {
 		h.revoked[id] = h.validUntil
+	}
+	for _, route := range p.RevokedRoutes {
+		if host := h.routes[route]; host != nil {
+			h.dropLocked(host, nodeStopped)
+		}
 	}
 	for _, host := range h.routes {
 		if h.isRevokedLocked(host.SessionID) {

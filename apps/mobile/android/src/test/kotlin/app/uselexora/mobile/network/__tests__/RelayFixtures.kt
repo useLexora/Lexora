@@ -1,6 +1,7 @@
 package app.uselexora.mobile.network
 
 import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockWebServer
@@ -14,8 +15,8 @@ import javax.net.SocketFactory
 private val cloudEndpoint = CLOUD_ORIGIN.toHttpUrl()
 private val relayEndpoint = RELAY_ORIGIN.toHttpUrl()
 
-internal fun edgeCertificate(): HeldCertificate = HeldCertificate.Builder().apply {
-    for (host in setOf("127.0.0.1", relayEndpoint.host)) addSubjectAlternativeName(host)
+internal fun edgeCertificate(origin: String = RELAY_ORIGIN): HeldCertificate = HeldCertificate.Builder().apply {
+    for (host in setOf("127.0.0.1", origin.toHttpUrl().host)) addSubjectAlternativeName(host)
 }.build()
 
 internal fun OkHttpClient.routeCloud(server: MockWebServer): OkHttpClient = newBuilder().addInterceptor { chain ->
@@ -25,16 +26,16 @@ internal fun OkHttpClient.routeCloud(server: MockWebServer): OkHttpClient = newB
     chain.proceed(request.newBuilder().url(local).build())
 }.build()
 
-internal fun OkHttpClient.routeRelay(localPort: Int): OkHttpClient = newBuilder().dns(object : Dns {
+internal fun OkHttpClient.routeRelay(localPort: Int, target: () -> HttpUrl = { relayEndpoint }): OkHttpClient = newBuilder().dns(object : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
-        check(hostname == relayEndpoint.host || hostname == "127.0.0.1")
+        check(hostname == target().host || hostname == "127.0.0.1")
         return listOf(InetAddress.getByName("127.0.0.1"))
     }
 }).socketFactory(object : SocketFactory() {
     override fun createSocket() = object : Socket() {
         override fun connect(endpoint: SocketAddress, timeout: Int) {
             check(endpoint is InetSocketAddress && endpoint.address.isLoopbackAddress)
-            super.connect(if (endpoint.port == relayEndpoint.port) InetSocketAddress(endpoint.address, localPort) else endpoint, timeout)
+            super.connect(if (endpoint.port == target().port) InetSocketAddress(endpoint.address, localPort) else endpoint, timeout)
         }
     }
     override fun createSocket(host: String, port: Int): Socket = error("Unexpected connection")
