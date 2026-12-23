@@ -14,7 +14,15 @@ export function useWorkspaceConnections() {
   const cache = shallowRef<WorkspaceRuntimeCache | null>(null)
   const inspecting = shallowRef(false)
   const operation = shallowRef<RuntimeOperation | null>(null)
-  const runtimeReady = computed(() => !!cache.value?.entries.some(entry => entry.status === 'verified'))
+  const progress = shallowRef<number>()
+  const packages = computed(() => cache.value?.entries.map((entry) => {
+    const history = cache.value?.previous?.filter(item => item.target === entry.target)
+    const verified = history?.find(item => item.verified === true)
+    const previous = entry.status === 'missing' ? verified ?? history?.[0] : entry.status === 'invalid' ? verified : undefined
+    const status = previous ? previous.verified === true ? 'verified' as const : 'update' as const : entry.status
+    return { entry, previous, status }
+  }) ?? [])
+  const runtimeReady = computed(() => packages.value.some(item => item.status === 'verified'))
   const busy = computed(() => !!operation.value || !!preparing.value)
   let listGeneration = 0
   let cacheGeneration = 0
@@ -85,14 +93,16 @@ export function useWorkspaceConnections() {
       return { status: 'canceled' }
     operation.value = action
     try {
-      const result = action.type === 'verify' ? null : await requireDesktopApi().app.workspaceRuntime.manage(action)
+      const result = action.type === 'verify' ? null : await requireDesktopApi().app.workspaceRuntime.manage(action, percent => progress.value = percent)
       if (result?.status === 'canceled')
         return result
       const snapshot = await refreshRuntime()
       if (result?.status === 'failed')
         return result
       const entry = snapshot?.entries.find(item => item.target === action.target)
-      if (!entry || entry.status === 'unavailable' || (action.type === 'clear' && entry.status !== 'missing'))
+      if (!entry || entry.status === 'unavailable')
+        return { status: 'failed', reason: 'cache' }
+      if (action.type === 'clear' && (entry.archiveDigest === action.archiveDigest || snapshot?.previous?.some(item => item.archiveDigest === action.archiveDigest)))
         return { status: 'failed', reason: 'cache' }
       if (action.type !== 'clear' && entry.status !== 'verified')
         return { status: 'failed', reason: 'verification' }
@@ -104,6 +114,7 @@ export function useWorkspaceConnections() {
     }
     finally {
       operation.value = null
+      progress.value = undefined
     }
   }
 
@@ -136,7 +147,7 @@ export function useWorkspaceConnections() {
     }
   }
 
-  return { wslSupported, distributions, listing, listFailed, ready, preparing, cache, runtimeReady, inspecting, busy, operation, prepare, manage, refresh, refreshRuntime, refreshWsl }
+  return { wslSupported, distributions, listing, listFailed, ready, preparing, cache, packages, runtimeReady, inspecting, busy, operation, progress, prepare, manage, refresh, refreshRuntime, refreshWsl }
 }
 
 export type WorkspaceConnections = ReturnType<typeof useWorkspaceConnections>

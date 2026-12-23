@@ -29,7 +29,7 @@ vi.mock('../../../../platform/ssh/sshTransport', () => ({
 }))
 vi.mock('../../../../platform/linuxWorkspace/workspaceRuntime', () => ({
   async prepareReleasedLinuxRuntime(options: Parameters<typeof prepareReleasedLinuxRuntime>[0]) {
-    await options.confirmInstall?.('linux-x64', 1000)
+    await options.confirmInstall?.('linux-x64', 1000, options.version)
     return { release: { target: 'linux-x64' } }
   },
   inspectLinuxDirectory: async () => ({ path: '/home/fixture', directories: [] }),

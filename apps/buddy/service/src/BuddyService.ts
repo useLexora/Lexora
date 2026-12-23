@@ -52,6 +52,7 @@ import { taskMetricsChanged } from '../../shared/runs/taskMetricsApi'
 import { updateSshHostRpc } from '../../shared/spaces/linuxWorkspace'
 import { spaceChanged } from '../../shared/spaces/spaceApi'
 import { spaceFilesChanged } from '../../shared/spaces/spaceFileApi'
+import { workspaceRuntimeAccess } from '../../shared/spaces/workspaceRuntimeAccess'
 import { terminalLaunchRpc } from '../../shared/terminal/terminalLaunch'
 import { PiEventBridge } from './agent/events/PiEventBridge'
 import { BuddyAgentRunner } from './agent/execution/BuddyAgentRunner'
@@ -213,6 +214,7 @@ import { SpaceDependents } from './spaces/SpaceDependents'
 import { matchesSpaceExecutionContext } from './spaces/spaceExecutionContext'
 import { SpaceFileService } from './spaces/SpaceFileService'
 import { SpaceService } from './spaces/SpaceService'
+import { accessWorkspaceRuntime } from './spaces/workspaceRuntimeAccess'
 import { createApprovalRepository } from './storage/approvalRepository'
 import { createArtifactRepository } from './storage/artifactRepository'
 import { createAttachmentRepository } from './storage/attachmentRepository'
@@ -439,7 +441,7 @@ export async function startBuddyService(
     const commandRequests = createCommandRequestRepository(options.database)
     const connectorsRepository = createConnectorRepository(options.database)
     const linuxRuntime = options.productIdentity
-      ? new LinuxWorkspaceRuntime(options.buddyHome, options.productIdentity.profileId, options.workspaceRuntimeDevelopmentDirectory, options.platform.sshPasswords)
+      ? new LinuxWorkspaceRuntime(options.buddyHome, options.productIdentity.profileId, options.workspaceRuntimeDevelopmentDirectory, options.platform.sshPasswords, options.platform.getDownloadSettings)
       : undefined
     const spaceService = await host.start('runtime.spaces', ({ defer }) => {
       const service = new SpaceService(spacesRepository, () => record({ event: 'space.observer.failed', level: 'warn' }), linuxRuntime)
@@ -1879,8 +1881,10 @@ export async function startBuddyService(
         if (role === 'management') {
           privateNetwork?.register(rpc)
           registerRuntimeRequest(rpc, composerDraftsRpc.lookupBranch, target => composerDrafts.findByScope({ kind: 'conversation_branch', ...target }))
-          if (linuxRuntime)
+          if (linuxRuntime) {
             registerRuntimeRequest(rpc, updateSshHostRpc, change => linuxRuntime.updateSshHost(change, engine => spaceFiles.detach(engine)))
+            registerRuntimeRequest(rpc, workspaceRuntimeAccess, (input, signal) => accessWorkspaceRuntime(spaceFiles, linuxRuntime, input, signal))
+          }
           registerRuntimeRequest(rpc, terminalLaunchRpc, target => resolveTaskTerminalLaunch({ conversations, drafts: personalDrafts, spaces: spacesRepository, paths, linuxRuntime }, target))
           {
             const cleanup = new ConversationCleanupService({

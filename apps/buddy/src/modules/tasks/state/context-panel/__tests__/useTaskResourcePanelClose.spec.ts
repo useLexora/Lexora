@@ -1,9 +1,11 @@
 import type { DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
+import type { WorkspaceRuntimeCacheResult } from '@buddy-shared/releases/workspaceRuntime'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
+import type { RuntimeAccessRequest, RuntimeAccessResult } from '@buddy-shared/spaces/workspaceRuntimeAccess'
 import type { TerminalPresentation, TerminalTarget } from '@buddy-shared/terminal/desktopTerminal'
 import { deferred } from '@buddy-tests/deferred'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
 import { registerResourceContributions } from '@/app/workbench/registerResourceContributions'
 import { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
@@ -84,7 +86,107 @@ function artifact(artifactId = 'report'): LocalArtifact {
   }
 }
 
+describe('workspace runtime feature ownership', () => {
+  function setup() {
+    const space = {
+      ...multiDirSpace(),
+      wsl: { distributionId: crypto.randomUUID(), distributionName: 'Linux', uid: 1000, user: 'demo', home: '/home/demo' },
+    }
+    const target = 'linux-x64'
+    const access = vi.fn<(input: RuntimeAccessRequest) => Promise<RuntimeAccessResult>>(async input => input.feature
+      ? { status: 'update', target, feature: input.feature }
+      : { status: 'ready', optionalUpdate: input.install ? undefined : { version: '1.2.1', recommended: '1.2.3', target } })
+    const manage = vi.fn<() => Promise<WorkspaceRuntimeCacheResult>>()
+    vi.stubGlobal('window', { lexoraDesktop: { app: { workspaceRuntime: { access, manage } } } })
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+    })
+    const f = fixture({ spaces: shallowRef([space]), scopeSpaceIds: shallowRef(new Map([['task:task-a', space.id]])) })
+    f.panel.openFiles(space.id)
+    const tab = f.panel.activeTab.value
+    if (tab?.kind !== 'files')
+      throw new Error('Expected a file tab')
+    const gate = f.panel.runtimeGate
+    const base = gate.gateFor(tab)!
+    const mode = shallowRef<'optional' | 'search' | 'repository'>()
+    const feature = f.scope.run(() => gate.useFeatureGate(() => tab.target, () => mode.value))!
+    return { f, gate, base, tab, mode, feature, access, manage }
+  }
+
+  it('isolates cancellation, failure and success of a voluntary target update from files and terminal startup', async () => {
+    const { f, tab, gate, base, mode, feature, manage } = setup()
+    await nextTick()
+    expect(base.stage).toBe('ready')
+    expect(base.optionalUpdate?.version).toBe('1.2.1')
+    mode.value = 'optional'
+    await nextTick()
+    const update = feature.value!
+    expect(update.stage).toBe('blocked')
+    manage.mockResolvedValueOnce({ status: 'canceled' }).mockResolvedValueOnce({ status: 'failed', reason: 'download' }).mockResolvedValueOnce({ status: 'done' })
+    await gate.run(update, true)
+    expect(update.error).toBeUndefined()
+    await gate.run(update)
+    expect(update.error).toBe('download')
+    expect(gate.canLoadFiles(tab)).toBe(true)
+    await f.panel.addTerminal()
+    expect(gate.gateFor(f.panel.activeTab.value!)).toBe(base)
+    expect(base.stage).toBe('ready')
+    await gate.run(update)
+    expect(update.stage).toBe('ready')
+    expect(base.optionalUpdate).toBeUndefined()
+    expect(gate.canLoadFiles(tab)).toBe(true)
+  })
+
+  it('does not install for an abandoned search or replace a newer repository prompt after a late download', async () => {
+    const { gate, tab, mode, feature, manage, access } = setup()
+    const download = deferred<WorkspaceRuntimeCacheResult>()
+    manage.mockReturnValueOnce(download.promise)
+    mode.value = 'search'
+    await nextTick()
+    await nextTick()
+    expect(feature.value?.requiredFeature).toBe('search')
+    const updating = gate.run(feature.value!)
+    mode.value = 'repository'
+    await nextTick()
+    download.resolve({ status: 'done' })
+    await updating
+    expect(feature.value).toMatchObject({ stage: 'blocked', requiredFeature: 'repository', action: 'update' })
+    expect(access.mock.calls.map(([input]) => input.install)).not.toContain('linux-x64')
+    expect(gate.canLoadFiles(tab)).toBe(true)
+  })
+})
+
 describe('terminal tab ownership', () => {
+  it('drops closed Linux setup tabs from persistence and releases late terminal sessions', async () => {
+    const space = {
+      ...multiDirSpace(),
+      wsl: { distributionId: crypto.randomUUID(), distributionName: 'Linux', uid: 1000, user: 'demo', home: '/home/demo' },
+    }
+    const f = fixture({ spaces: shallowRef([space]), scopeSpaceIds: shallowRef(new Map([['task:task-a', space.id]])) })
+    const pending = deferred<{ id: string, cwd: string }>()
+    const sessions = new Set<string>()
+    f.options.terminal.api.create = async () => {
+      const session = await pending.promise
+      sessions.add(session.id)
+      return session
+    }
+    f.options.terminal.api.close = async (id) => {
+      sessions.delete(id)
+    }
+    await f.panel.addTerminal()
+    const tab = f.panel.activeTab.value
+    if (tab?.kind !== 'terminal' || !tab.runtimeTarget)
+      throw new Error('Expected a pending Linux terminal')
+    expect(tab.runtimeTarget).toEqual({ spaceId: space.id, directoryId: 'dir-1', revision: 1 })
+    expect(f.panel.snapshot().tabs).toEqual([])
+    const opening = f.panel.resumeTerminal(tab)
+    expect(await f.panel.closeTab(tab.id)).toBe(true)
+    pending.resolve({ id: crypto.randomUUID(), cwd: '/workspace/one' })
+    await opening
+    expect(sessions.size).toBe(0)
+    expect(f.panel.tabs.value).toEqual([])
+  })
+
   it('reveals the same session without launching a shell, recording a user action or echoing a host close', async () => {
     const f = fixture()
     const event = { action: 'show', conversationId: 'task-a', id: crypto.randomUUID(), cwd: '/example' } as const

@@ -112,8 +112,10 @@ async function verifyWslTerminal(page, testInfo, guest, space, user) {
   const toggle = page.getByTestId('context-panel-toggle')
   if (await toggle.getAttribute('aria-expanded') === 'false')
     await toggle.click()
-  const id = await add(page, '终端')
-  expect(id).toMatch(/^terminal:/)
+  await add(page, '终端')
+  const terminal = rows(page).filter({ has: page.getByRole('tab', { selected: true }) })
+  await expect(terminal).toHaveAttribute('data-resource-tab', /^terminal:/, { timeout: 30_000 })
+  const id = await terminal.getAttribute('data-resource-tab')
   const session = id.slice('terminal:'.length)
   const snapshot = () => page.evaluate(id => window.lexoraDesktop.terminal.snapshot(id), session)
   const screen = async () => (await snapshot())?.data
@@ -177,6 +179,7 @@ test('creates a WSL space through the desktop and preserves its binding across r
     version,
     target: 'linux-x64',
     archive,
+    developmentDirectory: process.env.LEXORA_TEST_EXECUTABLE_PATH ? undefined : dirname(archive),
     checksumDirectory: dirname(archive),
     directory: join(instance.home, 'cache', 'workspace-runtime'),
     signal: AbortSignal.timeout(30_000),

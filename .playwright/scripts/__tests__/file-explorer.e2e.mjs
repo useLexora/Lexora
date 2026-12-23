@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import process from 'node:process'
 import { withArtifactPreview } from '../fixtures/artifact-preview.mjs'
+import { add } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 import { submitLocalSpace } from '../fixtures/space-dialog.mjs'
 
@@ -18,6 +19,82 @@ async function createSpace(app, page, directory, name = '文件树验收', addit
   await section.locator('.desktop-task-sidebar__section-heading').hover()
   await section.locator('.desktop-task-sidebar__section-add').click()
   await submitLocalSpace(page, name, directory, additional)
+}
+
+for (const terminal of [false, true]) {
+  test(`workspace runtime recovery resumes ${terminal ? 'the SSH terminal' : 'WSL files'} after a download failure`, async ({ buddy }, testInfo) => {
+    const instance = await buddy.createInstance(terminal ? 'runtime-terminal' : 'runtime-files')
+    const folder = path.join(instance.home, 'project')
+    await fs.mkdir(folder)
+    await fs.writeFile(path.join(folder, 'hello.txt'), 'example')
+    const { app, page } = await instance.launch({ storageAuthority: 'sqlite' })
+    await createSpace(app, page, folder, '测试工作区')
+    const space = await page.evaluate(async () => (await window.lexoraDesktop.localChat.spaces.list()).find(item => item.name === '测试工作区'))
+    if (!terminal) {
+      const denied = await page.evaluate(space => window.lexoraDesktop.app.workspaceRuntime.access({
+        spaceId: space.id,
+        directoryId: space.primaryDirectory.id,
+        revision: space.primaryDirectory.revision,
+        install: 'linux-x64',
+      }), space)
+      expect(denied).toEqual({ status: 'failed', reason: 'directory' })
+    }
+    await app.evaluate(({ ipcMain }, { space, terminal }) => {
+      const user = { user: 'demo', uid: 1000, home: '/home/demo' }
+      if (terminal)
+        space.ssh = { ...user, alias: 'dev-server', identity: 'a'.repeat(64) }
+      else
+        space.wsl = { ...user, distributionId: '38c26eef-e21e-485a-8129-6bbce06f6377', distributionName: 'archlinux' }
+      let downloaded = false
+      let attempted = false
+      for (const [channel, handler] of Object.entries({
+        'lexora:buddy:spaces:list': () => [space],
+        'lexora:app:workspace-runtime:access': (_, input) => {
+          if (input.directoryId !== space.primaryDirectory.id || input.revision !== space.primaryDirectory.revision)
+            return { status: 'failed', reason: 'directory' }
+          return input.install === 'linux-x64' && downloaded ? { status: 'ready' } : { status: terminal ? 'install' : 'update', target: 'linux-x64' }
+        },
+        'lexora:app:workspace-runtime:manage': async (event, action, id) => {
+          if (!attempted) {
+            attempted = true
+            await new Promise((resolve) => {
+              ipcMain.once('fixture:fail-download', resolve)
+              event.sender.send('lexora:app:workspace-runtime:progress', { id, percent: 58 })
+            })
+            return { status: 'failed', reason: 'download' }
+          }
+          downloaded = action.type === (terminal ? 'import' : 'download') && action.target === 'linux-x64'
+          return downloaded ? { status: 'done' } : { status: 'failed', reason: 'download' }
+        },
+      })) {
+        ipcMain.removeHandler(channel)
+        ipcMain.handle(channel, handler)
+      }
+    }, { space, terminal })
+    await page.reload()
+    await expect(page.getByText('测试工作区', { exact: true }).first()).toBeVisible()
+    const toggle = page.getByTestId('context-panel-toggle')
+    if (await toggle.getAttribute('aria-expanded') === 'false')
+      await toggle.click()
+    if (terminal)
+      await add(page, '终端')
+    else
+      await page.getByTestId('task-context-open-files').click()
+    const prompt = page.getByTestId('workspace-runtime-prompt')
+    await expect(prompt).toContainText(terminal ? 'dev-server' : 'archlinux')
+    await page.getByTestId('task-context-panel').screenshot({ animations: 'disabled', path: testInfo.outputPath('runtime-prompt.png') })
+    await prompt.getByRole('button', { name: terminal ? '安装并启动终端' : '更新并加载文件' }).click()
+    await expect(prompt).toContainText('58%')
+    await app.evaluate(({ ipcMain }) => ipcMain.emit('fixture:fail-download'))
+    await expect(prompt.getByRole('alert')).toContainText('下载运行包失败')
+    await expect(prompt.getByRole('button', { name: '重试' })).toBeVisible()
+    await prompt.getByRole('button', { name: terminal ? '导入本地文件' : '重试' }).click()
+    await expect(prompt).toHaveCount(0)
+    if (terminal)
+      await expect(page.getByTestId('terminal-surface')).toHaveAttribute('data-state', 'ready')
+    else
+      await expect(page.getByTestId('context-file-tree').locator('[data-path="hello.txt"]')).toBeVisible()
+  })
 }
 
 test('directory picker groups complete paths by space and opens the selected binding', async ({ buddy }, testInfo) => {
@@ -211,8 +288,8 @@ function renderChanges(context, root) {
 }
 
 async function renderHistory(context, root) {
-  const { value } = await context.data.read({ source: 'repository.history', scope: 'bound' })
-  root.textContent = value.commits.map(commit => commit.summary).join(', ')
+  const { value, status } = await context.data.read({ source: 'repository.history', scope: 'bound' })
+  root.textContent = value ? value.commits.map(commit => commit.summary).join(', ') : `History: ${status}`
 }
 
 async function writeRepositoryPlugin(file) {
@@ -241,6 +318,130 @@ async function writeRepositoryPlugin(file) {
     'status.js': strToU8(`export const render = ${renderChanges.toString()}`),
     'history.js': strToU8(`export const render = ${renderHistory.toString()}`),
   }))
+}
+
+async function installRepositoryPlugin(app, page, testInfo) {
+  const packagePath = testInfo.outputPath('repository.lexora-extension')
+  await writeRepositoryPlugin(packagePath)
+  await app.evaluate(({ dialog }, file) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] })
+  }, packagePath)
+  await page.setViewportSize({ width: 1590, height: 850 })
+  const sidebar = page.locator('.desktop-app-sidebar')
+  await sidebar.getByRole('button', { name: '插件', exact: true }).click()
+  await page.getByTestId('extension-install-options').click()
+  await page.getByTestId('extension-install').click()
+  await page.getByTestId('extension-confirm-install').click()
+  await expect(page.getByTestId('extension-install-review')).toBeHidden()
+  await sidebar.getByRole('button', { name: '任务', exact: true }).click()
+}
+
+for (const feature of ['search', 'repository']) {
+  test(`workspace runtime keeps files usable and resumes ${feature} after an explicit feature update`, async ({ buddy }, testInfo) => {
+    const instance = await buddy.createInstance(`runtime-${feature}`)
+    const folder = path.join(instance.home, 'project')
+    await fs.mkdir(folder)
+    await fs.writeFile(path.join(folder, 'hello.txt'), 'example')
+    if (feature === 'repository') {
+      const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgSign=false', ...args], { cwd: folder })
+      git('init', '--quiet', '--initial-branch=main', '--template=')
+      git('add', 'hello.txt')
+      git('commit', '--quiet', '-m', 'Initial workspace')
+    }
+    const { app, page } = await instance.launch({ storageAuthority: 'sqlite' })
+    await createSpace(app, page, folder, '兼容工作区')
+    const space = await page.evaluate(async () => (await window.lexoraDesktop.localChat.spaces.list()).find(item => item.name === '兼容工作区'))
+    await app.evaluate(({ ipcMain }, { space, feature }) => {
+      space.ssh = { user: 'demo', uid: 1000, home: '/home/demo', alias: 'dev-server', identity: 'a'.repeat(64) }
+      const target = 'linux-x64'
+      const optionalUpdate = { version: '1.2.1', recommended: '1.2.3', target }
+      let installed = feature === 'repository'
+      let downloaded = false
+      let upgraded = false
+      globalThis.runtimeRequests = []
+      for (const [channel, handler] of Object.entries({
+        'lexora:buddy:spaces:list': () => [space],
+        'lexora:app:workspace-runtime:access': (_, input) => {
+          if (input.spaceId !== space.id || input.directoryId !== space.primaryDirectory.id || input.revision !== space.primaryDirectory.revision)
+            return { status: 'failed', reason: 'directory' }
+          globalThis.runtimeRequests.push([input.feature ?? 'base', input.install ?? 'check'])
+          if (!installed) {
+            if (input.install !== target)
+              return { status: 'install', target, cached: true }
+            installed = true
+          }
+          if (input.feature === feature && input.install === target && downloaded)
+            upgraded = true
+          if (upgraded)
+            return { status: 'ready' }
+          return input.feature ? { status: 'update', target, feature } : { status: 'ready', optionalUpdate }
+        },
+        'lexora:app:workspace-runtime:manage': (_, action) => {
+          globalThis.runtimeRequests.push([action.type, action.target])
+          if (feature === 'search' && globalThis.runtimeRequests.filter(([type]) => type === 'download').length === 1)
+            return { status: 'failed', reason: 'download' }
+          downloaded = action.type === 'download' && action.target === target
+          return downloaded ? { status: 'done' } : { status: 'failed', reason: 'cache' }
+        },
+      })) {
+        ipcMain.removeHandler(channel)
+        ipcMain.handle(channel, handler)
+      }
+    }, { space, feature })
+    await page.reload()
+    await expect(page.getByText('兼容工作区', { exact: true }).first()).toBeVisible()
+    const toggle = page.getByTestId('context-panel-toggle')
+    if (await toggle.getAttribute('aria-expanded') === 'false')
+      await toggle.click()
+    await page.getByTestId('task-context-open-files').click()
+    const panel = page.getByTestId('task-context-panel')
+    const prompt = panel.getByTestId('workspace-runtime-prompt')
+    const file = panel.getByTestId('context-file-tree').locator('[data-path="hello.txt"]')
+    const requests = () => app.evaluate(() => globalThis.runtimeRequests)
+    if (feature === 'search')
+      await prompt.getByRole('button', { name: '安装并加载文件' }).click()
+    await expect(file).toBeVisible()
+    await expect(prompt).toHaveCount(0)
+    await panel.locator('[data-file-sidebar="runtime"]').click()
+    await expect(prompt).toContainText('当前版本 v1.2.1 可以继续使用，也可更新至 v1.2.3')
+    await prompt.getByRole('button', { name: '返回文件' }).click()
+    await expect(file).toBeVisible()
+    expect(await requests()).toEqual(feature === 'search' ? [['base', 'check'], ['base', 'linux-x64']] : [['base', 'check']])
+    if (feature === 'repository')
+      await installRepositoryPlugin(app, page, testInfo)
+    const entry = panel.locator(`[data-file-sidebar="${feature === 'search' ? 'search' : 'tests.repository.changes'}"]`)
+    await entry.click()
+    await expect(prompt).toContainText(feature === 'search' ? '不支持目录搜索' : '不支持 Git 仓库操作')
+    await expect(panel.locator('.directory-search')).toHaveCount(0)
+    await expect(page.locator('iframe[data-extension-view]')).toHaveCount(0)
+    expect((await requests()).at(-1)).toEqual([feature, 'check'])
+    await panel.screenshot({ animations: 'disabled', path: testInfo.outputPath(`runtime-${feature}.png`) })
+    if (feature === 'search') {
+      await prompt.getByRole('button', { name: '更新并继续' }).click()
+      await expect(prompt.getByRole('alert')).toContainText('下载运行包失败')
+    }
+    await prompt.getByRole('button', { name: '返回文件' }).click()
+    await expect(file).toBeVisible()
+    if (feature === 'search')
+      await entry.click()
+    else
+      await page.locator('[data-header-launcher="tests.repository.graph"]').click()
+    await expect(prompt.getByRole('button', { name: '更新并继续' })).toBeVisible()
+    await expect(page.locator('iframe[data-extension-view]')).toHaveCount(0)
+    await prompt.getByRole('button', { name: '更新并继续' }).click()
+    await expect(prompt).toHaveCount(0)
+    expect((await requests()).slice(-3)).toEqual([[feature, 'check'], ['download', 'linux-x64'], [feature, 'linux-x64']])
+    if (feature === 'search') {
+      const query = panel.getByPlaceholder('搜索文件内容')
+      await expect(query).toBeFocused()
+      await query.fill('example')
+      await expect(panel.locator('[data-result-path="hello.txt"]').first()).toBeVisible()
+      await expect(panel.locator('[data-file-sidebar="runtime"]')).toHaveCount(0)
+    }
+    else {
+      await expect(page.frameLocator('iframe[data-extension-view]:visible').locator('body')).toContainText('Initial workspace')
+    }
+  })
 }
 
 test('chat opens bound files in one directory, and an installed extension can only open listed changes', async ({ buddy }, testInfo) => {
@@ -288,19 +489,7 @@ test('chat opens bound files in one directory, and an installed extension can on
     const graphAction = page.locator('[data-header-launcher="tests.repository.graph"]')
     await expect(changes).toHaveCount(0)
     await expect(graphAction).toHaveCount(0)
-    const packagePath = testInfo.outputPath('repository.lexora-extension')
-    await writeRepositoryPlugin(packagePath)
-    await app.evaluate(({ dialog }, file) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] })
-    }, packagePath)
-    await page.setViewportSize({ width: 1590, height: 850 })
-    const sidebar = page.locator('.desktop-app-sidebar')
-    await sidebar.getByRole('button', { name: '插件', exact: true }).click()
-    await page.getByTestId('extension-install-options').click()
-    await page.getByTestId('extension-install').click()
-    await page.getByTestId('extension-confirm-install').click()
-    await expect(page.getByTestId('extension-install-review')).toBeHidden()
-    await sidebar.getByRole('button', { name: '任务', exact: true }).click()
+    await installRepositoryPlugin(app, page, testInfo)
     if (await page.getByTestId('context-panel-maximize').getAttribute('aria-pressed') === 'false')
       await page.getByTestId('context-panel-maximize').click()
     await changes.click()

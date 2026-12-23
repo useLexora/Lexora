@@ -1,30 +1,33 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import type { DownloadSettings } from '../../shared/network/downloadSettings.ts'
 import type { WorkspaceRuntimeTarget } from '../../shared/releases/workspaceRuntime.ts'
 import type { LinuxWorkspace, SshWorkspace, WorkspaceRuntimeRelease, WslDirectoryPage, WslWorkspace } from '../../shared/spaces/linuxWorkspace.ts'
 import type { Distribution } from '../wsl/wslTransport.ts'
+import type { RuntimeDownloadSettings } from './workspaceRuntimeDownload.ts'
 import { execFile, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { posix } from 'node:path'
-import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import { z } from 'zod'
+import { compareReleaseVersions, releaseVersionSchema } from '../../shared/releases/version.ts'
 import { workspaceRuntimeTargets } from '../../shared/releases/workspaceRuntime.ts'
 import { sameLinuxWorkspace, workspaceRuntimeReleaseSchema } from '../../shared/spaces/linuxWorkspace.ts'
+import { verifyFileEngineProbe } from '../native/workspaceProtocol.ts'
 import { checkSshLoginFailure, launchTransport, sshCommand } from '../ssh/sshTransport.ts'
 import { resolveDistribution, wslCommand } from '../wsl/wslTransport.ts'
 import { createLinuxFileUpload } from './fileUpload.ts'
-import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from './workspaceRuntimeDownload.ts'
+import { cachedRuntime } from './workspaceRuntimeCache.ts'
+import { developmentRuntime, importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from './workspaceRuntimeDownload.ts'
 
 export { listWslDistributions } from '../wsl/wslTransport.ts'
 
 const execute = promisify(execFile)
 const targetSchema = z.enum(workspaceRuntimeTargets)
+const probeLimit = 8192
 
 type Host = { distribution: Distribution } | { ssh: SshWorkspace }
-type Runtime<Connection extends Host> = Connection & { uid: number, release: WorkspaceRuntimeRelease }
+type Runtime<Connection extends Host> = Connection & { uid: number, release: WorkspaceRuntimeRelease, extensions?: ReadonlySet<string> }
 export type PreparedWslRuntime = Runtime<{ distribution: Distribution }>
 export type PreparedLinuxRuntime = Runtime<Host>
 export interface LinuxShellTarget {
@@ -104,6 +107,28 @@ async function readDistributionIdentity(distribution: Distribution, bootstrap: s
   return { distribution, ...readIdentity(stdout) }
 }
 
+export async function inspectLinuxInstallation(workspace: LinuxWorkspace, version: string, bootstrap: string, signal?: AbortSignal) {
+  return inventory(host(workspace), workspace.uid, version, bootstrap, signal, workspace)
+}
+
+async function inventory(connection: Host, uid: number, version: string, bootstrap: string, signal?: AbortSignal, workspace?: LinuxWorkspace) {
+  const args = [workspace ? 'inventory' : 'available', String(uid), workspace?.user ?? '', workspace?.home ?? '']
+  const output = await runProbe(connection, bootstrap, args, signal, 64 * 1024)
+  const [arch, ...entries] = output.trimEnd().split('\n')
+  const target = targetSchema.parse(arch)
+  const recommended = releaseVersionSchema.parse(version)
+  const candidates: WorkspaceRuntimeRelease[] = []
+  for (const entry of entries) {
+    const [installed, sha256] = entry.split(' ')
+    const result = workspaceRuntimeReleaseSchema.safeParse({ version: installed, target, sha256 })
+    if (result.success && compareReleaseVersions(result.data.version, recommended) <= 0)
+      candidates.push(result.data)
+  }
+  candidates.sort((a, b) => compareReleaseVersions(b.version, a.version))
+  const status: 'present' | 'update' | 'install' = candidates[0]?.version === recommended ? 'present' : entries.length ? 'update' : 'install'
+  return { target, status, candidates }
+}
+
 export async function inspectWslDirectory(distribution: Distribution, uid: number, path: string, offset: number | null, bootstrap: string, signal?: AbortSignal): Promise<WslDirectoryPage> {
   const page = await inspectDirectory({ distribution }, uid, path, offset, bootstrap, signal)
   const { user, home, ...listing } = page
@@ -132,10 +157,22 @@ async function inspectDirectory(target: Host, uid: number, path: string, offset:
 }
 
 interface RuntimeIdentity { uid: number, target: WorkspaceRuntimeTarget }
+
+export function verifyRuntimeProbe(output: string, identity: RuntimeIdentity) {
+  const [owner, hello, shutdown, end, ...extra] = output.split('\n')
+  if (end !== '\0' || extra.length)
+    throw new Error('WORKSPACE_PROTOCOL_INVALID')
+  const checked = readIdentity(`${owner}\n`)
+  if (checked.uid !== identity.uid || checked.target !== identity.target)
+    throw new Error('WSL_RUNTIME_IDENTITY_INVALID')
+  return verifyFileEngineProbe(hello, shutdown)
+}
+
 interface RuntimeArchive {
   release: WorkspaceRuntimeRelease
   bootstrap: string
   getArchive: () => Promise<string>
+  validate?: () => void
   signal?: AbortSignal
 }
 
@@ -146,40 +183,61 @@ export function prepareWslWorkspaceRuntime(options: RuntimeArchive & { identity:
 async function prepareRuntime<T extends Host>(connection: T, identity: RuntimeIdentity, options: RuntimeArchive): Promise<Runtime<T>> {
   const release = workspaceRuntimeReleaseSchema.parse(options.release)
   const { bootstrap, signal } = options
-  const { uid, target } = identity
-  if (target !== release.target)
+  if (identity.target !== release.target)
     throw new Error('WSL_RUNTIME_TARGET_CHANGED')
-  const args = (action: string) => [action, release.version, release.sha256, String(uid)]
-  const check = async () => {
-    const checked = readIdentity(await runProbe(connection, bootstrap, args('check'), signal))
-    if (checked.uid !== uid || checked.target !== target)
-      throw new Error('WSL_RUNTIME_IDENTITY_INVALID')
-    return { ...connection, uid, release }
-  }
+  const check = () => checkInstalled(connection, identity, release, bootstrap, signal)
   try {
     return await check()
   }
   catch (error) {
-    if (!needsInstall(error as { code?: unknown, stdout?: string }))
+    if (!canReplaceRuntime(error))
       throw error
+    const archive = await options.getArchive()
+    options.validate?.()
+    await installRuntime(connection, identity, { bootstrap, release, archive, signal, validate: options.validate })
+    return check()
   }
-  const archive = await options.getArchive()
+}
+
+function canReplaceRuntime(error: unknown) {
+  return error instanceof Error && (error.message === 'WORKSPACE_PROTOCOL_INVALID' || needsInstall(error as { code?: unknown, stdout?: string }))
+}
+
+async function checkInstalled<T extends Host>(connection: T, identity: RuntimeIdentity, release: WorkspaceRuntimeRelease, bootstrap: string, signal?: AbortSignal): Promise<Runtime<T>> {
+  const output = await runProbe(connection, bootstrap, ['check', release.version, release.sha256, String(identity.uid)], signal, probeLimit)
+  const extensions = verifyRuntimeProbe(output, identity)
+  return { ...connection, uid: identity.uid, release, extensions }
+}
+
+async function installRuntime(connection: Host, identity: RuntimeIdentity, options: Omit<RuntimeArchive, 'getArchive'> & { archive: string }) {
+  const { archive, bootstrap, release, signal } = options
+  const info = await lstat(archive)
+  const { size } = info
+  if (!info.isFile() || !Number.isSafeInteger(size) || size <= 0)
+    throw new Error('WSL_RUNTIME_ARCHIVE_INVALID')
   signal?.throwIfAborted()
-  const call = command(connection, bootstrap, args('install'))
-  const install = launchTransport(call, () => execute(call.binary, call.args, { env: call.env, windowsHide: true, timeout: 120_000, maxBuffer: 8192, signal }))
+  const call = command(connection, bootstrap, ['install', release.version, release.sha256, String(identity.uid), String(size)])
+  const install = launchTransport(call, () => execute(call.binary, call.args, { env: call.env, windowsHide: true, timeout: 120_000, maxBuffer: probeLimit, signal }))
   const child = install.child
-  const hash = createHash('sha256')
-  const checksum = new Transform({
-    transform(chunk, _encoding, callback) {
-      hash.update(chunk)
-      callback(null, chunk)
-    },
-    flush(callback) {
-      callback(hash.digest('hex') === release.sha256 ? null : new Error('WSL_RUNTIME_ARCHIVE_INVALID'))
-    },
-  })
   try {
-    await Promise.all([install, pipeline(createReadStream(archive), checksum, child.stdin!, { signal })])
+    const upload = pipeline(createReadStream(archive, { end: size - 1 }), child.stdin!, { signal, end: false })
+    const activate = async () => {
+      let output = ''
+      for await (const chunk of child.stdout!.iterator({ destroyOnReturn: false })) {
+        output += chunk
+        if (!output.includes('\0'))
+          continue
+        verifyRuntimeProbe(output, identity)
+        await upload
+        options.validate?.()
+        signal?.throwIfAborted()
+        child.stdin!.end('activate\n')
+        return
+      }
+      await install
+      throw new Error('WORKSPACE_PROTOCOL_INVALID')
+    }
+    await Promise.all([install, upload, activate()])
   }
   catch (error) {
     const code = (error as NodeJS.ErrnoException).code
@@ -193,11 +251,13 @@ async function prepareRuntime<T extends Host>(connection: T, identity: RuntimeId
       if (failure.killed && failure === error)
         throw new Error('WSL_RUNTIME_TIMEOUT', { cause: error })
     })
+    options.validate?.()
+    if (error instanceof Error && (error.message === 'WORKSPACE_PROTOCOL_INVALID' || error.message === 'WSL_RUNTIME_IDENTITY_INVALID'))
+      throw error
     if ('ssh' in connection)
       throw new Error('SSH_INSTALL_FAILED')
     throw error
   }
-  return check()
 }
 
 interface ReleaseOptions {
@@ -206,15 +266,16 @@ interface ReleaseOptions {
   developmentDirectory?: string
   version: string
   signal: AbortSignal
-  settings?: DownloadSettings
+  settings?: RuntimeDownloadSettings
+  validate?: () => void
+  confirmInstall?: (target: WorkspaceRuntimeTarget, size: number, version: string) => Promise<void>
+  inventory?: Awaited<ReturnType<typeof inspectLinuxInstallation>>
+  mode?: 'inspect' | 'reuse' | 'recommended'
   localPackage?: { archive: string, checksumDirectory: string }
   get?: (url: string, init: { signal: AbortSignal, headers?: Record<string, string> }) => Promise<Response>
 }
 
-export async function prepareReleasedLinuxRuntime(options: ReleaseOptions & {
-  workspace: LinuxWorkspace
-  confirmInstall?: (target: WorkspaceRuntimeTarget, size: number) => Promise<void>
-}): Promise<PreparedLinuxRuntime> {
+export async function prepareReleasedLinuxRuntime(options: ReleaseOptions & { workspace: LinuxWorkspace }): Promise<PreparedLinuxRuntime> {
   const { workspace, bootstrap, signal } = options
   if (!('alias' in workspace))
     return prepareReleasedWslRuntime({ ...options, workspace })
@@ -222,17 +283,7 @@ export async function prepareReleasedLinuxRuntime(options: ReleaseOptions & {
   const identity = readIdentity(await runProbe(connection, bootstrap, ['identity'], signal))
   if (identity.uid !== workspace.uid)
     throw new Error('WSL_WORKSPACE_USER_CHANGED')
-  const source = await resolveWorkspaceRuntimeDownload({ ...options, target: identity.target })
-  return prepareRuntime(connection, identity, {
-    bootstrap,
-    signal,
-    release: source.release,
-    async getArchive() {
-      await options.confirmInstall?.(identity.target, source.size)
-      signal.throwIfAborted()
-      return source.getArchive()
-    },
-  })
+  return prepareRelease(connection, identity, options)
 }
 
 export async function prepareReleasedWslRuntime(options: ReleaseOptions & ({ distributionId: string, workspace?: never } | { workspace: WslWorkspace, distributionId?: never })): Promise<PreparedWslRuntime> {
@@ -242,10 +293,47 @@ export async function prepareReleasedWslRuntime(options: ReleaseOptions & ({ dis
     : await probeWslIdentity(options.distributionId, bootstrap, signal)
   if (workspace && identity.uid !== workspace.uid)
     throw new Error('WSL_WORKSPACE_USER_CHANGED')
-  const source = options.localPackage
-    ? await importWorkspaceRuntimeArchive({ ...options, ...options.localPackage, target: identity.target })
-    : await resolveWorkspaceRuntimeDownload({ ...options, target: identity.target })
-  return prepareWslWorkspaceRuntime({ identity, bootstrap, signal, ...source })
+  return prepareRelease({ distribution: identity.distribution }, identity, options)
+}
+
+async function prepareRelease<T extends Host>(connection: T, identity: RuntimeIdentity, options: ReleaseOptions & { workspace?: LinuxWorkspace }): Promise<Runtime<T>> {
+  const { signal, bootstrap, version, localPackage } = options
+  const { target, uid } = identity
+  if (options.inventory && options.inventory.target !== target)
+    throw new Error('WSL_RUNTIME_TARGET_CHANGED')
+  let source = localPackage
+    ? await importWorkspaceRuntimeArchive({ ...options, ...localPackage, target })
+    : await developmentRuntime({ ...options, target })
+  if (!source && options.mode !== 'recommended') {
+    const installed = options.inventory ?? await inventory(connection, uid, version, bootstrap, signal, options.workspace)
+    if (installed.target !== target)
+      throw new Error('WSL_RUNTIME_TARGET_CHANGED')
+    for (const release of installed.candidates) {
+      try {
+        return await checkInstalled(connection, identity, release, bootstrap, signal)
+      }
+      catch (error) {
+        if (!canReplaceRuntime(error))
+          throw error
+      }
+    }
+    if (options.mode === 'inspect')
+      throw new Error('WORKSPACE_RUNTIME_REPAIR_REQUIRED')
+    if (installed.status === 'install')
+      source = await cachedRuntime(options.directory, version, target)
+  }
+  source ??= await resolveWorkspaceRuntimeDownload({ ...options, target, developmentDirectory: undefined })
+  return prepareRuntime(connection, identity, {
+    bootstrap,
+    signal,
+    release: source.release,
+    validate: options.validate,
+    async getArchive() {
+      await options.confirmInstall?.(identity.target, source.size, source.release.version)
+      signal.throwIfAborted()
+      return source.getArchive()
+    },
+  })
 }
 
 export async function startWslFileService(runtime: PreparedWslRuntime, profileId: string, bootstrap: string, signal?: AbortSignal): Promise<ChildProcessWithoutNullStreams> {

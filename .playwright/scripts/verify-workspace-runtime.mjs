@@ -9,8 +9,9 @@ import process from 'node:process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { inspectLinuxDirectory, inspectWslDirectory, prepareReleasedLinuxRuntime, prepareWslWorkspaceRuntime, probeWslIdentity, readLinuxFileBytes, searchLinuxFiles, spawnLinuxFileService, spawnLinuxShellSupervisor, startWslFileService, statLinuxPath } from '../../apps/buddy/platform/linuxWorkspace/workspaceRuntime.ts'
+import { inspectLinuxDirectory, inspectLinuxInstallation, inspectWslDirectory, prepareReleasedLinuxRuntime, prepareWslWorkspaceRuntime, probeWslIdentity, readLinuxFileBytes, searchLinuxFiles, spawnLinuxFileService, spawnLinuxShellSupervisor, startWslFileService, statLinuxPath, verifyRuntimeProbe } from '../../apps/buddy/platform/linuxWorkspace/workspaceRuntime.ts'
 import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from '../../apps/buddy/platform/linuxWorkspace/workspaceRuntimeDownload.ts'
+import { fileEngineReady, terminalReady } from '../../apps/buddy/platform/native/workspaceProtocol.ts'
 import { SshHostStore } from '../../apps/buddy/platform/ssh/sshHosts.ts'
 import { probeSshWorkspace, sshCommand } from '../../apps/buddy/platform/ssh/sshTransport.ts'
 import { RELEASES_API, REPOSITORY_URL } from '../../apps/buddy/shared/releases/repository.ts'
@@ -26,7 +27,7 @@ async function verifyHostDownload(directory, version, target, bytes, digest) {
     { name, state: 'uploaded', size: bytes.length, digest: `sha256:${digest}`, browser_download_url: url },
   ] }
   const requests = []
-  const options = { directory, version, target, signal: AbortSignal.timeout(20_000) }
+  const options = { directory, version, target, checksumDirectory: join(directory, 'trusted'), signal: AbortSignal.timeout(20_000) }
   let corrupt = true
   const get = async (requested) => {
     requests.push(requested)
@@ -42,6 +43,8 @@ async function verifyHostDownload(directory, version, target, bytes, digest) {
   const [first, second] = await Promise.all([download.getArchive(), download.getArchive()])
   assert.equal(first, second)
   assert.deepEqual(await readFile(first), bytes)
+  await mkdir(options.checksumDirectory)
+  await writeFile(join(options.checksumDirectory, `${name}.sha256`), `${digest}  ${name}\n`)
   for (const behavior of ['resume', 'ignore', 'invalid-range', 'wrong-bytes']) {
     await rm(first, { force: true })
     let attempts = 0
@@ -89,9 +92,11 @@ async function verifyHostDownload(directory, version, target, bytes, digest) {
 async function verifyOfflineImport(home, archive, version, target, bytes, digest) {
   const directory = join(home, 'offline-cache')
   const selected = join(home, '离线安装包.tar.gz')
+  const checksumDirectory = join(home, 'trusted')
   const options = { directory, archive: selected, version, target, signal: AbortSignal.timeout(30_000) }
-  const checksumDirectory = dirname(resolve(archive))
   const name = workspaceRuntimeArtifactName(version, target)
+  await mkdir(checksumDirectory)
+  await writeFile(join(checksumDirectory, `${name}.sha256`), `${digest}  ${name}\n`)
   await copyFile(archive, selected)
   await writeFile(`${selected}.sha256`, `${digest}  ${name}\n`)
   await assert.rejects(importWorkspaceRuntimeArchive({ ...options, checksumDirectory: join(home, 'missing') }), /WSL_LOCAL_VERIFICATION_UNAVAILABLE/)
@@ -105,19 +110,12 @@ async function verifyOfflineImport(home, archive, version, target, bytes, digest
   await writeFile(selected, Buffer.alloc(bytes.length))
   await assert.rejects(importWorkspaceRuntimeArchive({ ...options, checksumDirectory }), /WSL_LOCAL_PACKAGE_INVALID/)
   await rm(selected)
-  const reused = await resolveWorkspaceRuntimeDownload({ ...options, get: async () => assert.fail('Offline import must survive restart without a request') })
+  const reused = await resolveWorkspaceRuntimeDownload({ ...options, checksumDirectory, get: async () => assert.fail('Offline import must survive restart without a request') })
   assert.deepEqual(reused.release, imported.release)
   const cached = await reused.getArchive()
   assert.equal(cached, await imported.getArchive())
   assert.deepEqual(await readFile(cached), bytes)
   return cached
-}
-
-function assertFileEngineReady(frame) {
-  const { search, repository, ...ready } = frame
-  assert.deepEqual(ready, { event: 'ready', version: 2 })
-  if (search !== undefined || repository !== undefined)
-    assert.deepEqual({ search, repository }, { search: true, repository: true })
 }
 
 async function verifyExternalChange(open, path, change) {
@@ -136,7 +134,7 @@ async function verifyExternalChange(open, path, change) {
     }
   }
   try {
-    assertFileEngineReady(await nextMatching(frame => frame.event === 'ready'))
+    fileEngineReady.parse(await nextMatching(frame => frame.event === 'ready'))
     child.stdin.write(`${JSON.stringify({ id: 1, command: { type: 'register', key: 'watched', path, watch: true } })}\n`)
     assert((await nextMatching(frame => frame.id === 1)).result)
     await change()
@@ -216,7 +214,7 @@ async function verifyTerminal(bootstrap, version, digest, uid, home, user, cwd) 
       for await (const line of lines) {
         const frame = JSON.parse(line)
         if (!frames.length) {
-          assert.deepEqual(frame, { type: 'ready' })
+          terminalReady.parse(frame)
           const data = `test -t 0 && test -t 1 || exit 12; printf '\\n'; printf '%s\\n' "$(pwd -P)" "$(id -u)" "$HOME" "$SHELL" "$PATH" "\${LC_ALL-unset}" "$(umask)" "$(stty size)" "$TERM"; exit 23\r`
           child.stdin.write(`${JSON.stringify({ type: 'resize', cols: 93, rows: 31 })}\n${JSON.stringify({ type: 'input', data })}\n`)
         }
@@ -253,7 +251,7 @@ async function fileCommands(input, open) {
     parts.push(chunk)
   assert.equal(await exit, 0, Buffer.concat(stderr).toString('utf8'))
   const [ready, ...results] = Buffer.concat(parts).toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line))
-  assertFileEngineReady(ready)
+  fileEngineReady.parse(ready)
   return results.filter(row => row.id)
 }
 
@@ -270,9 +268,12 @@ async function verifySsh(archive, alias, bootstrap, version) {
       return (await promisify(execFile)(call.binary, call.args, { env: call.env, timeout: 15_000 })).stdout.trim()
     }
     const target = await fixture('case "$(uname -m)" in x86_64) echo linux-x64 ;; aarch64) echo linux-arm64 ;; *) exit 9 ;; esac')
-    const options = { workspace, directory, version, target, signal, bootstrap }
-    await importWorkspaceRuntimeArchive({ ...options, archive, checksumDirectory: dirname(archive) })
+    const options = { workspace, directory, version, target, signal, bootstrap, developmentDirectory: dirname(resolve(archive)) }
+    await importWorkspaceRuntimeArchive({ ...options, archive, checksumDirectory: options.developmentDirectory })
     const runtime = await prepareReleasedLinuxRuntime(options)
+    const installed = await inspectLinuxInstallation(workspace, version, bootstrap, signal)
+    assert.equal(installed.status, 'present')
+    assert.ok(installed.candidates.some(candidate => candidate.sha256 === runtime.release.sha256))
     await hosts.update({ action: 'import', workspace })
     await hosts.authorize(workspace)
     const root = await fixture('mktemp -d /tmp/lexora-ssh-XXXXXXXX')
@@ -424,13 +425,20 @@ async function main() {
   const profileId = randomUUID()
   const uid = String(process.getuid())
 
-  function run(action, { input, args = [], sha256 = digest, expectedUid = uid, status = 0, stderr, env } = {}) {
-    const parameters = action === 'metadata' ? [expectedUid, ...args] : [version, sha256, expectedUid, ...args]
+  function run(action, { input, args = [], sha256 = digest, expectedUid = uid, status = 0, stderr, env, activate = true } = {}) {
+    const parameters = action === 'inventory' ? [expectedUid, userInfo().username, home, ...args] : action === 'metadata' ? [expectedUid, ...args] : [version, sha256, expectedUid, ...args]
+    if (action === 'install') {
+      parameters.push(String(input.length))
+      if (activate)
+        input = Buffer.concat([input, Buffer.from('activate\n')])
+    }
     const result = spawnSync('/bin/sh', [script, action, ...parameters], { input, encoding: 'utf8', env: { HOME: home, ...env }, timeout: 15_000 })
     assert.ifError(result.error)
     assert.equal(result.status, status, result.stderr)
     if (stderr !== undefined)
       assert.equal(result.stderr, `${stderr}\n`)
+    if (!status && (action === 'check' || action === 'install'))
+      verifyRuntimeProbe(result.stdout, { target: `linux-${process.arch}`, uid: Number(uid) })
     return result.stdout
   }
 
@@ -438,19 +446,28 @@ async function main() {
     const input = requests.map((command, id) => JSON.stringify({ id: id + 1, command })).join('\n')
     const output = run('files', { args: [profileId], input: `${input}\n` })
     const [ready, ...frames] = output.trimEnd().split('\n').map(line => JSON.parse(line))
-    assertFileEngineReady(ready)
+    fileEngineReady.parse(ready)
     return frames.filter(frame => frame.id)
   }
 
   try {
-    await verifyHostDownload(join(home, 'host-cache'), version, `linux-${process.arch}`, bytes, digest)
-    const imported = await verifyOfflineImport(home, archive, version, `linux-${process.arch}`, bytes, digest)
+    const fixtureVersion = '0.0.0-beta.1'
+    const target = `linux-${process.arch}`
+    const name = workspaceRuntimeArtifactName(version, target)
+    assert.equal(await readFile(`${archive}.sha256`, 'utf8'), `${digest}  ${name}\n`)
+    await verifyHostDownload(join(home, 'host-cache'), fixtureVersion, target, bytes, digest)
+    const imported = await verifyOfflineImport(home, archive, fixtureVersion, target, bytes, digest)
     await mkdir(workspace)
+    assert.equal(run('inventory'), `${target}\n`)
+    run('inventory', { expectedUid: String(Number(uid) + 1), status: 7 })
     run('check', { status: 3 })
     run('install', { input: bytes.subarray(0, bytes.length / 2), status: 1 })
     run('check', { status: 3 })
+    run('install', { input: bytes, activate: false, status: 1, stderr: 'WORKSPACE_PROTOCOL_INVALID' })
+    run('check', { status: 3 })
     run('install', { input: await readFile(imported) })
-    assert.equal(run('check'), `linux-${process.arch} ${uid}\n`)
+    assert.equal(run('inventory'), `${target}\n${version} ${digest}\n`)
+    run('check')
     assert.equal(run('metadata', { args: [join(workspace, 'missing.txt')], status: 8 }), 'WORKSPACE_PATH_NOT_FOUND')
     const shellArgs = [home, userInfo().username, workspace]
     const wrongUid = String(Number(uid) + 1)
@@ -486,7 +503,7 @@ async function main() {
       finally {
         await chmod(state, 0o700)
       }
-      assert.equal(run('check'), `linux-${process.arch} ${uid}\n`)
+      run('check')
     }
     assert.equal(run('files', { expectedUid: wrongUid, args: [profileId], status: 7 }), 'WORKSPACE_USER_CHANGED')
     const register = { type: 'register', key: 'workspace', path: workspace }
@@ -513,15 +530,15 @@ async function main() {
       rejectTerminal('WSL_RUNTIME_DAMAGED')
       run('install', { input: bytes })
     }
-    const manifest = join(installed, 'files.sha256')
-    const incomplete = (await readFile(manifest, 'utf8')).split('\n').filter(line => !line.endsWith('  lexora-buddy-terminal')).join('\n')
-    await writeFile(manifest, incomplete)
-    await writeFile(join(installed, '.manifest.sha256'), `${createHash('sha256').update(incomplete).digest('hex')}  files.sha256\n`)
-    rejectTerminal('WSL_RUNTIME_DAMAGED')
-    assert.equal(run('check', { status: 4 }), 'WORKSPACE_RUNTIME_DAMAGED\n')
-    run('install', { input: bytes })
+    const binary = join(installed, 'lexora-buddy-terminal')
+    await rm(join(installed, 'files.sha256'))
     run('check')
-    await writeFile(join(installed, 'files.sha256'), `${(await readFile(join(installed, 'files.sha256'), 'utf8')).split('\n')[0]}\n`)
+    await rm(binary)
+    await symlink('/bin/true', binary)
+    rejectTerminal('WSL_RUNTIME_DAMAGED')
+    run('check', { status: 4 })
+    run('install', { input: bytes })
+    await chmod(binary, 0o777)
     run('check', { status: 4 })
     run('install', { input: bytes })
     run('check')

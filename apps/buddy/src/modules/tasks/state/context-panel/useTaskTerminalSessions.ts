@@ -1,6 +1,7 @@
 import type { DesktopTerminalApi, TerminalPresentation, TerminalTarget } from '@buddy-shared/terminal/desktopTerminal'
 import type { ContextPanelScope, TaskContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
 import type { useTaskContextPanel } from './useTaskContextPanel'
+import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
 import { onScopeDispose } from 'vue'
 import { taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
 
@@ -41,17 +42,58 @@ export function useTaskTerminalSessions(port: TerminalPanelPort, context: Return
     context.presentTerminal(existing ?? tab)
   }
 
-  async function create(spaceId: string | null, current: () => boolean, targetGroup?: string) {
-    const request = { scope: context.scope.value, groupId: targetGroup }
+  function create(spaceId: string | null, current: () => boolean, targetGroup?: string) {
+    const space = context.fileSpaces.value.find(space => space.id === spaceId)
+    const directory = space?.primaryDirectory
+    if (space && directory && !directory.revokedAt && linuxWorkspaceOf(space)) {
+      context.registerTerminal({
+        kind: 'terminal',
+        id: `terminal-setup:${crypto.randomUUID()}`,
+        scope: context.scope.value,
+        sessionId: null,
+        runtimeTarget: { spaceId: space.id, directoryId: directory.id, revision: directory.revision },
+      }, current(), targetGroup)
+      return
+    }
+    return launch(spaceId, current, targetGroup)
+  }
+
+  const starting = new Set<string>()
+  async function resume(tab: TaskTerminalContextTab) {
+    const target = tab.runtimeTarget
+    if (!target || starting.has(tab.id) || !context.hasTab(tab.id))
+      return
+    const directory = context.fileSpaces.value.find(space => space.id === target.spaceId)?.primaryDirectory
+    if (directory?.id !== target.directoryId || directory.revision !== target.revision || directory.revokedAt) {
+      context.closeTab(tab.id)
+      return port.onError('directory')
+    }
+    starting.add(tab.id)
+    try {
+      await launch(target.spaceId, () => context.groupActiveTab(context.groupOf(tab.id))?.id === tab.id, context.groupOf(tab.id), tab)
+    }
+    finally {
+      starting.delete(tab.id)
+      context.closeTab(tab.id)
+    }
+  }
+
+  async function launch(spaceId: string | null, current: () => boolean, targetGroup?: string, setup?: TaskTerminalContextTab) {
+    const request = { scope: setup?.scope ?? context.scope.value, groupId: targetGroup }
     pending.add(request)
     try {
       const session = await port.api.create(targetFor(request.scope, spaceId))
       if (!session)
         return
+      if (!pending.has(request) || (setup && !context.hasTab(setup.id))) {
+        if ('id' in session)
+          await port.api.close(session.id)
+        return
+      }
       if ('error' in session)
         return port.onError(session.error)
       const tab = terminalTab(request.scope, session)
-      if (!pending.has(request) || !context.registerTerminal(tab, current(), request.groupId))
+      if (!context.registerTerminal(tab, current(), setup ? context.groupOf(setup.id) : request.groupId))
         await port.api.close(session.id)
     }
     catch (error) {
@@ -63,6 +105,8 @@ export function useTaskTerminalSessions(port: TerminalPanelPort, context: Return
   }
 
   async function release(tab: TaskTerminalContextTab) {
+    if (!tab.sessionId)
+      return true
     try {
       await port.api.close(tab.sessionId)
       return true
@@ -74,7 +118,7 @@ export function useTaskTerminalSessions(port: TerminalPanelPort, context: Return
   }
 
   async function confirmTabs(tabs: readonly TaskContextTab[], windowId?: string) {
-    const ids = tabs.flatMap(tab => tab.kind === 'terminal' ? [tab.sessionId] : [])
+    const ids = tabs.flatMap(tab => tab.kind === 'terminal' && tab.sessionId ? [tab.sessionId] : [])
     try {
       const states = await Promise.all(ids.map(id => port.api.snapshot(id)))
       const count = states.filter(state => state?.exitCode === null).length
@@ -91,7 +135,7 @@ export function useTaskTerminalSessions(port: TerminalPanelPort, context: Return
       if (request.scope === scope)
         pending.delete(request)
     }
-    const ids = removed.flatMap(tab => tab.kind === 'terminal' ? [tab.sessionId] : [])
+    const ids = removed.flatMap(tab => tab.kind === 'terminal' && tab.sessionId ? [tab.sessionId] : [])
     return () => Promise.all(ids.map(id => port.api.close(id)))
   }
 
@@ -106,5 +150,5 @@ export function useTaskTerminalSessions(port: TerminalPanelPort, context: Return
     return confirmTabs(context.allTabs.value.filter(tab => tab.scope === scope), windowId)
   }
 
-  return { create, release, confirmTabs, confirmDiscard, discard, adoptDraft }
+  return { create, resume, release, confirmTabs, confirmDiscard, discard, adoptDraft }
 }

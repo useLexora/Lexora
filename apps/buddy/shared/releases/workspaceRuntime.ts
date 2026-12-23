@@ -20,14 +20,23 @@ export interface WorkspaceRuntimeCacheEntry {
   archiveDigest?: string
 }
 
+export interface CachedRuntimeArchive {
+  verified?: boolean
+  version: string
+  target: WorkspaceRuntimeTarget
+  archiveDigest: string
+  bytes: number
+}
+
 export interface WorkspaceRuntimeCache {
   version: string
   entries: WorkspaceRuntimeCacheEntry[]
+  previous?: CachedRuntimeArchive[]
 }
 
 export type WorkspaceRuntimeCacheAction
   = | { type: 'download' | 'import', target: WorkspaceRuntimeTarget }
-    | { type: 'clear', target: WorkspaceRuntimeTarget, archiveDigest: string }
+    | { type: 'clear', target: WorkspaceRuntimeTarget, archiveDigest: string, version?: string }
 
 export type WorkspaceRuntimeCacheResult
   = | { status: 'done' | 'canceled' }

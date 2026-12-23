@@ -416,6 +416,71 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
   expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
+async function openRuntimeMap(buddy, compatible) {
+  const instance = await buddy.createInstance(compatible ? 'connection-runtime-compatible' : 'connection-runtime-update')
+  const { app, page } = await instance.launch({ storageAuthority: 'sqlite' })
+  await app.evaluate(({ ipcMain }, compatible) => {
+    const inspect = 'lexora:app:workspace-runtime:inspect'
+    const manage = 'lexora:app:workspace-runtime:manage'
+    let updated = false
+    ipcMain.removeHandler(inspect)
+    ipcMain.removeHandler(manage)
+    ipcMain.handle(inspect, () => ({
+      version: '1.2.3',
+      entries: [
+        { target: 'linux-x64', status: updated ? 'verified' : 'missing', verification: 'bundled', bytes: updated ? 1024 : 0, archiveDigest: updated ? 'a'.repeat(64) : undefined },
+        { target: 'linux-arm64', status: 'missing', verification: 'bundled', bytes: 0 },
+      ],
+      previous: [
+        { target: 'linux-x64', version: '1.2.2', bytes: 2048, archiveDigest: 'b'.repeat(64) },
+        ...compatible ? [{ target: 'linux-x64', version: '1.2.1', bytes: 1024, archiveDigest: 'c'.repeat(64), verified: true }] : [],
+      ],
+    }))
+    ipcMain.handle(manage, (_, action) => {
+      updated = action.type === 'download' && action.target === 'linux-x64'
+      return updated ? { status: 'done' } : { status: 'failed', reason: 'cache' }
+    })
+  }, compatible)
+  await page.locator('#desktop-app-sidebar nav').getByRole('button', { name: '连接', exact: true }).click()
+  const runtime = page.getByTestId('connection-map').locator('[data-connection-kind="runtime"]')
+  return { page, runtime }
+}
+
+test('runtime panel distinguishes an upgrade from a first download and keeps cache actions secondary', async ({ buddy }, testInfo) => {
+  const { page, runtime } = await openRuntimeMap(buddy, false)
+  await expect(runtime).toHaveAccessibleName(/需要更新/)
+  await runtime.click()
+  const details = page.getByTestId('connection-details')
+  await expect(details).toContainText('v1.2.2 → v1.2.3')
+  await expect(details.getByRole('button', { name: '下载', exact: true })).toHaveCount(1)
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('runtime-update.png') })
+  await details.getByRole('button', { name: '更新本机运行包' }).click()
+  await expect(runtime).toHaveAccessibleName(/运行包已缓存/)
+  await details.getByRole('button', { name: 'Linux x64 更多操作' }).click()
+  await expect(page.getByText('重新校验', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await details.getByRole('button', { name: /本机缓存/ }).click()
+  await expect(page.getByText('Linux x64 · v1.2.2')).toBeVisible()
+})
+
+test('runtime panel keeps a verified cached package ready and makes the local update optional', async ({ buddy }, testInfo) => {
+  const { page, runtime } = await openRuntimeMap(buddy, true)
+  await expect(runtime).toHaveAccessibleName(/运行包已缓存/)
+  await expect(runtime).toHaveClass(/\bactive\b/)
+  await runtime.click()
+  const details = page.getByTestId('connection-details')
+  const x64 = details.locator('[data-runtime-target="linux-x64"]')
+  await expect(x64.getByRole('status')).toHaveText('已就绪')
+  await expect(x64).toContainText('v1.2.1 · 可选更新 v1.2.3')
+  await expect(details.locator('[data-runtime-target="linux-arm64"]')).toContainText('使用时按需下载')
+  await expect(details).toContainText('更新本机运行包不会更改目标环境')
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('runtime-compatible.png') })
+  await x64.getByRole('button', { name: '更新本机运行包' }).click()
+  await expect(x64.getByRole('button', { name: '更新本机运行包' })).toHaveCount(0)
+  await expect(x64.getByRole('status')).toHaveText('已就绪')
+  await expect(x64).toContainText('v1.2.3')
+})
+
 test('connection map distinguishes an unreadable cache from a missing or partially cached runtime', async ({ buddy }) => {
   const instance = await buddy.createInstance('connection-runtime-status')
   const desktop = await instance.launch({ storageAuthority: 'sqlite' })
@@ -443,7 +508,8 @@ test('connection map distinguishes an unreadable cache from a missing or partial
   await runtime.click()
   const details = page.getByTestId('connection-details')
   await details.getByRole('button', { name: '重试' }).click()
-  await expect(details).toContainText('已校验 1/2 个架构')
+  await expect(details.locator('[data-runtime-target="linux-x64"]')).toContainText('已就绪')
+  await expect(details.locator('[data-runtime-target="linux-arm64"]')).toContainText('使用时按需下载')
   await expect(runtime).toHaveAccessibleName(/运行包已缓存/)
   await expect(runtime.getByTestId('runtime-missing')).toHaveCount(0)
 })

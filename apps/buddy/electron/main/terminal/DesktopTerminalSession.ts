@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import { SerializeAddon } from '@xterm/addon-serialize/lib/addon-serialize.mjs'
 import headless from '@xterm/headless'
+import { terminalReady } from '../../../platform/native/workspaceProtocol'
 import { TerminalPalette } from '../../../shared/terminal/terminalPalette'
 import { TerminalScreen } from './TerminalScreen'
 
@@ -41,6 +42,7 @@ export class DesktopTerminalSession {
     })
     const timer = setTimeout(() => this.#ready.reject(new Error('TERMINAL_START_TIMEOUT')), startTimeoutMs)
     this.#finished = Promise.all([this.#readOutput().catch(() => {
+      this.#ready.reject(new Error('TERMINAL_START_FAILED'))
       this.#child.stdin.end()
       return null
     }), closed.promise]).then(([code]) => {
@@ -107,6 +109,7 @@ export class DesktopTerminalSession {
   }
 
   async #readOutput(): Promise<number | null> {
+    let started = false
     let pending = ''
     let exit: number | null = null
     this.#child.stdout.setEncoding('utf8')
@@ -117,14 +120,20 @@ export class DesktopTerminalSession {
         throw new Error('TERMINAL_FRAME_TOO_LARGE')
       for (const line of lines) {
         const frame = JSON.parse(line)
-        if (frame.type === 'ready')
+        if (!started) {
+          terminalReady.parse(frame)
+          started = true
           this.#ready.resolve()
-        else if (frame.type === 'data' && typeof frame.data === 'string')
+        }
+        else if (frame.type === 'data' && typeof frame.data === 'string') {
           await this.#output(this.#decoder.write(Buffer.from(frame.data, 'base64')))
-        else if (frame.type === 'exit' && Number.isInteger(frame.code))
+        }
+        else if (frame.type === 'exit' && Number.isInteger(frame.code)) {
           exit = frame.code
-        else
+        }
+        else {
           throw new Error('TERMINAL_FRAME_INVALID')
+        }
       }
     }
     await this.#output(this.#decoder.end())
