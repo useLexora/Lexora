@@ -125,15 +125,14 @@ describe('persistent chat queue scheduling', () => {
     await setLiveModel(f, selection)
     const prepared = await prepareCurrentInput(f, 'stale-model', selection)
     const draft = f.drafts.findById('draft')
-    if (boundary === 'steer')
-      f.validate.mockImplementationOnce(async () => {})
-    f.validate.mockImplementationOnce(() => setLiveModel(f, { ...selection, reasoning: 'low' }, 'run-initial'))
+    const changeModel = () => setLiveModel(f, { ...selection, reasoning: 'low' }, 'run-initial')
     if (boundary === 'enqueue') {
-      await expect(f.service.enqueue(enqueueRequest(f, prepared))).rejects.toMatchObject({ code: 'INPUT_DELIVERY_INCOMPATIBLE' })
+      await expect(f.service.enqueue(enqueueRequest(f, prepared, changeModel))).rejects.toMatchObject({ code: 'INPUT_DELIVERY_INCOMPATIBLE' })
       expect(f.drafts.findById('draft')).toEqual(draft)
       expect(f.queue.list(f.scope)).toEqual([])
     }
     else {
+      f.validate.mockImplementationOnce(changeModel)
       await f.service.enqueue(enqueueRequest(f, prepared))
       await f.service.drain()
       expect(f.queue.list(f.scope)).toMatchObject([{ id: 'stale-model', state: 'paused' }])
@@ -303,7 +302,6 @@ describe('persistent chat queue scheduling', () => {
     const f = fixture()
     const delivery = { mode: 'current' as const, actorId: 'default', target: { rootRunId: 'run-initial', runId: 'run-initial' } }
     const prepared = { ...f.input('current'), buddyId: 'default', delivery }
-    f.validate.mockImplementationOnce(async () => {})
     f.validate.mockImplementationOnce(async () => {
       f.database.exec('UPDATE runs SET status = \'completed\'; UPDATE execution_state SET cleanup_state = \'clean\'')
       f.releaseSlot()
@@ -1269,10 +1267,13 @@ function prepareCurrentInput(f: ReturnType<typeof fixture>, id: string, selectio
   })
 }
 
-function enqueueRequest(f: ReturnType<typeof fixture>, prepared: PrepareTurnRequestInput) {
+function enqueueRequest(f: ReturnType<typeof fixture>, prepared: PrepareTurnRequestInput, duringPreparation?: () => Promise<void>) {
   if (!prepared.draft)
     throw new Error('Expected a draft-backed fixture')
-  f.turns.prepareStart = async () => ({ prepared, stagedAttachments: { validate: () => {}, bindings: [], commit: async () => {}, rollback: async () => {}, retain: async () => {} } })
+  f.turns.prepareStart = async () => {
+    await duringPreparation?.()
+    return { prepared, stagedAttachments: { validate: () => {}, bindings: [], commit: async () => {}, rollback: async () => {}, retain: async () => {} } }
+  }
   return { draftId: prepared.draft.draftId, expectedRevision: prepared.draft.expectedRevision, requestId: prepared.requestId, ...(prepared.delivery ? { delivery: prepared.delivery } : {}) }
 }
 

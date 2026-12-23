@@ -254,9 +254,6 @@ export class ChatQueueService {
     const materialized = await this.#options.turns.prepareStart(input)
     try {
       this.#validateEnqueue(materialized.prepared)
-      if (materialized.prepared.delivery?.mode === 'current')
-        await this.#options.turns.validatePreparedInput(materialized.prepared, false)
-      this.#validateEnqueue(materialized.prepared)
       return materialized
     }
     catch (error) {
