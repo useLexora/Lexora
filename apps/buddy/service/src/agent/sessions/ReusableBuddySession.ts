@@ -34,7 +34,7 @@ export interface ReusableBuddySession extends BuddySessionEventSource {
   updatePermissionSettings?: (settings: BuddyPermissionSettings) => void
   getModelUsage?: () => { providerId: string, modelId: string } | null
   getCacheWarmingStatus?: () => LocalCacheWarmingStatus
-  getInputContext?: () => { messages: AgentSession['messages'] }
+  getInputContext?: (target?: { conversationId: string, branchId: string }) => { messages: AgentSession['messages'] }
   steer?: (prepare: () => BuddyInputReferenceV1, skills?: readonly SkillReference[]) => boolean
   followUp?: (prepare: () => BuddyInputReferenceV1, skills?: readonly SkillReference[]) => boolean
   hasPendingInput: () => boolean

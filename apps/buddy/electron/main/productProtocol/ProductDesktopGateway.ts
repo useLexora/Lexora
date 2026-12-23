@@ -8,8 +8,9 @@ import type { DesktopCommandOutcome } from './DesktopProductCommands'
 import type { ProductOutboxRecord, ProductRecoveryInput } from './ProductOutboxStore'
 import { randomUUID } from 'node:crypto'
 import { buddyComposerDraftSchema } from '../../../shared/conversation/composerDraft'
-import { conversationRequestSchemas, conversationResponseSchemas } from '../../../shared/conversation/conversationApi'
+import { conversationResponseSchemas } from '../../../shared/conversation/conversationApi'
 import { conversationArchivePolicySchema } from '../../../shared/conversation/conversationArchiveApi'
+import { conversationTreeRpc } from '../../../shared/conversation/conversationTree'
 import { APPROVAL_REVIEW_KINDS } from '../../../shared/permissions/approvalReviewPayload'
 import { PRODUCT_PROTOCOL_VERSION } from '../../../shared/productProtocol/identity'
 import { productCommandIntents } from '../../../shared/productProtocol/methods'
@@ -438,12 +439,13 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
       const run = runsResponseSchemas.run.parse(await read('runs.get', { runId: receipt.target.runId }))
       let userMessage = null
       if (run.purpose === 'chat' && run.triggeringMessageId) {
-        let cursor: string | null = null
-        do {
-          const page = conversationResponseSchemas.messagePage.parse(await read('conversations.listMessages', conversationRequestSchemas.conversationMessages.parse({ conversationId: run.conversationId, branchId: run.branchId, ...(cursor ? { cursor } : {}) })))
-          userMessage = page.items.find(message => message.id === run.triggeringMessageId) ?? null
-          cursor = page.nextCursor
-        } while (!userMessage && cursor)
+        const { detail } = conversationTreeRpc
+        const page = detail.response.parse(await read(detail.method, { kind: 'question', conversationId: run.conversationId, branchId: run.branchId, messageId: run.triggeringMessageId }))
+        const item = page.items[0]
+        if (item?.kind !== 'message' || item.id !== run.triggeringMessageId)
+          throw gatewayError('VALIDATION_FAILED')
+        const { kind: _, ...message } = item
+        userMessage = message
       }
       const draft = receipt.result.draftReceipt
       return { conversationId: run.conversationId, branchId: run.branchId, runId: run.id, run, userMessage, draftReceipt: draft ? { draftId: draft.draftId, sourceRevision: input.expectedRevision, committedRevision: decodeSafeProductRevision(draft.committedRevision) } : null }

@@ -11,7 +11,7 @@ import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { publicConversationMaterialSchema } from '../../../conversations/publicConversationContext'
 import { BuddyAgentRunError } from '../../../runs/runError'
 import { readBuddyInputReference } from '../../context/BuddyInputReference'
-import { appendPublicPreview, PUBLIC_CONTEXT_TYPE, synchronizePublicContext } from './BuddyPublicContext'
+import { appendPublicPreview, planPublicContext, PUBLIC_CONTEXT_TYPE, renderPublicMaterial, synchronizePublicContext } from './BuddyPublicContext'
 import { BuddyTreeRecovery, findLegacyRunBoundary } from './BuddyTreeRecovery'
 import { BuddyTreeStore, readCheckpoint } from './BuddyTreeStore'
 import { INTERRUPTED_TOOL_CONTEXT, interruptedToolContext } from './interruptedToolContext'
@@ -73,23 +73,7 @@ export class BuddyConversationTree {
   }
 
   async #snapshot(conversationId: string, branchId: string, cwd: string, sourceRunId: string | undefined, position: 'before' | 'after', threadId: string, publicMessageId?: string): Promise<SessionManager> {
-    const publications = new Map<string, ReturnType<ConversationTreeRepository['listPublications']>>()
-    const repository = this.#options.repository
-    const options = {
-      ...this.#options,
-      repository: {
-        ...repository,
-        listPublications: (conversationId: string, branchId: string, throughSequence = repository.getPublicSequence(conversationId)) => {
-          const key = JSON.stringify([conversationId, branchId, throughSequence])
-          let materials = publications.get(key)
-          if (!materials) {
-            materials = repository.listPublications(conversationId, branchId, throughSequence)
-            publications.set(key, materials)
-          }
-          return materials
-        },
-      },
-    }
+    const options = this.#options
     const source = sourceRunId ? options.runs.findById(sourceRunId) : null
     if (source && source.conversationId !== conversationId)
       throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
@@ -100,19 +84,18 @@ export class BuddyConversationTree {
     const journal = identity ? await this.#store.read(conversationId, cwd, targetThread) : null
     let manager = journal?.manager ?? SessionManager.inMemory(cwd)
     const throughSequence = publicMessageId ? options.repository.getMessagePublicSequence(conversationId, publicMessageId) - (position === 'before' ? 1 : 0) : source ? options.repository.getRunPublicBoundary(source.id, position) : options.repository.getPublicSequence(conversationId)
-    const materials = options.repository.listPublications(conversationId, branchId, throughSequence)
-    const eligible = eligiblePublicRuns(options, conversationId, branchId, targetThread, throughSequence)
-    const candidates = source?.threadId === targetThread && options.isRunHistoryAvailable?.(source.id) !== false
-      ? [{ run: source, position }, ...eligible.map(run => ({ run, position: 'after' as const }))]
-      : eligible.map(run => ({ run, position: 'after' as const }))
-    const checkpoint = journal
-      ? candidates.flatMap(candidate => manager.getEntries().filter((entry) => {
-          const checkpoint = readCheckpoint(entry)
-          return checkpoint?.runId === candidate.run.id && checkpoint.position === candidate.position
-        })).find(entry => isPublicCheckpoint(manager, entry.id, branchId, materials, options))
-      : undefined
+    const history = readPublicHistory(options, conversationId, branchId, targetThread, throughSequence)
+    const candidates = history.candidates(source, position)
     if (journal) {
-      const target = checkpoint?.id ?? journal.rootId
+      const checkpoints = Map.groupBy(manager.getEntries(), entry => readCheckpoint(entry)?.runId)
+      let target = journal.rootId
+      for (const { run, position } of candidates) {
+        const checkpoint = checkpoints.get(run.id)?.find(entry => readCheckpoint(entry)?.position === position && history.isPublicCheckpoint(manager, entry.id))
+        if (checkpoint) {
+          target = checkpoint.id
+          break
+        }
+      }
       journal.validateAncestry(target)
       manager.branch(target)
     }
@@ -126,7 +109,7 @@ export class BuddyConversationTree {
           continue
         if (boundary.entryId) {
           legacy.manager.branch(boundary.entryId)
-          if (!isPublicCheckpoint(legacy.manager, boundary.entryId, branchId, materials, options))
+          if (!history.isPublicCheckpoint(legacy.manager, boundary.entryId))
             continue
         }
         else {
@@ -138,7 +121,7 @@ export class BuddyConversationTree {
     }
     for (const feedback of checkpointFeedback(manager, { conversationId, branchId, threadId }, options))
       manager.appendCustomMessageEntry(feedback.customType, feedback.content, feedback.display, feedback.details)
-    appendPublicPreview(manager, options.repository, { conversationId, branchId, threadId: targetThread, throughSequence })
+    appendPublicPreview(manager, history.materials, { conversationId, branchId, threadId: targetThread, throughSequence })
     return manager
   }
 
@@ -177,6 +160,20 @@ export class BuddyConversationTreeCursor {
   get rootId() { return this.#journal.rootId }
   get recoveredFromProductHistory() { return this.#recovery.recoveredFromProductHistory }
   get recoveryDegradation() { return this.#recovery.recoveryDegradation }
+
+  previewPendingPublicInput(conversationId: string, branchId: string, messages: AgentSession['messages']): AgentSession['messages'] {
+    const { repository } = this.#options
+    const throughSequence = repository.getPublicSequence(conversationId)
+    const materials = repository.listPublications(conversationId, branchId, throughSequence)
+    const pending = planPublicContext(this.manager, materials, { conversationId, branchId, threadId: this.#journal.threadId, throughSequence })
+    if (!pending.length)
+      return []
+    const inputs = new Set(messages.flatMap(message => readBuddyInputReference(message)?.messageId ?? []))
+    const answers = new Set(messages.flatMap(message => message.role === 'assistant' ? [message.content.filter(part => part.type === 'text').map(part => part.text).join('')] : []))
+    return pending.filter(material => material.kind !== 'message' || !(inputs.has(material.messageId)
+      || (material.runId === this.#activeRun?.id && material.role === 'assistant' && answers.has(material.text))))
+      .map(details => ({ role: 'custom', customType: PUBLIC_CONTEXT_TYPE, content: renderPublicMaterial(details), display: false, details, timestamp: Date.now() }))
+  }
 
   async begin(session: AgentSession, runId: string) {
     const run = this.#options.runs.findById(runId)
@@ -227,17 +224,13 @@ export class BuddyConversationTreeCursor {
     }
     const explicit = this.#options.repository.findSource(run.id)
     const throughSequence = this.#options.repository.getPublicSnapshot(run.id)
-    const materials = this.#options.repository.listPublications(run.conversationId, run.branchId, throughSequence)
-    const eligible = eligiblePublicRuns(this.#options, run.conversationId, run.branchId, run.threadId, throughSequence).filter(candidate => candidate.id !== run.id)
+    const history = readPublicHistory(this.#options, run.conversationId, run.branchId, run.threadId, throughSequence)
     const source = explicit ? this.#options.runs.findById(explicit.sourceRunId) : null
-    const candidates = source?.threadId === run.threadId && this.#options.isRunHistoryAvailable?.(source.id) !== false
-      ? [{ run: source, position: explicit!.position }, ...eligible.map(run => ({ run, position: 'after' as const }))]
-      : eligible.map(run => ({ run, position: 'after' as const }))
-    for (const candidate of candidates) {
+    for (const candidate of history.candidates(source, explicit?.position ?? 'after', run.id)) {
       if (candidate.run.piSessionFile === this.manager.getSessionFile() && !this.#journal.findCheckpoint(candidate.run.id, 'before') && !this.#journal.findCheckpoint(candidate.run.id, 'after'))
         continue
       const checkpoint = await this.#checkpoint(candidate.run.id, candidate.position)
-      if (isPublicCheckpoint(this.manager, checkpoint, run.branchId, materials, this.#options))
+      if (history.isPublicCheckpoint(this.manager, checkpoint))
         return checkpoint
     }
     return this.rootId
@@ -302,38 +295,54 @@ function checkpointFailureMessage(manager: SessionManager, repository: Conversat
   }
 }
 
-function eligiblePublicRuns(options: BuddyConversationTreeOptions, conversationId: string, branchId: string, threadId: string, throughSequence: number): RunRecord[] {
-  const branches = new Set(options.repository.listPublicBranchIds(conversationId, branchId))
-  const sources = new Set(options.repository.listPublications(conversationId, branchId, throughSequence).map(material => material.sourceId))
-  return options.repository.listRuns(conversationId).filter((run) => {
-    if (options.isRunHistoryAvailable?.(run.id) === false || run.threadId !== threadId || !branches.has(run.branchId) || run.status === 'queued' || run.status === 'running')
-      return false
-    if (options.repository.getRunPublicBoundary(run.id, 'after') > throughSequence)
-      return false
-    const owned = options.repository.listPublications(conversationId, run.branchId).filter(material => material.runId === run.id)
-    return owned.every(material => sources.has(material.sourceId))
-      && (run.branchId === branchId || owned.length > 0 || run.purpose === 'conversation.compaction')
-  }).reverse()
-}
-
-function isPublicCheckpoint(manager: SessionManager, entryId: string, branchId: string, materials: ReturnType<ConversationTreeRepository['listPublications']>, options: BuddyConversationTreeOptions): boolean {
+function readPublicHistory(options: BuddyConversationTreeOptions, conversationId: string, branchId: string, threadId: string, throughSequence: number) {
+  const { repository } = options
+  const branches = new Set(repository.listPublicBranchIds(conversationId, branchId))
+  const materials = repository.listPublications(conversationId, branchId, throughSequence)
   const sources = new Set(materials.map(material => material.sourceId))
   const inputIds = new Set(materials.flatMap(material => material.kind === 'message' && material.role === 'user' ? [material.messageId] : []))
-  const previous = manager.getLeafId()
-  try {
-    manager.branch(entryId)
-    const branch = manager.getBranch()
-    const runs = branch.flatMap((entry) => {
+  const runs = repository.listRuns(conversationId)
+  const byId = new Map(runs.map(run => [run.id, run]))
+  const head = repository.getPublicSequence(conversationId)
+  const byBranch = new Map<string, Map<string | null, typeof materials>>()
+  function publications(run: RunRecord) {
+    let grouped = byBranch.get(run.branchId)
+    if (!grouped) {
+      const all = run.branchId === branchId && throughSequence === head ? materials : repository.listPublications(conversationId, run.branchId, head)
+      grouped = Map.groupBy(all, material => material.runId)
+      byBranch.set(run.branchId, grouped)
+    }
+    return grouped.get(run.id) ?? []
+  }
+
+  function* candidates(source: RunRecord | null | undefined, position: 'before' | 'after', excludeRunId?: string) {
+    if (source?.threadId === threadId && options.isRunHistoryAvailable?.(source.id) !== false)
+      yield { run: source, position }
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const run = runs[i]!
+      if (run.id === excludeRunId || run.threadId !== threadId || !branches.has(run.branchId) || run.status === 'queued' || run.status === 'running')
+        continue
+      if (options.isRunHistoryAvailable?.(run.id) === false || repository.getRunPublicBoundary(run.id, 'after') > throughSequence)
+        continue
+      const owned = publications(run)
+      if (owned.every(material => sources.has(material.sourceId)) && (run.branchId === branchId || owned.length > 0 || run.purpose === 'conversation.compaction'))
+        yield { run, position: 'after' as const }
+    }
+  }
+
+  function isPublicCheckpoint(manager: SessionManager, entryId: string): boolean {
+    const branch = manager.getBranch(entryId)
+    const childInputs = new Set(branch.flatMap((entry) => {
       const checkpoint = readCheckpoint(entry)
-      const run = checkpoint ? options.runs.findById(checkpoint.runId) : null
-      return run ? [run] : []
-    })
+      const run = checkpoint && byId.get(checkpoint.runId)
+      return run?.executionKind === 'actor_child' ? [run.triggeringMessageId] : []
+    }))
     for (const entry of branch) {
       const checkpoint = readCheckpoint(entry)
       if (checkpoint && options.isRunHistoryAvailable?.(checkpoint.runId) === false)
         return false
-      const completed = checkpoint?.position === 'after' ? options.runs.findById(checkpoint.runId) : null
-      if (completed && options.repository.listPublications(completed.conversationId, completed.branchId).some(material => material.runId === completed.id && !sources.has(material.sourceId)))
+      const completed = checkpoint?.position === 'after' ? byId.get(checkpoint.runId) : null
+      if (completed && publications(completed).some(material => !sources.has(material.sourceId)))
         return false
       if (entry.type === 'custom_message' && entry.customType === INTERRUPTED_TOOL_CONTEXT) {
         const owner = entry.details
@@ -347,16 +356,11 @@ function isPublicCheckpoint(manager: SessionManager, entryId: string, branchId: 
       }
       if (entry.type === 'message') {
         const input = readBuddyInputReference(entry.message)
-        if (input && !inputIds.has(input.messageId) && !runs.some(run => run.executionKind === 'actor_child' && run.triggeringMessageId === input.messageId))
+        if (input && !inputIds.has(input.messageId) && !childInputs.has(input.messageId))
           return false
       }
     }
     return true
   }
-  finally {
-    if (previous)
-      manager.branch(previous)
-    else
-      manager.resetLeaf()
-  }
+  return { materials, candidates, isPublicCheckpoint }
 }

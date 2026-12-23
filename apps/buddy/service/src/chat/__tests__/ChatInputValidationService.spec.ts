@@ -4,7 +4,7 @@ import type { AttachmentRecord } from '../../storage/attachmentRepository'
 import type { ChatInputValidationInput } from '../ChatInputValidationService'
 import { getCurrentSystemPrompt } from '@earendil-works/pi-ai'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createBuddyInputReference, createBuddyInputReferenceMessage } from '../../agent/context/BuddyInputReference'
 import { createReusableBuddySession } from '../../agent/sessions/createReusableBuddySession'
 import { ChatInputValidationService } from '../ChatInputValidationService'
@@ -32,6 +32,17 @@ describe('chat input validation', () => {
     original.appendMessage({ role: 'user', content: 'Original question context', timestamp: 1 })
     fixture.threads.set('original', original)
     await expect(fixture.service.validate({ ...input(), threadId: 'original' })).resolves.toBeUndefined()
+    await expect(fixture.service.validate(input())).rejects.toMatchObject({ code: 'MODEL_INPUT_TOO_LARGE' })
+  })
+
+  it('uses the compacted live budget without rebuilding the journal and falls back when the session is released', async () => {
+    const fixture = createFixture({ inputLimits: { maxRequestBytes: 2000 } })
+    fixture.history.appendMessage({ role: 'user', content: 'old history '.repeat(500), timestamp: 1 })
+    fixture.active.messages = [{ role: 'user', content: 'compact summary', timestamp: 2 }]
+    const rebuild = vi.spyOn(fixture.history, 'buildSessionContext')
+    await expect(fixture.service.validate(input())).resolves.toBeUndefined()
+    expect(rebuild).not.toHaveBeenCalled()
+    fixture.active.messages = null
     await expect(fixture.service.validate(input())).rejects.toMatchObject({ code: 'MODEL_INPUT_TOO_LARGE' })
   })
 

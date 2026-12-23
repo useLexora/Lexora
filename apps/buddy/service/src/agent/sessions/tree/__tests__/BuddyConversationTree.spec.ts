@@ -267,6 +267,26 @@ describe('native conversation tree', () => {
     await restored.session.shutdown('quit')
   })
 
+  it('resumes the latest checkpoint with a single branch read regardless of the number of past turns', async () => {
+    const f = await createFixture()
+    let run = f.run('run-0', 'b0', 'q0')
+    const { cursor, session } = await f.open(run)
+    for (let i = 0; i < 12; i++) {
+      await cursor.begin(session.session, run.id)
+      cursor.manager.appendMessage(user(`q${i}`, `question ${i}`))
+      cursor.manager.appendMessage(assistant([{ type: 'text', text: `answer ${i}` }]))
+      f.publish(run, `a${i}`, `answer ${i}`)
+      cursor.finish()
+      f.complete(run)
+      run = f.run(`run-${i + 1}`, 'b0', `q${i + 1}`)
+    }
+    const last = cursor.manager.getLeafId()
+    const publications = vi.spyOn(f.repository, 'listPublications')
+    expect(await cursor.resolveStart(run)).toBe(last)
+    expect(publications).toHaveBeenCalledTimes(1)
+    await session.shutdown('quit')
+  })
+
   it('includes new publications in later previews without changing earlier snapshots', async () => {
     const f = await createFixture()
     const first = f.run('preview-first', 'b0', 'q1')
@@ -440,6 +460,13 @@ describe('native conversation tree', () => {
     openedB.cursor.manager.appendCompaction('PRIVATE_B_COMPACTED_SUMMARY', bInput, 1000)
     openedB.cursor.finish()
     f.complete(b)
+    const previous = openedA.cursor.manager.getLeafId()
+    const pending = openedA.cursor.previewPendingPublicInput('conversation', 'b0', openedA.cursor.manager.buildSessionContext().messages)
+    expect(pending.map(message => message.role === 'custom' ? message.details : null)).toMatchObject([
+      { messageId: 'q2' },
+      { messageId: 'b-answer', text: 'PUBLIC_B_ANSWER' },
+    ])
+    expect(openedA.cursor.manager.getLeafId()).toBe(previous)
     f.database.prepare('DELETE FROM actor_public_cursors WHERE thread_id = ?').run(b.threadId)
     const interrupted = f.run('cursor-interrupted', 'b0', 'q-interrupted', 'chat', actorB)
     f.runs.bindSession(interrupted.id, openedB.cursor.manager.getSessionFile()!)

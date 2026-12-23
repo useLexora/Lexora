@@ -12,8 +12,6 @@ import { Buffer } from 'node:buffer'
 import { readBuddyInputReference } from '../agent/context/BuddyInputReference'
 import { prepareBuddyInputHistory } from '../agent/context/prepareBuddyInputHistory'
 import { projectMessageImages } from '../agent/context/projectBuddyInput'
-import { PUBLIC_CONTEXT_TYPE } from '../agent/sessions/tree/BuddyPublicContext'
-import { publicConversationMaterialSchema } from '../conversations/publicConversationContext'
 import { assertModelInputBudget } from '../providers/modelInputBudget'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { actorThreadId } from '../storage/threadBindingRepository'
@@ -85,20 +83,11 @@ export class ChatInputValidationService {
     const cwd = this.#options.paths.conversationWorkspace(input.conversationId)
     const threadId = input.threadId ?? actorThreadId(input.conversationId, input.actorId, input.branchId)
     if (point.kind === 'branch_head') {
-      const active = this.#options.sessions.getReady(input.conversationId, input.branchId, input.actorId, input.threadId)?.getInputContext?.()
+      const active = this.#options.sessions.getReady(input.conversationId, input.branchId, input.actorId, threadId)?.getInputContext?.(input)
+      if (active)
+        return active
       const manager = await this.#options.tree.preview(input.conversationId, input.branchId, cwd, threadId)
-      const preview = manager.buildSessionContext().messages
-      if (!active)
-        return { messages: preview }
-      const represented = new Set(active.messages.flatMap(message => message.role === 'custom' && message.customType === PUBLIC_CONTEXT_TYPE ? [JSON.stringify(message.content)] : []))
-      const inputs = new Set(active.messages.flatMap(message => readBuddyInputReference(message)?.messageId ?? []))
-      const ownAnswers = new Set(active.messages.flatMap(message => message.role === 'assistant' ? [message.content.filter(part => part.type === 'text').map(part => part.text).join('')] : []))
-      return { messages: [...active.messages, ...preview.filter((message) => {
-        if (message.role !== 'custom' || message.customType !== PUBLIC_CONTEXT_TYPE || represented.has(JSON.stringify(message.content)))
-          return false
-        const material = publicConversationMaterialSchema.parse(message.details)
-        return material.kind !== 'message' || !(inputs.has(material.messageId) || (material.actorId === input.actorId && material.role === 'assistant' && ownAnswers.has(material.text)))
-      })] }
+      return manager.buildSessionContext()
     }
     const sourceRunId = point.kind === 'after_run'
       ? point.runId
