@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { SshHost } from '@buddy-shared/spaces/linuxWorkspace'
+import type { SshHost, SshHostOption } from '@buddy-shared/spaces/linuxWorkspace'
 import type { SshHostsState } from '../../state/useSshHosts'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Edit20Regular, Key20Regular, PlugConnected20Regular } from '@vicons/fluent'
@@ -14,14 +14,14 @@ import ConnectionSshDialog from './ConnectionSshDialog.vue'
 import SshHostEditor from './SshHostEditor.vue'
 
 const props = defineProps<{ host: SshHost, state: SshHostsState, language: BuddyLocale }>()
-const emit = defineEmits<{ removed: [], added: [alias: string] }>()
+const emit = defineEmits<{ removed: [], added: [host: SshHostOption] }>()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const mode = shallowRef<'edit' | 'remove' | 'password' | 'test' | 'copy'>()
 const name = computed(() => props.host.name ?? props.host.alias)
 const pending = computed(() => props.state.pending.get(props.host.alias))
 const disabled = computed(() => !!pending.value || props.state.listing.value)
-const result = computed(() => props.state.results.get(props.host.alias))
+const result = computed(() => pending.value === 'test' ? undefined : props.state.results.get(props.host.alias))
 const testedAt = computed(() => result.value && new Date(result.value.testedAt))
 const testTime = computed(() => testedAt.value?.toLocaleString(props.language, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }))
 const error = computed(() => {
@@ -57,9 +57,9 @@ function test() {
   else
     void props.state.test(props.host)
 }
-function added(alias: string) {
+function added(host: SshHostOption) {
   mode.value = undefined
-  emit('added', alias)
+  emit('added', host)
 }
 </script>
 

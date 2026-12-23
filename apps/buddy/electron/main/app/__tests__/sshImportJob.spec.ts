@@ -51,6 +51,8 @@ async function fixture(cancelAt?: 'trust' | 'confirm') {
       job.decide({ action: 'trust', password })
     else if (state.stage === 'confirm')
       job.decide('install')
+    else if (state.stage === 'protect')
+      job.decide({ action: 'protect', protection: { passphrase: 'fixture-only', create: false } })
   })
   let pending: Extract<SshHostUpdate, { action: 'manual' }> | undefined
   function change() {
@@ -86,6 +88,30 @@ it.each(['trust', 'confirm'] as const)('cancels at %s before any persistent host
   expect(f.stages.at(-1)?.stage).toBe(stage)
   expect(JSON.stringify(f.stages)).not.toContain(password)
   expect(await f.hosts.list()).toEqual([])
+})
+
+it('keeps the original host format independent of saved credentials', async () => {
+  const f = await fixture()
+  const saved = new Set<string>()
+  vi.spyOn(f.passwords, 'configured').mockResolvedValue(true)
+  vi.spyOn(f.passwords, 'authorize').mockResolvedValue(undefined)
+  vi.spyOn(f.passwords, 'save').mockImplementation(async (id, value, remember) => {
+    if (remember && value === password)
+      saved.add(id)
+  })
+  vi.spyOn(f.passwords, 'has').mockImplementation(async id => saved.has(id))
+  expect(await f.run(undefined, { ...input, remember: true })).toEqual({ status: 'added', alias: f.change().workspace.alias })
+  const [host] = await f.hosts.list()
+  expect(host?.passwordSaved).toBe(true)
+  expect(JSON.stringify(f.change())).not.toContain(password)
+  expect(await f.hosts.stored(f.change().workspace.alias)).toEqual({
+    alias: f.change().workspace.alias,
+    binding: expect.stringMatching(/^[a-f0-9]{64}$/),
+    enabled: true,
+    target: 'linux-x64',
+    host: f.change().host,
+    key,
+  })
 })
 
 it('releases the staged credential on definitive rejection', async () => {

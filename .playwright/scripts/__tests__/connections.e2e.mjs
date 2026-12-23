@@ -298,9 +298,11 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
   const instance = await buddy.createInstance('connection-map')
   const desktop = await instance.launch({ storageAuthority: 'sqlite' })
   const { page } = desktop
-  await desktop.app.evaluate(({ ipcMain }) => {
+  function installHosts({ ipcMain }) {
     const hosts = ['studio-dev', 'build-02', 'test-linux', 'edge-node', 'data-box'].map((alias, i) => ({
       alias,
+      binding: String(i).repeat(64),
+      configModifiedAt: 1000,
       address: `dev@host-${i}.example.test`,
       enabled: i !== 1,
       available: true,
@@ -318,7 +320,8 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
     const devices = 'lexora:buddy:private-network:devices'
     ipcMain.removeHandler(devices)
     ipcMain.handle(devices, () => ['Pixel 9', 'Pixel Tablet'].map((name, i) => ({ deviceId: `test-device-${i}`, state: 'active', name, routes: [] })))
-  })
+  }
+  await desktop.app.evaluate(installHosts)
   await page.locator('#desktop-app-sidebar nav').getByRole('button', { name: '连接', exact: true }).click()
   const map = page.getByTestId('connection-map')
   const details = page.getByTestId('connection-details')
@@ -414,6 +417,14 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
   await expect(details.locator('[data-runtime-target]')).toHaveCount(2)
   await screenshot('runtime-dark-narrow')
   expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
+
+  await instance.stop()
+  const reopened = await instance.launch({ storageAuthority: 'sqlite' })
+  await reopened.app.evaluate(installHosts)
+  await reopened.page.locator('#desktop-app-sidebar nav').getByRole('button', { name: 'Connections', exact: true }).click()
+  const restored = reopened.page.getByTestId('connection-map').getByRole('button', { name: /data-box.*Last test passed/ })
+  await restored.click()
+  await expect(reopened.page.getByTestId('connection-details').getByRole('status').locator('time')).toHaveAttribute('datetime', completed)
 })
 
 async function openRuntimeMap(buddy, compatible) {
@@ -524,7 +535,7 @@ test('connection map scrolls to search results on both sides without hiding devi
     ipcMain.removeHandler(devices)
     ipcMain.handle(devices, () => Array.from({ length: 12 }, (_, i) => ({ deviceId: `test-${i}`, state: 'active', name: `Phone ${i + 1}`, routes: [] })))
     ipcMain.removeHandler(hosts)
-    ipcMain.handle(hosts, () => Array.from({ length: 20 }, (_, i) => ({ alias: `build-${i + 1}`, enabled: true, available: true, target: 'linux-x64' })))
+    ipcMain.handle(hosts, () => Array.from({ length: 20 }, (_, i) => ({ alias: `build-${i + 1}`, binding: String(i).padStart(64, '0'), enabled: true, available: true, target: 'linux-x64' })))
   })
   await page.locator('#desktop-app-sidebar nav').getByRole('button', { name: '连接', exact: true }).click()
   const map = page.getByTestId('connection-map')
