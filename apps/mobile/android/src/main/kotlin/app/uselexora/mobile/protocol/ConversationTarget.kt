@@ -44,6 +44,27 @@ data class ConversationTarget(val conversationId: String, val branchId: String) 
     }
 }
 
+internal data class LocatedMessage(val window: JSONObject, val anchor: JSONObject)
+
+internal fun ConversationTarget.locateMessage(messageId: String, supports: (String) -> Boolean,
+    read: (String, JSONObject) -> JSONObject): LocatedMessage? {
+    fun locate(window: JSONObject): LocatedMessage? {
+        val items = window.getJSONArray("items")
+        val row = (0 until items.length()).asSequence().map(items::getJSONObject).singleOrNull { it.optString("id") == messageId } ?: return null
+        if (row.optString("conversationId") != conversationId) return null
+        return LocatedMessage(window, row)
+    }
+    val target = params().put("messageId", messageId)
+    if (supports("conversations.getTurnWindow")) {
+        if (supports("conversations.getTurnWindowAt")) return locate(read("conversations.getTurnWindowAt", target))
+        locate(read("conversations.getTurnWindow", params()))?.let { return it }
+    }
+    if (!supports("conversations.getMessageWindow")) return null
+    val window = read("conversations.getMessageWindow", target.put("limit", 50))
+    if (window.optString("conversationId") != conversationId || window.optString("branchId") != branchId || window.optString("anchorMessageId") != messageId) return null
+    return locate(window)
+}
+
 data class HistorySource(val conversation: ConversationTarget, val messageId: String, val kind: Kind) {
     enum class Kind(val key: String, val wire: String, val messageField: String) {
         Edit("message-edit", "message_edit", "userMessageId"),

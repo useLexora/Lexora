@@ -130,12 +130,19 @@ export class ProductTurnWindow {
     return { ...message, role: row.role, ...(row.rootId && row.triggerId ? { turnRootId: row.rootId, turnInputId: row.triggerId } : {}) }
   }
 
-  page(input: Scope & { cursor?: string | null }): ProductTurnWindowPage {
+  page(input: Scope & { cursor?: string | null, messageId?: string }): ProductTurnWindowPage {
     const segments = this.#segments(input)
     const scope = turnKey(['turns', this.instance, input.conversationId, input.branchId, segments])
     let upperBound = String(this.database.prepare('SELECT COALESCE(MAX(rowid),0) AS n FROM messages').get()!.n)
+    const desc: Header[] = []
     let before: Header | undefined
-    if (input.cursor) {
+    if (input.messageId) {
+      before = this.#header(input.conversationId, input.messageId)
+      if (!before || !this.#visible(before, segments))
+        throw new ProductProtocolError('OBJECT_DELETED')
+      desc.push(before)
+    }
+    else if (input.cursor) {
       try {
         const cursor = decodeProductCursor(input.cursor, { scope, revision: '0', branchId: input.branchId })
         before = this.#header(input.conversationId, cursor.anchorId ?? '')
@@ -145,7 +152,6 @@ export class ProductTurnWindow {
       }
       catch { throw new ProductProtocolError('CURSOR_EXPIRED') }
     }
-    const desc: Header[] = []
     for (let i = before ? segments.findIndex(s => s.branchId === before.branchId) : segments.length - 1; i >= 0 && desc.length <= maxRows; i--) {
       const seg = segments[i]!
       const bound = seg.branchId === before?.branchId ? before : seg.throughMessage

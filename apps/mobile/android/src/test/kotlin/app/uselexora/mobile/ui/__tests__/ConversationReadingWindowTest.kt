@@ -44,6 +44,18 @@ class ConversationReadingWindowTest {
         assertEquals(listOf("n4", "n5", "n6", "n7"), ids(reading.display.messages))
     }
 
+    @Test fun locatedPageKeepsItsCursorTypeEvenWithoutGroupsAndPreservesOtherRuns() {
+        val reading = ConversationReadingWindow()
+        val page = JSONObject("""{"items":[],"runs":[{"id":"other"}],"groups":[],"nextCursor":"previous"}""")
+        reading.pin(ConversationPage.from(page, resultRun = row("notified")))
+        assertEquals(listOf("other", "notified"), ids(reading.display.runs))
+        assertTrue(reading.request()!!.turnWindow)
+        assertTrue(reading.append(reading.request()!!, ConversationPage.from(page.put("nextCursor", "older"))))
+        assertTrue(reading.request()!!.turnWindow)
+        reading.pin(ConversationPage.from(JSONObject("""{"items":[],"nextCursor":"legacy"}""")))
+        assertFalse(reading.request()!!.turnWindow)
+    }
+
     @Test fun initialSearchWindowStaysIndependentAndResyncWithoutPagingUsesFreshWindowDirectly() {
         val reading = ConversationReadingWindow()
         reading.pin(page("search:back", "found"))

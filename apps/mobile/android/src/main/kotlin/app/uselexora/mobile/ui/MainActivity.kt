@@ -67,6 +67,8 @@ import app.uselexora.mobile.storage.LocalDraft
 import app.uselexora.mobile.protocol.CommandOutbox
 import app.uselexora.mobile.protocol.CommandReceipt
 import app.uselexora.mobile.protocol.ConversationTarget
+import app.uselexora.mobile.protocol.LocatedMessage
+import app.uselexora.mobile.protocol.locateMessage
 import app.uselexora.mobile.protocol.workbenchOverviewTopic
 import app.uselexora.mobile.protocol.TaskModelLane
 import app.uselexora.mobile.protocol.TaskModelTarget
@@ -570,7 +572,7 @@ class MainActivity : ComponentActivity() {
                     it.optString("id") == objectId && it.optString("conversationId") == conversationId && it.optString("branchId") == branchId
                 } else null
             // A stale notification may refer to a run older than the tail. Navigate without acknowledging it.
-            val window = if (run != null && destination != null)
+            val location = if (run != null && destination != null)
                 app.uselexora.mobile.notifications.locateResultNotification(destination, run, current::supports, current::call) else null
             onUi {
                 if (client !== current || !current.isConnected || partition != owner || navigation != generation) return@onUi
@@ -582,12 +584,7 @@ class MainActivity : ComponentActivity() {
                 showTask(task, branches, destination)
                 if (resultClick) {
                     notificationResultRun = objectId
-                    if (run != null && window != null) {
-                        val page = readPage(window).copy(runs = listOf(run))
-                        reading.pin(page); ui.historyPinned = true
-                        ui.anchorMessageId = window.getString("anchorMessageId")
-                        ui.anchorRequestId = java.util.UUID.randomUUID().toString(); displayReading()
-                    }
+                    if (location != null) pinMessage(location, run)
                 }
                 if (objectId.isNotEmpty() && kind in setOf(TaskNotificationKind.Approval.name, TaskNotificationKind.Question.name)) {
                     if (action == null) showNotice(mobileText(R.string.notification_action_inactive))
@@ -1040,18 +1037,14 @@ class MainActivity : ComponentActivity() {
         work {
             val task = current.callValue("conversations.get", JSONObject().put("conversationId", hit.getString("conversationId"))) as? JSONObject ?: throw ProtocolFailure("OBJECT_DELETED")
             val target = ConversationTarget(task.getString("id"), hit.optString("branchId").ifBlank { task.getString("activeBranchId") })
-            val window = if (hit.optString("kind") == "message") current.call("conversations.getMessageWindow", target.params().put("messageId", hit.getString("messageId")).put("limit", 50)) else null
+            val location = if (hit.optString("kind") == "message") {
+                target.locateMessage(hit.getString("messageId"), current::supports, current::call) ?: throw ProtocolFailure("OBJECT_DELETED")
+            } else null
             onUi {
                 if (partition != owner || client !== current || visit != navigation) return@onUi
                 showTask(task, target = target)
                 ui.viewingArchived = archived
-                if (window != null) {
-                    reading.pin(readPage(window))
-                    ui.historyPinned = true
-                    ui.anchorMessageId = window.getString("anchorMessageId"); ui.anchorRequestId = java.util.UUID.randomUUID().toString()
-                    displayReading(); renderRows()
-                }
-                syncUi()
+                if (location != null) pinMessage(location)
             }
         }
     }
@@ -1128,7 +1121,7 @@ class MainActivity : ComponentActivity() {
                     current.supports("conversations.getRecentWindow") -> current.call("conversations.getRecentWindow", target.params())
                     else -> current.call("conversations.listMessages", target.params().put("limit", 50))
                 }
-                val rows = readPage(result)
+                val rows = ConversationPage.from(result)
                 onUi {
                     if (context != liveContext() || visit != navigation || latestRequest != request) return@onUi
                     val streaming = liveMessages.filter { it.has("textRange") && it.optJSONObject("body")?.optString("kind") == "text" }
@@ -1285,7 +1278,7 @@ class MainActivity : ComponentActivity() {
                 metadata?.let(::acceptTaskProjection)
                 acceptedEchoes.values.removeAll { it.isProjected(messages, emptyList()) }
                 if (!ui.historyPinned && !ui.historyDetached) {
-                    ui.readingCached = false; projectedTurnWindow = turn; reading.resume(readPage(result, messages)); displayReading()
+                    ui.readingCached = false; projectedTurnWindow = turn; reading.resume(ConversationPage.from(result, messages)); displayReading()
                 }
                 renderRows(); ui.notice = ""
             }
@@ -1306,7 +1299,7 @@ class MainActivity : ComponentActivity() {
             val (messages, hidden) = entities(items, "message").partition(::isVisibleReaderMessage)
             val readerRuns = if (turn) readerRunsWithPendingAuthors(ui.runs, hidden) else ui.runs
             val rows = ConversationPage(messages.sortedWith(compareBy<JSONObject> { it.optString("createdAt") }.thenBy { it.getString("id") }),
-                entities(items, "activityGroup"), readerRuns, window?.opt("nextCursor") as? String)
+                entities(items, "activityGroup"), readerRuns, window?.opt("nextCursor") as? String, turnWindow = turn)
             ui.composerSources = conversationTarget?.let { projectComposerRuns(rows, it.conversationId, it.branchId) }.orEmpty()
             if (reading.project(serial, rows)) {
                 ui.historyPage++
@@ -1926,11 +1919,10 @@ class MainActivity : ComponentActivity() {
         ui.historyLoading = true; ui.historyError = ""
         work {
             try {
-                val turn = !pinned && current.supports("conversations.getTurnWindow")
-                val result = if (turn) current.call("conversations.getTurnWindow", target.params().put("cursor", cursor))
+                val result = if (pageRequest.turnWindow) current.call("conversations.getTurnWindow", target.params().put("cursor", cursor))
                     else current.call("conversations.listMessages", target.params().put("limit", 100).put("cursor", cursor))
                 if (result.opt("nextCursor") == cursor) throw ProtocolFailure("SYNC_INVALID")
-                val page = readPage(result)
+                val page = ConversationPage.from(result)
                 onUi {
                     if (context != liveContext() || visit != navigation || historyRequest != request || pinned != ui.historyPinned) return@onUi
                     ui.historyLoading = false
@@ -1940,8 +1932,13 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun entities(items: List<JSONObject>, name: String) = items.filter { it.optString("entity") == name }.map { it.getJSONObject("value") }
-    private fun readPage(result: JSONObject, messages: List<JSONObject> = objects(result.getJSONArray("items")).filter(::isVisibleReaderMessage)) = ConversationPage(messages,
-        result.optJSONArray("groups")?.let(::objects).orEmpty(), result.optJSONArray("runs")?.let(::objects).orEmpty(), result.opt("nextCursor") as? String)
+    private fun pinMessage(location: LocatedMessage, run: JSONObject? = null) {
+        reading.pin(ConversationPage.from(location.window, resultRun = run))
+        ui.historyPinned = true
+        ui.anchorMessageId = location.anchor.getString("id")
+        ui.anchorRequestId = java.util.UUID.randomUUID().toString()
+        displayReading()
+    }
     private fun displayReading() {
         messageItems = reading.display.messages; ui.activityGroups = reading.display.groups
         val detached = reading.mode == ConversationReadingWindow.Mode.Detached

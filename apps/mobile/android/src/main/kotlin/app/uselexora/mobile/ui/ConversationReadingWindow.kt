@@ -1,5 +1,6 @@
 package app.uselexora.mobile.ui
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun needsFreshCachedStructure(hasTurnWindow: Boolean, messages: List<JSONObject>, supports: (String) -> Boolean) =
@@ -35,17 +36,32 @@ internal data class ConversationPage(
     val groups: List<JSONObject> = emptyList(),
     val runs: List<JSONObject> = emptyList(),
     val next: String? = null,
+    val turnWindow: Boolean = false,
 ) {
+    companion object {
+        fun from(result: JSONObject, messages: List<JSONObject>? = null, resultRun: JSONObject? = null): ConversationPage {
+            fun JSONArray.rows() = (0 until length()).map(::getJSONObject)
+            val groups = result.optJSONArray("groups")
+            val runs = result.optJSONArray("runs")?.rows().orEmpty()
+            return ConversationPage(
+                messages ?: result.getJSONArray("items").rows().filter(::isVisibleReaderMessage),
+                groups?.rows().orEmpty(),
+                if (resultRun != null && runs.none { it.getString("id") == resultRun.getString("id") }) runs + resultRun else runs,
+                result.opt("nextCursor") as? String, turnWindow = groups != null,
+            )
+        }
+    }
+
     fun prepend(older: ConversationPage): ConversationPage {
         fun merge(before: List<JSONObject>, after: List<JSONObject>) = (before + after).associateBy { it.getString("id") }.values.toList()
-        return ConversationPage(merge(older.messages, messages).sortedWith(compareBy<JSONObject> { it.optString("createdAt") }.thenBy { it.getString("id") }),
+        return copy(merge(older.messages, messages).sortedWith(compareBy<JSONObject> { it.optString("createdAt") }.thenBy { it.getString("id") }),
             merge(older.groups, groups), merge(older.runs, runs), older.next)
     }
 }
 
 internal class ConversationReadingWindow {
     enum class Mode { Latest, Paged, Search, Detached }
-    data class Request(val snapshot: Long?, val mode: Mode, val cursor: String)
+    data class Request(val snapshot: Long?, val mode: Mode, val cursor: String, val turnWindow: Boolean)
     private var snapshot: Long? = null
     private var earlier: ConversationPage? = null
     private var disconnectedSearch = false
@@ -65,7 +81,7 @@ internal class ConversationReadingWindow {
     }
     fun disconnected() { if (mode == Mode.Search && snapshot == null) disconnectedSearch = true }
     fun pin(page: ConversationPage) { earlier = null; mode = Mode.Search; display = page }
-    fun request(): Request? = if (mode == Mode.Detached) null else display.next?.let { Request(snapshot, mode, it) }
+    fun request(): Request? = if (mode == Mode.Detached) null else display.next?.let { Request(snapshot, mode, it, display.turnWindow) }
     fun append(request: Request, page: ConversationPage): Boolean {
         if (request != request()) return false
         if (mode == Mode.Search) display = display.prepend(page)
