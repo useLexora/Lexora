@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { compareReleaseVersions, releaseVersionSchema } from '../../shared/releases/version.ts'
 import { workspaceRuntimeArtifactName, workspaceRuntimeTargets } from '../../shared/releases/workspaceRuntime.ts'
 import { verifyReleaseAsset } from '../network/releaseAssets.ts'
-import { compatibleReleases, publishedRuntime } from './workspaceRuntimeCatalog.ts'
 import { checkRuntimeCacheDirectory, readBundledDigest, readCachedAsset } from './workspaceRuntimeDownload.ts'
 
 interface RuntimeCacheLocation {
@@ -29,9 +28,8 @@ async function inspectArchive({ directory, checksumDirectory, developmentDirecto
   const name = workspaceRuntimeArtifactName(version, target)
   const development = developmentDirectory && await readBundledDigest(developmentDirectory, name)
   const metadata = join(directory, `${name}.json`)
-  const published = development ? undefined : publishedRuntime(version, target)
-  const asset = published ?? await readCachedAsset(metadata, version, name)
-  const bundled = development ?? published?.sha256 ?? await readBundledDigest(checksumDirectory, name)
+  const asset = await readCachedAsset(metadata, version, name)
+  const bundled = development ?? await readBundledDigest(checksumDirectory, name)
   const verification = bundled ? 'bundled' : asset ? 'release' : null
   if (!asset)
     return { target, verification, bytes: 0, status: await cacheFile(metadata) ? 'invalid' : 'missing' }
@@ -46,64 +44,41 @@ async function inspectArchive({ directory, checksumDirectory, developmentDirecto
   return { target, verification, bytes: info.size, archiveDigest: asset.sha256, status: valid ? 'verified' : 'invalid' }
 }
 
-async function previousArchives({ directory, version }: RuntimeCacheLocation, current: WorkspaceRuntimeCacheEntry[]) {
-  const archives: CachedRuntimeArchive[] = []
-  const seen = new Set(current.map(entry => entry.archiveDigest))
+async function cachedArchives(directory: string, version: string, onlyTarget?: WorkspaceRuntimeTarget) {
   const filenames = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT')
       return []
     throw error
   })
-  const files = new Set(filenames)
-  for (const target of workspaceRuntimeTargets) {
-    for (const release of compatibleReleases(version, target)) {
-      const { sha256 } = release
-      if (seen.has(sha256) || !files.has(`${sha256}.tar.gz`))
-        continue
-      const asset = publishedRuntime(release.version, target)!
-      const path = join(directory, `${sha256}.tar.gz`)
-      const info = await cacheFile(path).catch(() => null)
-      if (!info?.isFile())
-        continue
-      seen.add(sha256)
-      const compatible = await verifyReleaseAsset(path, asset).catch(() => false)
-      archives.push({ target, version: release.version, archiveDigest: sha256, bytes: info.size, ...compatible && { compatible: true } })
-    }
-  }
   const candidates = filenames.flatMap((filename) => {
     const match = /^lexora-workspace-runtime-(.+)-(linux-x64|linux-arm64)\.tar\.gz\.json$/.exec(filename)
     const parsed = match && releaseVersionSchema.safeParse(match[1])
     const target = workspaceRuntimeTargets.find(target => target === match?.[2])
-    return parsed?.success && target && compareReleaseVersions(parsed.data, version) < 0
+    return parsed?.success && target && (!onlyTarget || target === onlyTarget) && compareReleaseVersions(parsed.data, version) <= 0
       ? [{ target, version: parsed.data, filename }]
       : []
   })
-  for (const item of candidates) {
+  const archives = []
+  for (const item of candidates.sort((a, b) => compareReleaseVersions(b.version, a.version))) {
     const { target, filename, version } = item
     const name = workspaceRuntimeArtifactName(version, target)
     const asset = await readCachedAsset(join(directory, filename), version, name).catch(() => null)
-    if (!asset || seen.has(asset.sha256))
+    if (!asset)
       continue
     const info = await cacheFile(join(directory, `${asset.sha256}.tar.gz`)).catch(() => null)
     if (!info?.isFile() || info.size !== asset.size)
       continue
-    seen.add(asset.sha256)
-    archives.push({ target, version, archiveDigest: asset.sha256, bytes: info.size })
+    archives.push({ target, asset })
   }
-  return archives.sort((a, b) => compareReleaseVersions(b.version, a.version))
+  return archives
 }
 
-export async function cachedCompatibleRuntime(directory: string, recommended: string, target: WorkspaceRuntimeTarget) {
+export async function cachedRuntime(directory: string, recommended: string, target: WorkspaceRuntimeTarget) {
   await checkRuntimeCacheDirectory(directory)
-  const current = publishedRuntime(recommended, target)
-  const candidates = compatibleReleases(recommended, target)
-  if (current)
-    candidates.unshift({ version: recommended, target, sha256: current.sha256 })
-  for (const release of candidates) {
-    const pin = publishedRuntime(release.version, target)!
-    const archive = join(directory, `${pin.sha256}.tar.gz`)
-    if (await verifyReleaseAsset(archive, pin))
-      return { release, archive, size: pin.size }
+  for (const { asset } of await cachedArchives(directory, recommended, target)) {
+    const archive = join(directory, `${asset.sha256}.tar.gz`)
+    if (await verifyReleaseAsset(archive, asset))
+      return { release: { version: asset.version, target, sha256: asset.sha256 }, getArchive: async () => archive, size: asset.size }
   }
 }
 
@@ -118,18 +93,29 @@ export async function inspectWorkspaceRuntimeCache(options: RuntimeCacheLocation
       return { target, status: 'unavailable', verification: null, bytes: 0 }
     }
   }))
-  return { version, entries, previous: await previousArchives(options, entries) }
+  const previous: CachedRuntimeArchive[] = []
+  const seen = new Set(entries.map(entry => entry.archiveDigest))
+  const ready = new Set(entries.filter(entry => entry.status === 'verified').map(entry => entry.target))
+  for (const { target, asset } of await cachedArchives(options.directory, version)) {
+    if (asset.version === version || seen.has(asset.sha256))
+      continue
+    seen.add(asset.sha256)
+    const verified = !ready.has(target) && await verifyReleaseAsset(join(options.directory, `${asset.sha256}.tar.gz`), asset)
+    if (verified)
+      ready.add(target)
+    previous.push({ target, version: asset.version, archiveDigest: asset.sha256, bytes: asset.size, verified })
+  }
+  return { version, entries, previous }
 }
 
 export async function clearWorkspaceRuntimeArchive(options: RuntimeCacheLocation & { target: WorkspaceRuntimeTarget, archiveDigest: string, archiveVersion?: string }) {
   const { directory, target, archiveDigest } = options
   const current = releaseVersionSchema.parse(options.version)
   const version = releaseVersionSchema.parse(options.archiveVersion ?? current)
-  const { entries, previous } = await inspectWorkspaceRuntimeCache(options)
-  const selected = version === current
-    ? entries.some(item => item.target === target && item.archiveDigest === archiveDigest)
-    : previous?.some(item => item.target === target && item.version === version && item.archiveDigest === archiveDigest)
-  if (!selected || !/^[a-f0-9]{64}$/.test(archiveDigest))
+  await checkRuntimeCacheDirectory(directory)
+  const name = workspaceRuntimeArtifactName(version, target)
+  const asset = await readCachedAsset(join(directory, `${name}.json`), version, name)
+  if (!asset || asset.sha256 !== archiveDigest || compareReleaseVersions(version, current) > 0)
     throw new Error('WSL_RUNTIME_CACHE_CHANGED')
   const path = join(directory, `${archiveDigest}.tar.gz`)
   const info = await cacheFile(path)

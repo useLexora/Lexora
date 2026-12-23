@@ -23,7 +23,7 @@ program_failed() {
   case "$1" in
     5) storage_failed ;;
     126) echo WORKSPACE_RUNTIME_NOT_EXECUTABLE; exit 6 ;;
-    *) exit "$1" ;;
+    *) echo WORKSPACE_RUNTIME_DAMAGED; exit 4 ;;
   esac
 }
 
@@ -49,27 +49,17 @@ if [ "$action" = inventory ] || [ "$action" = available ]; then
   if [ "$action" = inventory ]; then
     [ "$(id -un)" = "$3" ] && [ "$HOME" = "$4" ] || { printf 'WORKSPACE_USER_CHANGED'; exit 7; }
   fi
-  recommended=$5
-  shift 5
-  state=install
+  printf '%s\n' "$target"
   for entry in "$base"/versions/*; do
-    [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+    candidate=${entry##*/}
+    case "$candidate" in *[!0-9a-f]*) continue ;; esac
+    [ "${#candidate}" = 64 ] && [ -d "$entry" ] && [ ! -L "$entry" ] || continue
     [ -f "$entry/target" ] && [ ! -L "$entry/target" ] && [ -f "$entry/version" ] && [ ! -L "$entry/version" ] || continue
     [ "$(head -c 16 "$entry/target")" = "$target" ] || continue
-    if [ "$(head -c 34 "$entry/version")" = "$recommended" ]; then
-      state=present
-      break
-    fi
-    state=update
+    installed=$(head -c 34 "$entry/version") || continue
+    case "$installed" in ''|*[!0-9A-Za-z.-]*) continue ;; esac
+    printf '%s %s\n' "$installed" "$candidate"
   done
-  printf '%s %s' "$target" "$state"
-  for candidate in "$@"; do
-    case "$candidate" in *[!0-9a-f]*) fail WORKSPACE_DIGEST_INVALID ;; esac
-    if [ "${#candidate}" = 64 ] && [ -d "$base/versions/$candidate" ]; then
-      printf ' %s' "$candidate"
-    fi
-  done
-  printf '\n'
   exit 0
 fi
 
@@ -125,19 +115,18 @@ if [ "$uid" != "$4" ]; then
 fi
 
 verify_release() (
-  [ ! -L "$1" ] && cd "$1" &&
-  [ -f files.sha256 ] && [ ! -L files.sha256 ] && [ -f .manifest.sha256 ] && [ ! -L .manifest.sha256 ] &&
-  [ -f target ] && [ ! -L target ] && [ "$(head -c 16 target)" = "$target" ] &&
-  [ -f version ] && [ ! -L version ] && [ "$(head -c 34 version)" = "$version" ] &&
-  [ ! -L search-tools ] &&
-  for file in lexora-buddy-file-reader lexora-buddy-process-control lexora-buddy-terminal search-tools/rg search-tools/fd; do
-    [ -f "$file" ] && [ ! -L "$file" ] && [ -x "$file" ] &&
-      grep -Eq "^[a-f0-9]{64}  $file$" files.sha256 || exit 1
-  done &&
-  manifest=$(sha256sum files.sha256) &&
-  [ "$(head -c 128 .manifest.sha256)" = "$manifest" ] &&
-  { [ -z "${expected_manifest-}" ] || [ "$manifest" = "$expected_manifest  files.sha256" ]; } &&
-  sha256sum -c files.sha256 >/dev/null
+  cd -P -- "$1" && [ "$PWD" = "$1" ] || exit 1
+  [ -f target ] && [ ! -L target ] && [ "$(head -c 16 target)" = "$target" ] || exit 1
+  [ -f version ] && [ ! -L version ] && [ "$(head -c 34 version)" = "$version" ] || exit 1
+  [ ! -L search-tools ] || exit 1
+  set -- lexora-buddy-file-reader lexora-buddy-process-control lexora-buddy-terminal search-tools/rg search-tools/fd
+  for file do
+    [ -f "$file" ] && [ ! -L "$file" ] && [ -x "$file" ] || exit 1
+  done
+  modes=$(stat -c '%u:%a' "$base" "$base/versions" . search-tools "$@") || exit 1
+  for mode in $modes; do
+    case "$mode" in "$uid":[0-7][0145][0145]) ;; *) exit 1 ;; esac
+  done
 )
 
 probe_release() {
@@ -163,7 +152,7 @@ case "$action" in
     probe_release "$release" "$probe"
     ;;
   install)
-    mkdir -p "$base/versions" || storage_failed
+    mkdir -p "$base/versions" && [ "$(readlink -f "$base/versions")" = "$base/versions" ] || storage_failed
     stage=$(mktemp -d "$base/versions/.install-XXXXXXXX") || storage_failed
     trap 'rm -rf -- "$stage"' EXIT
     trap 'exit 1' HUP INT TERM
@@ -178,9 +167,8 @@ case "$action" in
         *) fail "$detail" ;;
       esac
     fi
-    manifest=$(cd "$stage/runtime" && sha256sum files.sha256) || fail WORKSPACE_INSTALL_INVALID
-    printf '%s\n' "$manifest" >"$stage/runtime/.manifest.sha256" || storage_failed
     verify_release "$stage/runtime" || fail WORKSPACE_INSTALL_INVALID
+    (cd "$stage/runtime" && [ -f files.sha256 ] && [ ! -L files.sha256 ] && sha256sum -c files.sha256 >/dev/null) || fail WORKSPACE_INSTALL_INVALID
     probe_release "$stage/runtime" "$stage"
     IFS= read -r decision && [ "$decision" = activate ] || fail WORKSPACE_PROTOCOL_INVALID
     (
@@ -190,8 +178,7 @@ case "$action" in
         attempts=$((attempts + 1))
         sleep 1
       done
-      if [ -e "$release" ]; then
-        verify_release "$release" && exit 0
+      if [ -e "$release" ] || [ -L "$release" ]; then
         mv -T -- "$release" "$stage/damaged"
       fi
       mv -T -- "$stage/runtime" "$release"

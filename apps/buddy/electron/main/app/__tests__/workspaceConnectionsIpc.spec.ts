@@ -27,9 +27,7 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../../../../platform/linuxWorkspace/workspaceRuntime', () => ({ listWslDistributions: host.list, prepareReleasedWslRuntime: host.prepare }))
 
-vi.mock('../../../../workspace-runtime.json', () => ({ default: [] }))
-
-const { workspaceRuntimeVersion: version } = buddyVersion
+const { version } = buddyVersion
 const distribution = { id: 'a162a836-d6ac-4fde-b821-10576303020a', name: 'Test Linux' }
 const x64 = 'linux-x64'
 const arm = 'linux-arm64'

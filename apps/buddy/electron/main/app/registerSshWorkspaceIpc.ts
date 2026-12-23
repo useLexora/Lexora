@@ -60,7 +60,7 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
     return {
       workspace,
       bootstrap,
-      version: buddyVersion.workspaceRuntimeVersion,
+      version: buddyVersion.version,
       directory: join(buddyHome, '..', 'cache', 'workspace-runtime'),
       developmentDirectory: app.isPackaged ? undefined : join(app.getAppPath(), workspaceRuntimeChecksumDirectory),
       get: runtime.network.get,

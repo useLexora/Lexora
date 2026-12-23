@@ -17,9 +17,9 @@ export function useWorkspaceConnections() {
   const progress = shallowRef<number>()
   const packages = computed(() => cache.value?.entries.map((entry) => {
     const history = cache.value?.previous?.filter(item => item.target === entry.target)
-    const compatible = history?.find(item => item.compatible === true)
-    const previous = entry.status === 'missing' ? compatible ?? history?.[0] : entry.status === 'invalid' ? compatible : undefined
-    const status = previous ? previous.compatible === true ? 'verified' as const : 'update' as const : entry.status
+    const verified = history?.find(item => item.verified === true)
+    const previous = entry.status === 'missing' ? verified ?? history?.[0] : entry.status === 'invalid' ? verified : undefined
+    const status = previous ? previous.verified === true ? 'verified' as const : 'update' as const : entry.status
     return { entry, previous, status }
   }) ?? [])
   const runtimeReady = computed(() => packages.value.some(item => item.status === 'verified'))

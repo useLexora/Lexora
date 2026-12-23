@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { workspaceRuntimeVersion } from '../../../../buddy.version.json'
+import { version as recommended } from '../../../../buddy.version.json'
 import { inspectLinuxInstallation, prepareReleasedLinuxRuntime } from '../../../../platform/linuxWorkspace/workspaceRuntime'
 import { BuddyServiceError } from '../../rpc/runtimeRequest'
 import { LinuxWorkspaceRuntime } from '../LinuxWorkspaceRuntime'
@@ -25,7 +25,7 @@ async function fixture() {
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
   }
   const files = { runtimeBinding: async () => ({ workspace, validate, detach: () => {} }) }
-  vi.mocked(inspectLinuxInstallation).mockImplementation(async () => ({ target, status: state.installed ? 'present' : 'install' }))
+  vi.mocked(inspectLinuxInstallation).mockImplementation(async () => ({ target, status: state.installed ? 'present' : 'install', candidates: [] }))
   vi.mocked(prepareReleasedLinuxRuntime).mockImplementation(async ({ confirmInstall, version }) => {
     if (!state.installed || state.corrupt) {
       await confirmInstall?.(target, 100, version)
@@ -35,7 +35,7 @@ async function fixture() {
     }
     return { distribution: { id: workspace.distributionId, name: workspace.distributionName }, uid: workspace.uid, release: { version, target, sha256: 'a'.repeat(64) } }
   })
-  return { state, check: (install?: 'linux-x64' | 'linux-arm64', feature?: 'search' | 'repository') => accessWorkspaceRuntime(files, runtime, { ...binding, install, feature }) }
+  return { state, runtime, check: (install?: 'linux-x64' | 'linux-arm64', feature?: 'search' | 'repository') => accessWorkspaceRuntime(files, runtime, { ...binding, install, feature }) }
 }
 
 it('only installs after confirmation for the observed architecture and rechecks previously connected targets', async () => {
@@ -63,14 +63,20 @@ it('keeps the detected architecture available for offline import without authori
 })
 
 it('only requires an update for an explicitly requested missing extension and preserves the old runtime on failure', async () => {
-  const { check, state } = await fixture()
+  const { check, state, runtime } = await fixture()
+  const updating = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
   const old = { version: '0.27.0', target, sha256: 'b'.repeat(64) } as const
-  vi.mocked(inspectLinuxInstallation).mockResolvedValue({ target, status: 'update', compatible: [old] })
-  vi.mocked(prepareReleasedLinuxRuntime).mockImplementation(async ({ version, requireRecommended, confirmInstall }) => {
+  vi.mocked(inspectLinuxInstallation).mockResolvedValue({ target, status: 'update', candidates: [old] })
+  vi.mocked(prepareReleasedLinuxRuntime).mockImplementation(async ({ version, mode, confirmInstall }) => {
+    const requireRecommended = mode === 'recommended'
     if (requireRecommended) {
       await confirmInstall?.(target, 100, version)
-      if (state.writes++ === 0)
+      if (state.writes++ === 0) {
+        updating.resolve()
+        await finish.promise
         throw new Error('WSL_RUNTIME_STORAGE')
+      }
     }
     return {
       distribution: { id: workspace.distributionId, name: workspace.distributionName },
@@ -79,19 +85,28 @@ it('only requires an update for an explicitly requested missing extension and pr
       extensions: new Set(requireRecommended ? ['search', 'repository'] : ['search']),
     }
   })
-  const ready = { status: 'ready', optionalUpdate: { version: old.version, recommended: workspaceRuntimeVersion, target } }
+  const ready = { status: 'ready', optionalUpdate: { version: old.version, recommended, target } }
   expect(await check()).toEqual(ready)
   expect(await check(undefined, 'search')).toEqual(ready)
   expect(await check(undefined, 'repository')).toEqual({ status: 'update', target, feature: 'repository' })
   expect(state.writes).toBe(0)
-  expect(await check(target, 'repository')).toMatchObject({ status: 'failed', reason: 'storage' })
+  const failed = check(target, 'repository')
+  await updating.promise
+  const existing = runtime.prepare(workspace)
+  try {
+    expect((await existing).release).toEqual(old)
+  }
+  finally {
+    finish.resolve()
+  }
+  expect(await failed).toMatchObject({ status: 'failed', reason: 'storage' })
   expect(await check()).toEqual(ready)
   expect(await check(target, 'repository')).toEqual({ status: 'ready' })
 })
 
-it('rejects an untrusted historic installation without starting it', async () => {
+it('requests an update without starting an ineligible installation', async () => {
   const { check } = await fixture()
-  vi.mocked(inspectLinuxInstallation).mockResolvedValue({ target, status: 'update' })
+  vi.mocked(inspectLinuxInstallation).mockResolvedValue({ target, status: 'update', candidates: [] })
   vi.mocked(prepareReleasedLinuxRuntime).mockRejectedValue(new Error('Unexpected execution'))
   expect(await check()).toEqual({ status: 'update', target })
 })
@@ -100,7 +115,7 @@ it('stops before transfer when the directory grant is revoked during preparation
   const { state, check } = await fixture()
   vi.mocked(prepareReleasedLinuxRuntime).mockImplementationOnce(async ({ confirmInstall }) => {
     state.authorized = false
-    await confirmInstall?.(target, 100, workspaceRuntimeVersion)
+    await confirmInstall?.(target, 100, recommended)
     throw new Error('Unexpected transfer')
   })
   expect(await check(target)).toEqual({ status: 'failed', reason: 'directory' })

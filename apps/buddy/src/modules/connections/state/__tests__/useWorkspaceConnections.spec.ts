@@ -41,19 +41,19 @@ it('keeps cache verification independent of WSL preparation and rejected or canc
   expect(state.busy.value).toBe(false)
 })
 
-it('only trusts explicitly compatible local archives for the matching architecture without marking WSL prepared', async () => {
+it('only offers verified local archives for the matching architecture without marking WSL prepared', async () => {
   const { state, workspaceRuntime } = fixture()
   const entry = { ...cache.entries[0]!, status: 'missing' as const }
   const old = { target: entry.target, version: '1.2.2', bytes: 1024, archiveDigest: 'a'.repeat(64) }
-  const compatible = { ...old, compatible: true, version: '1.2.1', archiveDigest: 'b'.repeat(64) }
-  workspaceRuntime.inspect.mockResolvedValueOnce({ ...cache, entries: [entry], previous: [old, { ...compatible, target: 'linux-arm64' }] })
+  const verified = { ...old, verified: true, version: '1.2.1', archiveDigest: 'b'.repeat(64) }
+  workspaceRuntime.inspect.mockResolvedValueOnce({ ...cache, entries: [entry], previous: [old, { ...verified, target: 'linux-arm64' }] })
   await state.refresh()
   expect(state.runtimeReady.value).toBe(false)
   expect(state.packages.value[0]).toMatchObject({ status: 'update', previous: old })
-  workspaceRuntime.inspect.mockResolvedValueOnce({ ...cache, entries: [entry], previous: [{ ...old, compatible: false }, compatible] })
+  workspaceRuntime.inspect.mockResolvedValueOnce({ ...cache, entries: [entry], previous: [{ ...old, verified: false }, verified] })
   await state.refreshRuntime()
   expect(state.runtimeReady.value).toBe(true)
-  expect(state.packages.value[0]).toMatchObject({ status: 'verified', previous: compatible, entry: { status: 'missing' } })
+  expect(state.packages.value[0]).toMatchObject({ status: 'verified', previous: verified, entry: { status: 'missing' } })
   expect(state.ready(distribution.id)).toBe(false)
 })
 

@@ -4,8 +4,7 @@ import type { BuddyExecutionProfile } from '../../../../shared/permissions/execu
 import type { LinuxWorkspace } from '../../../../shared/spaces/linuxWorkspace'
 import type { BuddyExtensionRunContext } from '../../agent/extensions/BuddyExtensionRunContext'
 import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
-import { createHash } from 'node:crypto'
-import { copyFile, link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, link, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import { createConnection } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
@@ -33,7 +32,6 @@ vi.mock('../../../../platform/wsl/wslTransport', () => ({ wslCommand: localTrans
 
 const name = 'lexora_workspace_preview'
 const release = { target: process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64', version: '1.0.0', sha256: '1'.repeat(64) } as const
-const sha = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const serve = { action: 'serve', directory: 'dist' }
 
 async function installFixture(home: string) {
@@ -47,9 +45,6 @@ async function installFixture(home: string) {
   const helpers = ['lexora-buddy-file-reader', 'lexora-buddy-terminal', 'search-tools/rg', 'search-tools/fd']
   for (const file of helpers)
     await writeFile(join(root, file), stub, { mode: 0o700 })
-  const manifest = `${sha(await readFile(join(root, control)))}  ${control}\n${helpers.map(file => `${sha(stub)}  ${file}\n`).join('')}`
-  await writeFile(join(root, 'files.sha256'), manifest)
-  await writeFile(join(root, '.manifest.sha256'), `${sha(manifest)}  files.sha256\n`)
 }
 
 async function fixture(kind: 'SSH' | 'WSL' = 'SSH') {

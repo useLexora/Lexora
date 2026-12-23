@@ -63,13 +63,10 @@ async function fixture(kind: 'ssh' | 'wsl' = 'ssh', wrap?: (upload: LinuxFileUpl
   const reader = join(version, 'lexora-buddy-file-reader')
   await copyFile(process.env.LEXORA_TEST_LINUX_FILE_READER ?? process.env.LEXORA_BUDDY_FILE_READER!, reader)
   const names = ['lexora-buddy-process-control', 'lexora-buddy-terminal', 'search-tools/rg', 'search-tools/fd']
-  const manifest = `${digest(await readFile(reader))}  lexora-buddy-file-reader\n${names.map(name => `${digest('')}  ${name}\n`).join('')}`
   await Promise.all([
     ...names.map(name => writeFile(join(version, name), '', { mode: 0o700 })),
     writeFile(join(version, 'version'), release.version),
     writeFile(join(version, 'target'), release.target),
-    writeFile(join(version, 'files.sha256'), manifest),
-    writeFile(join(version, '.manifest.sha256'), `${digest(manifest)}  files.sha256`),
   ])
   const lifetime = new AbortController()
   const upload = linuxFileUpload(runtime, workspace, owner, bootstrap, lifetime.signal)

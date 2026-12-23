@@ -23,7 +23,7 @@ const message = useMessage()
 const target = computed(() => props.entry.target === 'linux-x64' ? 'Linux x64' : 'Linux ARM64')
 const active = computed(() => operation.value?.target === props.entry.target ? operation.value.type : null)
 const disabled = computed(() => busy.value || inspecting.value || props.entry.status === 'unavailable')
-const optional = computed(() => props.previous?.compatible === true)
+const optional = computed(() => props.previous?.verified === true)
 const primary = computed(() => props.previous ? 'upgrade' : props.status === 'invalid' ? 'repair' : 'download')
 const details = shallowRef(false)
 const options = computed(() => [

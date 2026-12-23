@@ -10,14 +10,14 @@ import bootstrap from '../../../platform/linuxWorkspace/workspace-runtime.sh?raw
 import { isPrivateLinuxPath } from '../../../platform/linuxWorkspace/workspaceDirectories'
 import { workspaceFailure } from '../../../platform/linuxWorkspace/workspaceFailure'
 import { inspectLinuxInstallation, linuxFileUpload, prepareReleasedLinuxRuntime, readLinuxFileBytes, searchLinuxDirectory, searchLinuxFiles, spawnLinuxFileService } from '../../../platform/linuxWorkspace/workspaceRuntime'
-import { cachedCompatibleRuntime } from '../../../platform/linuxWorkspace/workspaceRuntimeCache'
+import { cachedRuntime } from '../../../platform/linuxWorkspace/workspaceRuntimeCache'
 import { SshHostStore } from '../../../platform/ssh/sshHosts'
 import { linuxWorkspaceKey } from '../../../shared/spaces/linuxWorkspace'
 import { NativeFileEngine } from '../files/NativeFileEngine'
 
 export type { LinuxFileSearch }
 
-const recommended = buddyVersion.workspaceRuntimeVersion
+const recommended = buddyVersion.version
 
 interface RuntimeAccess extends Pick<RuntimeAccessRequest, 'install' | 'feature'> {
   validate: () => void
@@ -90,11 +90,11 @@ export class LinuxWorkspaceRuntime {
     validate()
     if (install && install !== target)
       return { status: 'failed', reason: 'identity' }
-    if (!install && !inventory.compatible?.length) {
+    if (!install && !inventory.candidates.length) {
       if (status === 'update')
         return { status, target }
       if (status === 'install') {
-        const cached = !feature && await cachedCompatibleRuntime(this.#cacheDirectory, recommended, target)
+        const cached = !feature && await cachedRuntime(this.#cacheDirectory, recommended, target)
         validate()
         return { status, target, ...cached && { cached: true as const } }
       }
@@ -142,8 +142,7 @@ export class LinuxWorkspaceRuntime {
         directory: this.#cacheDirectory,
         inventory: access?.inventory,
         validate: access?.validate,
-        preferCached: Boolean(access?.install && access.inventory.status === 'install' && !access.feature),
-        requireRecommended: Boolean(access?.install && (access.inventory.status !== 'install' || access.feature)),
+        mode: !access?.install ? 'inspect' : access.inventory.status === 'install' && !access.feature ? 'reuse' : 'recommended',
         developmentDirectory: this.#developmentDirectory,
         settings: this.#getDownloadSettings,
         confirmInstall: async (arch) => {
@@ -165,7 +164,9 @@ export class LinuxWorkspaceRuntime {
             throw new Error('WORKSPACE_RUNTIME_BUSY')
           access.detach(old)
           connection.engine = undefined
+          connection.runtime = runtime
           await old.dispose()
+          return runtime
         }
         connection.runtime = runtime
         return runtime
@@ -177,7 +178,7 @@ export class LinuxWorkspaceRuntime {
         connection.pending = undefined
       })
     }
-    const runtime = await (connection.pending ?? connection.runtime!)
+    const runtime = !access && connection.runtime ? connection.runtime : await connection.pending!
     await this.authorize(workspace)
     connection.controller.signal.throwIfAborted()
     return { connection, runtime }
@@ -189,10 +190,10 @@ export class LinuxWorkspaceRuntime {
   }
 
   async files(workspace: LinuxWorkspace): Promise<NativeFileEngine> {
-    const { connection, runtime } = await this.connect(workspace)
+    const { connection } = await this.connect(workspace)
     const { signal } = connection.controller
     signal.throwIfAborted()
-    connection.engine ??= this.open(runtime, workspace, signal).catch((error: unknown) => {
+    connection.engine ??= this.open(connection.runtime!, workspace, signal).catch((error: unknown) => {
       connection.engine = undefined
       throw error
     })

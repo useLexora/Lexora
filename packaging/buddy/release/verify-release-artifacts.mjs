@@ -43,10 +43,6 @@ export function writeBuddyReleaseGithubEnv(path, metadata) {
       throw new Error(`Invalid newline in GitHub environment value: ${key}`)
     appendFileSync(path, `${key}=${value}\n`)
   }
-  const subjects = releaseAssets(metadata).map(asset => asset.path)
-  if (subjects.some(subject => /[\r\n]/.test(subject)))
-    throw new Error('Invalid newline in release asset path')
-  appendFileSync(path, `LEXORA_RELEASE_SUBJECT_PATHS<<EOF\n${subjects.join('\n')}\nEOF\n`)
 }
 
 export async function verifyPublicAssets(metadata, fetchAsset = fetch) {

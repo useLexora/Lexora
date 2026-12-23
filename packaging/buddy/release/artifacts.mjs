@@ -41,8 +41,8 @@ export function desktopArtifactName(target, format, version) {
   return desktopUpdateArtifactName(format, target.architecture, version)
 }
 
-export function desktopArtifact(target, format, { cwd, metadata = readBuddyProductMetadata(cwd) } = {}) {
-  const { version } = metadata
+export function desktopArtifact(target, format, { cwd } = {}) {
+  const { version } = readBuddyProductMetadata(cwd)
   const definition = formats[format]
   const name = desktopArtifactName(target, format, version)
   const arm = target.architecture === CPU_ARCHITECTURE.ARM64 ? '-arm64' : ''
@@ -57,30 +57,27 @@ export function desktopArtifact(target, format, { cwd, metadata = readBuddyProdu
   }
 }
 
-export function workspaceRuntimeArtifact(targetId, { cwd, metadata = readBuddyProductMetadata(cwd) } = {}) {
+export function workspaceRuntimeArtifact(targetId, { cwd } = {}) {
   if (!workspaceRuntimeTargets.includes(targetId))
     throw new Error(`Unsupported workspace runtime target: ${targetId}`)
-  const { version, workspaceRuntimeVersion } = metadata
-  const name = workspaceRuntimeArtifactName(workspaceRuntimeVersion, targetId)
-  const { artifacts } = resolveBuddyOutputPaths(cwd)
+  const { version } = readBuddyProductMetadata(cwd)
+  const name = workspaceRuntimeArtifactName(version, targetId)
   return {
     targetId,
     name,
-    publish: workspaceRuntimeVersion === version,
     artifact: `lexora-workspace-runtime-${targetId}`,
-    path: join(artifacts.workspaceRuntime, name),
+    path: join(resolveBuddyOutputPaths(cwd).artifacts.workspaceRuntime, name),
   }
 }
 
 export function readBuddyReleaseMetadata(cwd) {
-  const metadata = readBuddyProductMetadata(cwd)
-  const artifacts = releasePackages.map(({ targetId, format }) => desktopArtifact(resolveBuildTarget(targetId), format, { cwd, metadata }))
-  return { ...metadata, artifacts }
+  const artifacts = releasePackages.map(({ targetId, format }) => desktopArtifact(resolveBuildTarget(targetId), format, { cwd }))
+  return { ...readBuddyProductMetadata(cwd), artifacts }
 }
 
 export function readLexoraReleaseMetadata(cwd, assetNames = []) {
   const desktop = readBuddyReleaseMetadata(cwd)
-  const workspaces = workspaceRuntimeTargets.map(id => workspaceRuntimeArtifact(id, { cwd, metadata: desktop })).filter(artifact => artifact.publish)
+  const workspaces = workspaceRuntimeTargets.map(id => workspaceRuntimeArtifact(id, { cwd }))
   const updates = []
   for (const { target, name, path } of desktop.artifacts) {
     if (target === 'nsis')
@@ -116,6 +113,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const target = resolveBuildTarget()
   const artifact = values.format === 'workspace-runtime' ? workspaceRuntimeArtifact(target.id) : desktopArtifact(target, values.format)
   appendFileSync(values['github-output'], `name=${artifact.name}\npath=${artifact.path}\nartifact=${artifact.artifact}\n`)
-  if (values.format === 'workspace-runtime')
-    appendFileSync(values['github-output'], `publish=${artifact.publish}\n`)
 }

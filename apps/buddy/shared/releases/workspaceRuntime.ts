@@ -21,7 +21,7 @@ export interface WorkspaceRuntimeCacheEntry {
 }
 
 export interface CachedRuntimeArchive {
-  compatible?: boolean
+  verified?: boolean
   version: string
   target: WorkspaceRuntimeTarget
   archiveDigest: string

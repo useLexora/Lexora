@@ -8,10 +8,6 @@ on:
         description: Next Lexora Desktop version (x.y.z or x.y.z-beta.N)
         required: true
         type: string
-      new_workspace_runtime:
-        description: Ship a new workspace runtime even if its build inputs are unchanged
-        type: boolean
-        default: false
       android_version:
         description: Android versionName (leave blank to keep the version on master)
         type: string
@@ -110,26 +106,19 @@ jobs:
             printf '### Android version\n\n'
             printf -- '- Current on master: `%s` (versionCode `%s`)\n' "$current_version" "$current_code"
             printf -- '- Version in this PR: `%s` (versionCode `%s`)\n' "$next_version" "$next_code"
-          } > "$RUNNER_TEMP/lexora-release-versions.md"
-          cat "$RUNNER_TEMP/lexora-release-versions.md" >> "$GITHUB_STEP_SUMMARY"
+          } > "$RUNNER_TEMP/lexora-android-version.md"
+          cat "$RUNNER_TEMP/lexora-android-version.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create validated version commit
         id: version
         env:
           VERSION: ${{ inputs.version }}
-          NEW_WORKSPACE_RUNTIME: ${{ inputs.new_workspace_runtime }}
         run: |
           BASE_SHA="$(git rev-parse HEAD)"
           release_branch="chore/release-v$VERSION"
 
-          flags=()
-          if [[ "$NEW_WORKSPACE_RUNTIME" == true ]]; then
-            flags+=(--new-workspace-runtime)
-          fi
-          node packaging/release/version.mjs --set "$VERSION" "${flags[@]}"
+          node packaging/release/version.mjs --set "$VERSION"
           node packaging/release/version.mjs --check
-          runtime_version="$(node -p "require('./apps/buddy/buddy.version.json').workspaceRuntimeVersion")"
-          printf '\n### Workspace runtime\n\n- First shipped by: `v%s`\n' "$runtime_version" | tee -a "$RUNNER_TEMP/lexora-release-versions.md" "$GITHUB_STEP_SUMMARY"
 
           git switch --create "$release_branch"
           git config user.name 'github-actions[bot]'
@@ -176,7 +165,7 @@ jobs:
               --head "$RELEASE_BRANCH" \
               --title "chore(release): 准备 $RELEASE_TAG" \
               --label "skip-changelog" \
-              --body-file "$RUNNER_TEMP/lexora-release-versions.md"
+              --body-file "$RUNNER_TEMP/lexora-android-version.md"
           )"; then
             echo "Created $pull_request_url"
             exit 0

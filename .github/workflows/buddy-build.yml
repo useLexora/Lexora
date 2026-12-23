@@ -8,16 +8,6 @@ on:
         required: false
         type: boolean
         default: false
-      runtime-pins:
-        description: Verified Linux workspace runtime assets
-        required: true
-        type: string
-      publish-workspace-runtime:
-        required: true
-        type: boolean
-
-env:
-  LEXORA_WORKSPACE_RUNTIME_PINS: ${{ inputs.runtime-pins }}
 
 permissions:
   contents: read
@@ -82,6 +72,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: pnpm --filter @uselexora/lexora-buddy package:deb
 
+      - name: Resolve workspace runtime artifact
+        id: workspace
+        run: node packaging/buddy/release/artifacts.mjs --format workspace-runtime --github-output "$GITHUB_OUTPUT"
+
+      - name: Build and verify Linux workspace runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pnpm --filter @uselexora/lexora-buddy package:workspace-runtime
+          node .playwright/scripts/verify-workspace-runtime.mjs "${{ steps.workspace.outputs.path }}"
+          docker run --rm --network none --user 65534:65534 --tmpfs /tmp:exec \
+            --env LEXORA_VERIFY_NO_BASH=1 \
+            --volume "$PWD:/workspace:ro" --workdir /workspace \
+            node:24-alpine@sha256:7fddd9ddeae8196abf4a3ef2de34e11f7b1a722119f91f28ddf1e99dcafdf114 \
+            node .playwright/scripts/verify-workspace-runtime.mjs "$(realpath --relative-to="$PWD" "${{ steps.workspace.outputs.path }}")"
+
       - name: Install built Desktop deb
         id: install
         run: sudo apt-get install -y "${{ steps.package.outputs.path }}"
@@ -99,6 +105,26 @@ jobs:
         with:
           name: ${{ steps.package.outputs.artifact }}
           path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 7
+
+      - name: Share workspace runtime checksum with Windows builds
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: wsl-checksum-${{ matrix.target }}
+          path: ${{ steps.workspace.outputs.path }}.sha256
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
+
+      - name: Upload verified workspace runtime
+        if: inputs.upload-artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.workspace.outputs.artifact }}
+          path: ${{ steps.workspace.outputs.path }}
           if-no-files-found: error
           include-hidden-files: true
           compression-level: 0
@@ -424,6 +450,7 @@ jobs:
           retention-days: 7
 
   build-windows:
+    needs: build-ubuntu
     name: Windows package (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -475,14 +502,12 @@ jobs:
         run: node packaging/buddy/release/artifacts.mjs --format windows-zip --github-output "$GITHUB_OUTPUT"
 
       - name: Download x64 workspace runtime checksum
-        if: inputs.publish-workspace-runtime
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: wsl-checksum-linux-x64
           path: apps/buddy/.output/artifacts/workspace-runtime
 
       - name: Download ARM64 workspace runtime checksum
-        if: inputs.publish-workspace-runtime
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: wsl-checksum-linux-arm64

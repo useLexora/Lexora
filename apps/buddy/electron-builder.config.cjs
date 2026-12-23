@@ -19,7 +19,7 @@ const resources = [
   { from: `.output/resources/node-runtime/${target.id}`, to: 'lexora-runtime' },
 ]
 const packageFormat = process.env.LEXORA_BUDDY_PACKAGE_FORMAT ?? target.packageFormats[0]
-const { version, workspaceRuntimeVersion, sourceDateEpoch } = require('./buddy.version.json')
+const { version, sourceDateEpoch } = require('./buddy.version.json')
 const { desktopName, productName: displayName } = require('./package.json')
 
 process.env.SOURCE_DATE_EPOCH ??= String(sourceDateEpoch)
@@ -66,7 +66,7 @@ module.exports = withDesktopNativeVersion({
     'package.json',
     'resources/icons/**/*.png',
     ...(target.platform === OPERATING_SYSTEM.Windows
-      ? workspaceRuntimeTargets.map(id => `${workspaceRuntimeChecksumDirectory}/${workspaceRuntimeArtifactName(workspaceRuntimeVersion, id)}.sha256`)
+      ? workspaceRuntimeTargets.map(id => `${workspaceRuntimeChecksumDirectory}/${workspaceRuntimeArtifactName(version, id)}.sha256`)
       : []),
     '!**/__tests__/**',
     '!node_modules/**/*.map',

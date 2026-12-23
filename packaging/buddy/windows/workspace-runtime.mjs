@@ -29,7 +29,7 @@ async function main() {
     if (!distributionId || (archive && !sha256))
       throw new Error('Usage: workspace-runtime.mjs --list | --distribution-id <id> [--archive <path> --sha256 <trusted digest>] [--serve-files <profile UUID>]')
     const bootstrap = await readFile(new URL('../../../apps/buddy/platform/linuxWorkspace/workspace-runtime.sh', import.meta.url), 'utf8')
-    const { workspaceRuntimeVersion: version } = readBuddyProductMetadata()
+    const { version } = readBuddyProductMetadata()
     const identity = sha256 ? await probeWslIdentity(distributionId, bootstrap) : undefined
     const runtime = identity && sha256
       ? await prepareWslWorkspaceRuntime({

@@ -4,9 +4,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
-import { workspaceRuntimeTargets } from '../../apps/buddy/shared/releases/workspaceRuntime.ts'
 import { writeError, writeOutput } from '../shared/cli-output.mjs'
-import { workspaceRuntimeInputsChanged } from './workspace-runtime-inputs.mjs'
 
 const repoRoot = resolve(import.meta.dirname, '../..')
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.([1-9]\d*))?$/
@@ -17,14 +15,12 @@ const versionlessPackagePaths = [
   'apps/website/package.json',
 ]
 const buddyMetadataPath = 'apps/buddy/buddy.version.json'
-export const workspaceRuntimeHistoryPath = 'apps/buddy/workspace-runtime.json'
 
 export const lexoraVersionStatePaths = Object.freeze([
   'package.json',
   ...Object.values(applicationPackagePaths),
   ...versionlessPackagePaths,
   buddyMetadataPath,
-  workspaceRuntimeHistoryPath,
 ])
 
 export function readLexoraVersionState(cwd = repoRoot) {
@@ -46,8 +42,6 @@ export function readLexoraVersionStateFromSources(sources) {
       Object.entries(applicationPackages).map(([name, value]) => [name, readJsonVersion(value)]),
     ),
     buddyMetadataVersion: readJsonVersion(buddyMetadata),
-    workspaceRuntimeVersion: buddyMetadata.workspaceRuntimeVersion,
-    workspaceRuntimeHistory: JSON.parse(sources[workspaceRuntimeHistoryPath]),
     packagePrivacy: {
       'package.json': rootPackage.private,
       ...Object.fromEntries(
@@ -70,27 +64,6 @@ export function readLexoraVersionStateFromSources(sources) {
   }
 }
 
-export function resolveWorkspaceRuntimeAssets({ productVersion, workspaceRuntimeVersion, workspaceRuntimeHistory }) {
-  if (!isLexoraVersion(workspaceRuntimeVersion) || compareLexoraVersions(workspaceRuntimeVersion, productVersion) > 0)
-    throw new Error(`${buddyMetadataPath} has invalid workspaceRuntimeVersion: ${workspaceRuntimeVersion}`)
-  if (!Array.isArray(workspaceRuntimeHistory))
-    throw new Error(`${workspaceRuntimeHistoryPath} must contain an array`)
-  const releases = workspaceRuntimeHistory.filter(release => release?.version === workspaceRuntimeVersion)
-  if (workspaceRuntimeVersion === productVersion && !releases.length)
-    return null
-  if (releases.length !== 1)
-    throw new Error(`${workspaceRuntimeHistoryPath} must contain exactly one trusted workspace runtime ${workspaceRuntimeVersion}`)
-  const { assets } = releases[0]
-  for (const target of workspaceRuntimeTargets) {
-    const asset = assets?.[target]
-    if (!asset || !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > 1_000_000_000
-      || ![asset.sha256, asset.manifestSha256].every(value => typeof value === 'string' && /^[a-f\d]{64}$/.test(value))) {
-      throw new Error(`Invalid trusted workspace runtime asset: ${workspaceRuntimeVersion} ${target}`)
-    }
-  }
-  return assets
-}
-
 export function validateLexoraVersionState(state) {
   const errors = []
   if (!isLexoraVersion(state.productVersion))
@@ -103,12 +76,6 @@ export function validateLexoraVersionState(state) {
 
   if (state.buddyMetadataVersion !== state.productVersion)
     errors.push(`${buddyMetadataPath} version ${state.buddyMetadataVersion} does not match ${state.productVersion}`)
-  try {
-    resolveWorkspaceRuntimeAssets(state)
-  }
-  catch (error) {
-    errors.push(error.message)
-  }
   if (!Number.isSafeInteger(state.sourceDateEpoch) || state.sourceDateEpoch <= 0)
     errors.push(`${buddyMetadataPath} has invalid sourceDateEpoch: ${state.sourceDateEpoch}`)
 
@@ -136,7 +103,7 @@ export function validateLexoraReleaseTag(tag, productVersion) {
 
 export function setLexoraVersion(cwd, version, options = {}) {
   const sources = readManagedSources(cwd)
-  const result = createLexoraVersionSources(sources, version, { ...options, cwd })
+  const result = createLexoraVersionSources(sources, version, options)
 
   for (const path of result.changedPaths)
     writeFileSync(join(cwd, path), result.sources[path])
@@ -145,7 +112,6 @@ export function setLexoraVersion(cwd, version, options = {}) {
     changedPaths: result.changedPaths,
     sourceDateEpoch: result.sourceDateEpoch,
     version: result.version,
-    workspaceRuntimeVersion: result.workspaceRuntimeVersion,
   }
 }
 
@@ -171,20 +137,6 @@ export function createLexoraVersionSources(sources, version, options = {}) {
     throw new Error(`version ${version} is lower than current product version ${currentVersion}`)
 
   validateWritableStructure(parsed)
-  if (comparison === 0 && options.newWorkspaceRuntime)
-    throw new Error('--new-workspace-runtime requires a Desktop version increase')
-  const currentRuntime = parsed.buddyMetadata.workspaceRuntimeVersion
-  if (!isLexoraVersion(currentRuntime) || compareLexoraVersions(currentRuntime, currentVersion) > 0)
-    throw new Error(`${buddyMetadataPath} has invalid workspaceRuntimeVersion: ${currentRuntime}`)
-  const publishRuntime = comparison > 0 && (
-    options.newWorkspaceRuntime || workspaceRuntimeInputsChanged(options.cwd ?? repoRoot, currentRuntime, options.commit)
-  )
-  const workspaceRuntimeVersion = publishRuntime ? version : currentRuntime
-  resolveWorkspaceRuntimeAssets({
-    productVersion: version,
-    workspaceRuntimeVersion,
-    workspaceRuntimeHistory: JSON.parse(sources[workspaceRuntimeHistoryPath]),
-  })
 
   const currentSourceDateEpoch = Number(parsed.buddyMetadata.sourceDateEpoch)
   const sourceDateEpoch = comparison > 0
@@ -217,7 +169,6 @@ export function createLexoraVersionSources(sources, version, options = {}) {
   }
   nextSources[buddyMetadataPath] = updateJson(sources[buddyMetadataPath], parsed.buddyMetadata, (value) => {
     value.version = version
-    value.workspaceRuntimeVersion = workspaceRuntimeVersion
     value.sourceDateEpoch = sourceDateEpoch
   })
 
@@ -233,7 +184,6 @@ export function createLexoraVersionSources(sources, version, options = {}) {
     sourceDateEpoch,
     sources: nextSources,
     version,
-    workspaceRuntimeVersion,
   }
 }
 
@@ -323,11 +273,11 @@ function checkVersionState(cwd = repoRoot) {
 }
 
 function main() {
-  const [command, value, ...flags] = process.argv.slice(2)
-  if (command === '--set' && (!flags.length || (flags.length === 1 && flags[0] === '--new-workspace-runtime'))) {
-    const result = setLexoraVersion(repoRoot, value ?? '', { newWorkspaceRuntime: flags.length === 1 })
+  const [command, value] = process.argv.slice(2)
+  if (command === '--set') {
+    const result = setLexoraVersion(repoRoot, value ?? '')
     checkVersionState()
-    writeOutput(`Lexora version synchronized: ${result.version}, workspace runtime: ${result.workspaceRuntimeVersion}`)
+    writeOutput(`Lexora version synchronized: ${result.version}`)
     return
   }
   if (command === '--check') {
@@ -350,13 +300,11 @@ function main() {
   if (command === '--check-tag') {
     const state = checkVersionState()
     const release = validateLexoraReleaseTag(value ?? '', state.productVersion)
-    if (state.workspaceRuntimeVersion !== state.productVersion && workspaceRuntimeInputsChanged(repoRoot, state.workspaceRuntimeVersion, 'HEAD'))
-      throw new Error(`Workspace runtime inputs no longer match v${state.workspaceRuntimeVersion}`)
     writeOutput(`Lexora release tag check passed: ${release.tag}`)
     return
   }
   throw new Error(
-    'usage: version.mjs --set <version> [--new-workspace-runtime] | --check | --check-next <version> | --check-tag <vVersion> (x.y.z or x.y.z-beta.N)',
+    'usage: version.mjs --set <version> | --check | --check-next <version> | --check-tag <vVersion> (x.y.z or x.y.z-beta.N)',
   )
 }
 

@@ -174,7 +174,7 @@ test('creates a WSL space through the desktop and preserves its binding across r
   test.setTimeout(480_000)
   const instance = await buddy.createInstance('wsl-space')
   const launch = { storageAuthority: 'sqlite', readinessTimeout: 180_000 }
-  const version = JSON.parse(await readFile(new URL('../../../apps/buddy/buddy.version.json', import.meta.url), 'utf8')).workspaceRuntimeVersion
+  const version = JSON.parse(await readFile(new URL('../../../apps/buddy/buddy.version.json', import.meta.url), 'utf8')).version
   await importWorkspaceRuntimeArchive({
     version,
     target: 'linux-x64',

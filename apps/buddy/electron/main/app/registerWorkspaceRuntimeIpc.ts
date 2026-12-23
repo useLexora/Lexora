@@ -26,7 +26,7 @@ export function registerWorkspaceRuntimeIpc(runtime: DesktopRuntimeHost, home: s
   const shutdown = new AbortController()
   const checksumDirectory = join(app.getAppPath(), workspaceRuntimeChecksumDirectory)
   const location = {
-    version: buddyVersion.workspaceRuntimeVersion,
+    version: buddyVersion.version,
     directory: join(home, 'cache', 'workspace-runtime'),
     checksumDirectory,
     developmentDirectory: app.isPackaged ? undefined : checksumDirectory,

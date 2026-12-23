@@ -433,7 +433,7 @@ async function openRuntimeMap(buddy, compatible) {
       ],
       previous: [
         { target: 'linux-x64', version: '1.2.2', bytes: 2048, archiveDigest: 'b'.repeat(64) },
-        ...compatible ? [{ target: 'linux-x64', version: '1.2.1', bytes: 1024, archiveDigest: 'c'.repeat(64), compatible: true }] : [],
+        ...compatible ? [{ target: 'linux-x64', version: '1.2.1', bytes: 1024, archiveDigest: 'c'.repeat(64), verified: true }] : [],
       ],
     }))
     ipcMain.handle(manage, (_, action) => {
@@ -463,7 +463,7 @@ test('runtime panel distinguishes an upgrade from a first download and keeps cac
   await expect(page.getByText('Linux x64 · v1.2.2')).toBeVisible()
 })
 
-test('runtime panel keeps a trusted compatible package ready and makes the local update optional', async ({ buddy }, testInfo) => {
+test('runtime panel keeps a verified cached package ready and makes the local update optional', async ({ buddy }, testInfo) => {
   const { page, runtime } = await openRuntimeMap(buddy, true)
   await expect(runtime).toHaveAccessibleName(/运行包已缓存/)
   await expect(runtime).toHaveClass(/\bactive\b/)
