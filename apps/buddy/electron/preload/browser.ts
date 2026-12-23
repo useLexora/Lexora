@@ -62,6 +62,7 @@ export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
       clearSiteData: (input: BrowserClearSiteDataInput) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserClearSiteData, input),
       findInPage: (input: Parameters<LexoraDesktopApi['browser']['findInPage']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserFindInPage, input),
       onPageShortcut: (listener: Parameters<LexoraDesktopApi['browser']['onPageShortcut']>[0]) => subscribe(DESKTOP_IPC_CHANNELS.browserPageShortcut, listener),
+      respondToCertificate: (input: Parameters<LexoraDesktopApi['browser']['respondToCertificate']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserRespondToCertificate, input),
       setDevToolsOpen: ({ sessionId, pageId }: DesktopBrowserPageIdentity, open: boolean) => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserSetDevToolsOpen,
         { sessionId, pageId, open },

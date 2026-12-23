@@ -69,7 +69,7 @@ defineExpose({
 const pickTooltip = useTemplateRef<TooltipInst>('pickTooltip')
 const { t } = useBuddyI18n(() => props.language)
 
-const securityKind = computed(() => props.state?.pendingUrl ? 'pending' : props.state?.security.kind ?? 'blank')
+const securityKind = computed(() => props.state?.pendingUrl && props.state.certificate?.status !== 'pending' ? 'pending' : props.state?.security.kind ?? 'blank')
 const securityIcon = computed(() => {
   const kind = securityKind.value
   if (kind === 'certificate-error' || kind === 'insecure' || (kind === 'secure' && props.state?.error))
@@ -84,8 +84,13 @@ const securityLabel = computed(() => {
   const security = props.state?.security
   if (!security || security.kind === 'blank')
     return t('desktop.context.browserSecurityBlank')
-  if (security.kind === 'certificate-error')
+  if (security.kind === 'certificate-error') {
+    if (props.state?.certificate?.status === 'trusted')
+      return t('desktop.context.browserCertificateTrusted')
+    if (props.state?.certificate?.status === 'expired')
+      return t('desktop.context.browserCertificateExpired')
     return t('desktop.context.browserSecurityCertificateError')
+  }
   if (props.state?.error)
     return t('desktop.browser.siteConnectionFailed')
   if (security.kind === 'insecure')

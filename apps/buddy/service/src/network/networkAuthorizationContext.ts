@@ -1,11 +1,13 @@
+import type { BrowserInteractionHandler } from '../../../shared/browser/browserInteraction'
 import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
 import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
 import type { BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
+import { browserInteractionRpcSchema } from '../../../shared/browser/browserInteraction'
 import { networkAuthorizationRequestSchema } from '../../../shared/network/networkAuthorization'
 
-const authorization = new AsyncLocalStorage<NetworkAuthorizer & { signal: AbortSignal }>()
+const authorization = new AsyncLocalStorage<NetworkAuthorizer & { signal: AbortSignal, browserInteraction?: BrowserInteractionHandler }>()
 type Peer = Pick<RuntimeRpcPeerContract, 'request'> & Partial<Pick<RuntimeRpcPeerContract, 'onRequest'>>
 const registries = new WeakMap<Peer, Map<string, NetworkAuthorizer>>()
 
@@ -19,7 +21,7 @@ function unavailable(): Error {
 }
 
 export async function withNetworkAuthorization<T>(
-  input: { authorizeNetwork?: BuddyCapabilityContext['authorizeNetwork'], toolCallId: string, toolName: string, signal?: AbortSignal },
+  input: { authorizeNetwork?: BuddyCapabilityContext['authorizeNetwork'], browserInteraction?: BrowserInteractionHandler, toolCallId: string, toolName: string, signal?: AbortSignal },
   operation: () => Promise<T>,
 ): Promise<T> {
   const lifetime = new AbortController()
@@ -41,7 +43,7 @@ export async function withNetworkAuthorization<T>(
     }
   }
   try {
-    const result = await authorization.run(Object.assign(authorize, { signal }), operation)
+    const result = await authorization.run(Object.assign(authorize, { signal, browserInteraction: input.browserInteraction }), operation)
     if (failure)
       throw failure
     signal.throwIfAborted()
@@ -88,12 +90,41 @@ export function registerTurnNetworkAuthorization(peer: Peer, authorize: NetworkA
   return id
 }
 
+const browserRegistries = new WeakMap<Peer, Map<string, BrowserInteractionHandler>>()
+
+function registerBrowserInteraction(peer: Peer, id: string, handler: BrowserInteractionHandler, lifetime: AbortSignal) {
+  let registry = browserRegistries.get(peer)
+  if (!registry) {
+    const active = new Map<string, BrowserInteractionHandler>()
+    peer.onRequest?.('runtime.browser.interact', async (params, signal) => {
+      const input = browserInteractionRpcSchema.safeParse(params)
+      if (!input.success)
+        return { kind: 'denied' }
+      const request = active.get(input.data.operationId)
+      if (!request)
+        return { kind: 'denied' }
+      try {
+        return await request(input.data.message, signal ?? new AbortController().signal)
+      }
+      catch {
+        return { kind: 'denied' }
+      }
+    })
+    registry = active
+    browserRegistries.set(peer, registry)
+  }
+  registry.set(id, (message, signal) => handler(message, AbortSignal.any([lifetime, signal])))
+  lifetime.addEventListener('abort', () => registry.delete(id), { once: true })
+}
+
 export function beginNetworkRequest(peer: Peer, parent?: AbortSignal) {
   const registry = networkRegistry(peer)
   const requestId = randomUUID()
   const authorize = authorization.getStore()
   const lifetime = new AbortController()
   const signal = AbortSignal.any([lifetime.signal, ...(parent ? [parent] : []), ...(authorize ? [authorize.signal] : [])])
+  if (authorize?.browserInteraction && !signal.aborted)
+    registerBrowserInteraction(peer, requestId, authorize.browserInteraction, signal)
   let failure: unknown
   registry.set(requestId, async (url, operation, hostSignal, options) => {
     try {

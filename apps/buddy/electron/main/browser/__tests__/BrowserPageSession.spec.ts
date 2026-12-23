@@ -165,6 +165,103 @@ function fixture(guest = new Guest()) {
   }
 }
 
+describe('browser certificate decisions', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  function begin(guest: Guest, error = 'ERR_CERT_AUTHORITY_INVALID', fingerprint = 'AB'.repeat(32)) {
+    guest.emit('did-start-navigation', {}, guest.url, false, true)
+    const replies: boolean[] = []
+    guest.emit('certificate-error', { preventDefault() {} }, guest.url, `net::${error}`, { fingerprint }, (result: boolean) => replies.push(result), true)
+    return replies
+  }
+
+  function trust(session: BrowserPageSession) {
+    const { pageId, sessionId, certificate } = session.state
+    if (certificate?.status !== 'pending')
+      throw new Error('Expected a pending certificate')
+    expect(session.certificates.respond({ pageId, sessionId, id: certificate.id, action: 'trust' })).toBe(true)
+  }
+
+  it('never delegates a revoked certificate or a subresource failure to the user', () => {
+    const { guest, session } = fixture()
+    expect(begin(guest, 'ERR_CERT_REVOKED')).toEqual([false])
+    expect(session.state.certificate?.status).toBe('blocked')
+    const replies: boolean[] = []
+    guest.emit('certificate-error', { preventDefault() {} }, guest.url, 'ERR_CERT_DATE_INVALID', { fingerprint: 'CD'.repeat(32) }, (v: boolean) => replies.push(v), false)
+    expect(replies).toEqual([false])
+    expect(session.state.certificate?.info.error).toBe('ERR_CERT_REVOKED')
+    session.releasePage()
+  })
+
+  it('does not share pooled grants, trust history restores or renew a grant on reload', async () => {
+    const { session, guest } = fixture()
+    const peer = new Guest(guest.session)
+    peer.id = 2
+    const other = fixture(peer)
+    const first = begin(guest)
+    trust(session)
+    expect(first).toEqual([true])
+    guest.emit('did-navigate', {}, guest.url)
+    expect(session.certificateExpired).toBe(false)
+    await expect(guest.session.request(guest.id)).resolves.toEqual({ cancel: false })
+    await expect(guest.session.request(peer.id)).resolves.toEqual({ cancel: true })
+    peer.emit('did-navigate', {}, peer.url)
+    expect(other.session.state.certificate?.status).toBe('expired')
+    await vi.advanceTimersByTimeAsync(3_599_000)
+    expect(begin(guest)).toEqual([true])
+    guest.emit('did-navigate', {}, guest.url)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(session.certificateExpired).toBe(true)
+    expect(session.state.certificate?.status).toBe('expired')
+    await expect(guest.session.request(guest.id)).resolves.toEqual({ cancel: true })
+    other.session.releasePage()
+    session.releasePage()
+  })
+
+  it('rejects old decisions after replacement, expiry or loss of control', async () => {
+    const { guest, session } = fixture()
+    const replaced = begin(guest)
+    const pending = session.state.certificate
+    if (pending?.status !== 'pending')
+      throw new Error('Expected a pending certificate')
+    const response = { sessionId: session.state.sessionId, pageId: session.state.pageId, id: pending.id, action: 'trust' } as const
+    const timedOut = begin(guest)
+    expect(replaced).toEqual([false])
+    expect(session.certificates.respond(response)).toBe(false)
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(timedOut).toEqual([false])
+    guest.emit('did-stop-loading')
+    const stale = begin(guest)
+    const current = session.state.certificate
+    if (current?.status !== 'pending')
+      throw new Error('Expected a replacement review')
+    session.state.controlEpoch++
+    expect(session.certificates.respond({ ...response, id: current.id })).toBe(false)
+    expect(stale).toEqual([false])
+    session.releasePage()
+  })
+
+  it('binds consent to the exact port, leaf fingerprint and error', () => {
+    const { guest, session } = fixture()
+    begin(guest)
+    trust(session)
+    guest.emit('did-navigate', {}, guest.url)
+    const changed = begin(guest, undefined, 'CD'.repeat(32))
+    expect(changed).toEqual([])
+    trust(session)
+    expect(changed).toEqual([true])
+    const error = begin(guest, 'ERR_CERT_DATE_INVALID', 'CD'.repeat(32))
+    expect(error).toEqual([])
+    trust(session)
+    guest.url = 'https://example.test:8443/'
+    const port = begin(guest, 'ERR_CERT_DATE_INVALID', 'CD'.repeat(32))
+    expect(port).toEqual([])
+    session.releasePage()
+    expect(port).toEqual([false])
+  })
+})
+
 describe('browser page session cleanup', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())

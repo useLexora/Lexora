@@ -117,6 +117,7 @@ export const DESKTOP_IPC_CHANNELS = {
   browserGetDataSummary: 'lexora:browser:get-data-summary',
   browserListSiteData: 'lexora:browser:list-site-data',
   browserClearSiteData: 'lexora:browser:clear-site-data',
+  browserRespondToCertificate: 'lexora:browser:respond-to-certificate',
   browserSetDevToolsOpen: 'lexora:browser:set-devtools-open',
   browserFindInPage: 'lexora:browser:find-in-page',
   browserPageShortcut: 'lexora:browser:page-shortcut',

@@ -7,6 +7,7 @@ import type { ArtifactService } from './artifacts/ArtifactService'
 import type { AttachmentService } from './attachments/AttachmentService'
 import type { CreateAutomationToolOptions } from './automations/createAutomationTool'
 import type { BrowserCapabilityHost } from './browser/BrowserCapabilityService'
+import type { BrowserInteractionService } from './browser/BrowserInteractionService'
 import type { BuddiesService } from './buddies/BuddiesService'
 import type { McpConnectorService } from './connectors/mcp/McpConnectorService'
 import type { ReferenceSnapshotAccessOptions } from './conversations/ReferenceSnapshotAccess'
@@ -60,6 +61,7 @@ export interface BuddyCapabilityServices {
   attachmentService: ImageGenerationServiceOptions['attachmentService'] & SessionReferenceServices['attachments'] & Pick<AttachmentService, 'getInputMetadata' | 'readText' | 'readSnapshotBytes' | 'prepareSnapshotDelivery'>
   automationService: CreateAutomationToolOptions['service']
   browserHost: BrowserCapabilityHost
+  browserInteractions?: BrowserInteractionService
   terminalAgent?: TerminalAgentHost
   presentBrowser: (source: BrowserPresentationSource) => Promise<void>
   connectorService: Pick<McpConnectorService, 'getTools'>
@@ -104,6 +106,14 @@ export function createBuddyCapabilityFactory(
       createBrowserCapability({
         linuxWorkspace: context.linuxWorkspace,
         authorizeNetwork,
+        interactionForTool: context.sessionMode === 'interactive'
+          ? (toolCallId, toolName) => {
+              const turn = context.getTurn?.()
+              if (!turn || !services.browserInteractions)
+                return
+              return services.browserInteractions.forTool(getBrowserOwner().runId, toolCallId, toolName, turn.signal)
+            }
+          : undefined,
         report: services.record,
         conversationId,
         getGrants: () => context.grants,

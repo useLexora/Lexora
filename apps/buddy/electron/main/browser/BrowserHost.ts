@@ -15,6 +15,7 @@ import type {
   BrowserWaitSpec,
 } from '../../../shared/browser'
 import type {
+  DesktopBrowserCertificateResponse,
   DesktopBrowserChildTab,
   DesktopBrowserGuestDescriptor,
   DesktopBrowserPageIdentity,
@@ -23,6 +24,7 @@ import type {
   DesktopBrowserState,
 } from '../../../shared/browser/browserDesktopApi'
 import type { BrowserDownloadAction } from '../../../shared/browser/browserDownloads'
+import type { BrowserInteractionHandler } from '../../../shared/browser/browserInteraction'
 import type { BrowserFindInput, BrowserFindResult, BrowserPageCommand } from '../../../shared/browser/browserPageTools'
 import type { BrowserLocateElementInput, BrowserPickResult } from '../../../shared/browser/browserSelection'
 import type { BrowserActionOutcome, BrowserTabSummary } from '../../../shared/browser/results'
@@ -32,6 +34,7 @@ import type { BrowserDownloadCaller, BrowserDownloadRetryTarget } from './Browse
 import type { BrowserHostChange, BrowserHostFact } from './BrowserHostEvents'
 import type { BrowserLocalFileGrant } from './BrowserNavigation'
 import type { BrowserPage } from './BrowserPageSession'
+import type { BrowserPasswords } from './BrowserPasswords'
 import type { BrowserSessionTeardownReason } from './BrowserSessionRegistry'
 import type { SemanticBrowserDriver, SemanticBrowserScreenshot, SemanticBrowserScreenshotReference } from './SemanticBrowserDriver'
 import { randomUUID } from 'node:crypto'
@@ -66,6 +69,7 @@ const BROWSER_WAIT_PROBE_INTERVAL_MS = 150
 
 interface BrowserHostOptions {
   maxSessions?: number
+  passwords?: BrowserPasswords
   isContextSurface?: (sessionId: string) => boolean
   onHumanInput?: (sessionId: string) => void
   onPageShortcut?: (state: DesktopBrowserState, command: BrowserPageCommand) => void
@@ -122,6 +126,7 @@ export class BrowserHost {
   readonly #onActivityError: () => void
   readonly #getDefaultZoomFactor: () => number
   readonly #operations: BrowserOperationGuard
+  readonly #passwords?: BrowserPasswords
   readonly #createId: () => string
   readonly downloads: BrowserDownloads
   readonly #createPage: BrowserHostOptions['createPage']
@@ -156,6 +161,7 @@ export class BrowserHost {
     this.#getFreezeDelay = options.getFreezeDelay ?? (() => null)
     this.#onActivityError = options.onActivityError ?? (() => {})
     this.#operations = options.operations ?? new BrowserOperationGuard()
+    this.#passwords = options.passwords
     this.#getDefaultZoomFactor = options.getDefaultZoomFactor ?? (() => 1)
     this.#createId = options.createId ?? randomUUID
     this.#createPage = options.createPage
@@ -406,6 +412,7 @@ export class BrowserHost {
   }
 
   #endWork(session: BrowserPageSession) {
+    session.certificates.cancel()
     session.diagnostics.setRecording(false)
     session.networkAuthorization.endTurn()
     delete session.manualClaim
@@ -767,7 +774,7 @@ export class BrowserHost {
     }
   }
 
-  async withNetworkAuthorization<T>(sessionId: string, authorize: NetworkAuthorizer, signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
+  async withNetworkAuthorization<T>(sessionId: string, authorize: NetworkAuthorizer, signal: AbortSignal | undefined, operation: () => Promise<T>, interact?: BrowserInteractionHandler): Promise<T> {
     const session = this.#requireSession(sessionId)
     this.#authorizeTurn(session)
     const pending = Promise.withResolvers<void>()
@@ -785,7 +792,7 @@ export class BrowserHost {
           this.stop(sessionId)
         else if (!session.owner?.turn && session.page && !session.page.isDestroyed())
           session.page.stop()
-      })
+      }, interact)
     }
     finally {
       session.pendingRequests.delete(pending.promise)
@@ -837,11 +844,16 @@ export class BrowserHost {
     return this.#returnHumanControl(session)
   }
 
-  respondToPassword(sessionId: string, requestId: string, password: string | null): boolean {
+  async respondToPassword(sessionId: string, requestId: string, password: string | null): Promise<boolean> {
     const session = this.#sessions.get(sessionId)
-    if (!session?.state.visible || session.state.controller !== 'agent')
+    if (!session || session.state.controller !== 'agent')
       return false
     return session.respondToPassword(requestId, password)
+  }
+
+  respondToCertificate(input: DesktopBrowserCertificateResponse): boolean {
+    this.#operations.assertCanMutate()
+    return this.#sessions.get(input.sessionId)?.certificates.respond(input) ?? false
   }
 
   takeControl(sessionId: string): DesktopBrowserState {
@@ -980,8 +992,8 @@ export class BrowserHost {
   }
 
   async #fillPassword(session: BrowserPageSession, driver: SemanticBrowserDriver, input: BrowserActParams, signal?: AbortSignal) {
-    const { sessionId, owner } = input
-    const { conversationId, documentVersion, locationRevision } = session
+    const { owner } = input
+    const { conversationId, documentVersion, locationRevision, certificateException } = session
     const page = session.requirePage()
     const source = URL.parse(page.getURL())
     if (!source || !['https:', 'http:'].includes(source.protocol) || !owner?.turn || !conversationId
@@ -996,8 +1008,9 @@ export class BrowserHost {
         || session.state.status !== 'ready' || page.getURL() !== source.href) {
         throw new BrowserHostError('BROWSER_TARGET_STALE', 'Login page changed', 'DOCUMENT_CHANGED')
       }
-      if (!session.state.visible || this.#isDetachedSurface(sessionId) || this.#isContextSurface(sessionId))
-        throw new BrowserHostError('BROWSER_PASSWORD_UNAVAILABLE', 'Show the browser tab in the workbench first')
+      const current = session.certificateException
+      if (session.certificateExpired || current?.fingerprint !== certificateException?.fingerprint || current?.error !== certificateException?.error || (current && current.origin !== source.origin))
+        throw new BrowserHostError('BROWSER_TARGET_STALE', 'Login page certificate changed', 'DOCUMENT_CHANGED')
     }
     assertCurrent()
     const cancel = () => session.cancelPasswordRequest()
@@ -1006,7 +1019,7 @@ export class BrowserHost {
       await session.runWhileActive(() => driver.fillPassword(
         input,
         source.origin,
-        () => session.requestPassword(source.origin),
+        () => session.requestPassword(source.origin, this.#passwords),
         assertCurrent,
       ), { timeoutMs: null })
       this.assertControl(input)
@@ -1482,7 +1495,7 @@ export class BrowserHost {
   ): Promise<void> {
     if (detectNavigation)
       await wait(BROWSER_ACTION_NAVIGATION_DETECTION_MS)
-    const deadline = Date.now() + BROWSER_NAVIGATION_SETTLE_TIMEOUT_MS
+    const deadline = session.certificates.navigationTime + BROWSER_NAVIGATION_SETTLE_TIMEOUT_MS
     while (session.state.status === 'loading' && session.documentReadySequence !== session.navigationSequence) {
       if (this.#sessions.get(session.state.sessionId) !== session)
         throw this.#sessionNotFound(session.state.sessionId)
@@ -1493,7 +1506,7 @@ export class BrowserHost {
           session.state.error.reason ?? null,
         )
       }
-      const remainingMs = deadline - Date.now()
+      const remainingMs = deadline - session.certificates.navigationTime
       if (remainingMs <= 0) {
         throw new BrowserHostError(
           'BROWSER_PAGE_FAILED',
@@ -1637,7 +1650,6 @@ export class BrowserHost {
     session.cancelElementPick()
     this.#sessions.setProtected(session.state.sessionId, 'surface', retainSurface)
     if (session.state.visible) {
-      session.cancelPasswordRequest()
       session.interactions.clearActivation()
       session.state.visible = false
       session.markActive()
@@ -1687,6 +1699,7 @@ export class BrowserHost {
       )
     }
     session.cancelPasswordRequest()
+    session.certificates.cancel()
     session.state.controlEpoch += 1
   }
 

@@ -1,5 +1,6 @@
 import type { ZodType } from 'zod'
 import { z } from 'zod'
+import { browserPrivateAccountsSchema, browserPrivateResponseSchema, browserPrivateTargetSchema } from '../browser/browserInteraction'
 import { buddyInputDeliverySchema } from '../conversation/chatApi'
 import { buddyComposerDraftExecutionConfigSchema, buddyComposerDraftOpenSchema, buddyComposerDraftSaveSchema, buddyComposerDraftScopeSchema } from '../conversation/composerDraft'
 import { conversationRequestSchemas, modelSelectionSchema } from '../conversation/conversationApi'
@@ -76,6 +77,8 @@ export const productCommandIntents = {
 export type ProductCommandMethod = keyof typeof productCommandIntents
 export const PRODUCT_METHODS = {
   ...PRODUCT_QUERY_METHODS,
+  'browser.privateAccounts': { input: browserPrivateTargetSchema, output: browserPrivateAccountsSchema, role: 'owner', command: false, ready: true },
+  'browser.respondPrivate': { input: browserPrivateResponseSchema, output: z.object({ accepted: z.boolean() }).strict(), role: 'owner', command: false, ready: true },
   'chat.getInputDelivery': {
     input: z.object({ conversationId: id, branchId: id }).strict(),
     output: buddyInputDeliverySchema,

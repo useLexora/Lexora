@@ -423,6 +423,7 @@ internal fun SkinnedSecondaryButton(
     enabled: Boolean = true,
     destructive: Boolean = false,
     skin: MobileDialogSkin = rememberMobileDialogSkin(),
+    maxLines: Int = 1,
 ) {
     val colors = MaterialTheme.colorScheme
     OutlinedButton(
@@ -441,7 +442,7 @@ internal fun SkinnedSecondaryButton(
         ),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -721,6 +722,7 @@ internal class MobileDialogHandle internal constructor(private val dialog: Compo
 
 private class SkinnedComponentDialog(
     private val hostActivity: Activity,
+    private val secure: Boolean,
     private val content: @Composable (dismiss: () -> Unit) -> Unit,
 ) : ComponentDialog(hostActivity), SavedStateRegistryOwner {
     private val savedStateController = SavedStateRegistryController.create(this)
@@ -737,6 +739,13 @@ private class SkinnedComponentDialog(
             setGravity(Gravity.CENTER)
             setDimAmount(0.48f)
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            if (secure) {
+                addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                decorView.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    decorView.importantForContentCapture = android.view.View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+                }
+            }
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         val composeView = ComposeView(hostActivity).apply {
@@ -767,9 +776,10 @@ internal object MobileDialog {
         activity: Activity,
         cancelable: Boolean = true,
         onDismiss: () -> Unit = {},
+        secure: Boolean = false,
         content: @Composable (dismiss: () -> Unit) -> Unit,
     ): MobileDialogHandle {
-        val dialog = SkinnedComponentDialog(activity) { dismiss ->
+        val dialog = SkinnedComponentDialog(activity, secure) { dismiss ->
             LexoraTheme {
                 Box(
                     modifier = Modifier

@@ -20,6 +20,7 @@ import app.uselexora.mobile.R
 import app.uselexora.mobile.i18n.mobileQuantity
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.network.ApprovalDocuments
+import app.uselexora.mobile.network.BrowserPrivateResponses
 import app.uselexora.mobile.network.ProductClient
 import app.uselexora.mobile.protocol.ApprovalReview
 import app.uselexora.mobile.protocol.CommandOutbox
@@ -115,7 +116,22 @@ class TaskOperations(
             val task = current.callValue("conversations.get", JSONObject().put("conversationId", conversationId)) as? JSONObject ?: throw ProtocolFailure("OBJECT_DELETED")
             ui {
                 if (generation != reviewGeneration || !isCurrent(owner)) return@ui
-                val session = ApprovalDialog.show(
+                lateinit var session: ApprovalDialog.Session
+                fun active() = generation == reviewGeneration && isCurrent(owner)
+                fun refresh() {
+                    val latest = current.callValue("approvals.get", JSONObject().put("approvalId", fresh.getString("id"))) as? JSONObject
+                    val attached = latest?.let { runCatching { ApprovalDocuments.attach(it, fresh) }.getOrNull() }
+                    val decision = if (attached != null && attached.optString("status") != "pending" && current.supports("approvals.getDecision")) {
+                        current.callValue("approvals.getDecision", JSONObject().put("approvalId", fresh.getString("id"))) as? JSONObject
+                    } else null
+                    ui {
+                        if (active()) {
+                            if (attached == null) session.invalidate(mobileText(R.string.review_changed))
+                            else session.update(attached, decision)
+                        }
+                    }
+                }
+                session = ApprovalDialog.show(
                     activity = activity,
                     approval = fresh,
                     now = { current.serverNow() },
@@ -129,29 +145,18 @@ class TaskOperations(
                         }
                     },
                     taskTitle = task.getString("title"),
+                    privateResponses = BrowserPrivateResponses(current, schemas, fresh, ::active),
+                    refreshStatus = { work { if (active()) refresh() } },
                 )
                 reviewSession = session
                 session.setSynchronized(false)
-                fun refresh() {
-                    val latest = current.callValue("approvals.get", JSONObject().put("approvalId", fresh.getString("id"))) as? JSONObject
-                    val attached = latest?.let { runCatching { ApprovalDocuments.attach(it, fresh) }.getOrNull() }
-                    val decision = if (attached != null && attached.optString("status") != "pending" && current.supports("approvals.getDecision")) {
-                        current.callValue("approvals.getDecision", JSONObject().put("approvalId", fresh.getString("id"))) as? JSONObject
-                    } else null
-                    ui {
-                        if (generation == reviewGeneration && isCurrent(owner)) {
-                            if (attached == null) session.invalidate(mobileText(R.string.review_changed))
-                            else session.update(attached, decision)
-                        }
-                    }
-                }
                 reviewSubscription = ProductSubscription(
                     current, schemas,
                     snapshot = { _, _ -> refresh() },
                     changes = { _, changes ->
                         if (changes.any { it.optString("id") == fresh.getString("id") || it.optJSONObject("value")?.optString("id") == fresh.getString("id") }) refresh()
                     },
-                    state = { state -> ui { if (generation == reviewGeneration && isCurrent(owner)) session.setSynchronized(state == "SYNCHRONIZED") } },
+                    state = { state -> ui { if (active()) session.setSynchronized(state == "SYNCHRONIZED") } },
                 )
                 reviewSubscription!!.subscribe("approvalInbox")
             }

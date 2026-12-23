@@ -238,6 +238,7 @@ export class BrowserIntegration {
     if (this.host)
       return
     this.#host = new BrowserHost({
+      passwords: this.passwords,
       onChildTabOpened: child => this.#send(DESKTOP_IPC_CHANNELS.browserChildTabOpened, child),
       onChildTabClosed: page => this.#send(DESKTOP_IPC_CHANNELS.browserDetachedPageClosed, page),
       downloads: new BrowserDownloads({

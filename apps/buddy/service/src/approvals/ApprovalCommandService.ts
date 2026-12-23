@@ -1,9 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { BrowserPrivateTarget } from '../../../shared/browser/browserInteraction'
 import type { CommandAdmissionService } from '../commands/CommandAdmissionService'
 import type { InputCommandIntent } from '../commands/commandIntent'
 import type { ApprovalRecord, ApprovalRepository } from '../storage/approvalRepository'
 import type { CommandRejection } from '../storage/CommandCommitter'
 import type { ApprovalResolutionDecision } from './ApprovalService'
+import { approvalReviewPayloadSchema } from '../../../shared/permissions/approvalReviewPayload'
 import { SqliteRunEventWriter } from '../events/SqliteRunEventWriter'
 import { getStorageIsolation } from '../storage/StorageIsolation'
 import { afterTransactionCommit, withTransaction } from '../storage/transaction'
@@ -81,6 +83,25 @@ export class ApprovalCommandService {
     })
   }
 
+  resolveBrowserInput(target: BrowserPrivateTarget, actorId: string, accept: boolean) {
+    return withTransaction(this.#options.database, () => {
+      const decision = accept ? 'approved' : 'denied'
+      const validated = this.#validate({ ...target, decision }, actorId, true)
+      if ('rejection' in validated)
+        return false
+      const { pending, effect } = validated
+      this.#events.append({ runId: pending.runId, type: 'approval.resolved', payload: {
+        id: pending.id,
+        status: decision,
+        resolution: decision,
+        resolvedAt: new Date().toISOString(),
+        actorId,
+      } })
+      afterTransactionCommit(this.#options.database, () => this.#runEffect(() => effect.release(decision)), this.#onObserverError)
+      return true
+    })
+  }
+
   async drain(): Promise<void> {
     await Promise.allSettled(this.#effects)
   }
@@ -90,7 +111,7 @@ export class ApprovalCommandService {
       this.#events.dispose()
   }
 
-  #validate(intent: Readonly<InputCommandIntent<'approvals.resolve'>>, actorId: string): { rejection: CommandRejection } | { pending: ApprovalRecord, effect: ApprovalCommandDecision } {
+  #validate(intent: Readonly<InputCommandIntent<'approvals.resolve'>>, actorId: string, privateInput = false): { rejection: CommandRejection } | { pending: ApprovalRecord, effect: ApprovalCommandDecision } {
     const pending = this.#options.repository.findById(intent.approvalId)
     const target = { approvalId: intent.approvalId, runId: intent.runId }
     const rejected = (errorCode: CommandRejection['errorCode'], reason: string): { rejection: CommandRejection } => ({ rejection: { errorCode, target, result: { reason, status: pending?.status ?? null, resolution: pending?.resolution ?? null } } })
@@ -110,8 +131,16 @@ export class ApprovalCommandService {
     const run = this.#options.database.prepare('SELECT status FROM runs WHERE id = ?').get(pending.runId)
     if (!run || !['queued', 'running'].includes(String(run.status)))
       return rejected('RESOURCE_UNAVAILABLE', 'run_unavailable')
-    if (!pending.review.allowedDecisions.includes(intent.decision) || (intent.decision !== 'denied' && !pending.review.complete))
+    if (privateInput) {
+      const payload = approvalReviewPayloadSchema.safeParse(pending.payload)
+      if (!payload.success || payload.data.card !== 'browser-interaction' || payload.data.interaction.kind !== 'password'
+        || payload.data.interaction.requestId !== pending.id || !pending.review.complete) {
+        return rejected('REVIEW_CHANGED', 'private_input_unavailable')
+      }
+    }
+    else if (!pending.review.allowedDecisions.includes(intent.decision) || (intent.decision !== 'denied' && !pending.review.complete)) {
       return rejected('REVIEW_CHANGED', 'decision_not_allowed')
+    }
     const localActor = this.#options.database.prepare('SELECT local_actor_id FROM storage_profile WHERE id = 1').get()!.local_actor_id
     if (intent.decision !== 'denied' && pending.review.persistentEffect && actorId !== localActor)
       return rejected('REVIEW_CHANGED', 'local_authorization_required')

@@ -1,8 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ApprovalRequest } from '../ApprovalService'
+import { randomUUID } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PRODUCT_METHODS, productCommandIntents } from '../../../../shared/productProtocol/methods'
 import { PRODUCT_QUERY_METHODS } from '../../../../shared/productProtocol/queries'
+import { productApprovalSchema } from '../../../../shared/productProtocol/views'
+import { BrowserInteractionService } from '../../browser/BrowserInteractionService'
 import { CommandAdmissionService, createLocalCommandPrincipal } from '../../commands/CommandAdmissionService'
 import { SqliteRunEventLog } from '../../events/SqliteRunEventLog'
 import { ProductQueries } from '../../productProtocol/ProductQueries'
@@ -55,6 +59,93 @@ function fixture(options: { onExpired?: (runId: string) => Promise<void> | void 
   })
   return { database, log, admission, repository, service, dataGeneration, request, pending, command }
 }
+
+describe('browser interactions', () => {
+  const origin = 'https://login.example.test:8443'
+  const certificate = { kind: 'certificate', origin, error: 'ERR_CERT_AUTHORITY_INVALID', fingerprint: 'AB'.repeat(32) } as const
+  function setup() {
+    const f = fixture()
+    f.database.prepare('INSERT INTO storage_actors VALUES (?, ?, ?, ?)').run('phone', 'device', 'active', new Date().toISOString())
+    const service = new BrowserInteractionService(f.service, createLocalCommandPrincipal(f.database).actorId)
+    const controller = new AbortController()
+    const interact = service.forTool('run-1', 'tool-1', 'lexora_browser_act', controller.signal)
+    const request = { kind: 'password', requestId: randomUUID(), sessionId: randomUUID(), origin, privateMode: false } as const
+    const account = { id: randomUUID(), username: 'synthetic-account' }
+    return { ...f, service, approvals: f.service, controller, interact, request, account }
+  }
+
+  it('requires separate certificate consent despite an existing turn-wide grant', async () => {
+    const f = setup()
+    const normal = f.approvals.request({ runId: 'run-1', toolCallId: 'other', toolName: 'bash', kind: 'shell', arguments: {}, summary: 'test', signal: f.controller.signal })
+    await f.approvals.resolveCommand(f.command(await f.pending(), 'normal', 'approved_for_turn'))
+    expect((await normal).decision).toBe('approved_for_turn')
+    const wait = f.interact({ kind: 'request', interaction: certificate }, f.controller.signal)
+    const pending = await f.pending()
+    expect(pending.review?.allowedDecisions).toEqual(['denied', 'approved'])
+    expect(pending.payload).toMatchObject({ card: 'browser-interaction', interaction: certificate })
+    expect(Date.parse(pending.review!.expiresAt) - Date.parse(pending.createdAt)).toBe(300_000)
+    expect((await f.approvals.resolveCommand(f.command(pending, 'skip', 'approved_for_turn'))).receipt.decision).toBe('rejected')
+    await f.approvals.resolveCommand(f.command(pending, 'trust'))
+    await expect(wait).resolves.toEqual({ kind: 'approved' })
+  })
+
+  it('accepts exactly one private response without storing it or the account list in the review, events or command receipts', async () => {
+    const f = setup()
+    const wait = f.interact({ kind: 'request', interaction: f.request, accounts: [f.account] }, f.controller.signal)
+    const pending = await f.pending()
+    const target = { runId: pending.runId, approvalId: pending.id, reviewVersion: pending.review!.reviewVersion }
+    expect(pending.review!.allowedDecisions).toEqual(['denied'])
+    expect((await f.approvals.resolveCommand(f.command(pending, 'generic'))).receipt.decision).toBe('rejected')
+    const projection = new ProductQueries(f.database, 'desktop-local', 'instance-1').read('approvals.get', { approvalId: pending.id })
+    const review = productApprovalSchema.parse(projection).review!
+    const { sessionId, ...visible } = f.request
+    expect(JSON.parse(review.document!.text).browserInteraction).toEqual(visible)
+    expect(f.service.accounts(target).accounts).toEqual([f.account])
+    const reply = { kind: 'password', password: ' private-fixture-value ' } as const
+    expect(PRODUCT_METHODS['browser.respondPrivate']).toMatchObject({ command: false, role: 'owner' })
+    expect(PRODUCT_METHODS['browser.privateAccounts']).toMatchObject({ command: false, role: 'owner' })
+    expect(productCommandIntents['approvals.resolve'].safeParse({ ...target, decision: 'approved', reply }).success).toBe(false)
+    expect(f.service.respond({ ...target, reviewVersion: 'f'.repeat(64), reply }, 'phone').accepted).toBe(false)
+    expect(f.service.respond({ ...target, reply: { kind: 'account', id: randomUUID() } }, 'phone').accepted).toBe(false)
+    expect(f.service.respond({ ...target, reply }, 'phone').accepted).toBe(true)
+    expect(f.service.respond({ ...target, reply }, 'phone').accepted).toBe(false)
+    await expect(f.interact({ kind: 'local', sessionId, requestId: pending.id, accept: true }, f.controller.signal)).resolves.toEqual({ kind: 'denied' })
+    await expect(wait).resolves.toEqual(reply)
+    expect(f.service.accounts(target).accounts).toEqual([])
+    const events = await f.log.read('run-1')
+    expect(events.filter(event => event.type === 'approval.resolved')).toMatchObject([{ payload: { actorId: 'phone', status: 'approved' } }])
+    const receipts = f.database.prepare('SELECT command_id FROM command_receipts').all()
+    expect(receipts).toEqual([{ command_id: 'generic' }])
+    const persisted = JSON.stringify([events, f.repository.findById(pending.id), projection])
+    expect(persisted).not.toContain(reply.password.trim())
+    expect(persisted).not.toContain(f.account.username)
+    expect(persisted).not.toContain(f.account.id)
+  })
+
+  it('keeps desktop input local and blocks saved accounts for certificate exceptions', async () => {
+    const f = setup()
+    const wait = f.interact({ kind: 'request', interaction: { ...f.request, certificate }, accounts: [f.account] }, f.controller.signal)
+    const pending = await f.pending()
+    const target = { runId: pending.runId, approvalId: pending.id, reviewVersion: pending.review!.reviewVersion }
+    expect(f.service.accounts(target)).toEqual({ accounts: [] })
+    expect(f.service.respond({ ...target, reply: { kind: 'account', id: f.account.id } }, 'phone').accepted).toBe(false)
+    const local = { kind: 'local', accept: true, requestId: f.request.requestId, sessionId: f.request.sessionId } as const
+    const other = f.service.forTool('run-1', 'tool-2', 'lexora_browser_act', f.controller.signal)
+    await expect(other(local, f.controller.signal)).resolves.toEqual({ kind: 'denied' })
+    await expect(f.interact(local, f.controller.signal)).resolves.toEqual({ kind: 'approved' })
+    await expect(wait).resolves.toEqual({ kind: 'local' })
+  })
+
+  it('rejects late private input immediately when the owning operation ends', async () => {
+    const f = setup()
+    const wait = f.interact({ kind: 'request', interaction: f.request }, f.controller.signal)
+    const pending = await f.pending()
+    f.controller.abort()
+    expect(f.service.respond({ runId: pending.runId, approvalId: pending.id, reviewVersion: pending.review!.reviewVersion, reply: { kind: 'password', password: 'expired' } }, 'phone').accepted).toBe(false)
+    await expect(wait).rejects.toBeDefined()
+    await vi.waitFor(() => expect(f.repository.listPending()).toEqual([]))
+  })
+})
 
 describe('conditional approval decisions', () => {
   it('drains an accepted persistent effect during shutdown without rewriting its receipt', async () => {

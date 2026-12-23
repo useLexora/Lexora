@@ -6,6 +6,7 @@ import type {
   BrowserAdapterIssueLeaseParams,
   BrowserAdapterLease,
 } from '../../../shared/browser/browserAdapterProtocol'
+import type { BrowserInteractionHandler } from '../../../shared/browser/browserInteraction'
 import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
 import type { BrowserHost } from './BrowserHost'
 import { Buffer } from 'node:buffer'
@@ -39,6 +40,7 @@ import {
   browserAdapterIssueLeaseParamsSchema,
   browserAdapterLeaseSchema,
 } from '../../../shared/browser/browserAdapterProtocol'
+import { browserInteractionResultSchema } from '../../../shared/browser/browserInteraction'
 import { browserTabsResultSchema } from '../../../shared/browser/results'
 import { browserWorkspaceParamsSchema } from '../../../shared/browser/session'
 import { createHostNetworkAuthorizer } from '../../../shared/network/networkAuthorization'
@@ -69,6 +71,13 @@ export function registerBrowserHostRpc(
   peer: RuntimeRpcPeerContract,
   options: RegisterBrowserHostRpcOptions,
 ): () => void {
+  const interactions = (operationId?: string): BrowserInteractionHandler => async (message, signal) => {
+    if (!operationId)
+      return { kind: 'denied' }
+    const reply = await peer.request('runtime.browser.interact', { operationId, message }, null, signal)
+    const result = browserInteractionResultSchema.safeParse(reply)
+    return result.success ? result.data : { kind: 'denied' }
+  }
   const disposers = [
     peer.onRequest('host.browser.workspace', (params, signal, requestId) => {
       const input = browserWorkspaceParamsSchema.parse(params)
@@ -108,7 +117,7 @@ export function registerBrowserHostRpc(
             finally {
               releaseOpenControl(host, lease)
             }
-          })
+          }, interactions(requestId))
           return { state: host.getState(session.sessionId), ...(input.until ? { until } : {}) }
         },
         result => ({
@@ -164,7 +173,7 @@ export function registerBrowserHostRpc(
         () => {
           const host = requireBrowserHost(options.getHost())
           host.assertOwner(input.sessionId, input.owner)
-          return host.withNetworkAuthorization(input.sessionId, createHostNetworkAuthorizer(peer, requestId, signal), signal, () => host.act(input, signal))
+          return host.withNetworkAuthorization(input.sessionId, createHostNetworkAuthorizer(peer, requestId, signal), signal, () => host.act(input, signal), interactions(requestId))
         },
         result => ({
           actionKind: result.actionKind,

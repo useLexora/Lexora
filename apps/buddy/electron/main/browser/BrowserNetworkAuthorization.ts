@@ -1,8 +1,28 @@
+import type { BrowserCertificateInteraction, BrowserInteractionHandler, BrowserInteractionMessage, BrowserInteractionResult } from '../../../shared/browser/browserInteraction'
 import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
 
 export class BrowserNetworkAuthorization {
   #turn?: { authorize: NetworkAuthorizer, controller: AbortController }
-  #current: { authorize: NetworkAuthorizer, controller: AbortController, signal: AbortSignal } | null = null
+  #current: { authorize: NetworkAuthorizer, controller: AbortController, signal: AbortSignal, interact?: BrowserInteractionHandler } | null = null
+
+  async interact(message: BrowserInteractionMessage, signal: AbortSignal): Promise<BrowserInteractionResult> {
+    const current = this.#current
+    if (!current?.interact || current.signal.aborted || signal.aborted)
+      return { kind: 'denied' }
+    const lifetime = AbortSignal.any([signal, current.signal])
+    const result = await current.interact(message, lifetime)
+    lifetime.throwIfAborted()
+    return this.#current === current ? result : { kind: 'denied' }
+  }
+
+  async requestCertificate(interaction: BrowserCertificateInteraction, signal: AbortSignal): Promise<boolean> {
+    try {
+      return (await this.interact({ kind: 'request', interaction }, signal)).kind === 'approved'
+    }
+    catch {
+      return false
+    }
+  }
 
   readonly authorize: NetworkAuthorizer = async (url, operation = 'access', signal, options) => {
     const turn = this.#turn
@@ -24,7 +44,7 @@ export class BrowserNetworkAuthorization {
       throw new Error('BROWSER_NETWORK_CONTEXT_CHANGED')
   }
 
-  async run<T>(authorize: NetworkAuthorizer, signal: AbortSignal | undefined, operation: () => Promise<T>, stop: () => void): Promise<T> {
+  async run<T>(authorize: NetworkAuthorizer, signal: AbortSignal | undefined, operation: () => Promise<T>, stop: () => void, interact?: BrowserInteractionHandler): Promise<T> {
     if (this.#current && !this.#current.signal.aborted)
       throw new Error('BROWSER_NETWORK_OPERATION_BUSY')
     const controller = new AbortController()
@@ -32,6 +52,7 @@ export class BrowserNetworkAuthorization {
     let failure: unknown
     const current = {
       controller,
+      interact,
       signal: combined,
       authorize: async (...args: Parameters<NetworkAuthorizer>) => {
         const options = args[3]

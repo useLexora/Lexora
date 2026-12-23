@@ -7,6 +7,7 @@ import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { describe, expect, it } from 'vitest'
 import { passwordCommandSchema } from '../../../../shared/browser/browserPasswords'
 import { createCredentialVault } from '../../secrets/CredentialVault'
+import { BrowserPasswordPrompt } from '../BrowserPasswordPrompt'
 import { BrowserPasswords } from '../BrowserPasswords'
 import { createFixture } from './browserHostFixture'
 
@@ -78,6 +79,35 @@ describe('browser passwords', () => {
     expect(fills).toEqual(['updated'])
     expect(await manager.manage({ action: 'remove', id, passphrase: input.passphrase })).toBe('ok')
     expect(await manager.respond({ origin }, use, accept)).toBe('expired')
+    host.dispose()
+  })
+
+  it('shares only exact-origin account references and resolves them at the host after approval', async () => {
+    const { passwords, host } = await setup()
+    await passwords.manage(input)
+    const [account] = await passwords.privateAccounts(origin)
+    expect(account).toEqual({ id: expect.any(String), username: input.username })
+    expect(await passwords.passwordForAccount(`${origin}:8443`, account!.id)).toBeNull()
+    const interaction = { ...request, kind: 'password', origin, privateMode: false } as const
+    const messages: unknown[] = []
+    const choose = async (message: unknown) => {
+      messages.push(message)
+      return { kind: 'account' as const, id: account!.id }
+    }
+    const prompt = new BrowserPasswordPrompt(interaction, choose)
+    expect(await prompt.wait(() => {}, passwords)).toBe(input.password)
+    expect(messages).toEqual([{ kind: 'request', interaction, accounts: [account] }])
+    const certificate = { kind: 'certificate', origin, error: 'ERR_CERT_DATE_INVALID', fingerprint: 'AB'.repeat(32) } as const
+    for (const override of [{ privateMode: true }, { origin: 'http://example.test' }, { certificate }]) {
+      const restricted = new BrowserPasswordPrompt({ ...interaction, ...override }, choose)
+      expect(await restricted.wait(() => {}, passwords)).toBeNull()
+    }
+    expect(messages.slice(1).every(message => !JSON.stringify(message).includes(account!.id))).toBe(true)
+    const deleted = new BrowserPasswordPrompt(interaction, async () => {
+      await passwords.manage({ action: 'remove', id: account!.id, passphrase: input.passphrase })
+      return { kind: 'account', id: account!.id }
+    })
+    expect(await deleted.wait(() => {}, passwords)).toBeNull()
     host.dispose()
   })
 

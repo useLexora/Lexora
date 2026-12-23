@@ -2,7 +2,7 @@
 import type { BrowserSiteData, BrowserSiteDataQuery } from '@buddy-shared/browser/browserData'
 import type { DesktopBrowserState } from '@buddy-shared/browser/browserDesktopApi'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { NButton, NScrollbar } from 'naive-ui'
+import { NButton, NScrollbar, useMessage } from 'naive-ui'
 import { computed, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -16,6 +16,14 @@ const emit = defineEmits<{ close: [] }>()
 const { browser } = useTaskEnvironment()
 const { t } = useBuddyI18n(() => props.language)
 const router = useRouter()
+const message = useMessage()
+async function revokeCertificate() {
+  const { sessionId, pageId, certificate } = props.state
+  if (certificate?.status !== 'trusted')
+    return
+  if (!await browser.respondToCertificate({ sessionId, pageId, id: certificate.id, action: 'revoke' }).catch(() => false))
+    message.warning(t('desktop.context.browserCertificateChanged'))
+}
 const panel = useTemplateRef<HTMLElement>('panel')
 const target = computed<Extract<BrowserSiteDataQuery, { kind: 'page' }> | null>(() => {
   const { sessionId, pageId, profileMode, security, error, pendingUrl, status } = props.state
@@ -95,6 +103,14 @@ onMounted(() => panel.value?.focus({ preventScroll: true }))
           <span>{{ t('desktop.browser.siteConnection') }} · {{ securityLabel }}</span>
           <span>{{ t('desktop.browser.zoom') }} · {{ Math.round(state.zoomFactor * 100) }}%</span>
         </header>
+        <section v-if="state.certificate && !state.pendingUrl" class="grid min-w-0 gap-1 border-t border-t-solid border-border pt-2">
+          <strong class="text-warning">{{ state.certificate.info.error }}</strong>
+          <span>{{ t('desktop.approval.browser.fingerprint') }}</span>
+          <bdi dir="ltr" class="break-all font-mono">{{ state.certificate.info.fingerprint }}</bdi>
+          <NButton v-if="state.certificate.status === 'trusted'" size="small" class="justify-self-start" data-testid="browser-certificate-revoke" @click="revokeCertificate">
+            {{ t('desktop.context.browserCertificateRevoke') }}
+          </NButton>
+        </section>
         <section class="grid gap-1 border-t border-t-solid border-border pt-2">
           <strong>{{ t('desktop.browser.siteDevices') }}</strong>
           <p class="m-0 text-muted">

@@ -2,6 +2,7 @@ import type { DesktopBrowserAttachGuestInput, DesktopBrowserEnsureSessionInput, 
 import { z } from 'zod'
 import { taskFileTargetSchema } from '../files/taskFileApi'
 import { DESKTOP_BROWSER_ERROR_CODES, DESKTOP_BROWSER_PROFILE_MODES, DESKTOP_BROWSER_SECURITY_KINDS } from './browserDesktopApi'
+import { browserCertificateInteractionSchema } from './browserInteraction'
 import { browserZoomFactorSchema, screenshotDestinationSchema } from './browserPreferences'
 import { BROWSER_FAILURE_REASONS, BROWSER_NOTICE_KINDS } from './primitives'
 import { browserPageOwnerSchema } from './session'
@@ -123,6 +124,13 @@ export const browserFindInputSchema = z.union([
   browserFindPage.extend({ action: z.enum(['search', 'next', 'previous']), text: z.string().min(1).max(2048) }).strict(),
 ])
 
+export const browserCertificateResponseSchema = z.object({
+  sessionId: browserSessionIdSchema,
+  pageId: z.uuid(),
+  action: z.enum(['trust', 'reject', 'revoke']),
+  id: z.uuid(),
+}).strict()
+
 export const browserSetDevToolsOpenInputSchema = z.object({
   sessionId: browserSessionIdSchema,
   pageId: z.uuid(),
@@ -155,6 +163,10 @@ const desktopBrowserSecurityStateSchema: z.ZodType<DesktopBrowserSecurityState>
 export const browserFaviconSchema = z.string().max(32_768).regex(/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/)
 
 export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.object({
+  certificate: z.discriminatedUnion('status', [
+    z.object({ status: z.enum(['pending', 'trusted']), info: browserCertificateInteractionSchema, id: z.uuid() }).strict(),
+    z.object({ status: z.enum(['blocked', 'expired']), info: browserCertificateInteractionSchema }).strict(),
+  ]).optional(),
   passwordRequest: z.object({ id: z.uuid(), origin: browserOriginSchema }).strict().optional(),
   favicon: browserFaviconSchema.optional(),
   notice: z.object({

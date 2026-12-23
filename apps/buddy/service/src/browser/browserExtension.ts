@@ -9,6 +9,7 @@ import type {
   BrowserStateSnapshot,
   BrowserWaitOutcome,
 } from '../../../shared/browser'
+import type { BrowserInteractionHandler } from '../../../shared/browser/browserInteraction'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddyInProcessExtension } from '../agent/extensions/BuddyInProcessExtension'
 import type { BrowserCapabilityService, BrowserCapabilityServiceOptions } from './BrowserCapabilityService'
@@ -45,8 +46,9 @@ const browserUsageGuideline = [
 ].join(' ')
 const browserFailureRecoveryGuideline = [
   'Check the current result before retrying. For stale, covered or missing targets, refresh the snapshot and use the current ref. BROWSER_TARGET_REQUIRED calls for a specific ref, not user intervention. Never repeat a submission whose effect is uncertain.',
-  'Reuse signed-in tabs. For an authorized login, show the tab and use fillPassword on an empty field offering it; the user fills it privately in the browser panel. Do not request credentials in chat or send them in tool arguments. Respect cancellation. BROWSER_HUMAN_INPUT_REQUIRED applies to the protected field, not other controls on the page.',
+  'Reuse signed-in tabs. For an authorized login, use fillPassword on an empty field offering it, even in a background tab. The user can respond privately from the task on a trusted client. Do not request credentials in chat or send them in tool arguments. Respect cancellation. BROWSER_HUMAN_INPUT_REQUIRED applies to the protected field, not other controls on the page.',
   'If a popup, link or download is blocked, check the fresh snapshot and tabs for the intended result. Try a supported, authorized alternative without bypassing controls. Ask for the specific missing step only if needed; never resume a user-paused tab without explicit handback.',
+  'Eligible HTTPS certificate failures prompt the user directly and resume on approval. Never bypass certificate checks, repeat a denied request or use chat to obtain permission.',
   'Before diagnosing browser, DNS, proxy, certificate, or target-service failures, use lexora_browser_snapshot to confirm the visible page has not already recovered.',
   'If the task remains incomplete, inspect the returned reason and recovery, then use available read-only tools to diagnose browser, DNS, proxy, certificate, or target-service failures; do not repeat an unchanged failing action.',
   'Finish only after recovery succeeds, safe alternatives are exhausted, or user action is required.',
@@ -54,6 +56,7 @@ const browserFailureRecoveryGuideline = [
 
 interface BrowserExtensionOptions extends Pick<BrowserCapabilityServiceOptions, 'getExecutionGrants' | 'linuxWorkspace'> {
   authorizeNetwork?: BuddyCapabilityContext['authorizeNetwork']
+  interactionForTool?: (toolCallId: string, toolName: string) => BrowserInteractionHandler | undefined
   onOpening?: (owner: BrowserPageOwner, lookupOnly?: boolean) => Promise<void>
 }
 
@@ -113,7 +116,7 @@ export function createBrowserExtension(
             if (blocked)
               return failureResult(blocked, 'BROWSER_FILE_ACTION_UNAVAILABLE', null)
             return withNetworkAuthorization(
-              { authorizeNetwork: options.authorizeNetwork, toolCallId, toolName: tool.name, signal },
+              { authorizeNetwork: options.authorizeNetwork, browserInteraction: options.interactionForTool?.(toolCallId, tool.name), toolCallId, toolName: tool.name, signal },
               () => tool.execute(toolCallId, input, signal, update, context),
             )
           },

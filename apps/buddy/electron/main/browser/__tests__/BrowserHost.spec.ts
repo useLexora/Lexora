@@ -996,7 +996,41 @@ describe('browserHost sessions and navigation', () => {
     })
   })
 
-  it('rejects certificate errors and projects the failing page', () => {
+  it('resumes the original navigation after a certificate decision longer than the navigation budget', async () => {
+    vi.useFakeTimers()
+    const fixture = createFixture()
+    try {
+      const { sessionId, pageId } = fixture.host.ensureSession(null, 'address')
+      const page = fixture.webContents
+      const url = 'https://example.test:8443/form'
+      const decision = createDeferred<boolean>()
+      page.loadURL.mockImplementationOnce(async (target) => {
+        page.emit('did-start-navigation', {}, target, false, true)
+        page.emit('certificate-error', { preventDefault() {} }, target, 'net::ERR_CERT_AUTHORITY_INVALID', { fingerprint: 'AC'.repeat(32) }, decision.resolve, true)
+        if (!await decision.promise)
+          throw new Error('denied')
+        page.currentUrl = target
+        page.emit('did-navigate', {}, target)
+      })
+      const navigation = fixture.host.navigate(sessionId, url)
+      await vi.advanceTimersByTimeAsync(240_000)
+      const pending = fixture.host.getState(sessionId).certificate
+      if (pending?.status !== 'pending')
+        throw new Error('Missing certificate review')
+      const response = { sessionId, pageId, id: pending.id, action: 'trust' } as const
+      expect(fixture.host.respondToCertificate({ ...response, pageId: 'stale' })).toBe(false)
+      expect(fixture.host.respondToCertificate(response)).toBe(true)
+      expect(fixture.host.respondToCertificate(response)).toBe(false)
+      await expect(navigation).resolves.toMatchObject({ url, status: 'ready', security: { kind: 'certificate-error' }, certificate: { status: 'trusted' } })
+      expect(page.loadURL.mock.calls).toEqual([[url]])
+    }
+    finally {
+      fixture.host.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('rejects errors without a usable leaf certificate and projects the failing page', () => {
     const fixture = createFixture()
     const session = fixture.host.ensureSession('conversation-1')
     const callback = vi.fn()

@@ -49,6 +49,31 @@ describe('private network authorization callbacks', () => {
     expect(targets).toEqual(['trusted-call:lexora_web_fetch:download:https://redirect.example/resource'])
   })
 
+  it('accepts private browser callbacks only for their active operation and cancels its lifetime on return', async () => {
+    const { service, host } = pair()
+    const message = { kind: 'local', sessionId: randomUUID(), requestId: randomUUID(), accept: true }
+    let operationId: string | undefined
+    let lifetime: AbortSignal | undefined
+    const respond = (id: string | undefined, body: unknown = message) => host.request('runtime.browser.interact', { operationId: id, message: body })
+    host.onRequest('host.test', async (_, _signal, requestId) => {
+      operationId = requestId
+      await expect(respond(randomUUID())).resolves.toEqual({ kind: 'denied' })
+      await expect(respond(requestId, { ...message, sessionId: 'invalid' })).resolves.toEqual({ kind: 'denied' })
+      return respond(requestId)
+    })
+    const accepted = await withNetworkAuthorization({
+      toolCallId: 'trusted-call',
+      toolName: 'lexora_browser_act',
+      browserInteraction: async (input, signal) => {
+        lifetime = signal
+        return { kind: input.kind === 'local' && input.requestId === message.requestId ? 'approved' : 'denied' }
+      },
+    }, () => requestWithNetworkAuthorization(service, 'host.test', {}))
+    expect(accepted).toEqual({ kind: 'approved' })
+    expect(lifetime?.aborted).toBe(true)
+    await expect(respond(operationId)).resolves.toEqual({ kind: 'denied' })
+  })
+
   it('rejects unknown and expired request IDs without invoking another tool authorizer', async () => {
     const { service, host } = pair()
     const request = beginNetworkRequest(service)
