@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -29,17 +29,19 @@ it('discovers concrete aliases across includes without following cycles, expandi
   const { home, config, included, store } = await fixture()
   const snapshot = await Promise.all([config, included].map(file => readFile(file, 'utf8')))
   expect(await store.list()).toEqual([])
+  const configModifiedAt = expect.any(Number)
+  const binding = expect.stringMatching(/^[a-f0-9]{64}$/)
   expect(await store.candidates()).toEqual([
-    { alias: 'dev', address: 'example.invalid' },
-    { alias: 'lab', address: 'example.invalid' },
-    { alias: 'second' },
+    { alias: 'dev', address: 'example.invalid', configModifiedAt },
+    { alias: 'lab', address: 'example.invalid', configModifiedAt },
+    { alias: 'second', configModifiedAt },
   ])
   await expect(store.update({ action: 'import', workspace: target('unknown') })).rejects.toThrow('SSH_HOST_DISABLED')
   await expect(store.update({ action: 'import', workspace: target('-oProxyCommand=invalid') })).rejects.toThrow()
   await Promise.all([store.update({ action: 'import', workspace: target('dev') }), store.update({ action: 'import', workspace: target('lab') })])
   expect(await store.list()).toEqual([
-    { alias: 'dev', enabled: true, available: true, address: 'example.invalid' },
-    { alias: 'lab', enabled: true, available: true, address: 'example.invalid' },
+    { alias: 'dev', enabled: true, available: true, address: 'example.invalid', binding, configModifiedAt },
+    { alias: 'lab', enabled: true, available: true, address: 'example.invalid', binding, configModifiedAt },
   ])
   expect(await Promise.all([config, included].map(file => readFile(file, 'utf8')))).toEqual(snapshot)
   expect(await readdir(join(home, 'profile'))).toEqual(['ssh-imports.json'])
@@ -47,7 +49,7 @@ it('discovers concrete aliases across includes without following cycles, expandi
     { alias: 'dev', enabled: true, binding: expect.stringMatching(/^[a-f0-9]{64}$/) },
     { alias: 'lab', enabled: true, binding: expect.stringMatching(/^[a-f0-9]{64}$/) },
   ])
-  expect(await store.candidates()).toEqual([{ alias: 'second' }])
+  expect(await store.candidates()).toEqual([{ alias: 'second', configModifiedAt }])
 })
 
 it('requires a completed import before toggling and keeps disabled imports out of candidates after restart', async () => {
@@ -60,8 +62,8 @@ it('requires a completed import before toggling and keeps disabled imports out o
   await store.update({ alias: 'dev', action: 'disable' })
   await expect(store.update({ action: 'import', workspace: target('dev') })).rejects.toThrow('SSH_HOST_DISABLED')
   const reopened = new SshHostStore(join(home, 'profile'), home)
-  expect(await reopened.list()).toEqual([{ alias: 'dev', address: 'alice@example.invalid:2200', enabled: false, available: true }])
-  expect(await reopened.candidates()).toEqual([{ alias: 'lab' }])
+  expect(await reopened.list()).toEqual([{ alias: 'dev', address: 'alice@example.invalid:2200', enabled: false, available: true, binding: expect.any(String), configModifiedAt: expect.any(Number) }])
+  expect(await reopened.candidates()).toEqual([{ alias: 'lab', configModifiedAt: expect.any(Number) }])
   await expect(reopened.authorize(target('dev'))).rejects.toThrow('SSH_HOST_DISABLED')
   await reopened.update({ alias: 'dev', action: 'enable' })
   await store.authorize(target('dev'))
@@ -74,7 +76,7 @@ it('denies disabled or missing aliases in an already open service and preserves 
   await store.update({ action: 'import', workspace: target('dev') })
   await runtime.authorize(target('dev'))
   await rm(config)
-  expect(await store.list()).toEqual([{ alias: 'dev', enabled: true, available: false }])
+  expect(await store.list()).toEqual([{ alias: 'dev', enabled: true, available: false, binding: expect.any(String), configModifiedAt: 0 }])
   await expect(runtime.authorize(target('dev'))).rejects.toThrow('SSH_HOST_DISABLED')
   await store.update({ alias: 'dev', action: 'disable' })
   await writeFile(config, 'Host dev\n')
@@ -102,6 +104,24 @@ it('keeps the verified host and user across toggles and requires reimport to cha
   await store.update({ action: 'import', workspace: replacement })
   await store.authorize(replacement)
   await expect(store.authorize(workspace)).rejects.toThrow('SSH_IDENTITY_CHANGED')
+})
+
+it('reflects changes in global defaults and included files even when the alias stays the same', async () => {
+  const { config, included, store } = await fixture()
+  const defaults = (port: number) => `Include "hosts with spaces/*.conf"\nHost *\n  Port ${port}\n`
+  await writeFile(config, defaults(2200))
+  await utimes(included, 100, 100)
+  await utimes(config, 200, 200)
+  const [candidate] = await store.candidates()
+  await store.update({ action: 'import', workspace: target('dev') })
+  const [original] = await store.list()
+  expect(original).toMatchObject({ ...candidate, binding: expect.stringMatching(/^[a-f0-9]{64}$/), configModifiedAt: 200_000 })
+  await writeFile(config, defaults(2201))
+  await utimes(config, 300, 300)
+  expect(await store.list()).toEqual([{ ...original, configModifiedAt: 300_000 }])
+  await writeFile(included, 'Host dev\n  HostName other.invalid\n')
+  await utimes(included, 400, 400)
+  expect(await store.list()).toEqual([{ ...original, address: 'other.invalid', configModifiedAt: 400_000 }])
 })
 
 it('binds a directory selection to the transport, endpoint, user and home rather than just the path', () => {

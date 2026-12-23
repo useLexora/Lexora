@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { SshHostOption } from '@buddy-shared/spaces/linuxWorkspace'
 import type { ConnectionKind, ConnectionNode } from '../model/connectionGraph'
 import { Dismiss20Regular } from '@vicons/fluent'
 import { useEventListener } from '@vueuse/core'
@@ -101,10 +102,10 @@ function finishPairing(deviceId?: string) {
   select(deviceId ? `mobile:${deviceId}` : undefined)
 }
 
-async function addedSsh(alias: string) {
+async function addedSsh(host: SshHostOption) {
   dialog.value = undefined
-  await Promise.all([ssh.refreshVerified(alias), workspace.refreshRuntime()])
-  select(`ssh:${alias}`)
+  await Promise.all([ssh.refreshVerified(host), workspace.refreshRuntime()])
+  select(`ssh:${host.alias}`)
 }
 
 function addedWsl(id: string) {

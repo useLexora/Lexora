@@ -8,9 +8,9 @@ import { useLinuxSpaceLocations } from '../useLinuxSpaceLocations'
 const workspace = { alias: 'build', identity: 'a'.repeat(64), uid: 1000, user: 'dev', home: '/home/dev' }
 const page = { workspace, path: workspace.home, directories: ['project'], nextOffset: 1 }
 const hosts: SshHost[] = [
-  { alias: 'disabled', enabled: false, available: true },
-  { alias: 'missing', enabled: true, available: false },
-  { alias: workspace.alias, enabled: true, available: true },
+  { alias: 'disabled', binding: 'a'.repeat(64), enabled: false, available: true },
+  { alias: 'missing', binding: 'b'.repeat(64), enabled: true, available: false },
+  { alias: workspace.alias, binding: 'c'.repeat(64), enabled: true, available: true },
 ]
 const scopes: ReturnType<typeof effectScope>[] = []
 afterEach(() => {

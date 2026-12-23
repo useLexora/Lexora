@@ -52,12 +52,12 @@ async function readConfig(path: string) {
       throw error
   })
   if (!file)
-    return ''
+    return
   try {
     const stat = await file.stat()
     if (!stat.isFile() || stat.size > 1024 * 1024)
       throw new Error('SSH_CONFIG_LIMIT')
-    return await file.readFile('utf8')
+    return { text: await file.readFile('utf8'), modifiedAt: stat.mtimeMs }
   }
   finally {
     await file.close()
@@ -81,14 +81,19 @@ async function discoverSshHosts(home: string) {
   const directory = join(home, '.ssh')
   const seen = new Set<string>()
   const aliases = new Map<string, HostHint>()
+  let configModifiedAt = 0
   async function visit(path: string, depth: number) {
     if (seen.has(path))
       return
     if (seen.size >= 256 || depth > 16)
       throw new Error('SSH_CONFIG_LIMIT')
     seen.add(path)
+    const config = await readConfig(path)
+    if (!config)
+      return
+    configModifiedAt = Math.max(configModifiedAt, config.modifiedAt)
     let block: HostHint[] = []
-    for (const line of (await readConfig(path)).split(/\r?\n/)) {
+    for (const line of config.text.split(/\r?\n/)) {
       const directive = /^\s*(host|include|match|hostname|user|port)(?=[\s=])/i.exec(line)
       if (!directive)
         continue
@@ -141,7 +146,7 @@ async function discoverSshHosts(home: string) {
     }
   }
   await visit(join(directory, 'config'), 0)
-  return aliases
+  return { aliases, configModifiedAt }
 }
 
 const storedHost = z.object({
@@ -211,29 +216,31 @@ export class SshHostStore {
     const saved = await this.saved()
     if (!saved.size)
       return []
-    const configured = [...saved.values()].some(entry => !('host' in entry)) ? await discoverSshHosts(this.#home) : new Map<string, HostHint>()
+    const config = [...saved.values()].some(entry => !('host' in entry)) ? await discoverSshHosts(this.#home) : undefined
     return Promise.all(Array.from(saved, async ([alias, entry]) => {
-      const { enabled, target } = entry
-      const base = { alias, enabled, ...target && { target } }
-      if (!('host' in entry))
-        return { ...base, ...hostOption(alias, configured.get(alias)), available: configured.has(alias) }
+      const { binding, enabled, target } = entry
+      const base = { alias, binding, enabled, ...target && { target } }
+      if (!('host' in entry)) {
+        const hint = config?.aliases.get(alias)
+        return { ...base, ...hostOption(alias, hint), available: !!hint, configModifiedAt: config?.configModifiedAt }
+      }
       const passwordSaved = await this.#passwords?.has?.(sshCredentialId(entry)) ?? false
       return { ...base, available: true, manual: entry.host, name: entry.host.name, address: sshAddress(entry.host), fingerprint: sshFingerprint(entry.key), passwordSaved }
     }))
   }
 
   async candidates() {
-    const [configured, saved] = await Promise.all([discoverSshHosts(this.#home), this.saved()])
+    const [{ aliases, configModifiedAt }, saved] = await Promise.all([discoverSshHosts(this.#home), this.saved()])
     const candidates = []
-    for (const [alias, hint] of configured) {
+    for (const [alias, hint] of aliases) {
       if (!saved.has(alias))
-        candidates.push(hostOption(alias, hint))
+        candidates.push({ ...hostOption(alias, hint), configModifiedAt })
     }
     return candidates
   }
 
   async requireConfigured(alias: string) {
-    if (!(await discoverSshHosts(this.#home)).has(alias))
+    if (!(await discoverSshHosts(this.#home)).aliases.has(alias))
       throw new Error('SSH_HOST_DISABLED')
   }
 
