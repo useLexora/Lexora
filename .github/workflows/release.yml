@@ -61,6 +61,9 @@ jobs:
               echo "tag=v$RECOVERY_VERSION"
               echo "version=$RECOVERY_VERSION"
             } >> "$GITHUB_OUTPUT"
+          elif [[ "$(git show "$BEFORE_SHA:package.json" | jq -r .version)" == "$(jq -r .version package.json)" ]]; then
+            node packaging/release/version.mjs --check
+            echo 'Desktop version unchanged; no release to prepare.'
           else
             node packaging/release/transition.mjs \
               --check "$BEFORE_SHA" "$AFTER_SHA" \
@@ -68,6 +71,7 @@ jobs:
           fi
 
       - name: Require unused release identity
+        if: steps.transition.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.transition.outputs.tag }}
@@ -89,24 +93,36 @@ jobs:
           require_missing tag "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"
           require_missing release "repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
 
-  packages:
-    name: Package verification
+  runtime:
+    name: Verify workspace runtime
     needs: validate-release
-    uses: ./.github/workflows/buddy-build.yml
+    if: needs.validate-release.outputs.tag != ''
+    uses: ./.github/workflows/workspace-runtime.yml
     with:
       upload-artifacts: true
 
+  packages:
+    name: Package verification
+    needs: runtime
+    uses: ./.github/workflows/buddy-build.yml
+    with:
+      upload-artifacts: true
+      runtime-pins: ${{ needs.runtime.outputs.pins }}
+      publish-workspace-runtime: ${{ needs.runtime.outputs.publish-workspace-runtime == 'true' }}
+
   macos:
     name: macOS package verification
-    needs: validate-release
+    needs: runtime
     uses: ./.github/workflows/macos-verify.yml
     with:
+      runtime-pins: ${{ needs.runtime.outputs.pins }}
       signing: ${{ vars.MACOS_SIGNING || 'ad-hoc' }}
     secrets: inherit
 
   mobile:
     name: Mobile package verification
     needs: validate-release
+    if: needs.validate-release.outputs.tag != ''
     uses: ./.github/workflows/mobile-build.yml
     secrets:
       LEXORA_ANDROID_KEYSTORE_BASE64: ${{ secrets.LEXORA_ANDROID_KEYSTORE_BASE64 }}
@@ -116,7 +132,7 @@ jobs:
 
   draft-release:
     name: Prepare Release draft
-    needs: [validate-release, packages, macos, mobile]
+    needs: [validate-release, runtime, packages, macos, mobile]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -149,6 +165,7 @@ jobs:
           path: apps/buddy/.output/artifacts/desktop
 
       - name: Download verified Linux workspace runtimes
+        if: needs.runtime.outputs.publish-workspace-runtime == 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: lexora-workspace-runtime-linux-*
@@ -229,20 +246,7 @@ jobs:
       - name: Attest release assets
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: |
-            ${{ github.workspace }}/apps/buddy/.output/artifacts/desktop/*.deb
-            ${{ github.workspace }}/apps/buddy/.output/artifacts/rpm/*.rpm
-            ${{ github.workspace }}/apps/buddy/.output/artifacts/arch/*.zst
-            ${{ github.workspace }}/apps/buddy/.output/artifacts/windows/*.exe
-            ${{ github.workspace }}/apps/buddy/.output/artifacts/windows/*.exe.blockmap
-            ${{ github.workspace }}/apps/buddy/.output/artifacts/windows/*.zip
-            ${{ github.workspace }}/apps/buddy/.output/artifacts/macos/*.dmg
-            ${{ github.workspace }}/apps/buddy/.output/artifacts/macos/*.zip
-            ${{ github.workspace }}/apps/buddy/.output/artifacts/workspace-runtime/*.tar.gz
-            ${{ github.workspace }}/apps/buddy/.output/artifacts/**/*.sha256
-            ${{ github.workspace }}/apps/buddy/.output/artifacts/SHA256SUMS.txt
-            ${{ github.workspace }}/apps/mobile/android/build/outputs/apk/release/*.apk
-            ${{ github.workspace }}/apps/mobile/android/build/outputs/apk/release/*.apk.sha256
+          subject-path: ${{ env.LEXORA_RELEASE_SUBJECT_PATHS }}
 
       - name: Stage verified assets and release notes draft
         env:

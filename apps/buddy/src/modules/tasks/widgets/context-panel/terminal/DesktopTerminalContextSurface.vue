@@ -9,7 +9,7 @@ import { useTerminalViewport } from './useTerminalViewport'
 const props = defineProps<{ tab: TaskTerminalContextTab, api: DesktopTerminalApi, language: BuddyLocale }>()
 const { t } = useBuddyI18n(() => props.language)
 const viewport = useTemplateRef<HTMLElement>('viewport')
-const state = useTerminalViewport(viewport, props.api, props.tab.sessionId, () => t('desktop.context.terminal'), !!props.tab.cwd)
+const state = useTerminalViewport(viewport, props.api, props.tab.sessionId!, () => t('desktop.context.terminal'), !!props.tab.cwd)
 const status = computed(() => {
   switch (state.value.kind) {
     case 'unavailable': return t('desktop.terminal.unavailable')

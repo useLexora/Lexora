@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createReadStream } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -60,9 +60,10 @@ async function fixture(kind: 'ssh' | 'wsl' = 'ssh', wrap?: (upload: LinuxFileUpl
   const publication = join(base, 'state', owner, 'files/publication')
   await mkdir(directory)
   await mkdir(join(version, 'search-tools'), { recursive: true })
-  await symlink(process.env.LEXORA_TEST_LINUX_FILE_READER ?? process.env.LEXORA_BUDDY_FILE_READER!, join(version, 'lexora-buddy-file-reader'))
+  const reader = join(version, 'lexora-buddy-file-reader')
+  await copyFile(process.env.LEXORA_TEST_LINUX_FILE_READER ?? process.env.LEXORA_BUDDY_FILE_READER!, reader)
   const names = ['lexora-buddy-process-control', 'lexora-buddy-terminal', 'search-tools/rg', 'search-tools/fd']
-  const manifest = names.map(name => `${digest('')}  ${name}\n`).join('')
+  const manifest = `${digest(await readFile(reader))}  lexora-buddy-file-reader\n${names.map(name => `${digest('')}  ${name}\n`).join('')}`
   await Promise.all([
     ...names.map(name => writeFile(join(version, name), '', { mode: 0o700 })),
     writeFile(join(version, 'version'), release.version),

@@ -247,7 +247,7 @@ export function useContextPanelTabs(options: {
         return files
       }
       if (tab.kind === 'terminal')
-        return { kind: tab.kind, id: tab.id, sessionId: tab.sessionId, scope: tab.scope, pinned: tab.pinned }
+        return tab.sessionId ? { kind: tab.kind, id: tab.id, sessionId: tab.sessionId, scope: tab.scope, pinned: tab.pinned } : null
       return tab
     }).filter(tab => tab !== null)
     const kept = new Set(tabs.map(tab => tab.id))

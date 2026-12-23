@@ -169,7 +169,22 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'imagePreview
       }),
       workspaceRuntime: Object.freeze({
         inspect: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.workspaceRuntimeInspect),
-        manage: (action: Parameters<LexoraDesktopApi['app']['workspaceRuntime']['manage']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.workspaceRuntimeManage, action),
+        access: (input: Parameters<LexoraDesktopApi['app']['workspaceRuntime']['access']>[0]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.workspaceRuntimeAccess, input),
+        async manage(action: Parameters<LexoraDesktopApi['app']['workspaceRuntime']['manage']>[0], progress?: (percent: number) => void) {
+          if (!progress)
+            return ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.workspaceRuntimeManage, action)
+          const id = crypto.randomUUID()
+          const stop = subscribe<{ id: string, percent: number }>(DESKTOP_IPC_CHANNELS.workspaceRuntimeProgress, (event) => {
+            if (event.id === id)
+              progress(event.percent)
+          })
+          try {
+            return await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.workspaceRuntimeManage, action, id)
+          }
+          finally {
+            stop()
+          }
+        },
       }),
       wsl: Object.freeze({
         supported: platform === 'win32',

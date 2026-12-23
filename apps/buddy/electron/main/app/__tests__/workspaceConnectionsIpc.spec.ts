@@ -27,7 +27,9 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../../../../platform/linuxWorkspace/workspaceRuntime', () => ({ listWslDistributions: host.list, prepareReleasedWslRuntime: host.prepare }))
 
-const { version } = buddyVersion
+vi.mock('../../../../workspace-runtime.json', () => ({ default: [] }))
+
+const { workspaceRuntimeVersion: version } = buddyVersion
 const distribution = { id: 'a162a836-d6ac-4fde-b821-10576303020a', name: 'Test Linux' }
 const x64 = 'linux-x64'
 const arm = 'linux-arm64'
@@ -46,7 +48,15 @@ async function fixture() {
   const directory = join(home, 'cache', 'workspace-runtime')
   const checksumDirectory = join(home, workspaceRuntimeChecksumDirectory)
   const frame = {}
-  const sender = { mainFrame: frame }
+  const progress: { id: string, percent: number }[] = []
+  const sender = {
+    mainFrame: frame,
+    isDestroyed: () => false,
+    send: (channel: string, update: { id: string, percent: number }) => {
+      if (channel === channels.workspaceRuntimeProgress)
+        progress.push(update)
+    },
+  }
   const window = { webContents: sender } as unknown as BrowserWindow
   const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent
   const get = vi.fn(async (url: string) => {
@@ -73,10 +83,10 @@ async function fixture() {
     disposeWsl()
   })
   const inspect = () => host.handlers.get(channels.workspaceRuntimeInspect)!(event) as Promise<WorkspaceRuntimeCache>
-  const manage = (input: unknown) => host.handlers.get(channels.workspaceRuntimeManage)!(event, input)
+  const manage = (input: unknown, id?: string) => host.handlers.get(channels.workspaceRuntimeManage)!(event, input, id)
   const list = () => host.handlers.get(channels.wslListDistributions)!(event)
   const prepare = () => host.handlers.get(channels.wslPrepare)!(event, distribution.id)
-  return { event, home, directory, checksumDirectory, inspect, manage, prepare, list, get }
+  return { event, home, directory, checksumDirectory, inspect, manage, prepare, list, get, progress }
 }
 
 describe('shared workspace runtime cache IPC', () => {
@@ -98,7 +108,7 @@ describe('shared workspace runtime cache IPC', () => {
   })
 
   it('verifies both architectures, detects same-size corruption and clears only the confirmed local archive', async () => {
-    const { home, directory, checksumDirectory, get, inspect, manage } = await fixture()
+    const { home, directory, checksumDirectory, get, inspect, manage, progress } = await fixture()
     const { name, digest, bytes } = artifact(x64)
     const source = join(home, 'offline.tar.gz')
     await mkdir(checksumDirectory, { recursive: true })
@@ -106,12 +116,14 @@ describe('shared workspace runtime cache IPC', () => {
     await writeFile(source, bytes)
     host.open.mockResolvedValue({ canceled: false, filePaths: [source] })
     expect(await manage({ type: 'import', target: x64 })).toEqual({ status: 'done' })
-    const options = { directory, version, target: x64, signal: AbortSignal.timeout(5_000), get } as const
+    const options = { directory, checksumDirectory, version, target: x64, signal: AbortSignal.timeout(5_000), get } as const
     const cached = await (await resolveWorkspaceRuntimeDownload(options)).getArchive()
     expect(await readFile(cached, 'utf8')).toBe(bytes)
     expect(get).not.toHaveBeenCalled()
     expect(await manage({ type: 'import', target: arm })).toEqual({ status: 'failed', reason: 'localPackage' })
-    expect(await manage({ type: 'download', target: arm })).toEqual({ status: 'done' })
+    const id = crypto.randomUUID()
+    expect(await manage({ type: 'download', target: arm }, id)).toEqual({ status: 'done' })
+    expect(progress).toEqual([{ id, percent: 0 }, { id, percent: 99 }])
     expect((await inspect()).entries).toMatchObject([
       { target: x64, status: 'verified', verification: 'bundled', bytes: bytes.length, archiveDigest: digest },
       { target: arm, status: 'verified', verification: 'release', archiveDigest: artifact(arm).digest },
@@ -125,6 +137,35 @@ describe('shared workspace runtime cache IPC', () => {
     expect(await readFile(source, 'utf8')).toBe(bytes)
     expect(await readdir(directory)).toContain(`${name}.json`)
     expect(await readFile(join(directory, `${artifact(arm).digest}.tar.gz`), 'utf8')).toBe(artifact(arm).bytes)
+  })
+
+  it('shows previous archives in version order without counting them as ready or deleting other releases', async () => {
+    const { directory, inspect, manage } = await fixture()
+    await mkdir(directory, { recursive: true })
+    async function seed(version: string, present = true) {
+      const name = workspaceRuntimeArtifactName(version, x64)
+      const sha256 = createHash('sha256').update(name).digest('hex')
+      const url = `${REPOSITORY_URL}/releases/download/v${version}/${name}`
+      await writeFile(join(directory, `${name}.json`), JSON.stringify({ version, name, sha256, url, size: name.length }))
+      if (present)
+        await writeFile(join(directory, `${sha256}.tar.gz`), name)
+      return sha256
+    }
+    await seed('0.1.0-beta.2')
+    const old = await seed('0.1.0-beta.10')
+    await seed('0.1.0', false)
+    const future = await seed('999.0.0')
+    const snapshot = await inspect()
+    expect(snapshot.entries[0]?.status).toBe('missing')
+    expect(snapshot.previous?.map(entry => entry.version)).toEqual(['0.1.0-beta.10', '0.1.0-beta.2'])
+    expect(await manage({ type: 'download', target: x64 })).toEqual({ status: 'done' })
+    const clear = { type: 'clear', target: x64, version: '0.1.0-beta.10', archiveDigest: old }
+    expect(await manage({ ...clear, archiveDigest: artifact(x64).digest })).toMatchObject({ status: 'failed' })
+    expect(await manage({ ...clear, version: '999.0.0', archiveDigest: future })).toMatchObject({ status: 'failed' })
+    expect(await manage(clear)).toEqual({ status: 'done' })
+    const after = await inspect()
+    expect(after.entries[0]?.status).toBe('verified')
+    expect(after.previous?.map(entry => entry.version)).toEqual(['0.1.0-beta.2'])
   })
 
   it('rejects a cache directory redirected to another location before deletion', async () => {

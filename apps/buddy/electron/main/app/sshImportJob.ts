@@ -90,8 +90,8 @@ export function sshImportJob(id: string, shutdown: AbortSignal, notify: (state: 
     const runtime = options(workspace, signal)
     const ready = await prepareReleasedLinuxRuntime({
       ...runtime,
-      async confirmInstall(target, size) {
-        await ask('install', { stage: 'confirm', user: workspace.user, target, size, version: runtime.version, location: posix.join(workspace.home, '.local/share/lexora/workspace-runtime') })
+      async confirmInstall(target, size, version) {
+        await ask('install', { stage: 'confirm', user: workspace.user, target, size, version, location: posix.join(workspace.home, '.local/share/lexora/workspace-runtime') })
         if (!login)
           await hosts.requireConfigured(alias)
       },

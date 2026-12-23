@@ -42,7 +42,7 @@ export function registerWslWorkspaceIpc(runtime: DesktopRuntimeHost, home: strin
     let replacement: Promise<PreparedWslRuntime> | undefined
     const result = prepareReleasedWslRuntime({
       distributionId: id,
-      version: buddyVersion.version,
+      version: buddyVersion.workspaceRuntimeVersion,
       bootstrap,
       localPackage: archive ? { archive, checksumDirectory: join(app.getAppPath(), workspaceRuntimeChecksumDirectory) } : undefined,
       developmentDirectory: app.isPackaged ? undefined : join(app.getAppPath(), workspaceRuntimeChecksumDirectory),

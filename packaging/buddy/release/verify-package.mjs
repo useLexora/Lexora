@@ -127,13 +127,17 @@ export function verifyDesktopDirectory(directory, targetId, cwd = repoRoot) {
     assertNativeExecutable(readFileSync(seccomp), platform, 'shell seccomp helper')
   }
   const packaged = JSON.parse(asar.extractFile(archive, 'package.json').toString('utf8'))
-  const { version } = readBuddyReleaseMetadata(cwd)
+  const { version, workspaceRuntimeVersion, workspaceRuntimeAssets } = readBuddyProductMetadata(cwd)
   if (platform.platform === OPERATING_SYSTEM.Windows) {
     for (const target of workspaceRuntimeTargets) {
-      const entry = join(workspaceRuntimeChecksumDirectory, `${workspaceRuntimeArtifactName(version, target)}.sha256`)
+      const name = workspaceRuntimeArtifactName(workspaceRuntimeVersion, target)
+      const entry = join(workspaceRuntimeChecksumDirectory, `${name}.sha256`)
       const source = join(cwd, 'apps/buddy', entry)
-      if (existsSync(source) && !asar.extractFile(archive, entry).equals(readFileSync(source)))
-        throw new Error(`Packaged WSL checksum differs from the build for ${target}`)
+      if (!workspaceRuntimeAssets && !existsSync(source))
+        continue
+      const expected = workspaceRuntimeAssets ? `${workspaceRuntimeAssets[target].sha256}  ${name}\n` : readFileSync(source, 'utf8')
+      if (asar.extractFile(archive, entry).toString('utf8') !== expected)
+        throw new Error(`Packaged WSL checksum differs from the selected runtime for ${target}`)
     }
   }
   if (packaged.version !== version)

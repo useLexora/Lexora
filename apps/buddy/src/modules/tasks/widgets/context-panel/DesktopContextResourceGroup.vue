@@ -5,10 +5,12 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { TaskChatWorkspace } from '@/modules/tasks/contracts'
 import type { ContextPanelGroupTarget, ContextPanelTab, TaskContextTab } from '@/modules/tasks/model/context-panel/taskContextPanel'
 import type { TaskResourcePanel } from '@/modules/tasks/state/context-panel/useTaskResourcePanel'
+import type { RuntimeGate } from '@/modules/tasks/state/context-panel/useWorkspaceRuntimeGate'
 import type { LiveDetachHandle } from '@/platform/desktop/chromeTabDrag'
 import { useMessage } from 'naive-ui'
-import { computed, defineAsyncComponent, onScopeDispose, shallowRef } from 'vue'
+import { computed, defineAsyncComponent, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { repositoryTarget } from '@/modules/tasks/state/context-panel/useWorkspaceRuntimeGate'
 import { useTaskEnvironment } from '@/modules/tasks/taskContext'
 import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import { contentWindows } from '@/platform/desktop/contentWindows'
@@ -21,6 +23,7 @@ import DesktopBrowserContextSurface from './DesktopBrowserContextSurface.vue'
 import DesktopChangesContextSurface from './DesktopChangesContextSurface.vue'
 import DesktopFilesContextSurface from './DesktopFilesContextSurface.vue'
 import DesktopTaskContextPanel from './DesktopTaskContextPanel.vue'
+import WorkspaceRuntimePrompt from './WorkspaceRuntimePrompt.vue'
 
 const props = defineProps<{
   panel: TaskResourcePanel
@@ -40,7 +43,7 @@ const DesktopBrowserTabOverview = defineAsyncComponent(() => import('./DesktopBr
 const DesktopTerminalContextSurface = defineAsyncComponent(() => import('./terminal/DesktopTerminalContextSurface.vue'))
 
 const { t } = useBuddyI18n(() => props.language)
-const { controller } = useWorkbench()
+const { controller, layout } = useWorkbench()
 const message = useMessage()
 const contextTarget = () => ({ groupId: props.groupId, scope: props.panel.scope.value })
 const { actions, launch } = useWorkbenchLaunchers(controller, contextTarget)
@@ -63,6 +66,21 @@ function detachGroup() {
     void props.panel.transferGroup('main', 'new')
 }
 const activeTab = computed(() => props.panel.groupActiveTab(props.groupId))
+const repository = computed(() => props.visible && activeTab.value?.kind === 'view' ? repositoryTarget(layout.value.views[activeTab.value.viewId]) : undefined)
+const viewGate = props.panel.runtimeGate.useFeatureGate(() => repository.value, () => 'repository')
+const gate = shallowRef<RuntimeGate>()
+watch([activeTab, () => props.visible], ([tab, visible]) => {
+  if (!tab || (tab.kind !== 'files' && tab.kind !== 'terminal')) {
+    gate.value = undefined
+    return
+  }
+  if (visible)
+    gate.value = props.panel.runtimeGate.gateFor(tab)
+}, { immediate: true, flush: 'sync' })
+watch([activeTab, () => gate.value?.stage, () => props.visible], ([tab, stage, visible]) => {
+  if (visible && tab?.kind === 'terminal' && tab.runtimeTarget && stage === 'ready')
+    void props.panel.resumeTerminal(tab)
+}, { immediate: true })
 const presentedBrowserTab = shallowRef<string | null>(null)
 const unsupported = computed(() => props.groupId !== 'main' && activeTab.value && !props.panel.canPresentTab(activeTab.value))
 const presentationPending = computed(() => activeTab.value?.kind === 'browser' && activeTab.value.id !== presentedBrowserTab.value)
@@ -123,7 +141,11 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
     <div v-if="unsupported" class="m-auto max-w-80 p-4 text-sm text-muted" role="status">
       {{ t('desktop.context.moveUnsupported') }}
     </div>
-    <DesktopFilesContextSurface v-if="!unsupported && activeTab?.kind === 'files'" :key="activeTab.id" :tab="activeTab" :file-preview="views.files(activeTab.id)" :files="context.files" :language="language" :panel="panel" :group-id="groupId">
+    <WorkspaceRuntimePrompt
+      v-if="!unsupported && gate && activeTab && (gate.stage !== 'ready' || activeTab.kind === 'terminal')"
+      :gate="gate" :terminal="activeTab.kind === 'terminal'" :language="language" @run="panel.runtimeGate.run(gate, $event)"
+    />
+    <DesktopFilesContextSurface v-else-if="!unsupported && activeTab?.kind === 'files' && visible" :key="activeTab.id" :tab="activeTab" :runtime="gate" :file-preview="views.files(activeTab.id)" :files="context.files" :language="language" :panel="panel" :group-id="groupId">
       <template #file-toolbar="bindings">
         <slot name="file-toolbar" v-bind="bindings" />
       </template>
@@ -133,8 +155,11 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
     </DesktopFilesContextSurface>
     <DesktopChangesContextSurface v-if="activeTab?.kind === 'changes'" :key="activeTab.id" :tab="activeTab" :changes="views.changes(activeTab.id)" :language="language" />
     <DesktopBrowserContextSurface :tab="activeTab?.kind === 'browser' ? activeTab : null" :api="browserApi" :open-local-file="panel.openBrowserAddressFile" :guest-host="browserGuests" :state="activeTab ? panel.browserStates.value[activeTab.id] ?? null : null" :can-move-tab="!!activeTab && panel.canTransferTab(activeTab.id)" :update-state="panel.updateBrowserState" :session-ready="panel.retainBrowserSession" :language="language" :visible="visible && activeTab?.kind === 'browser'" @new-incognito-tab="activeTab && panel.addIncognitoTab(activeTab.id, $event)" @detach-tab="activeTab && panel.transferTab(activeTab.id, 'new')" @manage-tabs="overviewOpen = true" @presented="presentedBrowserTab = $event" />
-    <DesktopTerminalContextSurface v-if="visible && activeTab?.kind === 'terminal'" :key="activeTab.id" :tab="activeTab" :api="panel.terminalApi" :language="language" />
+    <DesktopTerminalContextSurface v-if="visible && activeTab?.kind === 'terminal' && activeTab.sessionId" :key="activeTab.id" :tab="activeTab" :api="panel.terminalApi" :language="language" />
     <DesktopArtifactContextSurface v-if="!unsupported && activeTab?.kind === 'artifact'" :key="activeTab.id" :position="views.artifact(activeTab.id, activeTab.artifact.updatedAt)" :artifact="activeTab.artifact" :provider-id="activeTab.providerId" :tab-id="activeTab.id" :visible="visible" :language="language" :view-mode="activeTab.viewMode" :read-artifact-text="context.readArtifactText" :resolve-task-file="context.resolveTaskFile" :write-clipboard-text="clipboard.writeText" @position="views.saveArtifactPosition" @open-link="panel.openDocumentLink(activeTab.id, activeTab.artifact, $event)" @update:view-mode="panel.setArtifactViewMode(activeTab.id, $event)" />
-    <slot v-if="!unsupported && activeTab?.kind === 'view'" name="view" :view-id="activeTab.viewId" :visible="visible" />
+    <template v-if="!unsupported && activeTab?.kind === 'view'">
+      <WorkspaceRuntimePrompt v-if="viewGate && viewGate.stage !== 'ready'" :gate="viewGate" :language="language" @run="panel.runtimeGate.run(viewGate, $event)" />
+      <slot v-else name="view" :view-id="activeTab.viewId" :visible="visible" />
+    </template>
   </DesktopTaskContextPanel>
 </template>

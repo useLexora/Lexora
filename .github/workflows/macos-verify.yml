@@ -3,6 +3,9 @@ name: macOS package verification
 on:
   workflow_call:
     inputs:
+      runtime-pins:
+        required: true
+        type: string
       signing:
         type: string
         required: false
@@ -30,6 +33,7 @@ jobs:
     outputs:
       artifact: ${{ steps.target.outputs.artifact }}
     env:
+      LEXORA_WORKSPACE_RUNTIME_PINS: ${{ inputs.runtime-pins }}
       LEXORA_MACOS_SIGNING: ${{ inputs.signing }}
     steps:
       - name: Checkout

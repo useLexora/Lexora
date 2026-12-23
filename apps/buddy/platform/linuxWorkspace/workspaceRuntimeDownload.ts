@@ -12,6 +12,9 @@ import { releaseVersionSchema } from '../../shared/releases/version.ts'
 import { workspaceRuntimeArtifactName } from '../../shared/releases/workspaceRuntime.ts'
 import { downloadBytes, DownloadRouteError } from '../network/downloadBytes.ts'
 import { downloadReleaseAssetFromRoute, releaseAssetSchema, selectReleaseAsset, verifyReleaseAsset, writeVerifiedReleaseAsset } from '../network/releaseAssets.ts'
+import { publishedRuntime } from './workspaceRuntimeCatalog.ts'
+
+export type RuntimeDownloadSettings = DownloadSettings | (() => Promise<DownloadSettings>)
 
 type Request = (url: string, init: { signal: AbortSignal, headers?: Record<string, string> }) => Promise<Response>
 
@@ -95,7 +98,7 @@ async function cacheAsset(directory: string, asset: ReleaseAsset) {
 async function resolveCachedAsset(directory: string, version: string, name: string, get: Request, signal: AbortSignal, expectedDigest?: string | null) {
   await prepareCacheDirectory(directory)
   const cached = await readCachedAsset(join(directory, `${name}.json`), version, name)
-  if (cached && (!expectedDigest || cached.sha256 === expectedDigest))
+  if (expectedDigest && cached?.sha256 === expectedDigest)
     return cached
   const asset = await fetchAsset(version, name, get, signal)
   if (expectedDigest && asset.sha256 !== expectedDigest)
@@ -135,8 +138,10 @@ async function* localArchiveBytes(archive: string, signal: AbortSignal) {
 export async function importWorkspaceRuntimeArchive(options: {
   directory: string
   checksumDirectory: string
+  developmentDirectory?: string
   getVerification?: Request
   archive: string
+  progress?: (percent: number) => void
   version: string
   target: WorkspaceRuntimeTarget
   signal: AbortSignal
@@ -151,8 +156,11 @@ export async function importWorkspaceRuntimeArchive(options: {
   if (!info.isFile())
     throw new Error('WSL_LOCAL_PACKAGE_INVALID')
   await checkRuntimeCacheDirectory(directory)
-  const sha256 = await readBundledDigest(options.checksumDirectory, name)
-    ?? (await readCachedAsset(join(directory, `${name}.json`), version, name))?.sha256
+  const bundled = await readBundledDigest(options.developmentDirectory ?? options.checksumDirectory, name)
+  const published = options.developmentDirectory && bundled ? undefined : publishedRuntime(version, target)
+  if (published && bundled && published.sha256 !== bundled)
+    throw new Error('WSL_LOCAL_VERIFICATION_UNAVAILABLE')
+  const sha256 = published?.sha256 ?? bundled
     ?? (options.getVerification && (await fetchAsset(version, name, options.getVerification, signal)).sha256)
   if (!sha256)
     throw new Error('WSL_LOCAL_VERIFICATION_UNAVAILABLE')
@@ -167,6 +175,7 @@ export async function importWorkspaceRuntimeArchive(options: {
       destination,
       temporary: join(directory, `.${randomUUID()}.import`),
       update: asset.data,
+      progress: options.progress,
       signal,
     }, localArchiveBytes(archive, signal))
     await cacheAsset(directory, asset.data)
@@ -186,7 +195,8 @@ export async function resolveWorkspaceRuntimeDownload(options: {
   version: string
   target: WorkspaceRuntimeTarget
   signal: AbortSignal
-  settings?: DownloadSettings
+  settings?: RuntimeDownloadSettings
+  progress?: (percent: number) => void
   get?: Request
 }) {
   const { directory, signal, target } = options
@@ -204,19 +214,27 @@ export async function resolveWorkspaceRuntimeDownload(options: {
       return importWorkspaceRuntimeArchive({ ...options, archive, checksumDirectory })
   }
   const get: Request = options.get ?? ((url, init) => fetch(url, { ...init, redirect: 'manual' }))
+  const published = publishedRuntime(version, target)
   const expectedDigest = options.checksumDirectory && await readBundledDigest(options.checksumDirectory, name)
-  const resolved = await resolveCachedAsset(directory, version, name, get, signal, expectedDigest).catch(rethrowCacheError)
+  if (published && expectedDigest && published.sha256 !== expectedDigest)
+    throw new Error('WSL_LOCAL_VERIFICATION_UNAVAILABLE')
+  const resolved = published ?? await resolveCachedAsset(directory, version, name, get, signal, expectedDigest).catch(rethrowCacheError)
   async function getArchive() {
     signal.throwIfAborted()
+    if (published) {
+      await prepareCacheDirectory(directory)
+      await cacheAsset(directory, published)
+    }
     const destination = join(directory, `${resolved.sha256}.tar.gz`)
     if (await verifyReleaseAsset(destination, resolved))
       return destination
-    const routes = options.settings ? downloadRoutes(resolved.url, options.settings) : [resolved.url]
+    const settings = typeof options.settings === 'function' ? await options.settings() : options.settings
+    const routes = settings ? downloadRoutes(resolved.url, settings) : [resolved.url]
     for (const [index, route] of routes.entries()) {
       const direct = index === routes.length - 1
       const temporary = join(directory, `.${randomUUID()}.download`)
       try {
-        return await downloadReleaseAssetFromRoute({ get, signal, destination, temporary, update: resolved, route, direct, resumeInterrupted: true })
+        return await downloadReleaseAssetFromRoute({ get, signal, destination, temporary, update: resolved, route, direct, resumeInterrupted: true, progress: options.progress })
       }
       catch (error) {
         signal.throwIfAborted()

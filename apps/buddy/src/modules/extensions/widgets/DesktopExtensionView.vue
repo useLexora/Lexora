@@ -3,12 +3,17 @@ import type { ExtensionViewInput } from '@buddy-shared/extensions/extensionApi'
 import type { WorkbenchView } from '@/workbench/common/workbench'
 import { extensionViewInputSchema } from '@buddy-shared/extensions/extensionApi'
 import { workbenchMountKey } from '@buddy-shared/workbench/workbenchUi'
-import { computed } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { useWorkbench } from '@/workbench/browser/workbenchContext'
 import DesktopExtensionSurface from './DesktopExtensionSurface.vue'
 
 const props = defineProps<{ view: WorkbenchView, visible: boolean }>()
 const { controller, mountPoints, revision } = useWorkbench()
+const activated = shallowRef(!props.view.resource.data.launcherId)
+watch(() => props.visible, (visible) => {
+  if (visible)
+    activated.value = true
+}, { immediate: true })
 const mount = computed(() => {
   void revision.value
   const placement = props.view.placement ? controller.registry.placements.get(props.view.placement) : null
@@ -23,5 +28,5 @@ const input = computed<ExtensionViewInput | null>(() => {
 </script>
 
 <template>
-  <DesktopExtensionSurface :input="input" :visible="visible" :mount="mount" />
+  <DesktopExtensionSurface v-if="activated" :input="input" :visible="visible" :mount="mount" />
 </template>

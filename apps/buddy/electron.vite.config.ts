@@ -1,6 +1,7 @@
 import type { Plugin } from 'vite'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import process from 'node:process'
 import { fileURLToPath, URL } from 'node:url'
 import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'electron-vite'
@@ -8,6 +9,7 @@ import UnoCSS from 'unocss/vite'
 import { extensionRuntimePlugin } from './electron/extensionRuntimePlugin.ts'
 import { relayEnvironment } from './relayEnvironment.ts'
 import corePackage from './service/package.json'
+import { workspaceRuntimeBuild } from './workspaceRuntimeBuild.ts'
 
 function allowDevelopmentWebSockets(): Plugin {
   return {
@@ -31,7 +33,7 @@ const electronCacheRoot = fileURLToPath(
 
 export default defineConfig(({ mode }) => ({
   main: {
-    define: relayEnvironment(mode),
+    define: { ...relayEnvironment(mode), ...workspaceRuntimeBuild(process.env.LEXORA_WORKSPACE_RUNTIME_PINS) },
     cacheDir: join(electronCacheRoot, 'main'),
     plugins: [extensionRuntimePlugin()],
     build: {

@@ -4,6 +4,7 @@ import { Dismiss20Regular } from '@vicons/fluent'
 import { useEventListener } from '@vueuse/core'
 import { NAlert, NButton, NScrollbar } from 'naive-ui'
 import { computed, onMounted, shallowRef, useTemplateRef } from 'vue'
+import { useRoute } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
@@ -30,10 +31,10 @@ const { api, incomingAllowed, hostName, platform, ssh } = useConnections()
 const incoming = useIncomingConnections()
 const { devices, status, busy, disabled, accepting, unavailable } = incoming
 const workspace = useWorkspaceConnections()
-const { wslSupported, runtimeReady, cache, inspecting } = workspace
+const { wslSupported, runtimeReady, packages, inspecting } = workspace
 const page = shallowRef<'map' | 'pair'>('map')
 const dialog = shallowRef<'ssh' | 'wsl' | 'enable'>()
-const selectedId = shallowRef<string>()
+const selectedId = shallowRef<string | undefined>(useRoute().query.runtime === '1' ? 'runtime' : undefined)
 const highlight = shallowRef<string>()
 const toolbar = useTemplateRef<InstanceType<typeof ConnectionToolbar>>('toolbar')
 const platformName = computed(() => ({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' })[platform.value])
@@ -41,13 +42,16 @@ const runtime = computed<ConnectionNode>(() => {
   const node = { kind: 'runtime', id: 'runtime', name: t('connections.runtime') } as const
   if (inspecting.value)
     return { ...node, status: 'idle', description: t('connectionRuntime.loading') }
+  const entries = packages.value
+  if (!entries.length || entries.some(entry => entry.status === 'unavailable'))
+    return { ...node, status: 'error', description: t('connectionRuntime.failed') }
+  if (entries.some(entry => entry.status === 'invalid'))
+    return { ...node, status: 'error', description: t('connectionRuntime.invalid') }
+  if (entries.some(entry => entry.status === 'update'))
+    return { ...node, status: 'update', description: t('connectionRuntime.update') }
   if (runtimeReady.value)
     return { ...node, status: 'active', description: t('connections.cached') }
-  const entries = cache.value?.entries
-  if (entries?.length && entries.every(entry => entry.status === 'missing'))
-    return { ...node, status: 'missing', description: t('connections.onDemand') }
-  const invalid = entries?.some(entry => entry.status === 'invalid')
-  return { ...node, status: 'error', description: t(invalid ? 'connectionRuntime.invalid' : 'connectionRuntime.failed') }
+  return { ...node, status: 'missing', description: t('connections.onDemand') }
 })
 const nodes = computed<ConnectionNode[]>(() => [
   { kind: 'local', id: 'local', name: hostName.value, description: `${t('connections.local')} · ${platformName.value} · ${t(incomingAllowed.value ? 'desktop.settings.devices.enable' : 'connections.paused')}`, status: incomingAllowed.value ? 'active' : 'idle' },
@@ -109,7 +113,7 @@ function addedWsl(id: string) {
 }
 
 useEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || dialog.value || event.defaultPrevented || event.isComposing || document.querySelector('[aria-modal="true"], .n-popconfirm'))
+  if (event.key !== 'Escape' || dialog.value || event.defaultPrevented || event.isComposing || document.querySelector('[aria-modal="true"], .n-popconfirm, .n-dropdown-menu'))
     return
   if (page.value === 'pair')
     finishPairing()
@@ -170,7 +174,7 @@ onMounted(() => {
               <PairedDeviceDetails v-else-if="selected.kind === 'mobile'" :node="selected" :disabled="disabled" @revoke="deviceId => incoming.act(() => api.revoke({ deviceId }))" />
               <ConnectionSshDetails v-else-if="selected.kind === 'ssh'" :host="selected.host" :state="ssh" :language="language" @added="addedSsh" @removed="select()" />
               <ConnectionWslDetails v-else-if="selected.kind === 'wsl'" :distribution="selected.distribution" :state="workspace" :language="language" />
-              <ConnectionRuntimeDetails v-else :state="workspace" :language="language" :host-name="hostName" />
+              <ConnectionRuntimeDetails v-else :state="workspace" :language="language" />
             </div>
           </NScrollbar>
         </aside>

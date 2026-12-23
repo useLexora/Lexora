@@ -14,14 +14,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  packages:
-    name: Linux and Windows packages
-    uses: ./.github/workflows/buddy-build.yml
+  runtime:
+    uses: ./.github/workflows/workspace-runtime.yml
     with:
       upload-artifacts: true
 
+  packages:
+    name: Linux and Windows packages
+    needs: runtime
+    uses: ./.github/workflows/buddy-build.yml
+    with:
+      upload-artifacts: true
+      runtime-pins: ${{ needs.runtime.outputs.pins }}
+      publish-workspace-runtime: ${{ needs.runtime.outputs.publish-workspace-runtime == 'true' }}
+
   macos:
     name: macOS ARM64 package
+    needs: runtime
     uses: ./.github/workflows/macos-verify.yml
     with:
+      runtime-pins: ${{ needs.runtime.outputs.pins }}
       signing: ad-hoc

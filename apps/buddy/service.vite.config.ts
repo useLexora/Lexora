@@ -3,9 +3,11 @@ import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { isBuiltin } from 'node:module'
 import { basename } from 'node:path'
+import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import { relayEnvironment } from './relayEnvironment.ts'
+import { workspaceRuntimeBuild } from './workspaceRuntimeBuild.ts'
 
 const externalPackages = new Set(['@earendil-works/pi-codemode', '@silvia-odwyer/photon-node', 'yauzl'])
 
@@ -67,7 +69,7 @@ function serviceResources(): Plugin {
 }
 
 export default defineConfig(({ mode }) => ({
-  define: relayEnvironment(mode),
+  define: { ...relayEnvironment(mode), ...workspaceRuntimeBuild(process.env.LEXORA_WORKSPACE_RUNTIME_PINS) },
   plugins: [serviceResources()],
   ssr: { noExternal: true },
   build: {

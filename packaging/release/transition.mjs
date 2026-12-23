@@ -63,12 +63,17 @@ export function validateLexoraReleaseTransition({ before, after, changedPaths })
   return errors
 }
 
-export function validateLexoraReleaseSources({ beforeSources, afterSources, after }) {
+export function validateLexoraReleaseSources({ beforeSources, afterSources, after, cwd, commit }) {
   try {
     const expected = createLexoraVersionSources(
       beforeSources,
       after.productVersion,
-      { sourceDateEpoch: after.sourceDateEpoch },
+      {
+        cwd,
+        commit,
+        newWorkspaceRuntime: after.workspaceRuntimeVersion === after.productVersion,
+        sourceDateEpoch: after.sourceDateEpoch,
+      },
     ).sources
     const mismatches = lexoraVersionStatePaths.filter(
       path => expected[path] !== afterSources[path],
@@ -100,6 +105,8 @@ export function checkLexoraReleaseTransition(before, after, cwd = repoRoot) {
       changedPaths,
     }),
     ...validateLexoraReleaseSources({
+      cwd,
+      commit: beforeCommit,
       after: afterSnapshot.state,
       afterSources: afterSnapshot.sources,
       beforeSources: beforeSnapshot.sources,

@@ -91,7 +91,9 @@ export const DESKTOP_IPC_CHANNELS = {
   sshCheckBinding: 'lexora:app:ssh:check-binding',
   sshConfirmFolders: 'lexora:app:ssh:confirm-folders',
   workspaceRuntimeInspect: 'lexora:app:workspace-runtime:inspect',
+  workspaceRuntimeAccess: 'lexora:app:workspace-runtime:access',
   workspaceRuntimeManage: 'lexora:app:workspace-runtime:manage',
+  workspaceRuntimeProgress: 'lexora:app:workspace-runtime:progress',
   wslConfirmFolders: 'lexora:app:wsl:confirm-folders',
   wslCheckBinding: 'lexora:app:wsl:check-binding',
   wslBrowse: 'lexora:app:wsl:browse',
@@ -398,7 +400,8 @@ export interface LexoraDesktopApi {
     }
     workspaceRuntime: {
       inspect: () => Promise<WorkspaceRuntimeCache>
-      manage: (action: WorkspaceRuntimeCacheAction) => Promise<WorkspaceRuntimeCacheResult>
+      access: (input: import('../../shared/spaces/workspaceRuntimeAccess').RuntimeAccessRequest) => Promise<import('../../shared/spaces/workspaceRuntimeAccess').RuntimeAccessResult>
+      manage: (action: WorkspaceRuntimeCacheAction, progress?: (percent: number) => void) => Promise<WorkspaceRuntimeCacheResult>
     }
     wsl: {
       supported: boolean

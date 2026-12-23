@@ -1,0 +1,32 @@
+[
+  {
+    "version": "0.27.1",
+    "assets": {
+      "linux-x64": {
+        "sha256": "c2e9d74e84c7526358aa3ae54c21daca436cdaddb12a1e3924015cd5e4183698",
+        "manifestSha256": "0a025fe4980aa3cd10fbfc0e5787260a1efc467abdae967f81638af27f2e670e",
+        "size": 9123946
+      },
+      "linux-arm64": {
+        "sha256": "455d685b80e0182042d70f85e72c4fedc9cbe8cb31be4f2c90d09e93a4aa4d1c",
+        "manifestSha256": "3e65edba4161f2fdea6378c38f7e80e96ac09a426a1211db9bcbe938af44eb12",
+        "size": 8220752
+      }
+    }
+  },
+  {
+    "version": "0.27.0",
+    "assets": {
+      "linux-x64": {
+        "sha256": "8d2494bcfdf8a833dc1760356be36ee9f3ce6f883ea8535ef38f0ed8958ba190",
+        "manifestSha256": "9fda1de5d47a0d3ca9508aa6b5ee77de00407ea770cd60abdfb7ae2f283376bc",
+        "size": 9123886
+      },
+      "linux-arm64": {
+        "sha256": "cdbc0c235ebf77bd410fe60304079e91e5a294b768666142e4e49216d9d6d98c",
+        "manifestSha256": "e7e68a7686f3d7730603d70cbc3d47cb25da55bd37c7d077e3e5a45910f50a0e",
+        "size": 8220762
+      }
+    }
+  }
+]

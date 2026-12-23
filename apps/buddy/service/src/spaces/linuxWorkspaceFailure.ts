@@ -41,6 +41,8 @@ export function linuxWorkspaceFailure(error: unknown): typeof WORKSPACE_FAILURES
     case 'WSL_RUNTIME_DAMAGED':
     case 'WSL_RUNTIME_ARCHIVE_INVALID':
     case 'WSL_RUNTIME_CACHE_INVALID':
+    case 'WORKSPACE_RUNTIME_REPAIR_REQUIRED':
+    case 'WORKSPACE_PROTOCOL_INVALID':
     case 'WSL_RUNTIME_EXECUTION':
     case 'WSL_RUNTIME_STORAGE':
     case 'WSL_RUNTIME_UNAVAILABLE':

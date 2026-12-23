@@ -44,6 +44,35 @@ if [ "$action" = identity ]; then
   exit 0
 fi
 
+if [ "$action" = inventory ] || [ "$action" = available ]; then
+  [ "$uid" = "$2" ] || { printf 'WORKSPACE_USER_CHANGED'; exit 7; }
+  if [ "$action" = inventory ]; then
+    [ "$(id -un)" = "$3" ] && [ "$HOME" = "$4" ] || { printf 'WORKSPACE_USER_CHANGED'; exit 7; }
+  fi
+  recommended=$5
+  shift 5
+  state=install
+  for entry in "$base"/versions/*; do
+    [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+    [ -f "$entry/target" ] && [ ! -L "$entry/target" ] && [ -f "$entry/version" ] && [ ! -L "$entry/version" ] || continue
+    [ "$(head -c 16 "$entry/target")" = "$target" ] || continue
+    if [ "$(head -c 34 "$entry/version")" = "$recommended" ]; then
+      state=present
+      break
+    fi
+    state=update
+  done
+  printf '%s %s' "$target" "$state"
+  for candidate in "$@"; do
+    case "$candidate" in *[!0-9a-f]*) fail WORKSPACE_DIGEST_INVALID ;; esac
+    if [ "${#candidate}" = 64 ] && [ -d "$base/versions/$candidate" ]; then
+      printf ' %s' "$candidate"
+    fi
+  done
+  printf '\n'
+  exit 0
+fi
+
 if [ "$action" = browse ] || [ "$action" = directory ]; then
   [ "$uid" = "$2" ] || { printf 'WORKSPACE_USER_CHANGED'; exit 7; }
   requested=$3
@@ -96,14 +125,18 @@ if [ "$uid" != "$4" ]; then
 fi
 
 verify_release() (
-  cd "$1" &&
-  [ "$(cat target)" = "$target" ] &&
-  [ "$(cat version)" = "$version" ] &&
-  missing_exec=$(find lexora-buddy-file-reader lexora-buddy-process-control lexora-buddy-terminal search-tools/rg search-tools/fd ! -perm -100 -print) &&
-  [ -z "$missing_exec" ] &&
-  [ "$(cat .manifest.sha256)" = "$(sha256sum files.sha256)" ] &&
-  grep -Eq '^[a-f0-9]{64}  lexora-buddy-process-control$' files.sha256 &&
-  grep -Eq '^[a-f0-9]{64}  lexora-buddy-terminal$' files.sha256 &&
+  [ ! -L "$1" ] && cd "$1" &&
+  [ -f files.sha256 ] && [ ! -L files.sha256 ] && [ -f .manifest.sha256 ] && [ ! -L .manifest.sha256 ] &&
+  [ -f target ] && [ ! -L target ] && [ "$(head -c 16 target)" = "$target" ] &&
+  [ -f version ] && [ ! -L version ] && [ "$(head -c 34 version)" = "$version" ] &&
+  [ ! -L search-tools ] &&
+  for file in lexora-buddy-file-reader lexora-buddy-process-control lexora-buddy-terminal search-tools/rg search-tools/fd; do
+    [ -f "$file" ] && [ ! -L "$file" ] && [ -x "$file" ] &&
+      grep -Eq "^[a-f0-9]{64}  $file$" files.sha256 || exit 1
+  done &&
+  manifest=$(sha256sum files.sha256) &&
+  [ "$(head -c 128 .manifest.sha256)" = "$manifest" ] &&
+  { [ -z "${expected_manifest-}" ] || [ "$manifest" = "$expected_manifest  files.sha256" ]; } &&
   sha256sum -c files.sha256 >/dev/null
 )
 
@@ -114,9 +147,9 @@ probe_release() {
   "$1/lexora-buddy-file-reader" --serve "$2/probe" >"$2/reply" <<'PROBE' || program_failed "$?"
 {"id":1,"command":{"type":"shutdown"}}
 PROBE
-  grep -Fxq -e '{"event":"ready","version":2}' \
-    -e '{"event":"ready","repository":true,"search":true,"version":2}' "$2/reply" || fail WORKSPACE_PROTOCOL_INVALID
-  grep -Fxq '{"id":1,"result":null}' "$2/reply" || fail WORKSPACE_PROTOCOL_INVALID
+  printf '%s %s\n' "$target" "$uid"
+  cat "$2/reply"
+  printf '\000'
 }
 
 case "$action" in
@@ -134,7 +167,9 @@ case "$action" in
     stage=$(mktemp -d "$base/versions/.install-XXXXXXXX") || storage_failed
     trap 'rm -rf -- "$stage"' EXIT
     trap 'exit 1' HUP INT TERM
-    cat >"$stage/archive" || storage_failed
+    size=$5
+    case "$size" in ''|*[!0-9]*) fail WORKSPACE_ARCHIVE_INVALID ;; esac
+    dd bs=65536 iflag=fullblock,count_bytes count="$size" of="$stage/archive" status=none || storage_failed
     (cd "$stage" && printf '%s  archive\n' "$digest" | sha256sum -c - >/dev/null) || fail WORKSPACE_ARCHIVE_INVALID
     mkdir "$stage/runtime" || storage_failed
     if ! detail=$(tar --no-same-permissions -xozf "$stage/archive" -C "$stage/runtime" 2>&1); then
@@ -147,6 +182,7 @@ case "$action" in
     printf '%s\n' "$manifest" >"$stage/runtime/.manifest.sha256" || storage_failed
     verify_release "$stage/runtime" || fail WORKSPACE_INSTALL_INVALID
     probe_release "$stage/runtime" "$stage"
+    IFS= read -r decision && [ "$decision" = activate ] || fail WORKSPACE_PROTOCOL_INVALID
     (
       attempts=0
       until flock -xn 9; do
@@ -276,4 +312,3 @@ case "$action" in
     ;;
   *) fail WORKSPACE_REQUEST_INVALID ;;
 esac
-printf '%s %s\n' "$target" "$uid"

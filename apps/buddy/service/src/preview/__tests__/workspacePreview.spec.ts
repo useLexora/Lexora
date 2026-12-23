@@ -44,9 +44,10 @@ async function installFixture(home: string) {
   await writeFile(join(root, 'target'), release.target)
   await writeFile(join(root, 'version'), release.version)
   const stub = '#!/bin/sh\nexit 1\n'
-  for (const file of ['lexora-buddy-file-reader', 'lexora-buddy-terminal', 'search-tools/rg', 'search-tools/fd'])
+  const helpers = ['lexora-buddy-file-reader', 'lexora-buddy-terminal', 'search-tools/rg', 'search-tools/fd']
+  for (const file of helpers)
     await writeFile(join(root, file), stub, { mode: 0o700 })
-  const manifest = `${sha(await readFile(join(root, control)))}  ${control}\n${sha(stub)}  lexora-buddy-terminal\n`
+  const manifest = `${sha(await readFile(join(root, control)))}  ${control}\n${helpers.map(file => `${sha(stub)}  ${file}\n`).join('')}`
   await writeFile(join(root, 'files.sha256'), manifest)
   await writeFile(join(root, '.manifest.sha256'), `${sha(manifest)}  files.sha256\n`)
 }

@@ -1,15 +1,17 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, renameSync, rmSync } from 'node:fs'
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
 import { parseArgs } from 'node:util'
-import { CPU_ARCHITECTURE } from '../../../apps/buddy/shared/platform/identifiers.ts'
+import { CPU_ARCHITECTURE, OPERATING_SYSTEM } from '../../../apps/buddy/shared/platform/identifiers.ts'
+import { workspaceRuntimeTargets } from '../../../apps/buddy/shared/releases/workspaceRuntime.ts'
 import { writeError, writeOutput } from '../../shared/cli-output.mjs'
-import { desktopArtifact } from './artifacts.mjs'
+import { desktopArtifact, workspaceRuntimeArtifact } from './artifacts.mjs'
 import { prepareElectronDownload } from './electron-download.mjs'
 import { notarizeMacosArtifact, requireMacosSigningEnvironment } from './macos.mjs'
 import { resolveBuddyOutputPaths } from './output-paths.mjs'
+import { readBuddyProductMetadata } from './release-metadata.mjs'
 import { requireNativeBuildTarget, requirePackageFormat, resolveBuildTarget } from './targets.mjs'
 import { verifyElectronBundle } from './verify-electron-bundle.mjs'
 import { verifyDesktopDirectory, verifyLinuxPackage } from './verify-package.mjs'
@@ -30,7 +32,15 @@ async function main() {
   if (errors.length)
     throw new Error(errors.join('\n'))
   const paths = resolveBuddyOutputPaths(repoRoot)
-  const artifact = desktopArtifact(platform, target, { cwd: repoRoot })
+  const metadata = readBuddyProductMetadata(repoRoot)
+  const artifact = desktopArtifact(platform, target, { cwd: repoRoot, metadata })
+  if (platform.platform === OPERATING_SYSTEM.Windows && metadata.workspaceRuntimeAssets) {
+    mkdirSync(paths.artifacts.workspaceRuntime, { recursive: true })
+    for (const id of workspaceRuntimeTargets) {
+      const { name, path } = workspaceRuntimeArtifact(id, { metadata })
+      writeFileSync(`${path}.sha256`, `${metadata.workspaceRuntimeAssets[id].sha256}  ${name}\n`)
+    }
+  }
   const artifactDirectory = paths.artifacts[artifact.directory]
   await prepareElectronDownload()
   rmSync(paths.package.desktop, { force: true, recursive: true })

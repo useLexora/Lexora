@@ -31,6 +31,7 @@ export const DEFAULT_RUNTIME_PREFERENCES: RuntimePreferences = {
 
 export const runtimePreferencesRpc = {
   get: 'host.runtimePreferences.get',
+  getDownloadSettings: 'host.runtimePreferences.getDownloadSettings',
   getDefaultPermissionMode: 'host.runtimePreferences.getDefaultPermissionMode',
   getFollowUpBehavior: 'host.runtimePreferences.getFollowUpBehavior',
   changed: 'runtime.preferences.changed',
