@@ -77,7 +77,7 @@ function select(value: ConversationArchivePolicy['days']) {
 <template>
   <div class="min-w-0">
     <span :id="labelId" class="sr-only">{{ t('desktop.archive.policy') }}</span>
-    <NSelect id="archive-cleanup-policy" :aria-labelledby="labelId" :aria-describedby="error && pending === null ? errorId : undefined" :aria-disabled="disabled || busy || days === null || !actions.ready.value" :value="days" :options="choices" :render-tag="({ option }) => t('desktop.archive.policyValue', { value: String(option.label) })" :placeholder="t('desktop.archive.policy')" :disabled="disabled || busy || days === null || !actions.ready.value" :loading="busy" @update:value="select" />
+    <NSelect id="archive-cleanup-policy" data-settings-target="task-archive.policy" :aria-labelledby="labelId" :aria-describedby="error && pending === null ? errorId : undefined" :aria-disabled="disabled || busy || days === null || !actions.ready.value" :value="days" :options="choices" :render-tag="({ option }) => t('desktop.archive.policyValue', { value: String(option.label) })" :placeholder="t('desktop.archive.policy')" :disabled="disabled || busy || days === null || !actions.ready.value" :loading="busy" @update:value="select" />
     <div v-if="error && pending === null" class="mt-2 flex flex-col items-start gap-1">
       <span :id="errorId" role="alert" class="text-xs text-danger">{{ error }}</span>
       <NButton text size="small" :disabled="disabled || !actions.ready.value || busy" @click="load">

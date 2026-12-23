@@ -33,7 +33,7 @@ const segments = computed(() => {
 </script>
 
 <template>
-  <section class="storage-usage grid gap-4 p-[0.9rem]" :aria-label="text('空间占用', 'Storage usage')" :aria-busy="loading">
+  <section class="storage-usage grid gap-4 p-[0.9rem]" data-settings-target="storage.usage" :aria-label="text('空间占用', 'Storage usage')" :aria-busy="loading">
     <header class="flex flex-wrap items-start justify-between gap-3">
       <div class="grid gap-2">
         <h3 class="m-0 text-[0.8rem] font-600">

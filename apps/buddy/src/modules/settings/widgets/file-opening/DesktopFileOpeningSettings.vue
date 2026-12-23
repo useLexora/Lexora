@@ -30,7 +30,7 @@ function retry() {
 <template>
   <section class="desktop-file-opening-settings grid gap-4 [container-type:inline-size]">
     <label :for="searchId" class="sr-only">{{ searchLabel }}</label>
-    <NInput v-model:value="search" class="max-w-[24rem]" clearable :input-props="{ id: searchId }" :placeholder="searchLabel">
+    <NInput v-model:value="search" data-settings-target="file-opening.search" class="max-w-[24rem]" clearable :input-props="{ id: searchId }" :placeholder="searchLabel">
       <template #prefix>
         <DesktopIcon :component="Search20Regular" aria-hidden="true" />
       </template>
@@ -58,10 +58,10 @@ function retry() {
           <th scope="col">
             {{ english ? 'Extension' : '文件后缀' }}
           </th>
-          <th scope="col">
+          <th scope="col" data-settings-target="file-opening.inline">
             {{ english ? 'File preview' : '文件内预览' }}
           </th>
-          <th scope="col">
+          <th scope="col" data-settings-target="file-opening.standalone">
             {{ english ? 'Open separately' : '独立打开' }}
           </th>
         </tr>

@@ -99,7 +99,7 @@ onMounted(() => {
 
 <template>
   <DesktopSettingsGroup>
-    <DesktopSettingRow :label="text('本地备份', 'Local backups')" toggle>
+    <DesktopSettingRow data-settings-target="storage.localBackups" :label="text('本地备份', 'Local backups')" toggle>
       <template #hint>
         <small v-if="busy && progress" role="status" class="text-muted text-[0.7rem]">{{ progressLabel }} {{ progress.totalBytes ? `${Math.floor(progress.completedBytes / progress.totalBytes * 100)}%` : '' }}</small>
         <small v-else-if="catalog.snapshots.length" class="text-muted text-[0.7rem]">{{ text('最近备份', 'Latest backup') }} · {{ new Date(catalog.snapshots[0]!.createdAt).toLocaleString(english ? 'en-US' : 'zh-CN') }}</small>

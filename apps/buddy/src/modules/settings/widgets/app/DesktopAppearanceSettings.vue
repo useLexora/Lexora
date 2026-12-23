@@ -46,7 +46,7 @@ const readingWidthOptions = computed(() => DESKTOP_CHAT_READING_WIDTHS.map(width
         {{ t('desktop.settings.conversationAppearance') }}
       </h2>
       <DesktopSettingsGroup>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.readingWidth')" :description="t('desktop.settings.readingWidthDescription')" data-testid="chat-reading-width">
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="appearance.readingWidth" :label="t('desktop.settings.readingWidth')" :description="t('desktop.settings.readingWidthDescription')" data-testid="chat-reading-width">
           <NSelect
             v-bind="controlAttrs" :options="readingWidthOptions" :value="config.desktop.chat.readingWidth"
             :loading="pending.has('readingWidth')"
@@ -54,7 +54,7 @@ const readingWidthOptions = computed(() => DESKTOP_CHAT_READING_WIDTHS.map(width
             @update:value="save('readingWidth', { desktop: { chat: { readingWidth: $event } } })"
           />
         </DesktopSettingRow>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.outlinePosition')" :description="t('desktop.settings.outlinePositionDescription')">
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="appearance.outlinePosition" :label="t('desktop.settings.outlinePosition')" :description="t('desktop.settings.outlinePositionDescription')">
           <NSelect
             v-bind="controlAttrs" :options="outlinePositionOptions" :value="config.desktop.chat.outlinePosition"
             :loading="pending.has('outlinePosition')"

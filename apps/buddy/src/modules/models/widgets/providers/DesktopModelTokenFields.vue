@@ -16,7 +16,7 @@ const windowLimit = computed(() => contextWindow.value ?? (props.allowDefaults ?
 
 <template>
   <div class="desktop-model-token-fields grid grid-cols-2 items-start max-[700px]:grid-cols-1">
-    <div class="grid min-w-0 gap-2">
+    <div class="grid min-w-0 gap-2" data-settings-target="models.contextWindow">
       <label class="grid gap-1">
         <span class="text-muted text-[0.7rem]">{{ t('desktop.providers.contextWindow') }}</span>
         <NInputNumber v-model:value="contextWindow" :min="1" :step="1000" :precision="0" :disabled="disabled" :placeholder="allowDefaults ? t('desktop.providers.contextWindowDefault', { value: DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW }) : undefined" />
@@ -31,7 +31,7 @@ const windowLimit = computed(() => contextWindow.value ?? (props.allowDefaults ?
         </NButton>
       </div>
     </div>
-    <div class="grid min-w-0 gap-2">
+    <div class="grid min-w-0 gap-2" data-settings-target="models.maxTokens">
       <label class="grid gap-1">
         <span class="text-muted text-[0.7rem]">{{ t('desktop.providers.maxTokens') }}</span>
         <NInputNumber v-model:value="maxTokens" :min="1" :step="100" :precision="0" :disabled="disabled" :placeholder="allowDefaults ? t('desktop.providers.maxTokensDefault', { value: defaultCustomModelMaxTokens(windowLimit) }) : undefined" />

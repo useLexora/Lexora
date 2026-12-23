@@ -71,23 +71,23 @@ function deleteMessage(id: string) {
       {{ t('desktop.settings.welcomeSection') }}
     </h2>
     <DesktopSettingsGroup>
-      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.welcomeEnabled')" :description="t('desktop.settings.welcomeEnabledDescription')" toggle>
+      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.welcomeEnabled')" :description="t('desktop.settings.welcomeEnabledDescription')" data-settings-target="appearance.welcomeEnabled" toggle>
         <NSwitch
           v-bind="controlAttrs" :round="false" :value="preferences.welcomeEnabled"
           :loading="pending.has('enabled')" :disabled="pending.size > 0" :aria-disabled="pending.size > 0"
           @update:value="save('enabled', { desktop: { chat: { welcomeEnabled: $event } } })"
         />
       </DesktopSettingRow>
-      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.welcome')" :description="modeDescription" :disabled="disabled" toggle class="[--setting-control-max:24rem]">
+      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.welcome')" :description="modeDescription" :disabled="disabled" data-settings-target="appearance.welcome" toggle class="[--setting-control-max:24rem]">
         <DesktopSegmentedControl
           v-bind="controlAttrs" :options="modeOptions" :model-value="mode" :disabled="disabled || pending.has('welcome')"
           data-testid="welcome-mode" @update:model-value="selectMode"
         />
-        <NButton quaternary size="small" :theme-overrides="{ fontSizeSmall: '13px' }" :disabled="disabled || pending.has('welcome')" @click="showMessages = true">
+        <NButton quaternary size="small" data-settings-target="appearance.welcomeMessages" :theme-overrides="{ fontSizeSmall: '13px' }" :disabled="disabled || pending.has('welcome')" @click="showMessages = true">
           {{ t('desktop.settings.welcomeMessages') }}
         </NButton>
       </DesktopSettingRow>
-      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.welcomeGreeting')" :description="t('desktop.settings.welcomeGreetingDescription')" :disabled="disabled" toggle>
+      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.welcomeGreeting')" :description="t('desktop.settings.welcomeGreetingDescription')" :disabled="disabled" data-settings-target="appearance.welcomeGreeting" toggle>
         <NSwitch
           v-bind="controlAttrs" :round="false" :value="preferences.welcomeGreetingEnabled"
           :loading="pending.has('greeting')" :disabled="disabled || pending.has('greeting')" :aria-disabled="disabled || pending.has('greeting')"

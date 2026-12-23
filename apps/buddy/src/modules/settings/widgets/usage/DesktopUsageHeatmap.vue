@@ -41,7 +41,7 @@ function inspect(cell: UsageCalendarCell | null, x: number, y: number) {
         <strong>{{ recordCount ? numberFormat.format(totalTokens) : '—' }}</strong>
         <span>{{ period === 'recent' ? t('usageAnalytics.heatmapRecentSuffix') : t('usageAnalytics.heatmapYearSuffix', { year: period }) }}</span>
       </h2>
-      <label class="w-[126px] flex-none">
+      <label data-settings-target="usage.period" class="w-[126px] flex-none">
         <span class="usage-heatmap__accessible absolute top-0 left-0 w-[1px] h-[1px] overflow-hidden whitespace-nowrap">{{ t('usageAnalytics.period') }}</span>
         <NSelect :value="period" :options="periodOptions" size="small" :disabled="loading" @update:value="emit('update:period', $event)" />
       </label>

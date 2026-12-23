@@ -50,7 +50,7 @@ onBeforeUnmount(() => {
       {{ t('desktop.browser.data') }}
     </h2>
     <DesktopSettingsGroup>
-      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.dataSummary')" :description="description" toggle>
+      <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="browser.browsingData" :label="t('desktop.browser.dataSummary')" :description="description" toggle>
         <NButton size="small" :loading="loading" @click="refresh">
           {{ t('desktop.browser.refreshData') }}
         </NButton>
@@ -58,12 +58,12 @@ onBeforeUnmount(() => {
           {{ t('desktop.browser.clearData') }}
         </NButton>
       </DesktopSettingRow>
-      <DesktopSettingRow :label="t('desktop.browser.siteList')" toggle>
+      <DesktopSettingRow data-settings-target="browser.siteData" :label="t('desktop.browser.siteList')" toggle>
         <NButton size="small" @click="managing = true">
           {{ t('desktop.browser.manageSites') }}
         </NButton>
       </DesktopSettingRow>
-      <DesktopSettingRow :label="t('desktop.browser.diskUsage')" toggle>
+      <DesktopSettingRow data-settings-target="browser.diskUsage" :label="t('desktop.browser.diskUsage')" toggle>
         <NButton size="small" @click="$router.push(desktopRouteLocations.settings('storage'))">
           {{ t('desktop.settings.category.storage') }}
         </NButton>

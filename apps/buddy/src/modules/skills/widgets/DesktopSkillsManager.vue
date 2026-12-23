@@ -125,7 +125,7 @@ async function afterDetailClosed() {
       <p>{{ t('desktop.skills.chooseSpace') }}</p>
     </div>
     <template v-else>
-      <NSpin :show="loading && !catalog">
+      <NSpin :show="loading && !catalog" data-settings-target="skills.list">
         <DesktopSkillList v-if="catalog" ref="list" v-model:source="source" :skills="visibleSkills" :catalog="catalog.skills" :language="language" :in-space="category === 'space'" :filtered="filtered" :busy="busy" @inspect="inspect" @locate="locate" @enable="setEnabled" />
         <div v-else class="skills-manager__empty grid min-h-40 gap-[0.65rem] py-8 px-4 text-muted text-center" />
       </NSpin>

@@ -69,23 +69,23 @@ async function setRate(value: number) {
       </NButton>
     </div>
     <DesktopSettingsGroup>
-      <DesktopSettingRow :label="t('speech.enableOutput')" toggle :error="failed.has('enabled') ? t('desktop.settings.saveFailed') : undefined">
+      <DesktopSettingRow data-settings-target="speech.enableOutput" :label="t('speech.enableOutput')" toggle :error="failed.has('enabled') ? t('desktop.settings.saveFailed') : undefined">
         <template #default="{ controlAttrs }">
           <NSwitch v-bind="controlAttrs" :round="false" :value="enabled" :loading="pending.has('enabled')" :disabled="pending.has('enabled')" @update:value="save('enabled', { desktop: { speech: { outputEnabled: $event } } })" />
         </template>
       </DesktopSettingRow>
-      <DesktopSettingRow :label="t('speech.playbackService')" :disabled="!enabled" :error="enabled && (error || failed.has('output')) ? t(error ? speechErrorKey(error, 'speech.playbackFailed') : 'desktop.settings.saveFailed') : undefined">
+      <DesktopSettingRow data-settings-target="speech.playbackService" :label="t('speech.playbackService')" :disabled="!enabled" :error="enabled && (error || failed.has('output')) ? t(error ? speechErrorKey(error, 'speech.playbackFailed') : 'desktop.settings.saveFailed') : undefined">
         <template #default="{ controlAttrs }">
           <DesktopSegmentedControl v-bind="controlAttrs" class="justify-self-end" :model-value="source" :options="sources" :disabled="!enabled || selecting || pending.has('output')" @update:model-value="selectSource" />
         </template>
       </DesktopSettingRow>
-      <DesktopSettingRow v-if="source === 'model'" :label="t('speech.outputModel')" :disabled="!enabled">
+      <DesktopSettingRow v-if="source === 'model'" data-settings-target="speech.outputModel" :label="t('speech.outputModel')" :disabled="!enabled">
         <template #default="{ controlAttrs }">
           <DesktopSpeechSourceSelect v-bind="controlAttrs" kind="speech.synthesize" :language="language" :value="selected('speech.synthesize')?.id ?? null" :loading="selecting" :disabled="!enabled || selecting" @select="select('speech.synthesize', $event)" />
         </template>
       </DesktopSettingRow>
       <template v-if="system">
-        <DesktopSettingRow :label="t('speech.voice')" :disabled="!enabled" :error="failed.has('voice') ? t('desktop.settings.saveFailed') : undefined">
+        <DesktopSettingRow data-settings-target="speech.voice" :label="t('speech.voice')" :disabled="!enabled" :error="failed.has('voice') ? t('desktop.settings.saveFailed') : undefined">
           <template #default="{ controlAttrs }">
             <NSelect v-bind="controlAttrs" :value="voices.length ? preferences.systemVoice ?? '' : null" :options="voiceOptions" :disabled="!enabled || !voices.length || pending.has('voice')" :placeholder="t('speech.noSystemVoice')" @update:value="save('voice', { desktop: { speech: { systemVoice: $event } } })" />
           </template>
@@ -94,13 +94,13 @@ async function setRate(value: number) {
           </template>
         </DesktopSettingRow>
       </template>
-      <DesktopSettingRow v-if="canSelectVoice" :label="t('speech.voice')" :disabled="!enabled" :error="failed.has('voice') ? t('desktop.settings.saveFailed') : undefined">
+      <DesktopSettingRow v-if="canSelectVoice" data-settings-target="speech.voice" :label="t('speech.voice')" :disabled="!enabled" :error="failed.has('voice') ? t('desktop.settings.saveFailed') : undefined">
         <template #default="{ controlAttrs }">
           <DesktopSpeechVoiceSelect v-if="selected('speech.synthesize')" v-bind="controlAttrs" :provider="selected('speech.synthesize')!" :language="language" :value="voiceSettings?.voice ?? ''" :disabled="!enabled || pending.has('voice')" @select="setVoiceSettings({ voice: $event })" />
         </template>
       </DesktopSettingRow>
       <template v-if="system || (canSelectVoice && selected('speech.synthesize')?.supportsRate !== false)">
-        <DesktopSettingRow :label="t('speech.rate')" :disabled="!enabled" :error="failed.has('rate') ? t('desktop.settings.saveFailed') : undefined">
+        <DesktopSettingRow data-settings-target="speech.rate" :label="t('speech.rate')" :disabled="!enabled" :error="failed.has('rate') ? t('desktop.settings.saveFailed') : undefined">
           <template #default="{ controlAttrs }">
             <div class="flex items-center gap-4">
               <NSlider v-bind="controlAttrs" :value="rateDraft ?? rate" :min="rateRange.min" :max="rateRange.max" :step="0.1" :disabled="!enabled || pending.has('rate')" :format-tooltip="value => `${value.toFixed(1)}×`" @update:value="rateDraft = $event" @dragend="setRate(rateDraft ?? rate)" @keyup="rateDraft !== undefined && setRate(rateDraft)" />

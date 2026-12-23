@@ -29,7 +29,7 @@ function dragEnd(event: DragEndEvent) {
 </script>
 
 <template>
-  <section class="desktop-web-search grid gap-[0.8rem]">
+  <section data-settings-target="web.search" class="desktop-web-search grid gap-[0.8rem]">
     <header class="grid gap-[0.3rem]">
       <h2 class="m-0 text-[0.92rem] font-600">
         {{ t('desktop.web.search') }}

@@ -22,7 +22,7 @@ function changeTargets(targets: ImageTarget[]) {
 
 <template>
   <section class="border-b border-b-solid border-b-border last:border-b-0" :data-image-operation="operation">
-    <DesktopSettingRow v-slot="{ controlAttrs }" :label="t(`images.${operation}`)">
+    <DesktopSettingRow v-slot="{ controlAttrs }" :label="t(`images.${operation}`)" :data-settings-target="`models.${operation}Mode`">
       <DesktopSegmentedControl
         v-bind="controlAttrs"
         class="image-policy-mode justify-self-end"
@@ -30,7 +30,7 @@ function changeTargets(targets: ImageTarget[]) {
         @update:model-value="emit('change', { ...policy, mode: $event })"
       />
     </DesktopSettingRow>
-    <DesktopSettingRow v-if="policy.mode !== 'native'" v-slot="{ controlAttrs }" :label="t(policy.mode === 'auto' ? 'images.supplement' : 'images.model')" :error="policy.mode === 'selected' && !targets.length ? t('images.required') : null">
+    <DesktopSettingRow v-if="policy.mode !== 'native'" v-slot="{ controlAttrs }" :data-settings-target="`models.${operation}Model`" :label="t(policy.mode === 'auto' ? 'images.supplement' : 'images.model')" :error="policy.mode === 'selected' && !targets.length ? t('images.required') : null">
       <ImageModelsSelect v-bind="controlAttrs" :targets="targets" :candidates="candidates" :language="language" :placeholder="t(policy.mode === 'auto' ? 'images.optional' : 'images.choose')" :disabled="disabled" @change="changeTargets" />
     </DesktopSettingRow>
     <slot />

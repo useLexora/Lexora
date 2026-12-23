@@ -52,7 +52,7 @@ onMounted(() => {
     </NAlert>
     <NSpin v-if="!summary && loading" />
     <DesktopSettingsGroup v-if="summary">
-      <DesktopSettingRow :label="text('数据目录', 'Data directory')" toggle>
+      <DesktopSettingRow data-settings-target="storage.dataDirectory" :label="text('数据目录', 'Data directory')" toggle>
         <template #hint>
           <p class="m-0 font-mono text-[0.7rem] text-muted break-all" data-testid="storage-current-root">
             {{ summary.root }}

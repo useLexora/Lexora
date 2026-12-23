@@ -73,24 +73,24 @@ watch(() => props.conflictId, async (id) => {
 </script>
 
 <template>
-  <NForm ref="form" :model="value" :rules="rules" :disabled="saving" class="desktop-custom-provider-form" @submit.prevent="submit">
-    <NFormItem path="displayName" :label="t('desktop.providers.displayName')">
+  <NForm ref="form" :model="value" :rules="rules" :disabled="saving" class="desktop-custom-provider-form" data-settings-target="models.customProvider" @submit.prevent="submit">
+    <NFormItem path="displayName" :label="t('desktop.providers.displayName')" data-settings-target="models.displayName">
       <NInput :value="value.displayName" :placeholder="t('desktop.providers.displayNamePlaceholder')" @update:value="update('displayName', $event)" />
     </NFormItem>
-    <NFormItem path="api" :label="t('desktop.providers.apiType')">
+    <NFormItem path="api" :label="t('desktop.providers.apiType')" data-settings-target="models.apiType">
       <NSelect :value="value.api" :options="desktopProviderApiOptions" menu-size="small" @update:value="update('api', $event)" />
     </NFormItem>
     <NFormItem path="description" class="is-wide" :label="t('desktop.providers.customProviderDescription')">
       <NInput :value="value.description" :maxlength="200" :placeholder="t('desktop.providers.customProviderDescriptionPlaceholder')" @update:value="update('description', $event)" />
     </NFormItem>
-    <NFormItem path="baseUrl" class="is-wide" label="Base URL">
+    <NFormItem path="baseUrl" class="is-wide" label="Base URL" data-settings-target="models.baseUrl">
       <NInput :value="value.baseUrl" placeholder="https://api.example.com/v1" @update:value="update('baseUrl', $event)" />
     </NFormItem>
     <NAlert v-if="insecureBaseUrl" class="desktop-custom-provider-form__http-warning is-wide" type="warning" :bordered="false" :show-icon="false">
       {{ t('desktop.providers.httpWarning') }}
     </NAlert>
     <NCollapse v-model:expanded-names="expanded" class="is-wide" arrow-placement="right">
-      <NCollapseItem :title="t('desktop.providers.advancedSettings')" name="advanced" display-directive="show">
+      <NCollapseItem :title="t('desktop.providers.advancedSettings')" name="advanced" display-directive="show" data-settings-target="models.requestHeaders">
         <NFormItem path="id" :label="t('desktop.providers.identifier')">
           <NInput :value="value.id" :disabled="identifierLocked" @update:value="update('id', $event)" />
         </NFormItem>

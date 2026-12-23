@@ -31,7 +31,7 @@ function prepareEdit(event: Event) {
 </script>
 
 <template>
-  <div class="desktop-tavily-settings grid gap-[0.7rem]">
+  <div data-settings-target="web.tavilyApiKey" class="desktop-tavily-settings grid gap-[0.7rem]">
     <header class="desktop-tavily-settings__heading">
       <h3 class="m-0 text-[0.82rem] font-600">
         Tavily

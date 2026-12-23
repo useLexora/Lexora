@@ -17,10 +17,10 @@ function handleSaved() {
 </script>
 
 <template>
-  <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('images.ocrEnabled')" :description="t('images.ocrHint')" toggle data-image-ocr-enabled>
+  <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('images.ocrEnabled')" :description="t('images.ocrHint')" toggle data-image-ocr-enabled data-settings-target="models.ocrEnabled">
     <NSwitch v-bind="controlAttrs" :round="false" :value="enabled" :disabled="disabled" @update:value="emit('enabled', $event)" />
   </DesktopSettingRow>
-  <DesktopSettingRow :label="t('images.ocrService')" :description="configured ? 'PaddleOCR' : t('images.ocrUnconfigured')" data-image-operation="extract">
+  <DesktopSettingRow :label="t('images.ocrService')" :description="configured ? 'PaddleOCR' : t('images.ocrUnconfigured')" data-image-operation="extract" data-settings-target="models.ocrService">
     <NButton class="justify-self-end" size="small" :disabled="disabled" @click="configuring = true">
       {{ t('images.manageOcr') }}
     </NButton>

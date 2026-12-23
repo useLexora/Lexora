@@ -63,7 +63,7 @@ async function copy() {
           />
         </div>
         <div class="flex flex-none items-center gap-[8px] ml-auto">
-          <NButton size="small" secondary @click="copy">
+          <NButton data-settings-target="prompts.copy" size="small" secondary @click="copy">
             <template #icon>
               <DesktopIcon :component="Copy20Regular" />
             </template>

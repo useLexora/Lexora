@@ -96,7 +96,7 @@ function clearCache() {
 </script>
 
 <template>
-  <DesktopSettingRow :label="t('desktop.update.downloadDirectory')" toggle>
+  <DesktopSettingRow data-settings-target="about.updateCache" :label="t('desktop.update.downloadDirectory')" toggle>
     <template #labelExtra>
       <span v-if="summary?.files" class="text-muted text-[0.7rem]">{{ formatFileSize(summary.bytes) }}</span>
     </template>

@@ -105,6 +105,10 @@ function rowKey(row: NetworkPermissionRow) {
   return row.key
 }
 
+function rowProps(row: NetworkPermissionRow): Record<string, string> {
+  return row.key === 'defaults' ? { 'data-settings-target': 'browser.defaultPermissions' } : {}
+}
+
 async function save(value: NetworkPermissions): Promise<boolean> {
   if (busy.value)
     return false
@@ -170,7 +174,7 @@ function remove(id: string) {
 </script>
 
 <template>
-  <section class="grid min-w-0 gap-3" :aria-labelledby="`${tableId}-heading`" data-testid="network-permissions">
+  <section class="grid min-w-0 gap-3" :aria-labelledby="`${tableId}-heading`" data-testid="network-permissions" data-settings-target="browser.networkPermissions">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-1">
         <h2 :id="`${tableId}-heading`" class="m-0 text-[0.92rem]">
@@ -196,7 +200,7 @@ function remove(id: string) {
         </NPopover>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <NButton aria-haspopup="dialog" @click="showPreview = true">
+        <NButton aria-haspopup="dialog" data-settings-target="browser.testHost" @click="showPreview = true">
           {{ t('desktop.browser.testHost') }}
         </NButton>
         <NButton :disabled="busy || settings.rules.length >= 100" @click="openEditor()">
@@ -214,6 +218,7 @@ function remove(id: string) {
         :columns="columns"
         :data="rows"
         :row-key="rowKey"
+        :row-props="rowProps"
         :scroll-x="scrollWidth"
         :bordered="false"
         :bottom-bordered="false"

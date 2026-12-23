@@ -69,21 +69,21 @@ function close() {
         {{ error }}
       </NAlert>
       <template v-if="!preview">
-        <label class="skill-import__field grid gap-[0.4rem]">
+        <label data-settings-target="skills.importSource" class="skill-import__field grid gap-[0.4rem]">
           <span>{{ t('desktop.skills.source') }}</span>
           <NSelect v-model:value="kind" :options="sourceOptions" :disabled="busy" :aria-label="t('desktop.skills.source')" />
         </label>
         <template v-if="kind === 'github'">
-          <label class="skill-import__field grid gap-[0.4rem]">
+          <label data-settings-target="skills.repository" class="skill-import__field grid gap-[0.4rem]">
             <span>{{ t('desktop.skills.repository') }}</span>
             <NInput v-model:value="location" placeholder="owner/repository" :disabled="busy" :input-props="{ 'aria-label': t('desktop.skills.repository') }" />
           </label>
           <div class="grid grid-cols-[1fr_1fr] gap-[0.8rem]">
-            <label class="skill-import__field grid gap-[0.4rem]">
+            <label data-settings-target="skills.ref" class="skill-import__field grid gap-[0.4rem]">
               <span>{{ t('desktop.skills.ref') }}</span>
               <NInput v-model:value="ref" :disabled="busy" placeholder="HEAD" :input-props="{ 'aria-label': t('desktop.skills.ref') }" />
             </label>
-            <label class="skill-import__field grid gap-[0.4rem]">
+            <label data-settings-target="skills.subdirectory" class="skill-import__field grid gap-[0.4rem]">
               <span>{{ t('desktop.skills.subdirectory') }}</span>
               <NInput v-model:value="subdirectory" :disabled="busy" placeholder="skills/example" :input-props="{ 'aria-label': t('desktop.skills.subdirectory') }" />
             </label>

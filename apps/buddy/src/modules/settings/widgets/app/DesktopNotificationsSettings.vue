@@ -12,6 +12,13 @@ import DesktopNotificationSoundSettings from './DesktopNotificationSoundSettings
 type SettingField = 'notifications' | 'subtaskNotifications' | 'notifyWhenFocused'
 
 const props = defineProps<ApplicationSettingsProps>()
+
+const fieldTargets: Record<SettingField, string> = {
+  notifications: 'notifications.enabled',
+  subtaskNotifications: 'notifications.subtaskNotifications',
+  notifyWhenFocused: 'notifications.notifyWhenFocused',
+}
+
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const testing = shallowRef(false)
@@ -67,12 +74,12 @@ onScopeDispose(leave)
       <h2 class="m-0 text-[0.92rem]">
         {{ t('desktop.notifications.title') }}
       </h2>
-      <NButton size="small" :loading="testing" :disabled="testing || pendingFields.size > 0" @click="testNotification">
+      <NButton size="small" data-settings-target="notifications.test" :loading="testing" :disabled="testing || pendingFields.size > 0" @click="testNotification">
         {{ t('desktop.settings.notificationTest') }}
       </NButton>
     </header>
     <DesktopSettingsGroup>
-      <DesktopSettingRow v-for="field in fields" :key="field.id" v-slot="{ controlAttrs }" :label="t(`desktop.settings.${field.id}`)" :description="t(`desktop.settings.${field.id}Description`)" :error="failedFields.has(field.id) ? error ?? t('desktop.settings.saveFailed') : null" toggle>
+      <DesktopSettingRow v-for="field in fields" :key="field.id" v-slot="{ controlAttrs }" :data-settings-target="fieldTargets[field.id]" :label="t(`desktop.settings.${field.id}`)" :description="t(`desktop.settings.${field.id}Description`)" :error="failedFields.has(field.id) ? error ?? t('desktop.settings.saveFailed') : null" toggle>
         <NSwitch v-bind="controlAttrs" :round="false" :value="config.desktop[field.key]" :disabled="pendingFields.has(field.id)" :aria-disabled="pendingFields.has(field.id)" @update:value="save(field.id, { desktop: { [field.key]: $event } })" />
         <NSpin v-if="pendingFields.has(field.id)" size="small" />
       </DesktopSettingRow>

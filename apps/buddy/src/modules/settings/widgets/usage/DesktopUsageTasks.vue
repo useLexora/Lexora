@@ -25,7 +25,7 @@ const rows = computed(() => {
 </script>
 
 <template>
-  <section class="usage-tasks flex min-w-0 flex-col border-1 border-solid border-border rounded-[8px] p-[18px]">
+  <section data-settings-target="usage.topTasks" class="usage-tasks flex min-w-0 flex-col border-1 border-solid border-border rounded-[8px] p-[18px]">
     <header class="usage-tasks__heading flex items-center justify-between mb-[8px]">
       <h3>{{ t('usageAnalytics.topTasks') }}</h3>
       <span>Top 5</span>

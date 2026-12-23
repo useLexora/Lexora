@@ -42,7 +42,7 @@ async function closeSearch() {
 <template>
   <div class="skills-toolbar flex flex-wrap items-center">
     <div class="skills-toolbar__primary flex min-w-0 items-center gap-3">
-      <div class="skills-toolbar__category flex flex-none items-center gap-[2px] rounded-[9px] bg-subtle p-[3px]" role="group" :aria-label="t('desktop.skills.scope')">
+      <div data-settings-target="skills.scope" class="skills-toolbar__category flex flex-none items-center gap-[2px] rounded-[9px] bg-subtle p-[3px]" role="group" :aria-label="t('desktop.skills.scope')">
         <button type="button" :class="{ 'is-active': category === 'global' }" :aria-pressed="category === 'global'" :disabled="disabled" @click="emit('category', 'global')">
           {{ t('skill.source.global') }}
         </button>
@@ -50,9 +50,9 @@ async function closeSearch() {
           {{ t('desktop.skills.spaces') }}
         </button>
       </div>
-      <DesktopSelect v-if="category === 'space'" class="skills-toolbar__space" :value="spaceId" :options="spaceOptions" filterable :disabled="disabled" :aria-label="t('desktop.skills.selectSpace')" :placeholder="t('desktop.skills.selectSpace')" @update:value="emit('space', $event)" />
+      <DesktopSelect v-if="category === 'space'" data-settings-target="skills.selectSpace" class="skills-toolbar__space" :value="spaceId" :options="spaceOptions" filterable :disabled="disabled" :aria-label="t('desktop.skills.selectSpace')" :placeholder="t('desktop.skills.selectSpace')" @update:value="emit('space', $event)" />
     </div>
-    <div class="skills-toolbar__actions flex min-w-0 items-center justify-end gap-2 ml-auto">
+    <div data-settings-target="skills.search" class="skills-toolbar__actions flex min-w-0 items-center justify-end gap-2 ml-auto">
       <NInput v-if="hasScope && (searchOpen || search)" ref="searchInput" v-model:value="search" class="skills-toolbar__search" clearable :placeholder="t('desktop.skills.search')" :aria-label="t('desktop.skills.searchAction')" @blur="searchOpen = false" @keydown.esc.stop="closeSearch">
         <template #prefix>
           <DesktopIcon :component="Search20Regular" :size="16" />
@@ -63,15 +63,15 @@ async function closeSearch() {
           <DesktopIcon :component="Search20Regular" />
         </template>
       </NButton>
-      <NButton quaternary :disabled="disabled || !hasScope" :loading="refreshing" :aria-label="t('desktop.skills.refresh')" :title="t('desktop.skills.refresh')" @click="emit('refresh')">
+      <NButton data-settings-target="skills.refresh" quaternary :disabled="disabled || !hasScope" :loading="refreshing" :aria-label="t('desktop.skills.refresh')" :title="t('desktop.skills.refresh')" @click="emit('refresh')">
         <template #icon>
           <DesktopIcon :component="ArrowClockwise20Regular" />
         </template>
       </NButton>
-      <NButton :disabled="disabled || !hasScope" @click="emit('install')">
+      <NButton data-settings-target="skills.install" :disabled="disabled || !hasScope" @click="emit('install')">
         {{ t('desktop.skills.install') }}
       </NButton>
-      <NButton type="primary" :disabled="disabled || !hasScope" @click="emit('create')">
+      <NButton data-settings-target="skills.create" type="primary" :disabled="disabled || !hasScope" @click="emit('create')">
         {{ t('desktop.skills.create') }}
       </NButton>
     </div>

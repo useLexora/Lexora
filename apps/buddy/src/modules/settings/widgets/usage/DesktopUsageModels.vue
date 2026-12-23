@@ -308,14 +308,14 @@ function placeUsageTooltip(
 </script>
 
 <template>
-  <section class="usage-models relative flex min-w-0 flex-col gap-[12px] border border-solid border-border rounded-[8px] p-[18px]">
+  <section data-settings-target="usage.models" class="usage-models relative flex min-w-0 flex-col gap-[12px] border border-solid border-border rounded-[8px] p-[18px]">
     <header class="usage-models__heading flex flex-wrap items-center justify-between gap-[12px]">
       <h3 :id="headingId">
         {{ t('usageAnalytics.models') }}
       </h3>
       <div class="usage-models__actions">
         <button
-          v-if="otherRow" type="button" class="usage-models__text-button" aria-haspopup="dialog"
+          v-if="otherRow" data-settings-target="usage.otherModels" type="button" class="usage-models__text-button" aria-haspopup="dialog"
           :aria-controls="detailsOpen ? detailsId : undefined" @click="openDetails($event.currentTarget)"
         >
           {{ t('usageAnalytics.viewOtherModels') }}

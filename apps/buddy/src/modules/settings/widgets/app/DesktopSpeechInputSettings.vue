@@ -55,7 +55,7 @@ function transcribe() {
         {{ t('speech.input') }}
       </h3>
       <div class="flex items-center gap-2">
-        <NButton size="small" quaternary :disabled="!enabled || busy" @click="active ? stopMicrophone() : testMicrophone()">
+        <NButton size="small" quaternary data-settings-target="speech.microphoneTest" :disabled="!enabled || busy" @click="active ? stopMicrophone() : testMicrophone()">
           <template #icon>
             <DesktopIcon :component="active ? Stop20Regular : Mic20Regular" :size="18" />
           </template>
@@ -67,17 +67,17 @@ function transcribe() {
       </div>
     </div>
     <DesktopSettingsGroup>
-      <DesktopSettingRow :label="t('speech.enableInput')" toggle :error="failed.has('enabled') ? t('desktop.settings.saveFailed') : undefined">
+      <DesktopSettingRow data-settings-target="speech.enableInput" :label="t('speech.enableInput')" toggle :error="failed.has('enabled') ? t('desktop.settings.saveFailed') : undefined">
         <template #default="{ controlAttrs }">
           <NSwitch v-bind="controlAttrs" :round="false" :value="enabled" :loading="pending.has('enabled')" :disabled="pending.has('enabled')" @update:value="save('enabled', { desktop: { speech: { inputEnabled: $event } } })" />
         </template>
       </DesktopSettingRow>
-      <DesktopSettingRow :label="t('speech.inputModel')" :disabled="!enabled" :error="enabled && selectionError ? t(speechErrorKey(selectionError, 'speech.failed')) : undefined">
+      <DesktopSettingRow data-settings-target="speech.inputModel" :label="t('speech.inputModel')" :disabled="!enabled" :error="enabled && selectionError ? t(speechErrorKey(selectionError, 'speech.failed')) : undefined">
         <template #default="{ controlAttrs }">
           <DesktopSpeechSourceSelect v-bind="controlAttrs" kind="speech.transcribe" :language="language" :value="selected('speech.transcribe')?.id ?? null" :loading="selecting" :disabled="!enabled || selecting" @select="select('speech.transcribe', $event)" />
         </template>
       </DesktopSettingRow>
-      <DesktopSettingRow v-if="selected('speech.transcribe')?.supportsLanguageSelection" :label="t('speech.recognitionLanguage')" :disabled="!enabled" :error="failed.has('language') ? t('desktop.settings.saveFailed') : undefined">
+      <DesktopSettingRow v-if="selected('speech.transcribe')?.supportsLanguageSelection" data-settings-target="speech.recognitionLanguage" :label="t('speech.recognitionLanguage')" :disabled="!enabled" :error="failed.has('language') ? t('desktop.settings.saveFailed') : undefined">
         <template #default="{ controlAttrs }">
           <NSelect v-bind="controlAttrs" :value="preferences.transcriptionSettings?.[selected('speech.transcribe')!.id]?.language ?? ''" :options="languages" filterable :disabled="!enabled || pending.has('language')" @update:value="setLanguage" />
         </template>

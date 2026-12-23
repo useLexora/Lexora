@@ -136,7 +136,7 @@ function managePlugin() {
         <section v-if="!provider.plugin" class="desktop-provider-detail__section">
           <h3>{{ t('desktop.providers.connectionStep') }}</h3>
           <div class="overflow-hidden border border-solid border-border rounded-[0.65rem]">
-            <div class="desktop-provider-detail__row min-h-16 border-b-1 border-b-solid border-b-border py-[0.7rem] px-[0.9rem] last:border-b-0">
+            <div data-settings-target="models.providerAuth" class="desktop-provider-detail__row min-h-16 border-b-1 border-b-solid border-b-border py-[0.7rem] px-[0.9rem] last:border-b-0">
               <div class="desktop-provider-detail__row-copy grid min-w-0 flex-1 gap-[0.2rem]">
                 <strong>{{ t('desktop.providers.authenticationStatus') }}</strong>
                 <template v-if="provider.credentialUnavailable">
@@ -183,7 +183,7 @@ function managePlugin() {
                 {{ t('desktop.providers.clearAuthenticationConfirmation') }}
               </NPopconfirm>
             </div>
-            <div class="desktop-provider-detail__row min-h-16 border-b-1 border-b-solid border-b-border py-[0.7rem] px-[0.9rem] last:border-b-0">
+            <div data-settings-target="models.providerConnection" class="desktop-provider-detail__row min-h-16 border-b-1 border-b-solid border-b-border py-[0.7rem] px-[0.9rem] last:border-b-0">
               <div class="desktop-provider-detail__row-copy grid min-w-0 flex-1 gap-[0.2rem]">
                 <strong>{{ t('desktop.providers.connectionSettings') }}</strong>
                 <small>{{ connectionSummary }}</small>
@@ -195,7 +195,7 @@ function managePlugin() {
           </div>
         </section>
 
-        <section v-if="!provider.plugin || models.length" ref="modelSection" class="desktop-provider-detail__section">
+        <section v-if="!provider.plugin || models.length" ref="modelSection" data-settings-target="models.providerModels" class="desktop-provider-detail__section">
           <div class="desktop-provider-detail__section-heading flex items-start gap-[0.8rem] justify-between">
             <div class="grid min-w-0 flex-1 gap-[0.2rem]">
               <h3>{{ t('desktop.providers.models') }}</h3>

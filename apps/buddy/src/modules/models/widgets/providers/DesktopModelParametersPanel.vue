@@ -139,11 +139,11 @@ async function keepCustomParameters() {
     />
 
     <dl v-else class="desktop-model-parameters-panel__metrics">
-      <div>
+      <div data-settings-target="models.contextWindow">
         <dt>{{ t('desktop.providers.contextWindow') }}</dt>
         <dd>{{ formatTokens(model.contextWindow) }}</dd>
       </div>
-      <div>
+      <div data-settings-target="models.maxTokens">
         <dt>{{ t('desktop.providers.maxTokens') }}</dt>
         <dd>{{ formatTokens(model.maxTokens) }}</dd>
       </div>
