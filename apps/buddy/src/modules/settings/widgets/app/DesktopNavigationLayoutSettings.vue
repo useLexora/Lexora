@@ -29,7 +29,7 @@ function select(value: string | number | boolean) {
   <DesktopSettingsGroup v-if="config" class="desktop-navigation-layout-settings">
     <DesktopSettingRow
       v-slot="{ controlAttrs }"
-      class="desktop-navigation-layout-settings__row"
+      class="desktop-navigation-layout-settings__row" data-settings-target="appearance.navigationLayout"
       :label="t('desktop.settings.navigationLayout')"
       :description="t('desktop.settings.navigationLayoutDescription')"
     >

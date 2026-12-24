@@ -55,7 +55,7 @@ const modelSourceSummary = computed(() => (
       </template>
 
       <div class="grid gap-[0.85rem]">
-        <label v-if="!pluginManaged" class="grid gap-2">
+        <label v-if="!pluginManaged" data-settings-target="models.modelType" class="grid gap-2">
           <span>{{ t('desktop.providers.modelType') }}</span>
           <NSelect :value="model.typeOverride ?? 'auto'" :options="typeOptions" :disabled="saving || disabled" @update:value="saveType" />
         </label>

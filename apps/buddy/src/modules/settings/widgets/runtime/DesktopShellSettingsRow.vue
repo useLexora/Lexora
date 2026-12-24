@@ -39,7 +39,7 @@ const reason = computed(() => {
       {{ names[row.id] }}
       <span v-if="version" class="mt-1 block text-[12px] font-400 text-muted">{{ version }}</span>
     </th>
-    <td class="w-18">
+    <td class="w-18" :data-settings-target="row.enabled.item.id">
       <DesktopPluginSetting :field="row.enabled" compact />
     </td>
     <td class="w-28">
@@ -53,7 +53,7 @@ const reason = computed(() => {
       </span>
       <small v-if="reason && !detecting && !failed" class="mt-1 block text-[12px] text-muted">{{ reason }}</small>
     </td>
-    <td class="min-w-68">
+    <td class="min-w-68" :data-settings-target="row.executable.item.id">
       <DesktopPluginSetting :field="row.executable" compact>
         <template #control="{ value, disabled, controlAttrs, save }">
           <DesktopShellExecutableSetting
@@ -68,7 +68,7 @@ const reason = computed(() => {
         </template>
       </DesktopPluginSetting>
     </td>
-    <td class="w-28 min-w-28">
+    <td class="w-28 min-w-28" :data-settings-target="row.priority.item.id">
       <DesktopPluginSetting :field="row.priority" compact />
     </td>
   </tr>

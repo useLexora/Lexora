@@ -78,7 +78,7 @@ async function update(enabled: boolean) {
 </script>
 
 <template>
-  <section class="grid gap-[0.8rem]" data-testid="browser-password-settings">
+  <section class="grid gap-[0.8rem]" data-testid="browser-password-settings" data-settings-target="browser.passwords">
     <h2 class="m-0 text-[0.92rem]">
       {{ t('desktop.browser.pwTitle') }}
     </h2>
@@ -89,10 +89,10 @@ async function update(enabled: boolean) {
         </NButton>
       </DesktopSettingRow>
       <template v-else>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.pwAsk')" toggle>
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="browser.passwordEnabled" :label="t('desktop.browser.pwAsk')" toggle>
           <NSwitch v-bind="controlAttrs" :round="false" :value="settings.enabled" :disabled="busy" @update:value="update" />
         </DesktopSettingRow>
-        <DesktopSettingRow :label="t('desktop.browser.pwSaved')" :description="t('desktop.browser.pwDevice')" toggle>
+        <DesktopSettingRow data-settings-target="browser.savedPasswords" :label="t('desktop.browser.pwSaved')" :description="t('desktop.browser.pwDevice')" toggle>
           <NButton data-testid="browser-password-manage" :disabled="busy" @click="open = true">
             {{ t('desktop.browser.pwCount', { count: saved.length }) }} ›
           </NButton>

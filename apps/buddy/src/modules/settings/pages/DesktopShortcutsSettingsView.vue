@@ -114,14 +114,14 @@ function confirmReset() {
 <template>
   <DesktopSettingsModuleLayout>
     <template #actions>
-      <NButton type="primary" size="small" :disabled="!modified || saving" @click="confirmReset">
+      <NButton data-settings-target="shortcuts.resetAll" type="primary" size="small" :disabled="!modified || saving" @click="confirmReset">
         {{ t('desktop.shortcuts.resetAll') }}
       </NButton>
     </template>
     <div class="shortcut-settings grid min-w-0 gap-4" data-testid="shortcut-settings">
-      <NInput v-model:value="query" clearable :placeholder="t('desktop.shortcuts.search')" />
+      <NInput v-model:value="query" data-settings-target="shortcuts.search" clearable :placeholder="t('desktop.shortcuts.search')" />
       <div class="overflow-x-auto">
-        <table>
+        <table data-settings-target="shortcuts.list">
           <thead><tr><th>{{ t('desktop.shortcuts.command') }}</th><th>{{ t('desktop.shortcuts.binding') }}</th><th>{{ t('desktop.shortcuts.scope') }}</th><th>{{ t('desktop.shortcuts.actions') }}</th></tr></thead>
           <tbody>
             <tr v-for="entry in entries" :key="entry.id" :data-command-id="entry.id">

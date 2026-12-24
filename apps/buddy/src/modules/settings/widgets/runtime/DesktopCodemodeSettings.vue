@@ -87,17 +87,17 @@ function updateCodemode(value: CodemodeMode) {
 
 <template>
   <template v-if="config">
-    <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.runtime.codemode')" :description="description" toggle data-testid="codemode-setting">
+    <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="runtime.codemode" :label="t('desktop.settings.runtime.codemode')" :description="description" toggle data-testid="codemode-setting">
       <DesktopSegmentedControl v-bind="controlAttrs" :model-value="config.runtime.codemode" :options="codemodeOptions" :disabled="pending.has('codemode')" @update:model-value="updateCodemode" />
     </DesktopSettingRow>
     <template v-if="config.runtime.codemode !== 'off'">
-      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.runtime.codemodeConcurrency')" :description="t('desktop.settings.runtime.codemodeConcurrencyDescription')" toggle data-testid="codemode-concurrency-setting">
+      <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="runtime.codemodeConcurrency" :label="t('desktop.settings.runtime.codemodeConcurrency')" :description="t('desktop.settings.runtime.codemodeConcurrencyDescription')" toggle data-testid="codemode-concurrency-setting">
         <DesktopSegmentedControl v-bind="controlAttrs" :model-value="limitMode" :options="limitModes" :disabled="pending.has('codemodeWorkerLimit')" @update:model-value="updateMode" />
       </DesktopSettingRow>
-      <DesktopSettingRow v-if="limitMode === 'limited'" v-slot="{ controlAttrs }" :label="t('desktop.settings.runtime.codemodeWorkerLimit')" :description="t('desktop.settings.runtime.codemodeWorkerLimitDescription')" toggle data-testid="codemode-worker-limit-setting">
+      <DesktopSettingRow v-if="limitMode === 'limited'" v-slot="{ controlAttrs }" data-settings-target="runtime.codemodeWorkerLimit" :label="t('desktop.settings.runtime.codemodeWorkerLimit')" :description="t('desktop.settings.runtime.codemodeWorkerLimitDescription')" toggle data-testid="codemode-worker-limit-setting">
         <NInputNumber v-bind="controlAttrs" class="w-32" :value="count" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" :update-value-on-input="false" :disabled="pending.has('codemodeWorkerLimit')" @update:value="updateCount" />
       </DesktopSettingRow>
-      <DesktopSettingRow v-if="limitMode === 'limited'" v-slot="{ controlAttrs }" :label="t('desktop.settings.runtime.codemodeOverflow')" :description="t('desktop.settings.runtime.codemodeOverflowDescription')" toggle data-testid="codemode-overflow-setting">
+      <DesktopSettingRow v-if="limitMode === 'limited'" v-slot="{ controlAttrs }" data-settings-target="runtime.codemodeOverflow" :label="t('desktop.settings.runtime.codemodeOverflow')" :description="t('desktop.settings.runtime.codemodeOverflowDescription')" toggle data-testid="codemode-overflow-setting">
         <DesktopSegmentedControl v-bind="controlAttrs" :model-value="config.runtime.codemodeOverflow" :options="overflowModes" :disabled="pending.has('codemodeOverflow')" @update:model-value="updateOverflow" />
       </DesktopSettingRow>
     </template>

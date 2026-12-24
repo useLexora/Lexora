@@ -66,7 +66,7 @@ async function select(next: ProxySettings['mode']) {
         {{ t('desktop.settings.proxy.connectionTitle') }}
       </h2>
       <DesktopSettingsGroup class="desktop-proxy-settings__panel">
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.proxy.mode')" :description="t('desktop.settings.proxy.description')" toggle class="[--setting-control-min:0px] [--setting-control-max:max-content]">
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="proxy.mode" :label="t('desktop.settings.proxy.mode')" :description="t('desktop.settings.proxy.description')" toggle class="[--setting-control-min:0px] [--setting-control-max:max-content]">
           <div class="desktop-proxy-settings__modes relative grid grid-cols-[repeat(3,_minmax(0,_1fr))] w-60 max-w-full rounded-[0.65rem] bg-subtle p-[0.2rem]" v-bind="controlAttrs" role="radiogroup" :aria-busy="pending" :style="{ '--selected-index': selectedIndex }">
             <span class="desktop-proxy-settings__slider absolute top-[0.2rem] bottom-[0.2rem] left-[0.2rem] w-[calc((100%_-_0.4rem)_/_3)] rounded-[0.45rem] bg-surface shadow-soft" aria-hidden="true" />
             <label v-for="option in modes" :key="option.value" class="relative grid min-h-[1.7rem] place-items-center rounded-[0.45rem] text-[0.75rem] font-400 whitespace-nowrap cursor-pointer transition-colors duration-160" :class="mode === option.value ? 'text-fg' : 'text-muted'">
@@ -83,7 +83,7 @@ async function select(next: ProxySettings['mode']) {
             </label>
           </div>
         </DesktopSettingRow>
-        <form v-if="mode === 'custom'" class="grid gap-2 p-[0.9rem]" @submit.prevent="save">
+        <form v-if="mode === 'custom'" data-settings-target="proxy.server" class="grid gap-2 p-[0.9rem]" @submit.prevent="save">
           <label :for="`${groupId}-server`" class="text-[0.8rem] font-600">{{ t('desktop.settings.proxy.server') }}</label>
           <NInput
             v-model:value="server"

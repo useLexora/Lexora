@@ -67,7 +67,7 @@ async function confirmDelete() {
 </script>
 
 <template>
-  <section data-testid="task-archive-manager" class="min-w-0 flex flex-col gap-5 [container-type:inline-size]" :aria-busy="loading || busy">
+  <section data-testid="task-archive-manager" data-settings-target="task-archive.list" class="min-w-0 flex flex-col gap-5 [container-type:inline-size]" :aria-busy="loading || busy">
     <div class="relative flex flex-wrap items-start justify-between gap-x-6 gap-y-3" data-testid="task-archive-toolbar">
       <DesktopTaskArchiveFilters v-model:query="query" v-model:space-id="spaceId" class="w-full max-w-[28rem]" :spaces="spaces" :disabled="disabled" :language="language" />
       <DesktopTaskArchivePolicy class="ml-auto w-56 max-w-full" :actions="actions" :language="language" :disabled="busy" />

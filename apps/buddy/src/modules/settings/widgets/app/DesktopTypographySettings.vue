@@ -42,7 +42,7 @@ const sizeOptions = Array.from({ length: 9 }, (_, index) => ({ label: `${index +
       {{ t('desktop.settings.typography.title') }}
     </h2>
     <DesktopSettingsGroup>
-      <DesktopSettingRow v-for="field in fontFields" :key="field.key" v-slot="{ controlAttrs }" :label="field.label" :data-testid="`typography-${field.key}`">
+      <DesktopSettingRow v-for="field in fontFields" :key="field.key" v-slot="{ controlAttrs }" :data-settings-target="`appearance.${field.key}`" :label="field.label" :data-testid="`typography-${field.key}`">
         <DesktopSelect
           v-bind="controlAttrs"
           filterable
@@ -56,7 +56,7 @@ const sizeOptions = Array.from({ length: 9 }, (_, index) => ({ label: `${index +
           @update:value="save(field.key, { desktop: { typography: { [field.key]: $event ?? DEFAULT_TYPOGRAPHY[field.key] } } })"
         />
       </DesktopSettingRow>
-      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.typography.bodySize')" data-testid="typography-bodySize">
+      <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="appearance.bodySize" :label="t('desktop.settings.typography.bodySize')" data-testid="typography-bodySize">
         <NSelect v-bind="controlAttrs" :clearable="preferences.bodySize !== DEFAULT_TYPOGRAPHY.bodySize" :options="sizeOptions" :value="preferences.bodySize" :disabled="pending.has('bodySize')" :loading="pending.has('bodySize')" @update:value="save('bodySize', { desktop: { typography: { bodySize: $event ?? DEFAULT_TYPOGRAPHY.bodySize } } })" />
       </DesktopSettingRow>
       <div class="grid gap-3 bg-reading p-4 text-reading-fg" data-testid="typography-preview">

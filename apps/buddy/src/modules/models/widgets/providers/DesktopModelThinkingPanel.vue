@@ -33,7 +33,7 @@ const thinkingLevels = computed(() => {
 </script>
 
 <template>
-  <section class="desktop-model-thinking-panel overflow-hidden border border-solid border-border rounded-[0.65rem] bg-surface">
+  <section data-settings-target="models.thinking" class="desktop-model-thinking-panel overflow-hidden border border-solid border-border rounded-[0.65rem] bg-surface">
     <DesktopModelSectionHeader
       :label="t('desktop.providers.thinking')"
       :language="language"

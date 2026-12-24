@@ -27,12 +27,12 @@ const options = computed(() => [
 
 <template>
   <div class="desktop-task-archive-filters grid grid-cols-[minmax(0,1fr)_10rem] gap-3">
-    <NInput v-model:value="query" clearable :disabled="disabled" :placeholder="t('desktop.archive.search')" :aria-label="t('desktop.archive.search')" class="min-w-0">
+    <NInput v-model:value="query" clearable data-settings-target="task-archive.search" :disabled="disabled" :placeholder="t('desktop.archive.search')" :aria-label="t('desktop.archive.search')" class="min-w-0">
       <template #prefix>
         <DesktopIcon :component="Search20Regular" :size="18" class="text-muted" />
       </template>
     </NInput>
-    <NSelect v-model:value="value" :options="options" :disabled="disabled" :aria-label="t('desktop.archive.filterSpace')" class="min-w-0" data-testid="task-archive-space-filter" />
+    <NSelect v-model:value="value" data-settings-target="task-archive.space" :options="options" :disabled="disabled" :aria-label="t('desktop.archive.filterSpace')" class="min-w-0" data-testid="task-archive-space-filter" />
   </div>
 </template>
 

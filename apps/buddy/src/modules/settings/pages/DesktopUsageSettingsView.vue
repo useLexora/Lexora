@@ -19,7 +19,7 @@ const { loading, refresh } = analytics
 <template>
   <DesktopSettingsModuleLayout :loading="loading">
     <template #actions>
-      <NButton size="small" secondary :loading="loading" @click="refresh">
+      <NButton size="small" secondary :loading="loading" data-settings-target="usage.refresh" @click="refresh">
         {{ t('usageAnalytics.refresh') }}
       </NButton>
     </template>

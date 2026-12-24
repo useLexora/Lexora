@@ -30,12 +30,13 @@ const { t } = useBuddyI18n(language)
         {{ t('onboarding.settings') }}
       </h3>
       <DesktopSettingsGroup class="[container-type:inline-size] [--setting-row-py:0.9rem] [--setting-control-min:0px] [--setting-control-max:max-content]">
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('onboarding.reopen')" :description="t('onboarding.reopenDescription')" toggle>
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="about.openOnboarding" :label="t('onboarding.reopen')" :description="t('onboarding.reopenDescription')" toggle>
           <NButton :aria-describedby="controlAttrs['aria-describedby']" size="small" @click="openOnboarding">
             {{ t('onboarding.open') }}
           </NButton>
         </DesktopSettingRow>
         <DesktopApplicationToggle
+          data-settings-target="about.featureAnnouncements"
           field="featureAnnouncementsEnabled"
           :label="t('discovery.announcements')"
           :description="t('discovery.announcementsDescription')"
@@ -44,7 +45,7 @@ const { t } = useBuddyI18n(language)
           :language="language"
           :update-settings="updateSettings"
         />
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('discovery.title')" :description="t('discovery.aboutDescription')" toggle>
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="about.featureDiscovery" :label="t('discovery.title')" :description="t('discovery.aboutDescription')" toggle>
           <div class="flex items-center gap-3">
             <span v-if="featureDiscovery.unreadCount.value" class="text-[12px] text-accent-text">{{ t('discovery.unread', { count: featureDiscovery.unreadCount.value }) }}</span>
             <NButton :aria-describedby="controlAttrs['aria-describedby']" size="small" @click="featureDiscovery.open">
@@ -56,6 +57,7 @@ const { t } = useBuddyI18n(language)
     </section>
     <DesktopSettingsGroup class="desktop-about-preferences [container-type:inline-size] [--setting-row-py:0.9rem] [--setting-control-min:0px] [--setting-control-max:max-content]">
       <DesktopApplicationToggle
+        data-settings-target="about.launchAtLogin"
         field="launchAtLogin"
         :label="t('settings.autostart')"
         :description="t('desktop.settings.autostartDescription')"
@@ -65,6 +67,7 @@ const { t } = useBuddyI18n(language)
         :update-settings="updateSettings"
       />
       <DesktopApplicationToggle
+        data-settings-target="about.developerTools"
         field="developerToolsEnabled"
         :label="t('desktop.settings.developerTools')"
         :description="t('desktop.settings.developerToolsDescription')"

@@ -57,8 +57,8 @@ async function showTools(connector: LocalConnector) {
 <template>
   <div class="mcp-manager">
     <div class="flex justify-end gap-2 mb-4">
-      <div class="mcp-settings__split-actions inline-flex items-stretch">
-        <NButton size="small" type="primary" :disabled="!!busyId" @click="importing = true">
+      <div data-settings-target="mcp.transport" class="mcp-settings__split-actions inline-flex items-stretch">
+        <NButton data-settings-target="mcp.import" size="small" type="primary" :disabled="!!busyId" @click="importing = true">
           {{ t('desktop.mcp.import') }}
         </NButton>
         <NDropdown
@@ -70,6 +70,7 @@ async function showTools(connector: LocalConnector) {
           @select="handleAddSelect"
         >
           <NButton
+            data-settings-target="mcp.add"
             class="mcp-settings__split-arrow"
             type="primary"
             size="small"
@@ -90,7 +91,7 @@ async function showTools(connector: LocalConnector) {
         </NDropdown>
       </div>
     </div>
-    <section class="mcp-settings grid gap-4" :aria-busy="!loaded">
+    <section data-settings-target="mcp.connections" class="mcp-settings grid gap-4" :aria-busy="!loaded">
       <NAlert v-if="error" type="error" :show-icon="false">
         {{ error }}
       </NAlert>

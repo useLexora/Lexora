@@ -49,7 +49,7 @@ const cacheLabel = computed(() => cacheRate.value === null ? '—' : new Intl.Nu
     <template v-else>
       <div class="usage-dashboard__overview flex items-center gap-[28px]">
         <dl class="usage-summary grid min-w-0 flex-1 grid-cols-[repeat(4,_minmax(0,_1fr))] gap-[20px] m-0 pt-[2px] pr-0 pb-[4px] pl-0">
-          <div v-for="metric in metrics" :key="metric.key" class="usage-summary__metric min-w-0" :data-metric="metric.key">
+          <div v-for="metric in metrics" :key="metric.key" :data-settings-target="`usage.${metric.key}`" class="usage-summary__metric min-w-0" :data-metric="metric.key">
             <dt>{{ metric.label }}</dt>
             <dd>
               <NTooltip v-if="analytics.overview.value.totals.recordCount">
@@ -67,7 +67,7 @@ const cacheLabel = computed(() => cacheRate.value === null ? '—' : new Intl.Nu
               <strong v-else>—</strong>
             </dd>
           </div>
-          <div class="usage-summary__metric min-w-0" data-metric="cache">
+          <div data-settings-target="usage.cacheRate" class="usage-summary__metric min-w-0" data-metric="cache">
             <dt>
               <NTooltip>
                 <template #trigger>

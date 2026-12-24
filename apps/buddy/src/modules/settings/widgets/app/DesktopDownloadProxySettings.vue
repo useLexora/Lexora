@@ -67,7 +67,7 @@ function move(index: number, direction: -1 | 1) {
 
 <template>
   <section v-if="config" class="grid gap-3" data-testid="download-proxy-settings">
-    <header class="flex flex-wrap items-center justify-between gap-2">
+    <header class="flex flex-wrap items-center justify-between gap-2" data-settings-target="proxy.downloadProxies">
       <h2 class="m-0 text-[0.92rem] font-600">
         {{ t('desktop.settings.downloads.title') }}
       </h2>
@@ -79,7 +79,7 @@ function move(index: number, direction: -1 | 1) {
       </NButton>
     </header>
     <DesktopSettingsGroup>
-      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.downloads.enabled')" :description="t('desktop.settings.downloads.description')" toggle class="[--setting-control-min:0px] [--setting-control-max:max-content]">
+      <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="proxy.downloadsEnabled" :label="t('desktop.settings.downloads.enabled')" :description="t('desktop.settings.downloads.description')" toggle class="[--setting-control-min:0px] [--setting-control-max:max-content]">
         <NSwitch v-bind="controlAttrs" size="small" :round="false" :value="config.downloads.enabled" :loading="pending" :disabled="pending" :aria-disabled="pending" @update:value="save({ enabled: $event })" />
       </DesktopSettingRow>
       <ol v-if="config.downloads.proxies.length" class="m-0 list-none p-0">

@@ -30,14 +30,14 @@ const { t } = useBuddyI18n(() => props.language)
         {{ t('desktop.web.generalReading') }}
       </h3>
       <div class="overflow-hidden border border-solid border-border rounded-[0.65rem]">
-        <div class="desktop-web-fetch__row flex items-center justify-between gap-6 py-[0.85rem] px-4 border-b-1 border-b-solid border-b-border last:border-b-0">
+        <div data-settings-target="web.render" class="desktop-web-fetch__row flex items-center justify-between gap-6 py-[0.85rem] px-4 border-b-1 border-b-solid border-b-border last:border-b-0">
           <div class="desktop-web-fetch__copy min-w-0">
             <strong id="web-fetch-render">{{ t('desktop.web.render') }}</strong>
             <p>{{ t('desktop.web.renderDescription') }}</p>
           </div>
           <NSwitch :round="false" aria-labelledby="web-fetch-render" :value="settings.render" :disabled="disabled" @update:value="emit('toggle', 'render', $event)" />
         </div>
-        <div class="desktop-web-fetch__row flex items-center justify-between gap-6 py-[0.85rem] px-4 border-b-1 border-b-solid border-b-border last:border-b-0">
+        <div data-settings-target="web.remote" class="desktop-web-fetch__row flex items-center justify-between gap-6 py-[0.85rem] px-4 border-b-1 border-b-solid border-b-border last:border-b-0">
           <div class="desktop-web-fetch__copy min-w-0">
             <strong id="web-fetch-remote">{{ t('desktop.web.remote') }}</strong>
             <p>{{ t(tavilyKeyConfigured ? 'desktop.web.remoteDescription' : 'desktop.web.remoteUnavailable') }}</p>

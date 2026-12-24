@@ -46,11 +46,11 @@ function providerAuthenticationLabel(provider: LocalProvider) {
   <div class="desktop-models-settings gap-[1.8rem]">
     <section class="desktop-models-settings__section">
       <div class="desktop-models-settings__heading flex items-start justify-between gap-4">
-        <div>
+        <div data-settings-target="models.authentication">
           <h2>{{ t('desktop.providers.addedServices') }}</h2>
           <p>{{ t('desktop.providers.addedServicesDescription') }}</p>
         </div>
-        <NButton size="small" type="primary" @click="openAddDialog()">
+        <NButton data-settings-target="models.addService" size="small" type="primary" @click="openAddDialog()">
           <template #icon>
             <DesktopIcon :component="Add20Regular" />
           </template>
@@ -58,7 +58,7 @@ function providerAuthenticationLabel(provider: LocalProvider) {
         </NButton>
       </div>
 
-      <div v-if="addedProviders.length" class="desktop-models-settings__group">
+      <div v-if="addedProviders.length" data-settings-target="models.providers" class="desktop-models-settings__group">
         <article
           v-for="provider in addedProviders"
           :key="provider.id"
@@ -141,7 +141,7 @@ function providerAuthenticationLabel(provider: LocalProvider) {
           </template>
         </article>
       </div>
-      <div v-else class="desktop-models-settings__empty p-[0.9rem] py-[2.6rem] px-4">
+      <div v-else data-settings-target="models.providers" class="desktop-models-settings__empty p-[0.9rem] py-[2.6rem] px-4">
         <NEmpty :description="t('desktop.providers.noAddedServices')">
           <template #extra>
             <NButton type="primary" @click="openAddDialog()">
@@ -152,7 +152,7 @@ function providerAuthenticationLabel(provider: LocalProvider) {
       </div>
     </section>
 
-    <section class="desktop-models-settings__section desktop-models-settings__snapshot-section">
+    <section data-settings-target="models.snapshot" class="desktop-models-settings__section desktop-models-settings__snapshot-section">
       <h2 class="desktop-models-settings__section-title">
         {{ t('desktop.providers.modelSnapshot') }}
       </h2>

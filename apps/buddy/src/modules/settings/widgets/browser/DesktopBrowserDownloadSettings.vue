@@ -50,7 +50,7 @@ async function directory(action: 'open' | 'select') {
       {{ t('desktop.browser.downloads') }}
     </h2>
     <DesktopSettingsGroup>
-      <DesktopSettingRow :label="t('desktop.browser.downloadDirectory')" toggle>
+      <DesktopSettingRow data-settings-target="browser.downloadDirectory" :label="t('desktop.browser.downloadDirectory')" toggle>
         <template #hint>
           <bdi class="break-all text-[0.72rem] leading-[1.6] text-muted">{{ value.downloadDirectory || defaultFolder || t('desktop.browser.downloadDefault') }}</bdi>
         </template>
@@ -68,10 +68,10 @@ async function directory(action: 'open' | 'select') {
           </NButton>
         </template>
       </DesktopSettingRow>
-      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.askDownloadLocation')" :description="value.askDownloadLocation ? undefined : t('desktop.browser.downloadAutomatic')" toggle>
+      <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="browser.askDownloadLocation" :label="t('desktop.browser.askDownloadLocation')" :description="value.askDownloadLocation ? undefined : t('desktop.browser.downloadAutomatic')" toggle>
         <NSwitch v-bind="controlAttrs" :round="false" :value="value.askDownloadLocation" :disabled="disabled" :aria-disabled="disabled" @update:value="save({ askDownloadLocation: $event })" />
       </DesktopSettingRow>
-      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.notifyDownloadComplete')" toggle>
+      <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="browser.notifyDownloadComplete" :label="t('desktop.browser.notifyDownloadComplete')" toggle>
         <NSwitch v-bind="controlAttrs" :round="false" :value="value.notifyDownloadComplete" :disabled="disabled" :aria-disabled="disabled" @update:value="save({ notifyDownloadComplete: $event })" />
       </DesktopSettingRow>
     </DesktopSettingsGroup>

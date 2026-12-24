@@ -161,7 +161,7 @@ onUnmounted(() => {
 <template>
   <section :aria-label="text('云备份', 'Cloud backup')">
     <DesktopSettingsGroup>
-      <DesktopSettingRow :label="text('启用云备份', 'Enable cloud backup')" :description="status" toggle>
+      <DesktopSettingRow data-settings-target="storage.cloudBackup" :label="text('启用云备份', 'Enable cloud backup')" :description="status" toggle>
         <template #labelExtra>
           <DesktopIcon :component="CloudBackupIcon" :size="16" class="text-muted" />
         </template>

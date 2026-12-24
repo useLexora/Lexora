@@ -117,10 +117,10 @@ function updateFollowUpBehavior(followUpBehavior: DesktopChatPreferences['follow
         {{ t('desktop.settings.runtime.modelRequests') }}
       </h2>
       <DesktopSettingsGroup>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.runtime.modelRetry')" :description="t('desktop.settings.runtime.modelRetryDescription')" toggle data-testid="model-retry-limit-setting">
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="runtime.modelRetry" :label="t('desktop.settings.runtime.modelRetry')" :description="t('desktop.settings.runtime.modelRetryDescription')" toggle data-testid="model-retry-limit-setting">
           <DesktopSegmentedControl v-bind="controlAttrs" :model-value="retryMode" :options="retryModes" :disabled="pendingFields.has('modelRetryLimit')" @update:model-value="updateRetryMode" />
         </DesktopSettingRow>
-        <DesktopSettingRow v-if="retryMode === 'limited'" v-slot="{ controlAttrs }" :label="t('desktop.settings.runtime.modelRetryLimit')" :description="t('desktop.settings.runtime.retryCountDescription')" toggle data-testid="model-retry-count-setting">
+        <DesktopSettingRow v-if="retryMode === 'limited'" v-slot="{ controlAttrs }" data-settings-target="runtime.modelRetryLimit" :label="t('desktop.settings.runtime.modelRetryLimit')" :description="t('desktop.settings.runtime.retryCountDescription')" toggle data-testid="model-retry-count-setting">
           <NInputNumber v-bind="controlAttrs" class="w-32" :value="retryCount" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" :update-value-on-input="false" :disabled="pendingFields.has('modelRetryLimit')" @update:value="updateRetryCount">
             <template #suffix>
               {{ t('desktop.settings.runtime.retryCountUnit') }}
@@ -134,7 +134,7 @@ function updateFollowUpBehavior(followUpBehavior: DesktopChatPreferences['follow
         {{ t('desktop.settings.runtime.executionBehavior') }}
       </h2>
       <DesktopSettingsGroup>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.runtime.followUpBehavior')" :description="t('desktop.settings.runtime.followUpBehaviorDescription')" toggle data-testid="follow-up-behavior-setting">
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="runtime.followUpBehavior" :label="t('desktop.settings.runtime.followUpBehavior')" :description="t('desktop.settings.runtime.followUpBehaviorDescription')" toggle data-testid="follow-up-behavior-setting">
           <DesktopSegmentedControl v-bind="controlAttrs" :model-value="config.desktop.chat.followUpBehavior" :options="followUpBehaviors" :disabled="pendingFields.has('followUpBehavior')" @update:model-value="updateFollowUpBehavior" />
         </DesktopSettingRow>
         <DesktopCodemodeSettings v-bind="props" />
@@ -145,7 +145,7 @@ function updateFollowUpBehavior(followUpBehavior: DesktopChatPreferences['follow
         {{ t('desktop.settings.runtime.taskPermissions') }}
       </h2>
       <DesktopSettingsGroup>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.runtime.defaultPermissionMode')" :description="t('desktop.settings.runtime.defaultPermissionModeDescription')" data-testid="default-permission-mode-setting">
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="runtime.defaultPermissionMode" :label="t('desktop.settings.runtime.defaultPermissionMode')" :description="t('desktop.settings.runtime.defaultPermissionModeDescription')" data-testid="default-permission-mode-setting">
           <NSelect v-bind="controlAttrs" :value="config.desktop.chat.permissionMode" :options="permissionModes" :loading="pendingFields.has('defaultPermissionMode')" :disabled="pendingFields.has('defaultPermissionMode')" @update:value="selectDefaultPermissionMode" />
         </DesktopSettingRow>
       </DesktopSettingsGroup>
@@ -155,7 +155,7 @@ function updateFollowUpBehavior(followUpBehavior: DesktopChatPreferences['follow
         {{ t('desktop.settings.runtime.context') }}
       </h2>
       <DesktopSettingsGroup>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.runtime.cacheWarming')" :description="t('desktop.settings.runtime.cacheWarmingDescription')" data-testid="cache-warming-setting">
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="runtime.cacheWarming" :label="t('desktop.settings.runtime.cacheWarming')" :description="t('desktop.settings.runtime.cacheWarmingDescription')" data-testid="cache-warming-setting">
           <NSelect v-bind="controlAttrs" :value="config.runtime.cacheWarming" :options="cacheWarmingModes" :loading="pendingFields.has('cacheWarming')" :disabled="pendingFields.has('cacheWarming')" @update:value="updateCacheWarming" />
         </DesktopSettingRow>
       </DesktopSettingsGroup>

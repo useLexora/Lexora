@@ -49,8 +49,8 @@ watchPostEffect(() => {
         <DesktopShellSettingsTable v-if="group.shells" :key="`${group.shells.extensionId}:${group.shells.revision}`" :settings="group.shells" :items="group.items" :labelled-by="`${group.id}-heading`" />
         <template v-for="item in remainingItems(group)" :key="item.id">
           <slot v-if="item.kind === 'content'" />
-          <DesktopGeneralSettingField v-else-if="item.kind === 'general'" :field="item.field" />
-          <DesktopPluginSetting v-else :field="item.field" />
+          <DesktopGeneralSettingField v-else-if="item.kind === 'general'" :field="item.field" :data-settings-target="item.id" />
+          <DesktopPluginSetting v-else :field="item.field" :data-settings-target="item.id" />
         </template>
       </DesktopSettingsGroup>
     </section>

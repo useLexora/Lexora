@@ -108,7 +108,7 @@ watch(volumeDisabled, (disabled) => {
           <h3 :id="headingId" class="m-0 text-[0.8rem] font-600">
             {{ t('desktop.settings.notificationSound') }}
           </h3>
-          <NButton size="small" :disabled="busy" :loading="importing" @click="importSound">
+          <NButton size="small" data-settings-target="notifications.soundImport" :disabled="busy" :loading="importing" @click="importSound">
             {{ t('desktop.settings.notificationSoundImport') }}
           </NButton>
         </div>
@@ -117,6 +117,7 @@ watch(volumeDisabled, (disabled) => {
         </p>
       </header>
       <NRadioGroup
+        data-settings-target="notifications.sound"
         class="grid box-border w-full min-w-0 px-[0.9rem] py-2"
         :value="preferences.selected" :aria-labelledby="headingId" :aria-describedby="descriptionId"
         @update:value="select"
@@ -158,7 +159,7 @@ watch(volumeDisabled, (disabled) => {
           </div>
         </div>
       </NRadioGroup>
-      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.notificationSoundVolume')" :description="volumeDescription" :disabled="volumeDisabled" class="border-t border-t-solid border-t-border">
+      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.notificationSoundVolume')" :description="volumeDescription" :disabled="volumeDisabled" data-settings-target="notifications.soundVolume" class="border-t border-t-solid border-t-border">
         <div class="flex items-center gap-3">
           <NSlider
             v-bind="controlAttrs" role="group" :value="volumePercent" :min="0" :max="100" :step="1" :disabled="volumeDisabled"

@@ -20,3 +20,24 @@ const { language, appSidebarCollapsed } = useDesktopUi()
     </template>
   </WorkbenchLayout>
 </template>
+
+<style>
+.desktop-settings-page .settings-search-highlight {
+  animation: settings-search-highlight-fade 1.6s ease-out;
+}
+
+@keyframes settings-search-highlight-fade {
+  0%, 60% {
+    background-color: var(--buddy-accent-surface-subtle);
+    box-shadow: inset 3px 0 0 var(--buddy-focus-ring);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-settings-page .settings-search-highlight {
+    background-color: var(--buddy-accent-surface-subtle);
+    box-shadow: inset 3px 0 0 var(--buddy-focus-ring);
+    animation: none;
+  }
+}
+</style>

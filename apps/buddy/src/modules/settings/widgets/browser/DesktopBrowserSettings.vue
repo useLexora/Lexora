@@ -39,10 +39,10 @@ function update(patch: LexoraConfigPatch) {
         {{ t('desktop.browser.preferences') }}
       </h2>
       <DesktopSettingsGroup>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.linkOpening')">
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="browser.linkOpening" :label="t('desktop.browser.linkOpening')">
           <NSelect v-bind="controlAttrs" :value="config.browser.linkOpening" :options="linkOpeningOptions" :disabled="pending" @update:value="update({ browser: { linkOpening: $event } })" />
         </DesktopSettingRow>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.defaultZoom')">
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="browser.defaultZoom" :label="t('desktop.browser.defaultZoom')">
           <NSelect v-bind="controlAttrs" :value="config.browser.defaultZoomFactor" :options="zoomOptions" :disabled="pending" @update:value="update({ browser: { defaultZoomFactor: $event } })" />
         </DesktopSettingRow>
       </DesktopSettingsGroup>
@@ -51,7 +51,7 @@ function update(patch: LexoraConfigPatch) {
     <DesktopBrowserPasswordSettings :language="language" :api="browser.passwords" />
     <DesktopBrowserDataSettings :language="language" :browser="browser" />
     <DesktopNetworkPermissions :value="config.browser.networkPermissions" :language="language" :pending="pending" :save="networkPermissions => update({ browser: { networkPermissions } })" />
-    <section class="grid gap-[0.8rem]">
+    <section class="grid gap-[0.8rem]" data-settings-target="browser.freezing">
       <h2 class="m-0 text-[0.92rem]">
         {{ t('desktop.browser.freezing') }}
       </h2>
@@ -59,13 +59,13 @@ function update(patch: LexoraConfigPatch) {
         {{ t('desktop.browser.freezingDescription') }}
       </p>
       <DesktopSettingsGroup>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.freezeBackground')" :description="t('desktop.browser.freezeBackgroundDescription')" toggle>
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="browser.freezeBackground" :label="t('desktop.browser.freezeBackground')" :description="t('desktop.browser.freezeBackgroundDescription')" toggle>
           <NSwitch v-bind="controlAttrs" :round="false" :value="config.browser.freezeBackground" :disabled="pending" :aria-disabled="pending" @update:value="update({ browser: { freezeBackground: $event } })" />
         </DesktopSettingRow>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.freezeForeground')" :description="t('desktop.browser.freezeForegroundDescription')" toggle>
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="browser.freezeForeground" :label="t('desktop.browser.freezeForeground')" :description="t('desktop.browser.freezeForegroundDescription')" toggle>
           <NSwitch v-bind="controlAttrs" :round="false" :value="config.browser.freezeForeground" :disabled="pending" :aria-disabled="pending" @update:value="update({ browser: { freezeForeground: $event } })" />
         </DesktopSettingRow>
-        <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.freezeDelay')" :description="t('desktop.browser.freezeDelayDescription')">
+        <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="browser.freezeDelay" :label="t('desktop.browser.freezeDelay')" :description="t('desktop.browser.freezeDelayDescription')">
           <NInputNumber v-bind="controlAttrs" :value="config.browser.freezeDelaySeconds" :min="5" :max="3600" :precision="0" :update-value-on-input="false" :disabled="pending || (!config.browser.freezeBackground && !config.browser.freezeForeground)" @update:value="$event !== null && update({ browser: { freezeDelaySeconds: $event } })">
             <template #suffix>
               {{ t('desktop.browser.seconds') }}

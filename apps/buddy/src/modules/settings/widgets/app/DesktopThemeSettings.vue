@@ -53,7 +53,7 @@ function renderLabel(option: ThemeOption | SelectGroupOption) {
 
 <template>
   <DesktopSettingsGroup>
-    <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.theme')">
+    <DesktopSettingRow v-slot="{ controlAttrs }" data-settings-target="appearance.theme" :label="t('desktop.settings.theme')">
       <DesktopSelect
         v-bind="controlAttrs"
         data-testid="desktop-theme-select"
