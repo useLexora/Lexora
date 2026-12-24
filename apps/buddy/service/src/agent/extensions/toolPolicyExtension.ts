@@ -6,6 +6,7 @@ import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import { isToolClassificationFailure } from '../../approvals/toolClassification'
 import { browserPolicyBlock } from '../../browser/browserToolFailure'
 import { readToolCallBlockReason } from '../../permissions/permissionContract'
+import { webPolicyBlock } from '../../web/webGuidance'
 
 export interface CreateToolPolicyExtensionOptions {
   authorization: ToolAuthorizationService
@@ -39,7 +40,7 @@ export function createToolPolicyExtension(options: CreateToolPolicyExtensionOpti
             : await options.authorization.authorize(event, run, classification ?? {}, { signal })
           if (reason) {
             await run.onToolExecutionDenied?.({ denialCode: reason, toolCallId: event.toolCallId, toolName: event.toolName })
-            return block(browserPolicyBlock(event.toolName, reason) ?? reason)
+            return block(browserPolicyBlock(event.toolName, reason) ?? webPolicyBlock(event.toolName, reason) ?? reason)
           }
           signal.throwIfAborted()
           await run.onToolExecutionAuthorized({

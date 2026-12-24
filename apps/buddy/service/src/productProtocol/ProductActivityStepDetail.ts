@@ -7,6 +7,7 @@ import { redactSensitiveText, redactShellCommand } from '../../../shared/permiss
 import { STEP_DETAIL_TEXT_LIMIT } from '../../../shared/productProtocol/activityStepDetail'
 import { ProductProtocolError } from '../../../shared/productProtocol/errors'
 import { buddyToolPresentationDeltaSchema, buddyToolPresentationSchema, imageToolPresentationSchema } from '../../../shared/runs/runEventPresentation'
+import { legacyWebPresentation } from './productWebPresentation'
 
 const recentSequences = 128
 const maxDeltas = 24
@@ -15,6 +16,8 @@ const identity = `run_id = ? AND sequence BETWEEN ? AND ? AND event_type IN ('to
   AND json_extract(payload_json,'$.toolCallId') = ? AND json_extract(payload_json,'$.toolName') = ?`
 
 function display(p: BuddyToolPresentation, output: string | null) {
+  if (p.card === 'web' && p.result)
+    return legacyWebPresentation(p).output ?? ''
   const fields: string[] = []
   if ('description' in p && p.description)
     fields.push(redactSensitiveText(p.description))

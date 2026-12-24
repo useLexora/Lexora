@@ -1,10 +1,10 @@
 import type { Api, Model, Usage } from '@earendil-works/pi-ai'
 import type { WebErrorCode } from '../../../shared/network/webProtocol'
-import type { WebSearchResponse, WebSearchSource } from './webSearchBackends'
+import type { WebSearchResponse } from './webSearchBackends'
 import { calculateCost } from '@earendil-works/pi-ai'
 import { WebError } from '../../../shared/network/webProtocol'
 import { readOpenAiUsage } from '../providers/providerUsage'
-import { searchSourceUrl } from './webSearchBackends'
+import { NativeSearchEvidence } from './nativeSearchEvidence'
 
 const SEARCH_TOOL = 'deepseek_web_search'
 const BASE_URLS = new Set(['https://api.deepseek.com', 'https://api.deepseek.com/', 'https://api.deepseek.com/v1', 'https://api.deepseek.com/v1/'])
@@ -32,7 +32,7 @@ export function deepSeekSearchPayload(payload: unknown): Record<string, unknown>
 }
 
 export class DeepSeekSearchCollector {
-  readonly #sources = new Map<string, WebSearchSource>()
+  readonly #evidence = new NativeSearchEvidence()
   #executed = false
   #stopped = false
   #error?: WebErrorCode
@@ -70,6 +70,13 @@ export class DeepSeekSearchCollector {
       this.#searchCall(progress.call)
     if (choice.finish_reason === 'stop') {
       this.#stopped = true
+      if (Array.isArray(delta?.annotations)) {
+        for (const value of delta.annotations) {
+          const annotation = record(value)
+          if (annotation?.type === 'url_citation')
+            this.#evidence.add(record(annotation.url_citation), 'citation')
+        }
+      }
       if (Array.isArray(delta?.server_tool_calls)) {
         for (const step of delta.server_tool_calls) {
           const calls = record(step)?.calls
@@ -89,17 +96,8 @@ export class DeepSeekSearchCollector {
     this.#executed = true
     if (!Array.isArray(call.sources))
       return
-    for (const value of call.sources) {
-      if (this.#sources.size === 12)
-        break
-      const source = record(value)
-      const url = typeof source?.url === 'string' ? searchSourceUrl(source.url) : null
-      if (!url || this.#sources.has(url))
-        continue
-      const title = typeof source?.title === 'string' ? source.title.trim().slice(0, 300) : ''
-      const snippet = typeof source?.snippet === 'string' ? source.snippet.trim().slice(0, 1500) : ''
-      this.#sources.set(url, { url, title: title || new URL(url).hostname, ...(snippet ? { snippet } : {}) })
-    }
+    for (const value of call.sources)
+      this.#evidence.add(record(value), 'candidate')
   }
 
   result(): WebSearchResponse {
@@ -107,11 +105,9 @@ export class DeepSeekSearchCollector {
       throw new WebError(this.#error ?? 'WEB_INVALID_RESPONSE')
     if (!this.#executed)
       throw new WebError('WEB_NATIVE_SEARCH_NOT_USED')
-    if (!this.#sources.size)
-      throw new WebError('WEB_EMPTY_CONTENT')
     const generatedSummary = this.#summary.trim()
     return {
-      sources: [...this.#sources.values()],
+      ...this.#evidence.result(),
       ...(generatedSummary ? { generatedSummary } : {}),
       ...(this.#usage ? { usage: { inputTokens: this.#usage.promptTokens, outputTokens: this.#usage.completionTokens, cost: null } } : {}),
     }

@@ -127,7 +127,15 @@ export function createBuddyCapabilityFactory(
           ? (owner, lookupOnly) => services.presentBrowser({ conversationId, ...owner, lookupOnly })
           : undefined,
       }),
-      createWebCapability({ authorizeNetwork, service: services.webService, conversationId, exposeCachePaths: !linux, toolResults: context.toolResults }),
+      createWebCapability({
+        authorizeNetwork,
+        service: services.webService,
+        conversationId,
+        getRunId,
+        canUseTools: context.canUseTools,
+        exposeCachePaths: !linux,
+        toolResults: context.webResults ?? context.toolResults,
+      }),
       createOutputPresentationCapability({ ...context, artifactService: services.artifactService }),
       createSessionReferenceCapability({
         conversationId,

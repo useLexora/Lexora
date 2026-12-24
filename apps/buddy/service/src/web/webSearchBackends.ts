@@ -5,18 +5,22 @@ import { parseHTML } from 'linkedom'
 import { z } from 'zod'
 import { publicWebUrl, readResponseBytes } from '../../../platform/network/publicWebTransport'
 import { WebError } from '../../../shared/network/webProtocol'
-import { requireWebSuccess } from '../../../shared/network/webTransport'
+import { requireProviderSuccess, requireWebSuccess } from '../../../shared/network/webTransport'
 import { decodeWebText } from './webContent'
 
 export interface WebSearchSource {
   title: string
   url: string
   snippet?: string
+  cited?: boolean
+  ref?: string
 }
 
 export interface WebSearchResponse {
   sources: WebSearchSource[]
   generatedSummary?: string
+  citationsTruncated?: boolean
+  filteredCount?: number
   usage?: { inputTokens?: number, outputTokens?: number, credits?: number, cost: null }
 }
 
@@ -57,9 +61,17 @@ const PUBLIC_SEARCH: Record<PublicSearchProvider, PublicSearchDefinition> = {
   },
 }
 
+function validatedSource(target: URL) {
+  if (target.href.length > 4096)
+    return null
+  const url = publicWebUrl(target.href)
+  url.hash = target.hash
+  return url
+}
+
 export function searchSourceUrl(raw: string, base?: string): string | null {
   try {
-    return publicWebUrl(new URL(raw, base).href).href
+    return validatedSource(new URL(raw, base))?.href ?? null
   }
   catch { return null }
 }
@@ -76,7 +88,7 @@ function publicSearchTarget(href: string, provider: PublicSearchProvider): URL |
       target = new URL(target.searchParams.get('uddg') ?? '')
     if (provider === 'google' && /(?:^|\.)google\.com$/.test(target.hostname) && target.pathname === '/url')
       target = new URL(target.searchParams.get('q') ?? target.searchParams.get('url') ?? '')
-    return target.origin === base.origin ? null : publicWebUrl(target.href)
+    return target.origin === base.origin ? null : validatedSource(target)
   }
   catch { return null }
 }
@@ -124,7 +136,7 @@ export async function publicWebSearch(get: PublicWebGet, provider: PublicSearchP
   const url = new URL(definition.endpoint)
   url.searchParams.set('q', query)
   const resource = await get(url.href, signal, 4 * 1024 * 1024)
-  requireWebSuccess(resource.status)
+  requireWebSuccess(resource.status, resource.headers, resource.bytes)
   return { sources: parsePublicSearch(decodeWebText(resource.bytes, resource.headers.get('content-type') ?? ''), provider, resource.url) }
 }
 
@@ -135,10 +147,7 @@ export async function tavilyRequest(fetch: ProviderWebFetch, path: 'search' | 'e
     body: JSON.stringify(body),
     signal,
   })
-  if (!response.ok) {
-    await response.body?.cancel()
-    requireWebSuccess(response.status)
-  }
+  await requireProviderSuccess(response)
   const bytes = await readResponseBytes(response, 12 * 1024 * 1024)
   try {
     return JSON.parse(new TextDecoder().decode(bytes)) as unknown
@@ -151,22 +160,25 @@ const tavilySearchSchema = z.object({
   usage: z.object({ credits: z.number() }).optional(),
 })
 
-export async function tavilySearch(fetch: ProviderWebFetch, query: string, key: string, signal: AbortSignal): Promise<WebSearchResponse> {
+export async function tavilySearch(fetch: ProviderWebFetch, query: string, key: string, signal: AbortSignal, domains?: string[]): Promise<WebSearchResponse> {
   const result = tavilySearchSchema.safeParse(await tavilyRequest(fetch, 'search', key, {
     query,
     max_results: 8,
     search_depth: 'basic',
+    ...(domains?.length ? { include_domains: domains } : {}),
     include_answer: false,
     include_raw_content: false,
     include_usage: true,
   }, signal))
   if (!result.success)
     throw new WebError('WEB_INVALID_RESPONSE')
-  return {
-    sources: result.data.results.flatMap((source) => {
-      const url = searchSourceUrl(source.url)
-      return url ? [{ url, title: source.title.slice(0, 300), snippet: source.content?.slice(0, 1500) }] : []
-    }),
-    usage: { cost: null, credits: result.data.usage?.credits },
+  const sources: WebSearchSource[] = []
+  for (const source of result.data.results) {
+    const url = searchSourceUrl(source.url)
+    if (url && !sources.some(item => item.url === url))
+      sources.push({ url, title: source.title.slice(0, 300), snippet: source.content?.slice(0, 1500) })
+    if (sources.length === 8)
+      break
   }
+  return { sources, usage: { cost: null, credits: result.data.usage?.credits } }
 }

@@ -1,22 +1,23 @@
+import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { WebResource } from '../../../shared/network/webTransport'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddyInProcessExtension } from '../agent/extensions/BuddyInProcessExtension'
 import type { WebCapabilityService } from './WebCapabilityService'
+import type { WebHintItem } from './webGuidance'
+import type { WebSearchResponse } from './webSearchBackends'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
-import { Check } from 'typebox/value'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { withNetworkAuthorization } from '../network/networkAuthorizationContext'
+import { runWebBatch, webBatchResult } from './webBatch'
 import { WebContentPages } from './WebContentCache'
+import { WebEvidence } from './WebEvidence'
+import { webResultHint, webToolGuidance } from './webGuidance'
+import { readWebTargets } from './webReader'
+import { WebSearchHistory } from './webSearchQuality'
+import { fetchParameters, fetchTargets, searchParameters, searchQueries } from './webToolInputs'
 
-const WEB_TOOLS = toPiToolGroup({ name: 'lexora_web', description: 'Search the web and fetch web page content.', tools: [{ name: 'search' }, { name: 'fetch' }] })
-
-const provider = Type.Optional(Type.String({ maxLength: 256, description: 'Default auto follows user settings. Use a provider id from availableProviders in a prior result only to request that backend; explicit calls never silently switch providers. Disabled providers cannot be called.' }))
-const searchParameters = Type.Object({ query: Type.String({ minLength: 1, maxLength: 2048 }), provider }, { additionalProperties: false })
-const fetchParameters = Type.Object({
-  url: Type.String({ minLength: 1, maxLength: 4096 }),
-  provider,
-  cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: 'Only for a prior nextCursor. Repeat the original URL to read the next cached page without a new network request.' })),
-}, { additionalProperties: false })
+const WEB_TOOLS = toPiToolGroup({ name: 'lexora_web', description: 'Discover sources and read public URLs or saved page snapshots.', tools: [{ name: 'search' }, { name: 'fetch' }] })
 const workspaceFetchOutput = Type.Object({
   ok: Type.Boolean(),
   provider: Type.Union([Type.String(), Type.Null()]),
@@ -26,6 +27,13 @@ const workspaceFetchOutput = Type.Object({
   acquisitionIncomplete: Type.Optional(Type.Boolean()),
   resultId: Type.Optional(Type.String()),
   nextCursor: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  ref: Type.Optional(Type.String()),
+  offset: Type.Optional(Type.Integer()),
+  nextOffset: Type.Optional(Type.Integer()),
+  anchorFound: Type.Optional(Type.Boolean()),
+  hint: Type.Optional(Type.String()),
+  results: Type.Optional(Type.Array(Type.Object({}, { additionalProperties: true }))),
+  partial: Type.Optional(Type.Boolean()),
   code: Type.Optional(Type.String()),
   notice: Type.String(),
 }, { additionalProperties: true })
@@ -37,55 +45,120 @@ interface WebExtensionOptions {
   service: Pick<WebCapabilityService, 'search' | 'fetch'>
   conversationId: string
   authorizeNetwork?: BuddyCapabilityContext['authorizeNetwork']
+  getRunId?: BuddyCapabilityContext['getRunId']
+  canUseTools?: BuddyCapabilityContext['canUseTools']
 }
 
 export function createWebCapability(options: WebExtensionOptions): BuddyCapability {
   return {
     extension: createWebExtension(options),
-    disclosure: [{ source: { kind: 'builtin', id: 'web', title: 'Web' }, exposure: 'direct', keywords: '搜索 网页 search fetch web', tools: [WEB_TOOLS.search, WEB_TOOLS.fetch] }],
+    disclosure: [{ source: { kind: 'builtin', id: 'web', title: 'Web' }, exposure: 'direct', keywords: '搜索 网页 来源 搜索引擎 快照 search fetch web find', tools: [WEB_TOOLS.search, WEB_TOOLS.fetch] }],
     classify: event => event.toolName === 'lexora_web_search' || event.toolName === 'lexora_web_fetch'
       ? { access: 'network', paths: [], networkManaged: true }
       : null,
   }
 }
 
+function preview(text: string, limit: number) {
+  return text.length > limit ? `${text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : text
+}
+
+function searchEvidence(search: WebSearchResponse, writer: ReturnType<WebEvidence['writer']>, batchSize: number) {
+  const summaryLimit = Math.floor(8192 / batchSize)
+  const snippetLimit = Math.floor(1500 / batchSize)
+  const sources = search.sources.map((source) => {
+    const ref = writer.source(source.url)
+    const snippet = source.snippet ? preview(source.snippet, snippetLimit) : undefined
+    return { ...source, ...(ref && { ref }), ...(snippet && { snippet }) }
+  })
+  const summary = search.generatedSummary
+  return {
+    sources,
+    ...(summary && { generatedSummary: preview(summary, summaryLimit) }),
+    ...(summary && summary.length > summaryLimit && { summaryTruncated: true }),
+  }
+}
+
+function modelResults<T extends WebHintItem>(operation: 'search' | 'fetch', items: T[], batch: boolean, provider: string | undefined, context: ExtensionContext, canUse?: WebExtensionOptions['canUseTools']) {
+  const capabilities = {
+    canBrowse: operation === 'fetch' && canUse?.(['lexora_browser_task_tabs', 'lexora_browser_open', 'lexora_browser_read', 'lexora_browser_snapshot'], context),
+    canFetch: operation === 'fetch' || canUse?.([WEB_TOOLS.fetch.name], context),
+    canSearch: operation === 'search' || canUse?.([WEB_TOOLS.search.name], context),
+    requiredProvider: !!provider && provider !== 'auto',
+    windingDown: (context.getContextUsage?.()?.percent ?? 0) >= 80,
+  }
+  return webBatchResult(items.map((item) => {
+    const hint = webResultHint(operation, item, capabilities)
+    return hint ? { ...item, hint } : item
+  }), batch)
+}
+
 export function createWebExtension(options: WebExtensionOptions): BuddyInProcessExtension {
   return {
     name: 'lexora-web',
     factory(pi) {
-      const pages = options.exposeCachePaths === false ? new WebContentPages(options.toolResults) : undefined
+      const linux = options.exposeCachePaths === false
+      const pages = linux ? new WebContentPages(options.toolResults) : undefined
+      const evidence = new WebEvidence(options.toolResults)
+      const { authorizeNetwork, canUseTools } = options
+      const reader = { service: options.service, conversationId: options.conversationId, pages, evidence }
+      let history: { runId: string, searches: WebSearchHistory } | undefined
       pi.registerTool(defineTool({
         ...WEB_TOOLS.search,
+        ...webToolGuidance('search', linux),
         label: '搜索网页',
         parameters: searchParameters,
-        description: 'Search the public web for one query without opening a browser. Default auto tries enabled sources in user-configured priority order. Results identify the real backend, availableProviders and sources; generatedSummary is model-generated, not source text. Read relevant URLs with lexora_web_fetch. Decide query decomposition and independent calls yourself.',
-        execute: async (_id, input, signal, _update, context) => {
-          if (!Check(searchParameters, input) || !input.query.trim())
-            throw new Error('Invalid web search parameters')
-          const { modelUsage, ...result } = await withNetworkAuthorization({ authorizeNetwork: options.authorizeNetwork, toolCallId: _id, toolName: 'lexora_web_search', signal }, () => options.service.search({ ...input, query: input.query.trim(), model: context.model, signal }))
-          return { content: [{ type: 'text', text: NOTICE + JSON.stringify(result) }], details: result, ...(modelUsage ? { usage: modelUsage } : {}) }
+        execute: async (toolCallId, input, signal, _update, context) => {
+          const queries = searchQueries(input)
+          const writer = evidence.writer()
+          const runId = options.getRunId?.()
+          if (!runId || history?.runId !== runId)
+            history = runId ? { runId, searches: new WebSearchHistory() } : undefined
+          const searches = history?.searches
+          const directories = new Map<string, Promise<WebResource>>()
+          const items = await withNetworkAuthorization({ authorizeNetwork, toolCallId, toolName: WEB_TOOLS.search.name, signal }, () => runWebBatch(queries, signal, async (query, signal) => {
+            const { modelUsage: _usage, usageSource: _source, ...search } = await options.service.search({
+              query,
+              domains: input.domains,
+              preferredDomains: input.preferredDomains,
+              provider: input.provider,
+              model: context.model,
+              signal,
+              history: searches,
+              directories,
+              onUsage: (source, usage) => pi.appendUsage({ kind: 'web_search', ...source, usage }),
+            })
+            if (!search.ok)
+              return { ...search, query }
+            return { ...search, ...searchEvidence(search, writer, queries.length) }
+          }))
+          const result = modelResults('search', items, !!input.queries, input.provider, context, canUseTools)
+          const details = webBatchResult(items.map((item) => {
+            if (!item.ok)
+              return item
+            const { generatedSummary: _summary, ...detail } = item
+            return detail
+          }), !!input.queries)
+          return { content: [{ type: 'text', text: NOTICE + JSON.stringify(result) }], details }
         },
       }))
       pi.registerTool(defineTool({
         ...WEB_TOOLS.fetch,
+        ...webToolGuidance('fetch', linux),
         label: '读取网页',
         parameters: fetchParameters,
         outputSchema: pages ? workspaceFetchOutput : undefined,
-        description: `Read one public HTTP(S) URL without interacting with a browser. Default auto uses local extraction, isolated background rendering when enabled, then separately authorized remote extraction when needed. Results identify the real backend and availableProviders. Supports public GitHub, HTML, text and text PDFs, not OCR. outputTruncated only describes tool output; acquisitionIncomplete describes source coverage.${
-          options.exposeCachePaths === false
-            ? ' For truncated text, use lexora_result_read with resultId, or repeat this tool with the original URL and nextCursor as cursor. Both read the same session snapshot without fetching again. Use browser tools for interaction or login.'
-            : ' Use read on contentPath for the rest of acquired text. If access, login or interaction is required, decide whether to use browser tools yourself; this tool never opens an interactive browser.'}`,
-        execute: async (_id, input, signal) => {
-          if (!Check(fetchParameters, input))
-            throw new Error('Invalid web fetch parameters')
-          signal?.throwIfAborted()
-          if (input.cursor && !pages)
-            throw new Error('WEB_CURSOR_INVALID_OR_EXPIRED')
-          const fetched = input.cursor
-            ? pages!.read(input.url, input.cursor, input.provider)
-            : await withNetworkAuthorization({ authorizeNetwork: options.authorizeNetwork, toolCallId: _id, toolName: 'lexora_web_fetch', signal }, () => options.service.fetch({ ...input, conversationId: options.conversationId, signal, pages }))
-          const result = options.exposeCachePaths === false && fetched.ok ? { ...fetched, contentPath: null } : fetched
-          const details = result.ok ? { ...result, content: undefined } : result
+        execute: async (toolCallId, input, signal, _update, context) => {
+          const targets = fetchTargets(input)
+          const items = await withNetworkAuthorization({ authorizeNetwork, toolCallId, toolName: WEB_TOOLS.fetch.name, signal }, () => readWebTargets(reader, input, targets, signal))
+          const batch = !!(input.urls || input.refs)
+          const result = modelResults('fetch', items, batch, input.provider, context, canUseTools)
+          const details = webBatchResult(items.map((item) => {
+            if (!item.ok)
+              return item
+            const { content, ...detail } = item
+            return { ...detail, excerpt: preview(content, 600) }
+          }), batch)
           const structuredContent = pages ? { ...result, notice: NOTICE.trim() } : undefined
           return { content: [{ type: 'text', text: NOTICE + JSON.stringify(result) }], structuredContent, details }
         },

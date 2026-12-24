@@ -1,12 +1,12 @@
 import type { Api, AuthResult, Model, Models, Usage } from '@earendil-works/pi-ai'
 import type { ProviderWebFetch } from '../../../shared/network/webTransport'
-import type { WebSearchResponse, WebSearchSource } from './webSearchBackends'
+import type { WebSearchResponse } from './webSearchBackends'
 import { calculateCost } from '@earendil-works/pi-ai'
 import { WebError } from '../../../shared/network/webProtocol'
-import { requireWebSuccess } from '../../../shared/network/webTransport'
+import { requireProviderSuccess } from '../../../shared/network/webTransport'
 import { DeepSeekSearchCollector, deepSeekSearchPayload, isDeepSeekSearchModel } from './deepseekNativeSearch'
-import { piNativeSearch } from './piNativeSearch'
-import { searchSourceUrl } from './webSearchBackends'
+import { NativeSearchEvidence } from './nativeSearchEvidence'
+import { NATIVE_SEARCH_PROMPT, piNativeSearch } from './piNativeSearch'
 
 export interface NativeSearchModels extends Pick<Models, 'completeSimple'> {
   getAuth: (model: Model<Api>, options: { signal: AbortSignal }) => Promise<AuthResult | undefined>
@@ -47,7 +47,7 @@ export function buildNativeSearchRequest(model: Model<Api>, auth: AuthResult, qu
   headers.set('accept', 'text/event-stream')
   const base = (auth.auth.baseUrl || model.baseUrl).replace(/\/+$/, '')
   const key = auth.auth.apiKey
-  const prompt = `Search the web for the following query. Use the web search tool and cite sources. Keep any generated summary brief.\n\n${query}`
+  const prompt = `${NATIVE_SEARCH_PROMPT}\n\nQuery:\n${query}`
   if (family === 'google') {
     if (key)
       headers.set('x-goog-api-key', key)
@@ -78,8 +78,8 @@ export function buildNativeSearchRequest(model: Model<Api>, auth: AuthResult, qu
       model: model.id,
       store: false,
       stream: true,
-      instructions: 'Use web search to find sources for the supplied query.',
-      input: [{ role: 'user', content: [{ type: 'input_text', text: prompt }] }],
+      instructions: NATIVE_SEARCH_PROMPT,
+      input: [{ role: 'user', content: [{ type: 'input_text', text: query }] }],
       tools: [{ type: 'web_search' }],
       tool_choice: 'required',
       include: ['web_search_call.action.sources'],
@@ -89,7 +89,8 @@ export function buildNativeSearchRequest(model: Model<Api>, auth: AuthResult, qu
 }
 
 export class NativeSearchResultCollector {
-  readonly #sources = new Map<string, WebSearchSource>()
+  readonly #evidence = new NativeSearchEvidence()
+  #googleChunks: { url: unknown, title: unknown }[] = []
   #executed = false
   #completed = false
   #summary = ''
@@ -119,15 +120,21 @@ export class NativeSearchResultCollector {
     if (this.family === 'openai') {
       if (type === 'response.output_text.delta')
         this.#summary += string(event.delta)
+      if (type === 'response.web_search_call.completed')
+        this.#executed = true
       if (type === 'response.output_text.annotation.added')
-        this.#source(record(event.annotation))
-      this.#openAiItem(record(event.item))
+        this.#openAiCitation(record(event.annotation))
+      if (type === 'response.content_part.done')
+        this.#openAiContent(record(event.part))
+      if (type === 'response.output_item.done' || type === 'response.output_item.added')
+        this.#openAiItem(record(event.item))
       if (type === 'response.completed' || type === 'response.done') {
         const response = record(event.response)
         if (response.status !== 'completed')
           throw new WebError('WEB_INVALID_RESPONSE')
+        const readSummary = !this.#summary
         for (const item of list(response.output))
-          this.#openAiItem(record(item))
+          this.#openAiItem(record(item), readSummary)
         this.#completed = true
       }
     }
@@ -137,14 +144,24 @@ export class NativeSearchResultCollector {
         if (!Array.isArray(block.content))
           throw new WebError('WEB_INVALID_RESPONSE')
         this.#executed = true
-        for (const source of block.content)
-          this.#source(record(source))
+        for (const item of block.content) {
+          const source = record(item)
+          if (source.type === 'web_search_tool_result_error')
+            throw new WebError('WEB_INVALID_RESPONSE')
+          if (source.type === 'web_search_result' || source.type === undefined)
+            this.#evidence.add(source, 'candidate')
+        }
+      }
+      if (block.type === 'text') {
+        this.#summary += string(block.text)
+        for (const citation of list(block.citations))
+          this.#anthropicCitation(record(citation))
       }
       const delta = record(event.delta)
       if (delta.type === 'text_delta')
         this.#summary += string(delta.text)
       if (delta.type === 'citations_delta')
-        this.#source(record(delta.citation))
+        this.#anthropicCitation(record(delta.citation))
       const usage = record(event.usage ?? record(event.message).usage)
       this.#usage(usage.input_tokens, usage.output_tokens)
       this.#cacheRead = tokenCount(usage.cache_read_input_tokens) ?? this.#cacheRead
@@ -158,13 +175,7 @@ export class NativeSearchResultCollector {
         if (!record(part).thought)
           this.#summary += string(record(part).text)
       }
-      const grounding = record(candidate.groundingMetadata)
-      if (list(grounding.webSearchQueries).some(query => typeof query === 'string' && query.length > 0))
-        this.#executed = true
-      for (const chunk of list(grounding.groundingChunks)) {
-        const web = record(record(chunk).web)
-        this.#source({ url: web.uri, title: web.title })
-      }
+      this.#googleGrounding(record(candidate.groundingMetadata))
       const usage = record(event.usageMetadata)
       this.#usage(usage.promptTokenCount, usage.candidatesTokenCount)
       this.#cacheRead = tokenCount(usage.cachedContentTokenCount) ?? this.#cacheRead
@@ -182,7 +193,7 @@ export class NativeSearchResultCollector {
     if (!this.#executed)
       throw new WebError('WEB_NATIVE_SEARCH_NOT_USED')
     return {
-      sources: [...this.#sources.values()].slice(0, 12),
+      ...this.#evidence.result(),
       ...(this.#summary.trim() ? { generatedSummary: this.#summary.trim() } : {}),
       usage: { inputTokens: this.#inputTokens, outputTokens: this.#outputTokens, cost: null },
     }
@@ -207,24 +218,54 @@ export class NativeSearchResultCollector {
     return usage
   }
 
-  #openAiItem(item: RecordValue): void {
+  #openAiItem(item: RecordValue, readSummary = false): void {
     if (item.type === 'web_search_call' && item.status === 'completed') {
       this.#executed = true
       for (const source of list(record(item.action).sources))
-        this.#source(record(source))
+        this.#evidence.add(record(source), 'candidate')
     }
     if (item.type === 'message') {
-      for (const content of list(item.content)) {
-        for (const citation of list(record(content).annotations))
-          this.#source(record(citation))
-      }
+      for (const content of list(item.content))
+        this.#openAiContent(record(content), readSummary)
     }
   }
 
-  #source(source: RecordValue): void {
-    const url = searchSourceUrl(string(source.url))
-    if (url && this.#sources.size < 40)
-      this.#sources.set(url, { url, title: (string(source.title) || new URL(url).hostname).slice(0, 300) })
+  #openAiContent(content: RecordValue, readSummary = false): void {
+    if (content.type !== 'output_text')
+      return
+    if (readSummary)
+      this.#summary += string(content.text)
+    for (const annotation of list(content.annotations))
+      this.#openAiCitation(record(annotation))
+  }
+
+  #openAiCitation(annotation: RecordValue): void {
+    if (annotation.type === 'url_citation')
+      this.#evidence.add(annotation, 'citation')
+  }
+
+  #anthropicCitation(citation: RecordValue): void {
+    if (citation.type === 'web_search_result_location')
+      this.#evidence.add({ url: citation.url, title: citation.title, snippet: citation.cited_text }, 'citation')
+  }
+
+  #googleGrounding(grounding: RecordValue): void {
+    if (list(grounding.webSearchQueries).some(query => string(query).trim()))
+      this.#executed = true
+    if (Array.isArray(grounding.groundingChunks)) {
+      this.#googleChunks = list(grounding.groundingChunks).map((chunk) => {
+        const web = record(record(chunk).web)
+        return { url: web.uri, title: web.title }
+      })
+      for (const source of this.#googleChunks)
+        this.#evidence.add(source, 'candidate')
+    }
+    for (const support of list(grounding.groundingSupports)) {
+      for (const index of list(record(support).groundingChunkIndices)) {
+        if (typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < this.#googleChunks.length)
+          this.#evidence.add(this.#googleChunks[index], 'citation')
+      }
+    }
   }
 
   #usage(input: unknown, output: unknown): void {
@@ -246,10 +287,7 @@ export async function nativeWebSearch(fetch: ProviderWebFetch, models: NativeSea
     throw new WebError('WEB_PROVIDER_UNAVAILABLE')
   const request = buildNativeSearchRequest(model, auth, query)
   const response = await fetch(request.url, { method: 'POST', headers: request.headers, body: JSON.stringify(request.body), signal })
-  if (!response.ok) {
-    await response.body?.cancel()
-    requireWebSuccess(response.status)
-  }
+  await requireProviderSuccess(response)
   if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
     await response.body?.cancel()
     throw new WebError('WEB_INVALID_RESPONSE')

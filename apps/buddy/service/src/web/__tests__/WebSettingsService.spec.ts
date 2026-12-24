@@ -1,3 +1,4 @@
+import type { WebSearchModelSelection } from '../../../../shared/network/webProtocol'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_WEB_SETTINGS, webSettingsSchema } from '../../../../shared/network/webProtocol'
@@ -6,7 +7,7 @@ import { BUDDY_SCHEMA_MIGRATIONS } from '../../storage/schema'
 import { createWorkspaceRepository } from '../../storage/workspaceRepository'
 import { WebSettingsService } from '../WebSettingsService'
 
-function fixture() {
+function fixture(canUseSearchModel: (selection: WebSearchModelSelection) => Promise<boolean> = async () => false) {
   const database = openBuddyDatabase({ databasePath: ':memory:' })
   let key: string | null = null
   let failing = false
@@ -17,13 +18,51 @@ function fixture() {
         throw new Error('fixture-private-credential-failure')
       key = value
     },
-  })
+  }, canUseSearchModel)
   return { service, database, fail: () => {
     failing = true
   } }
 }
 
 describe('web settings ownership', () => {
+  it('persists only explicit model IDs, preserves stale choices through unrelated saves and clears back to follow', async () => {
+    const selection = { providerId: 'search-service', modelId: 'family:search' }
+    let enabled = true
+    const { service, database } = fixture(async model => enabled && model.providerId === selection.providerId && model.modelId === selection.modelId)
+    try {
+      const previous = service.get()
+      expect(previous).not.toHaveProperty('searchModel')
+      previous.search.find(source => source.provider === 'native')!.enabled = false
+      const saved = { ...previous, searchModel: selection }
+      const changes: unknown[] = []
+      service.onDidChange(change => changes.push(change))
+      await service.save(saved)
+      expect(service.repository.get('buddy.web')).toEqual(saved)
+      expect((await service.saveCredential({ key: 'fixture-private-key' })).settings).toEqual(saved)
+      enabled = false
+      await expect(service.save({ ...saved, searchModel: { ...selection, providerId: 'another' } })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' })
+      await expect(service.save({ ...saved, searchModel: { ...selection, modelId: 'another' } })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' })
+      expect(service.get()).toEqual(saved)
+      saved.fetch.render = false
+      await service.save(saved)
+      expect((await service.snapshot()).settings).toEqual(saved)
+      expect(JSON.stringify([changes, service.repository.get('buddy.web')])).not.toContain('fixture-private-key')
+      await service.save({ ...saved, searchModel: undefined })
+      expect(service.repository.get('buddy.web')).not.toHaveProperty('searchModel')
+      expect(service.get()).not.toHaveProperty('searchModel')
+    }
+    finally {
+      await service.dispose()
+      database.close()
+    }
+  })
+
+  it('rejects malformed or credential-bearing search model settings rather than treating them as follow', () => {
+    const selection = { providerId: 'service', modelId: 'search' }
+    for (const searchModel of [null, {}, { ...selection, providerId: ' ' }, { ...selection, modelId: '' }, { ...selection, apiKey: 'fixture-private-key' }, { ...selection, headers: {} }])
+      expect(webSettingsSchema.safeParse({ ...DEFAULT_WEB_SETTINGS, searchModel }).success).toBe(false)
+  })
+
   it('publishes the durable disable before a credential mutation fails', async () => {
     const { service, database, fail } = fixture()
     try {
@@ -107,6 +146,23 @@ describe('web settings ownership', () => {
         ],
         fetch: { render: false, remote: true },
       })
+    }
+    finally { database.close() }
+  })
+
+  it.each([true, false])('drops only the retired site toggle (%s) on read without changing provider order, model or permissions', async (enabled) => {
+    const { service, database } = fixture()
+    try {
+      const search = structuredClone(DEFAULT_WEB_SETTINGS.search).reverse()
+      search[0]!.enabled = false
+      const settings = { search, searchModel: { providerId: 'fixture', modelId: 'selected' }, fetch: { render: false, remote: false } }
+      const stored = { ...settings, search: [...search.slice(0, 2), { provider: 'official', enabled }, ...search.slice(2)] }
+      service.repository.set('buddy.web', stored, '2026-09-05T00:00:00Z')
+      expect((await service.snapshot()).settings).toEqual(settings)
+      expect(service.repository.get('buddy.web')).toEqual(stored)
+      expect(webSettingsSchema.safeParse(stored).success).toBe(false)
+      await service.save(settings)
+      expect(service.repository.get('buddy.web')).toEqual(settings)
     }
     finally { database.close() }
   })

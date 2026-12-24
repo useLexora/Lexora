@@ -433,7 +433,7 @@ export function createApprovalReviewPayload(
       operation,
       provider: readString(input.arguments, 'provider') || null,
       ...reuseScopes,
-      target: readString(input.arguments, operation === 'search' ? 'query' : 'url'),
+      target: webReviewTarget(input.arguments, operation),
       toolName: input.toolName,
     })
   }
@@ -585,6 +585,16 @@ function truncatePreview(value: string, limit: number): string {
   if (limit <= 1)
     return limit === 1 ? '…' : ''
   return `${value.slice(0, limit - 1)}…`
+}
+
+function webReviewTarget(value: unknown, operation: 'search' | 'fetch') {
+  const args = readRecord(value)
+  const batch = operation === 'search' ? args?.queries : args?.urls ?? args?.refs
+  const target = Array.isArray(batch)
+    ? batch.filter(item => typeof item === 'string').join('\n')
+    : readString(value, operation === 'search' ? 'query' : 'url') || readString(value, 'ref')
+  const domains = Array.isArray(args?.domains) ? args.domains.filter(item => typeof item === 'string') : []
+  return truncatePreview(domains.length ? `[${domains.join(', ')}] ${target}` : target, 4096)
 }
 
 function readString(value: unknown, key: string): string {

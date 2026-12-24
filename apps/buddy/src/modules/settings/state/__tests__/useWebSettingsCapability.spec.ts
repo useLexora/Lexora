@@ -1,5 +1,6 @@
 import type { WebSettingsSnapshot } from '@buddy-shared/network/webProtocol'
 import { DEFAULT_WEB_SETTINGS } from '@buddy-shared/network/webProtocol'
+import { formatLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 import { describe, expect, it } from 'vitest'
 import { shallowRef } from 'vue'
 import { useWebSettingsCapability } from '../useWebSettingsCapability'
@@ -33,22 +34,52 @@ function fixture() {
 }
 
 describe('web settings UI state', () => {
+  it('keeps the model across order, source and fetch changes, and only clears it explicitly', async () => {
+    const { capability, state } = fixture()
+    await capability.load()
+    await capability.setSearchEnabled('native', false)
+    const selection = { providerId: 'search-service', modelId: 'family:search' }
+    const option = { ...selection, displayName: 'Search', headers: { authorization: 'fixture-only-key' } }
+    expect(await capability.setSearchModel(option)).toBe(true)
+    expect(state().settings.searchModel).toStrictEqual(selection)
+    expect(state().settings.search.find(source => source.provider === 'native')?.enabled).toBe(false)
+    await capability.reorderSearch('native', 'google', 'after')
+    await capability.setSearchEnabled('google', false)
+    await capability.setFetchEnabled('render', false)
+    await capability.load()
+    expect(capability.snapshot.value?.settings.searchModel).toEqual(selection)
+    expect(await capability.setSearchModel(undefined)).toBe(true)
+    expect(state().settings).not.toHaveProperty('searchModel')
+    expect(state().settings.fetch.render).toBe(false)
+  })
+
+  it('restores the previous model and explains rejected native search choices', async () => {
+    const { capability, gate } = fixture()
+    await capability.load()
+    const selection = { providerId: 'search-service', modelId: 'first' }
+    await capability.setSearchModel(selection)
+    gate(Promise.reject(new Error(formatLocalChatPublicError({ code: 'PROVIDER_UNAVAILABLE', retryable: false }))))
+    expect(await capability.setSearchModel({ ...selection, modelId: 'unsupported' })).toBe(false)
+    expect(capability.snapshot.value?.settings.searchModel).toEqual(selection)
+    expect(capability.error.value).toContain('不支持原生搜索')
+  })
+
   it('immediately reorders, persists plain IPC data and preserves subsequent toggles', async () => {
     const { capability, gate, state } = fixture()
     await capability.load()
     const pending = Promise.withResolvers<void>()
     gate(pending.promise)
-    const saving = capability.reorderSearch('brave', 'native', 'before')
-    expect(capability.searchSources.value.map(source => source.provider)).toEqual(['brave', 'native', 'google', 'bing', 'duckduckgo'])
+    const saving = capability.reorderSearch('native', 'brave', 'after')
+    expect(capability.searchSources.value.map(source => source.provider)).toEqual(['google', 'bing', 'duckduckgo', 'brave', 'native'])
     expect(capability.busy.value).toBe(true)
     expect(state().settings.search[0]?.provider).toBe('native')
     pending.resolve()
     expect(await saving).toBe(true)
-    expect(state().settings.search[0]?.provider).toBe('brave')
-    expect(await capability.setSearchEnabled('brave', false)).toBe(true)
-    expect(state().settings.search[0]).toEqual({ provider: 'brave', enabled: false })
+    expect(state().settings.search.at(-1)).toEqual({ provider: 'native', enabled: true })
+    expect(await capability.setSearchEnabled('native', false)).toBe(true)
+    expect(state().settings.search.at(-1)).toEqual({ provider: 'native', enabled: false })
     await capability.load()
-    expect(capability.searchSources.value[0]).toEqual({ provider: 'brave', enabled: false })
+    expect(capability.searchSources.value.at(-1)).toEqual({ provider: 'native', enabled: false })
   })
   it('rolls back failed saves and can persist a later retry', async () => {
     const { capability, gate } = fixture()

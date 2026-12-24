@@ -368,6 +368,208 @@ describe('activity disclosure', () => {
     expect(root.querySelector('[data-action-detail-id="naming"]')?.textContent).toContain('模型不可用')
   })
 
+  it('discloses web sources through the host without rendering model output; keeps legacy text separate', async () => {
+    const base = { card: 'web', operation: 'search', target: 'topic', provider: 'google', description: null, truncated: false, output: null } as const
+    const url = 'https://docs.example.com/start'
+    const search: ChatAgentToolNode = {
+      ...readTool('search', 'completed'),
+      toolName: 'lexora_web_search',
+      presentation: { ...base, truncated: true, output: 'hidden model JSON', result: { partial: false, items: [{
+        operation: 'search',
+        ok: true,
+        query: 'topic',
+        provider: 'google',
+        quality: 'strong',
+        attempted: [{ provider: 'official', code: null, quality: 'weak', reason: 'navigation' }, { provider: 'bing', code: 'WEB_TIMEOUT' }],
+        sourcesTruncated: true,
+        sources: [{ url, title: 'Guide', snippet: 'Introduction' }],
+      }] } },
+    }
+    const excerpt = '<a href="https://other.example.org">Click here</a> [Go](https://other.example.org)'
+    const page = { operation: 'fetch', ok: true, title: 'Guide', url, mode: 'snapshot', provider: 'local', acquisitionIncomplete: true, outputTruncated: true } as const
+    const fetch: ChatAgentToolNode = {
+      ...readTool('snapshot', 'completed'),
+      toolName: 'lexora_web_fetch',
+      presentation: {
+        ...base,
+        operation: 'fetch',
+        target: 'doc:1 · src:2 · src:3',
+        result: { partial: true, items: [
+          { ...page, sectionCount: 2, excerpt },
+          { ...page, url: 'https://example.org/', found: false },
+          { ...page, ok: false, title: 'src:3', url: null, mode: 'render', code: 'WEB_NETWORK_ERROR' },
+        ] },
+      },
+    }
+    const legacy: ChatAgentToolNode = { ...readTool('legacy', 'completed'), toolName: search.toolName, presentation: { ...base, output: '<a href="javascript:alert(1)">old text</a>' } }
+    const { root, links } = mountTurn([search, fetch, legacy])
+    root.querySelector<HTMLButtonElement>('.buddy-chat-activity-group__header')!.click()
+    await nextTick()
+    const button = (id: string) => root.querySelector<HTMLButtonElement>(`[data-tool-call-id="${id}"] button`)!
+    expect(button('search').getAttribute('aria-label')).toBe('搜索网页 · topic')
+    expect(button('search').querySelector('.buddy-chat-tool__status')).toBeNull()
+    expect(root.querySelector('.buddy-chat-activity-group__issues')?.textContent).toContain('1 项异常')
+    expect(root.querySelector('a')).toBeNull()
+    button('search').click()
+    await nextTick()
+    const details = root.querySelector('[data-tool-detail-id="search"]')!
+    expect(details.textContent).toMatch(/Guide.*docs\.example\.com.*Introduction/)
+    expect(details.textContent).not.toContain('hidden model JSON')
+    expect(details.textContent).not.toMatch(/站点检索|弱候选|bing|google|超时/)
+    expect(details.textContent).not.toMatch(/已核实|已验证|strong/)
+    expect(details.textContent?.match(/仅展示部分结果/g)).toHaveLength(1)
+    expect(links).toEqual([])
+    details.querySelector('a')!.click()
+    expect(links).toEqual([url])
+    button('snapshot').click()
+    await nextTick()
+    expect(button('snapshot').getAttribute('aria-label')).toBe('读取网页 · Guide · docs.example.com, example.org · 部分失败')
+    const snapshot = root.querySelector('[data-tool-detail-id="snapshot"]')!
+    expect(snapshot.textContent).toContain('仅获取部分内容')
+    expect(snapshot.textContent).not.toMatch(/已读快照|目录 2 节|输出已截断|网页摘录|WEB_NETWORK_ERROR|local/)
+    expect(snapshot.textContent).toContain('未找到匹配内容')
+    expect(snapshot.textContent).toContain('网络连接失败')
+    expect(snapshot.querySelector('blockquote')?.textContent).toContain(excerpt)
+    expect(snapshot.querySelector('blockquote a')).toBeNull()
+    expect(root.textContent).not.toMatch(/src:|doc:/)
+    button('legacy').click()
+    await nextTick()
+    expect(root.querySelector('[data-tool-detail-id="legacy"] pre')?.textContent).toContain('old text')
+    expect(root.querySelector('[data-tool-detail-id="legacy"] a')).toBeNull()
+  })
+
+  it('distinguishes a selected weak candidate, a missed fragment with readable text, and fetch failures', async () => {
+    const base = { card: 'web', target: 'example.org', provider: null, description: null, truncated: false, output: null } as const
+    const url = 'https://example.org/#missing'
+    const weak: ChatAgentToolNode = {
+      ...readTool('weak', 'completed'),
+      toolName: 'lexora_web_search',
+      presentation: { ...base, operation: 'search', result: { partial: false, items: [{
+        operation: 'search',
+        ok: true,
+        query: 'topic',
+        provider: 'official',
+        quality: 'weak',
+        reason: 'repeated',
+        attempted: [{ provider: 'google', code: null, quality: 'weak', reason: 'off_topic' }, { provider: 'bing', code: 'WEB_EMPTY_CONTENT' }],
+        sources: [{ title: 'Guide', url }],
+      }] } },
+    }
+    const page = { operation: 'fetch', provider: 'tavily', mode: 'remote', outputTruncated: false, acquisitionIncomplete: false } as const
+    const fragment: ChatAgentToolNode = {
+      ...readTool('fragment', 'completed'),
+      toolName: 'lexora_web_fetch',
+      presentation: { ...base, operation: 'fetch', result: { partial: false, items: [{
+        ...page,
+        ok: true,
+        title: 'Guide',
+        url,
+        anchorFound: false,
+        excerpt: 'Page introduction',
+        attempted: [{ provider: 'local', code: 'WEB_EMPTY_CONTENT' }],
+      }] } },
+    }
+    const codes = ['WEB_SECTION_INVALID', 'WEB_OFFSET_INVALID', 'WEB_PAGE_NOT_FOUND', 'WEB_PAGE_SHELL'] as const
+    const failures: ChatAgentToolNode = {
+      ...readTool('errors', 'failed'),
+      toolName: 'lexora_web_fetch',
+      presentation: { ...base, operation: 'fetch', result: { partial: false, items: codes.map(code => ({ ...page, ok: false, title: '', url: null, code })) } },
+    }
+    const { root } = mountTurn([weak, fragment, failures])
+    root.querySelector<HTMLButtonElement>('.buddy-chat-activity-group__header')!.click()
+    await nextTick()
+    const button = (id: string) => root.querySelector<HTMLButtonElement>(`[data-tool-call-id="${id}"] button`)!
+    expect(button('weak').querySelector('.buddy-chat-tool__status')).toBeNull()
+    expect(root.querySelector('.buddy-chat-activity-group__issues')?.textContent).toContain('1 项异常')
+    button('weak').click()
+    await nextTick()
+    const weakDetails = root.querySelector('[data-tool-detail-id="weak"]')!
+    expect(weakDetails.textContent).toContain('搜索重复')
+    expect(weakDetails.textContent).not.toMatch(/弱候选|站点检索|google|bing/)
+    expect(button('fragment').getAttribute('aria-label')).toBe('读取网页 · Guide · example.org')
+    button('fragment').click()
+    await nextTick()
+    const detail = root.querySelector('[data-tool-detail-id="fragment"]')!
+    expect(detail.textContent).not.toMatch(/local|tavily|未获取到可读正文/)
+    expect(detail.textContent).toContain('有 1 个指定片段未找到')
+    expect(detail.textContent).not.toContain('未找到匹配内容')
+    expect(detail.querySelector('blockquote')?.textContent).toContain('Page introduction')
+    button('errors').click()
+    await nextTick()
+    const errors = root.querySelector('[data-tool-detail-id="errors"]')?.textContent
+    expect(errors).not.toContain('WEB_')
+    for (const label of ['章节无效', '续读位置无效', '找不到该网页', '仅加载了网页框架'])
+      expect(errors).toContain(label)
+  })
+
+  it('groups fragments by page, deduplicates title-prefixed excerpts and keeps query variants and links distinct', async () => {
+    const page = { operation: 'fetch', ok: true, title: 'Guide', mode: 'http', provider: 'local', acquisitionIncomplete: false, outputTruncated: false } as const
+    const url = 'https://docs.example.org/article?v=1'
+    const urls = [`${url}#start`, `${url}#missing`, `${url}#end`, 'https://docs.example.org/article?v=2']
+    const { root } = mountTurn([{
+      ...readTool('fragments', 'completed'),
+      toolName: 'lexora_web_fetch',
+      presentation: {
+        card: 'web',
+        operation: 'fetch',
+        target: 'docs.example.org',
+        provider: null,
+        description: null,
+        truncated: false,
+        output: null,
+        result: { partial: false, items: [
+          { ...page, url: urls[0]!, excerpt: 'First', anchorFound: true },
+          { ...page, url: urls[1]!, excerpt: '# Guide First', anchorFound: false },
+          { ...page, url: urls[2]!, excerpt: 'Second', anchorFound: true },
+          { ...page, title: 'Updates', url: urls[3]!, excerpt: 'First' },
+        ] },
+      },
+    }])
+    const header = root.querySelector<HTMLButtonElement>('.buddy-chat-tool__header')!
+    expect(header.getAttribute('aria-label')).toBe('读取网页 · Guide, Updates · docs.example.org')
+    header.click()
+    await nextTick()
+    const detail = root.querySelector('[data-tool-detail-id="fragments"]')!
+    expect([...detail.querySelectorAll('blockquote')].map(node => node.textContent)).toEqual(['First', 'Second', 'First'])
+    expect([...detail.querySelectorAll('a')].map(node => node.href)).toEqual([urls[0], urls[2], urls[3]])
+    expect(detail.textContent?.match(/Guide/g)).toHaveLength(1)
+    expect(detail.textContent?.match(/有 1 个指定片段未找到/g)).toHaveLength(1)
+  })
+
+  it('shows three search sources initially without treating more available sources as an error', async () => {
+    const sources = Array.from({ length: 5 }, (_, index) => ({ title: `Result ${index}`, url: `https://example.org/${index}` }))
+    const { root } = mountTurn([{
+      ...readTool('results', 'completed'),
+      toolName: 'lexora_web_search',
+      presentation: {
+        card: 'web',
+        operation: 'search',
+        target: 'topic · example.org',
+        provider: null,
+        description: null,
+        truncated: false,
+        output: null,
+        result: { partial: false, items: [{ operation: 'search', ok: true, query: 'topic', provider: 'google', sources }] },
+      },
+    }])
+    const header = root.querySelector<HTMLButtonElement>('.buddy-chat-tool__header')!
+    expect(header.querySelector('.buddy-chat-tool__summary')?.textContent).toBe('topic')
+    expect(header.querySelector('.buddy-chat-tool__context')?.textContent).toBe('example.org')
+    header.click()
+    await nextTick()
+    const detail = root.querySelector('[data-tool-detail-id="results"]')!
+    const more = detail.querySelector('button')!
+    expect(detail.querySelectorAll('a')).toHaveLength(3)
+    expect(more.textContent).toContain('显示其余 2 条')
+    more.click()
+    await nextTick()
+    expect(more.getAttribute('aria-expanded')).toBe('true')
+    expect(detail.querySelectorAll('a')).toHaveLength(5)
+    more.click()
+    await nextTick()
+    expect(detail.querySelectorAll('a')).toHaveLength(3)
+  })
+
   it('keeps details usable when a disclosure is reopened before its leave transition finishes', async () => {
     const { root } = mountTurn([readTool('one', 'completed'), readTool('two', 'completed')])
     const header = root.querySelector<HTMLButtonElement>('.buddy-chat-activity-group__header')!
@@ -440,6 +642,7 @@ function panel(id: string, actor: ChatAgentPanelNode['actor'] = 'user', action: 
 function mountTurn(nodes: ChatAgentTurnNode[], status: ChatAgentTurn['status'] = 'running') {
   const turn = shallowRef<ChatAgentTurn>({ branchId: 'branch', runId: 'run', completedAt: null, finalMessageId: null, nodes, processMessageIds: [], progress: null, reasoningLevel: null, startedAt: '2026-09-09T00:00:00Z', status, triggeringMessageId: 'question', usage: null })
   const stopping = shallowRef(false)
+  const links: string[] = []
   const root = document.createElement('div')
   document.body.append(root)
   const app = createApp({
@@ -451,7 +654,7 @@ function mountTurn(nodes: ChatAgentTurnNode[], status: ChatAgentTurn['status'] =
         appSidebarCollapsed: shallowRef(false),
         chat: shallowRef({ ...DEFAULT_DESKTOP_CHAT_PREFERENCES, permissionMode: 'policy_approval' }),
       })
-      useProvideChatContent({ openWebLink: () => {}, canPreviewFile: () => false, previewFile: () => {}, writeClipboardText: async () => {} })
+      useProvideChatContent({ openWebLink: url => links.push(url), canPreviewFile: () => false, previewFile: () => {}, writeClipboardText: async () => {} })
       return () => h(NMessageProvider, null, { default: () => [
         h(BuddyChatAgentTurn, { language: 'zh-CN', turn: turn.value, awaitingOutput: true }),
         h(BuddyChatRunActivity, { language: 'zh-CN', turn: turn.value, stopping: stopping.value }),
@@ -463,7 +666,7 @@ function mountTurn(nodes: ChatAgentTurnNode[], status: ChatAgentTurn['status'] =
     app.unmount()
     root.remove()
   })
-  return { root, turn, stopping }
+  return { root, turn, stopping, links }
 }
 
 function readTool(id: string, status: ChatAgentToolNode['status']): ChatAgentToolNode & { presentation: Extract<ChatAgentToolNode['presentation'], { card: 'read' }> } {

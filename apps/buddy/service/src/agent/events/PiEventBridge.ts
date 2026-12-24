@@ -349,14 +349,15 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
     event: AgentSessionEvent,
     sourceMessageId: string | undefined,
   ): Promise<void> {
-    if (event.type === 'entry_appended' && event.entry.type === 'usage' && event.entry.kind === 'cache_warm') {
+    if (event.type === 'entry_appended' && event.entry.type === 'usage' && (event.entry.kind === 'cache_warm' || event.entry.kind === 'web_search')) {
       const { entry } = event
+      const purpose = entry.kind === 'web_search' ? 'tool' : 'cache_warm'
       await this.#eventWriter.drain()
-      await this.#recordUsageWithDegradation('cache_warm', () => this.#usage.record({
+      await this.#recordUsageWithDegradation(purpose, () => this.#usage.record({
         createdAt: entry.timestamp,
         model: entry.model,
         provider: entry.provider,
-        purpose: 'cache_warm',
+        purpose,
         runId: this.#runId,
         sourceEntryId: entry.id,
         usage: entry.usage,

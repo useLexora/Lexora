@@ -3,6 +3,8 @@ import { BROWSER_ACTION_KINDS } from '../browser'
 import { BUDDY_ATTACHMENT_COUNT_LIMIT } from '../conversation/attachmentPolicy'
 import { imageGenerationFailureSchema, imageRequestRefSchema } from '../images/imageGeneration'
 import { imageSourceSchema } from '../images/imagePreferences'
+import { isHttpEndpointUrl } from '../network/networkSecurity'
+import { WEB_SEARCH_PROVIDERS, webErrorCodeSchema, webSearchWeakReasonSchema } from '../network/webProtocol'
 import { shellDialectSchema } from '../shell/shellProgram'
 
 const legacyDirectoryScopeRelationSchema = z.enum([
@@ -51,6 +53,115 @@ export const imageToolPresentationSchema = z.object({
   request: imageRequestRefSchema.optional(),
 }).strict()
 
+export const WEB_CARD_LIMITS = { items: 4, sources: 12, title: 300, snippet: 240, query: 512, url: 4096, excerpt: 600, sections: 16, attempts: WEB_SEARCH_PROVIDERS.length + 1 } as const
+
+export function webToolProvider(value: unknown) {
+  if (typeof value === 'string' && value.endsWith('-native'))
+    return 'native'
+  return value === 'local' || value === 'official' ? value : WEB_SEARCH_PROVIDERS.find(provider => provider === value) ?? null
+}
+
+export function isWebSourceUrl(value: string) {
+  if (value.length > WEB_CARD_LIMITS.url || !/^https?:\/\//i.test(value) || /[\s\\]/.test(value) || !isHttpEndpointUrl(value))
+    return false
+  const url = new URL(value)
+  const keys = [...url.searchParams.keys()]
+  if (url.hash.includes('=')) {
+    const fragment = url.hash.slice(1)
+    keys.push(...new URLSearchParams(fragment).keys())
+    if (fragment.includes('?'))
+      keys.push(...new URLSearchParams(fragment.slice(fragment.indexOf('?') + 1)).keys())
+  }
+  return !keys.some(key => /(?:api[-_]?key|token|authorization|password|secret|credential|signature|^sig)$/i.test(key))
+}
+
+const webSourceUrlSchema = z.string().max(WEB_CARD_LIMITS.url).refine(isWebSourceUrl)
+const webSourceSchema = z.object({
+  url: webSourceUrlSchema,
+  title: z.string().min(1).max(WEB_CARD_LIMITS.title),
+  snippet: z.string().min(1).max(WEB_CARD_LIMITS.snippet).optional(),
+  cited: z.boolean().optional(),
+}).strict()
+const webProvider = z.string().min(1).max(256)
+export const webToolCodeSchema = webErrorCodeSchema.or(z.literal('WEB_CURSOR_INVALID_OR_EXPIRED'))
+const webResultFields = {
+  ok: z.boolean(),
+  provider: webProvider.nullable(),
+  code: webToolCodeSchema.optional(),
+  attempted: z.array(z.union([
+    webProvider,
+    z.object({ provider: webProvider, code: webErrorCodeSchema }).strict(),
+    z.object({ provider: webProvider, code: z.null(), quality: z.literal('weak'), reason: webSearchWeakReasonSchema }).strict(),
+  ])).max(WEB_CARD_LIMITS.attempts).optional(),
+}
+const webResultItemSchema = z.discriminatedUnion('operation', [
+  z.object({
+    ...webResultFields,
+    operation: z.literal('search'),
+    query: z.string().max(WEB_CARD_LIMITS.query),
+    quality: z.enum(['strong', 'weak', 'empty']).optional(),
+    reason: webSearchWeakReasonSchema.optional(),
+    sources: z.array(webSourceSchema).max(WEB_CARD_LIMITS.sources),
+    sourcesTruncated: z.literal(true).optional(),
+  }).strict().refine(({ quality, reason, ok, code }) => {
+    if (quality === 'weak')
+      return ok && reason !== undefined
+    if (reason !== undefined)
+      return false
+    if (quality === 'empty')
+      return !ok && (code === 'WEB_EMPTY_CONTENT' || code === 'WEB_DOMAIN_MISMATCH')
+    return quality === undefined || ok
+  }),
+  z.object({
+    ...webResultFields,
+    operation: z.literal('fetch'),
+    url: webSourceUrlSchema.nullable(),
+    title: z.string().max(WEB_CARD_LIMITS.title),
+    mode: z.enum(['http', 'remote', 'render', 'snapshot']).nullable(),
+    outputTruncated: z.boolean(),
+    acquisitionIncomplete: z.boolean(),
+    excerpt: z.string().min(1).max(WEB_CARD_LIMITS.excerpt).optional(),
+    found: z.boolean().optional(),
+    anchorFound: z.boolean().optional(),
+    sectionCount: z.number().int().positive().max(WEB_CARD_LIMITS.sections).optional(),
+  }).strict().refine((item) => {
+    if (item.attempted?.some(attempt => typeof attempt !== 'string' && attempt.code === null))
+      return false
+    return item.ok
+      ? item.found !== false || !item.excerpt
+      : !item.excerpt && item.found === undefined && item.anchorFound === undefined && item.sectionCount === undefined
+  }),
+])
+export type WebResultItem = z.infer<typeof webResultItemSchema>
+export type WebSource = z.infer<typeof webSourceSchema>
+
+export const webToolPresentationSchema = previewSchema.extend({
+  card: z.literal('web'),
+  operation: z.enum(['search', 'fetch']),
+  target: z.string().max(4096),
+  provider: z.string().max(256).nullable(),
+  result: z.object({
+    partial: z.boolean(),
+    items: z.array(webResultItemSchema).min(1).max(WEB_CARD_LIMITS.items),
+  }).strict().optional(),
+}).strict().refine(({ operation, result }) => !result || (
+  result.items.every(item => item.operation === operation)
+  && result.items.reduce((n, item) => n + (item.operation === 'search' ? item.sources.length : 0), 0) <= WEB_CARD_LIMITS.sources
+))
+export type WebToolPresentation = z.infer<typeof webToolPresentationSchema>
+
+export function visibleWebFetchLabel(value: string) {
+  return /^(?:src|doc):[\w-]+(?:\s|$)/i.test(value.trim()) ? '' : value
+}
+
+export function webToolTarget({ operation, result, target }: WebToolPresentation) {
+  const items = result?.items ?? []
+  if (operation === 'search')
+    return target || (items[0]?.operation === 'search' ? items[0].query : '')
+  const hosts = new Set(items.flatMap(item => item.operation === 'fetch' && item.url ? [new URL(item.url).hostname] : []))
+  return hosts.size ? [...hosts].join(' · ').slice(0, 4096) : visibleWebFetchLabel(target)
+}
+
 export const buddyToolPresentationSchema = z.discriminatedUnion('card', [
   previewSchema.extend({
     card: z.literal('session'),
@@ -58,12 +169,7 @@ export const buddyToolPresentationSchema = z.discriminatedUnion('card', [
     title: z.string().max(200).nullable(),
     target: z.string().max(4096).nullable(),
   }).strict(),
-  previewSchema.extend({
-    card: z.literal('web'),
-    operation: z.enum(['search', 'fetch']),
-    target: z.string().max(4096),
-    provider: z.string().max(256).nullable(),
-  }).strict(),
+  webToolPresentationSchema,
   previewSchema.extend({
     argumentNames: z.array(z.string().min(1).max(256)).max(32),
     card: z.literal('generic'),
