@@ -7,7 +7,6 @@ import type { ConversationTreeRepository } from '../storage/conversationTreeRepo
 import type { SessionReferenceRepository } from '../storage/sessionReferenceRepository'
 import type { SessionReferenceSource } from './sessionReferenceToolContract'
 import { isUtf8 } from 'node:buffer'
-import { readBuddyUserMessageContent } from '../../../shared/conversation/buddyUserContent'
 import { decodeReadText, detectBinaryReadFormat } from '../agent/files/readFileContent'
 import { historicalComposerSources } from '../attachments/historicalComposerSources'
 import { detectReadingImageMime } from '../images/detectReadingImageMime'
@@ -15,11 +14,11 @@ import { detectReadingImageMime } from '../images/detectReadingImageMime'
 import { createSessionQuery, readSessionText, sessionMessageReferences, sessionMessageText } from './sessionReferenceText'
 
 export interface SessionReferenceServices {
-  conversations: Pick<ConversationRepository, 'findById' | 'findMessageById' | 'findMessageIdAtOffset' | 'listBranchMessages' | 'listMessagePage'>
+  conversations: Pick<ConversationRepository, 'findById' | 'findMessageById' | 'findMessageIdAtOffset' | 'findMessageWindow' | 'listResourceMessages' | 'listMessagePage'>
   snapshotsOnly?: boolean
-  attachments: Pick<AttachmentService, 'listForConversation'> & Partial<Pick<AttachmentService, 'readSnapshotBytes'>>
-  artifacts: Pick<ArtifactService, 'resolveConversationArtifactLocation'> & Partial<Pick<ArtifactService, 'materializeConversationArtifact'>>
-  publications: Pick<ConversationTreeRepository, 'listPublications'>
+  attachments: Pick<AttachmentService, 'listForMessages'> & Partial<Pick<AttachmentService, 'readSnapshotBytes'>>
+  artifacts: Pick<ArtifactService, 'resolveConversationArtifactLocations'> & Partial<Pick<ArtifactService, 'materializeConversationArtifact'>>
+  publications: Pick<ConversationTreeRepository, 'findMessageAuthor' | 'listPublishedArtifactIds'>
   references: SessionReferenceRepository
 }
 
@@ -62,13 +61,11 @@ export class SessionReferenceService {
   }
 
   readMessage(target: ConversationRecord, source: Extract<SessionReferenceSource, { kind: 'message' }>, input: { offset?: number, limit?: number }) {
-    const history = this.history(target).filter(message => message.role === 'user' || message.role === 'assistant')
-    const index = history.findIndex(message => message.id === source.messageId)
-    const message = history[index]
-    if (!message)
+    const branchId = this.requireCurrentBranch(target)
+    const window = this.#services.conversations.findMessageWindow(target.id, branchId, source.messageId, { before: 2, after: 2 })
+    if (!window)
       throw new Error('SESSION_REFERENCE_SOURCE_UNAVAILABLE')
-    const before = history.slice(Math.max(0, index - 2), index)
-    const after = history.slice(index + 1, index + 3)
+    const { before, message, after } = window
     const failures = this.#services.references.listModelFailures(target.id, [...before, message, ...after])
     const neighbour = (item: typeof message) => ({
       source: { kind: 'message' as const, messageId: item.id },
@@ -82,7 +79,7 @@ export class SessionReferenceService {
       source,
       role: message.role,
       runId: message.runId,
-      authorActorId: this.#services.publications.listPublications(target.id, target.activeBranchId!).find(material => material.kind === 'message' && material.messageId === message.id)?.actorId ?? null,
+      authorActorId: this.#services.publications.findMessageAuthor(target.id, branchId, message.id),
       createdAt: message.createdAt,
       hostFailure: failures.get(message.id),
       sessionReferences: sessionMessageReferences(message.role, message.content),
@@ -93,7 +90,7 @@ export class SessionReferenceService {
   }
 
   resolveResource(target: ConversationRecord, source: Exclude<SessionReferenceSource, { kind: 'message' }>): SessionResource {
-    const resource = this.listResources(target).find(candidate => sameSource(candidate.source, source))
+    const resource = this.listResources(target, source).find(candidate => sameSource(candidate.source, source))
     if (!resource)
       throw new Error('SESSION_REFERENCE_SOURCE_UNAVAILABLE')
     return resource
@@ -131,50 +128,57 @@ export class SessionReferenceService {
     }
   }
 
-  private history(target: ConversationRecord) {
-    if (this.requireSession(target.id).activeBranchId !== target.activeBranchId)
+  private requireCurrentBranch(target: ConversationRecord) {
+    const { activeBranchId } = this.requireSession(target.id)
+    if (activeBranchId !== target.activeBranchId)
       throw new Error('SESSION_REFERENCE_UNAVAILABLE')
-    return this.#services.conversations.listBranchMessages(target.id, target.activeBranchId!)
+    return activeBranchId
   }
 
-  private listResources(target: ConversationRecord): SessionResource[] {
-    const history = this.history(target)
-    const { snapshotsOnly } = this.#services
-    const attachments = this.#services.attachments.listForConversation(target.id)
+  private listResources(target: ConversationRecord, requested?: SessionResource['source']): SessionResource[] {
+    const branchId = this.requireCurrentBranch(target)
+    const { snapshotsOnly, conversations } = this.#services
     const resources: SessionResource[] = []
-    for (const option of historicalComposerSources(history, attachments, target.id, target.activeBranchId!)) {
-      const origin = option.source
-      if (!('messageId' in origin) || option.sizeBytes === null)
-        continue
-      const message = history.find(message => message.id === origin.messageId)!
-      const source: SessionResource['source'] = 'resourceId' in origin
-        ? { kind: 'resource', messageId: origin.messageId, resourceId: origin.resourceId }
-        : { kind: 'attachment', messageId: origin.messageId, attachmentId: origin.attachmentId }
-      const attachmentId = 'attachmentId' in origin
-        ? origin.attachmentId
-        : readSnapshotAttachmentId(message.content, origin.resourceId)
-      const attachment = attachments.find(item => item.id === attachmentId && item.messageId === message.id)
-      if ((attachmentId || snapshotsOnly) && !attachment)
-        continue
-      const path = attachment?.storedPath ?? option.path
-      if (!path)
-        continue
-      resources.push({
-        source,
-        attachmentId,
-        name: attachment?.name ?? option.name,
-        kind: attachment ? 'file' : option.kind ?? 'file',
-        mimeType: attachment?.mimeType ?? option.mimeType,
-        sizeBytes: attachment?.sizeBytes ?? option.sizeBytes,
-        createdAt: message.createdAt,
-        description: sessionMessageText(message.role, message.content, snapshotsOnly).slice(0, 400) || null,
-        storage: attachment ? 'snapshot' : 'live',
-        path,
-      })
+    if (requested?.kind !== 'artifact') {
+      const history = requested
+        ? [conversations.findMessageById(requested.messageId, { conversationId: target.id, branchId })].filter(item => item !== null)
+        : conversations.listResourceMessages(target.id, branchId)
+      const attachments = this.#services.attachments.listForMessages(target.id, history.map(message => message.id))
+      for (const { message, candidates } of historicalComposerSources(history, attachments, target.id, branchId)) {
+        const description = sessionMessageText(message.role, message.content, snapshotsOnly).slice(0, 400) || null
+        for (const { option, attachmentId, attachment } of candidates) {
+          const origin = option.source
+          if (!('messageId' in origin) || option.sizeBytes === null)
+            continue
+          if ((attachmentId || snapshotsOnly) && attachment?.messageId !== message.id)
+            continue
+          const path = attachment?.storedPath ?? option.path
+          if (!path)
+            continue
+          resources.push({
+            source: 'resourceId' in origin
+              ? { kind: 'resource', messageId: origin.messageId, resourceId: origin.resourceId }
+              : { kind: 'attachment', messageId: origin.messageId, attachmentId: origin.attachmentId },
+            attachmentId,
+            name: attachment?.name ?? option.name,
+            kind: attachment ? 'file' : option.kind ?? 'file',
+            mimeType: attachment?.mimeType ?? option.mimeType,
+            sizeBytes: attachment?.sizeBytes ?? option.sizeBytes,
+            createdAt: message.createdAt,
+            description,
+            storage: attachment ? 'snapshot' : 'live',
+            path,
+          })
+        }
+      }
     }
-    const artifactIds = new Set(this.#services.publications.listPublications(target.id, target.activeBranchId!).flatMap(material => material.kind === 'output' ? material.artifacts.map(artifact => artifact.artifactId) : []))
-    for (const artifactId of artifactIds) {
-      const location = this.#services.artifacts.resolveConversationArtifactLocation(target.id, artifactId)
+    if (requested && requested.kind !== 'artifact')
+      return resources
+    const published = this.#services.publications.listPublishedArtifactIds(target.id, branchId)
+    const ids = requested ? published.filter(id => id === requested.artifactId) : published
+    const locations = this.#services.artifacts.resolveConversationArtifactLocations(target.id, ids)
+    for (const [index, location] of locations.entries()) {
+      const artifactId = ids[index]!
       const artifact = location.resource
       if (snapshotsOnly && (!location.linuxSnapshot || artifact.kind !== 'file' || artifact.conversationId !== target.id || artifact.id !== artifactId))
         continue
@@ -192,10 +196,6 @@ export class SessionReferenceService {
     }
     return resources.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt) || JSON.stringify(a.source).localeCompare(JSON.stringify(b.source)))
   }
-}
-
-function readSnapshotAttachmentId(content: unknown, resourceId: string): string | undefined {
-  return readBuddyUserMessageContent(content)?.resourceSnapshots.find(snapshot => snapshot.resourceId === resourceId)?.attachmentId
 }
 
 export function sameSource(left: SessionReferenceSource, right: SessionReferenceSource): boolean {

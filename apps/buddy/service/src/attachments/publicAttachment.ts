@@ -1,5 +1,5 @@
 import type { LocalAttachment } from '../../../shared/conversation/attachmentApi'
-import type { AttachmentRecord } from '../storage/attachmentRepository'
+import type { AttachmentRecord, AttachmentRepository } from '../storage/attachmentRepository'
 import { getAttachmentKind } from '../../../shared/conversation/attachmentPolicy'
 import { readBuddyUserMessageContent } from '../../../shared/conversation/buddyUserContent'
 
@@ -17,27 +17,30 @@ export function toPublicAttachment(record: AttachmentRecord): LocalAttachment {
 
 export function withMessageAttachments<
   Item extends { content?: unknown, kind?: string },
->(items: readonly Item[], attachments: readonly AttachmentRecord[]) {
-  const readAttachments = createMessageAttachmentReader(attachments)
-  return items.map((item) => {
-    if (item.kind && item.kind !== 'message')
-      return item
-    return {
-      ...item,
-      attachments: readAttachments(item.content),
-    }
+>(items: readonly Item[], conversationId: string, source: Pick<AttachmentRepository, 'listForConversationByIds'>) {
+  const references = items.map(item => item.kind && item.kind !== 'message' ? null : readMessageAttachmentIds(item.content))
+  const ids = references.flatMap(reference => reference ?? [])
+  const readAttachments = createAttachmentIdReader(source.listForConversationByIds(conversationId, ids))
+  return items.map((item, index) => {
+    const reference = references[index]
+    return reference ? { ...item, attachments: readAttachments(reference) } : item
   })
 }
 
 export function createMessageAttachmentReader(attachments: readonly AttachmentRecord[]) {
+  const readAttachments = createAttachmentIdReader(attachments)
+  return (content: unknown) => readAttachments(readMessageAttachmentIds(content))
+}
+
+function createAttachmentIdReader(attachments: readonly AttachmentRecord[]) {
   const byId = new Map(attachments.map(record => [record.id, record]))
-  return (content: unknown) => readMessageAttachmentIds(content).flatMap((id) => {
+  return (ids: readonly string[]) => ids.flatMap((id) => {
     const attachment = byId.get(id)
     return attachment ? [toPublicAttachment(attachment)] : []
   })
 }
 
-function readMessageAttachmentIds(content: unknown): string[] {
+export function readMessageAttachmentIds(content: unknown): string[] {
   const structured = readBuddyUserMessageContent(content)
   if (structured)
     return structured.resourceSnapshots.flatMap(snapshot => snapshot.attachmentId ? [snapshot.attachmentId] : [])

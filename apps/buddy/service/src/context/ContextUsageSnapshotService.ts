@@ -14,7 +14,6 @@ import type { RunEventReader } from '../events/RunEventPorts'
 import type { ProviderExecutionModelResolver } from '../providers/ProviderExecutionModelResolver'
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import type { ComposerDraftRepository } from '../storage/composerDraftRepository'
-import type { ConversationHistoryRepository } from '../storage/conversationHistoryRepository'
 import type { ConversationRepository } from '../storage/conversationRepository'
 import type { RunRepository } from '../storage/runRepository'
 import type { ThreadBindingRepository } from '../storage/threadBindingRepository'
@@ -59,8 +58,7 @@ export interface ContextUsageSnapshotServiceOptions {
     BuddySessionBlueprintService,
     'createForConversation' | 'createForDraft'
   >
-  conversations: Pick<ConversationRepository, 'findById'>
-    & Pick<ConversationHistoryRepository, 'listBranches' | 'findMessageById'>
+  conversations: Pick<ConversationRepository, 'findById' | 'hasBranch' | 'findMessageById'>
   models: Pick<ProviderExecutionModelResolver, 'resolveSession'>
   paths: Pick<BuddyDataPaths, 'conversationsDirectory'>
   sessionExtensionServices: BuddySessionExtensionServices
@@ -111,9 +109,7 @@ export class ContextUsageSnapshotService implements ContextUsageSnapshotReader {
         || conversation.approvalPolicy !== input.approvalPolicy
         || conversation.executionProfile !== input.executionProfile
         || !input.branchId
-        || !this.#options.conversations.listBranches(conversation.id).some(
-          branch => branch.id === input.branchId,
-        )
+        || !this.#options.conversations.hasBranch(conversation.id, input.branchId)
       )
     ) {
       throw new BuddyServiceError('VALIDATION_FAILED')

@@ -57,6 +57,7 @@ export class DesktopProductCommands {
       method: input.method,
       envelope: { commandId: input.commandId, dataGeneration: connection.identity.dataGeneration, expectedServiceInstanceId: connection.identity.serviceInstanceId, intent: input.intent },
       recovery: input.recovery,
+      initialState: input.method === 'composerDrafts.save' || input.method === 'chat.startTurn' ? 'uncertain' : 'prepared',
     })
     let admission = await admit()
     while (admission.status === 'blocked') {
@@ -73,11 +74,11 @@ export class DesktopProductCommands {
       admission = await admit()
     }
     const { record } = admission
-    if (this.#connection !== connection)
-      return { state: 'connection_replaced', record }
     if (admission.status === 'existing')
-      return this.#reconcile(record)
-    const uncertain = await this.outbox.markUncertain(record)
+      return this.#connection === connection ? this.#reconcile(record) : { state: 'connection_replaced', record }
+    if (record.state === 'prepared' && this.#connection !== connection)
+      return { state: 'connection_replaced', record }
+    const uncertain = record.state === 'uncertain' ? record : await this.outbox.markUncertain(record)
     if (this.#connection !== connection)
       return { state: 'connection_replaced', record: await this.outbox.confirmAbsent(uncertain) }
     try {

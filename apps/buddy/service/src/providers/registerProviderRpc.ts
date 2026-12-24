@@ -20,7 +20,7 @@ export function registerProviderCatalogRpc(options: RegisterProviderRpcOptions):
   disposers.push(registerRuntimeRequest(options.rpc, providersRpc.listModels, async (input) => {
     await options.refreshCapabilities?.()
     const models = await options.service.listModels(input.providerId ?? undefined)
-    return models.map(model => toRuntimeModelOption(options.service.executionModels, model))
+    return toRuntimeModelOptions(options.service.executionModels, models)
   }))
   disposers.push(registerRuntimeRequest(options.rpc, providersRpc.getModelSnapshot, () => {
     return options.service.getModelSnapshot()
@@ -85,7 +85,7 @@ export function registerProviderRpc(options: RegisterProviderRpcOptions): () => 
       input.modelIds,
       input.enabled,
     )
-    return models.map(model => toRuntimeModelOption(options.service.executionModels, model))
+    return toRuntimeModelOptions(options.service.executionModels, models)
   }))
   disposers.push(registerRuntimeRequest(options.rpc, providersRpc.removeModel, async (input) => {
     await options.service.removeModel(input.providerId, input.modelId)
@@ -127,7 +127,7 @@ export function registerProviderRpc(options: RegisterProviderRpcOptions): () => 
   }))
   disposers.push(registerRuntimeRequest(options.rpc, providersRpc.syncModels, async (input) => {
     const models = await options.service.syncModels(input.providerId)
-    return models.map(model => toRuntimeModelOption(options.service.executionModels, model))
+    return toRuntimeModelOptions(options.service.executionModels, models)
   }))
   disposers.push(registerRuntimeRequest(options.rpc, providersRpc.refreshModelSnapshot, async () => {
     const snapshot = await options.service.refreshModelSnapshot()
@@ -146,6 +146,13 @@ export function registerProviderRpc(options: RegisterProviderRpcOptions): () => 
   }))
 
   return () => disposers.splice(0).forEach(dispose => dispose())
+}
+
+function toRuntimeModelOptions(resolver: ProviderExecutionModelResolver, models: readonly BuddyModel[]) {
+  if (!models.length)
+    return []
+  const reader = resolver.serviceTierReader([...new Set(models.map(model => model.providerId))])
+  return models.map(model => toRuntimeModelOption(reader, model))
 }
 
 function toRuntimeModelOption(

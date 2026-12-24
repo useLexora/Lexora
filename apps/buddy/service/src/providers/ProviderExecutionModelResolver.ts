@@ -16,6 +16,12 @@ import {
 } from './ProviderFailure'
 import { modelParametersOverrideSchema } from './providerSchemas'
 
+interface ServiceTierInput {
+  api: string
+  modelId: string
+  providerId: string
+}
+
 export interface ProviderExecutionModelInput {
   contextWindow: number | null
   maxTokens: number | null
@@ -30,7 +36,7 @@ export interface ResolvedProviderSessionModel {
 
 export interface ProviderExecutionModelResolverOptions {
   isPluginAvailable?: (providerId: string) => boolean
-  builtins: Pick<BuiltinProviderConfigRepository, 'findById'>
+  builtins: Pick<BuiltinProviderConfigRepository, 'findById' | 'listSources'>
   configs?: Pick<ProviderConfigRepository, 'findById'>
   credentialStatus: ProviderCredentialStatus
   metadata: Pick<ModelMetadataCatalog, 'getModels'>
@@ -114,8 +120,18 @@ export class ProviderExecutionModelResolver {
     return this.#sessionRuntime
   }
 
-  getServiceTiers(input: { api: string, modelId: string, providerId: string }): ReadonlyArray<BuddyServiceTierOption> {
-    const providerId = this.resolveSourceProviderId(input.providerId)
+  serviceTierReader(ids: readonly string[]): Pick<ProviderExecutionModelResolver, 'getServiceTiers'> {
+    const sources = this.#builtins.listSources(ids)
+    return {
+      getServiceTiers: input => this.getSourceServiceTiers(input, sources.get(input.providerId) ?? input.providerId),
+    }
+  }
+
+  getServiceTiers(input: ServiceTierInput): ReadonlyArray<BuddyServiceTierOption> {
+    return this.getSourceServiceTiers(input, this.resolveSourceProviderId(input.providerId))
+  }
+
+  getSourceServiceTiers(input: Pick<ServiceTierInput, 'api' | 'modelId'>, providerId: string): ReadonlyArray<BuddyServiceTierOption> {
     const supportsFast = (providerId === 'openai-codex' && input.api === 'openai-codex-responses')
       || (providerId === 'openai' && input.api === 'openai-responses'
         && this.#metadata.getModels('openai').some(model => model.id === input.modelId && model.fastMode))

@@ -893,6 +893,61 @@ describe('browserHost sessions and navigation', () => {
     })
   })
 
+  it.each(['stop', 'replace'] as const)('discards a pending load failure on %s during settlement', async (interruption) => {
+    vi.useFakeTimers()
+    const fixture = createFixture()
+    try {
+      const { sessionId } = fixture.host.ensureSession('conversation-1')
+      const replacement = 'https://example.com/replacement'
+      fixture.webContents.loadURL.mockRejectedValueOnce(new Error('ERR_CONNECTION_RESET'))
+      const opening = fixture.host.navigate(sessionId, 'https://example.com/first')
+      await vi.advanceTimersByTimeAsync(75)
+      expect(fixture.host.getState(sessionId).status).toBe('loading')
+
+      if (interruption === 'stop')
+        fixture.host.stop(sessionId)
+      else
+        await fixture.host.navigate(sessionId, replacement)
+      await vi.advanceTimersByTimeAsync(250)
+      await opening
+      expect(fixture.host.getState(sessionId)).toMatchObject({
+        status: interruption === 'stop' ? 'idle' : 'ready',
+        url: interruption === 'stop' ? 'about:blank' : replacement,
+        error: null,
+      })
+
+      const next = 'https://example.com/next'
+      fixture.webContents.emit('did-start-navigation', {}, next, false, true)
+      expect(fixture.host.getState(sessionId)).toMatchObject({ status: 'loading', pendingUrl: next })
+    }
+    finally {
+      fixture.host.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('fails an aborted load without a replacement at the settlement deadline and accepts a fresh navigation', async () => {
+    vi.useFakeTimers()
+    const fixture = createFixture()
+    try {
+      const { sessionId, pageId } = fixture.host.ensureSession('conversation-1')
+      fixture.webContents.loadURL.mockRejectedValueOnce(new Error('ERR_ABORTED'))
+      const error = { code: 'BROWSER_PAGE_FAILED', message: 'Browser navigation did not settle after the initial load was replaced' }
+      const failure = expect(fixture.host.navigate(sessionId, 'https://example.com/aborted')).rejects.toMatchObject(error)
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(fixture.host.getState(sessionId)).toMatchObject({ status: 'loading', error: null })
+      await vi.advanceTimersByTimeAsync(2)
+      await failure
+      expect(fixture.host.getState(sessionId)).toMatchObject({ pageId, status: 'error', error })
+      const url = 'https://example.com/fresh'
+      await expect(fixture.host.navigate(sessionId, url)).resolves.toMatchObject({ pageId, status: 'ready', url, error: null })
+    }
+    finally {
+      fixture.host.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('returns Chromium network failures without retrying the navigation', async () => {
     const fixture = createFixture()
     const session = fixture.host.ensureSession('conversation-1')

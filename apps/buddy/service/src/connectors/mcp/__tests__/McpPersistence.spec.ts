@@ -57,7 +57,7 @@ describe('mCP persisted data', () => {
       expect(await readFile(first.path, 'utf8')).toBe('original result')
       expect(await readFile(second.path, 'utf8')).toBe('next result')
       expect(service.resolveConversationArtifactLocation('conversation', first.artifactId).canonicalPath).toBe(first.path)
-      expect(service.listConversationArtifacts('conversation')).toHaveLength(2)
+      expect(service.listRecentArtifactLocations('conversation')).toHaveLength(2)
     }
     finally {
       database.close()

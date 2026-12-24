@@ -169,8 +169,10 @@ export class ProviderService {
       modelRuntime: options.modelRuntime,
       models: options.providers.models,
       supportsOperation: (providerId, type) => {
+        if (type === 'chat')
+          return true
         const source = this.#builtins.findById(providerId)?.builtinProviderId
-        return type === 'chat' || !((source === 'openai' || source === 'openai-codex') && this.#credentialStatus.type(providerId) === 'oauth')
+        return !((source === 'openai' || source === 'openai-codex') && this.#credentialStatus.type(providerId) === 'oauth')
       },
     })
     this.#states = options.providers.states
@@ -262,7 +264,20 @@ export class ProviderService {
   }
 
   pluginProviderIds(): string[] {
-    return [...new Set([...this.#plugins.keys(), ...this.#states.list().map(state => state.providerId).filter(id => id.startsWith(pluginProviderPrefix))])]
+    return this.#pluginIds(this.#states.list().map(state => state.providerId))
+  }
+
+  #pluginIds(ids: string[]): string[] {
+    return [...new Set([...this.#plugins.keys(), ...ids.filter(id => id.startsWith(pluginProviderPrefix))])]
+  }
+
+  #providerIndex() {
+    const builtin = new Map(this.#builtins.list().map(provider => [provider.id, provider]))
+    const custom = new Map(this.#configs.list().map(provider => [provider.id, provider]))
+    const states = new Map(this.#states.list().map(state => [state.providerId, state]))
+    const ids = new Set([...builtin.keys(), ...custom.keys(), ...this.#pluginIds([...states.keys()])])
+    const capabilities = Map.groupBy(this.#capabilityModels, model => model.providerId)
+    return { builtin, custom, states, ids, capabilities }
   }
 
   async applyPluginProvider(id: string, provider: Provider | undefined, descriptors: readonly ExtensionModel[] | undefined): Promise<void> {
@@ -313,14 +328,20 @@ export class ProviderService {
 
   async listProviders(): Promise<readonly BuddyProvider[]> {
     const credentials = await this.#credentialStatus.refresh()
-    const customProviders = new Map(this.#configs.list().map(provider => [provider.id, provider]))
-    const providerStates = new Map(this.#states.list().map(state => [state.providerId, state]))
+    const index = this.#providerIndex()
+    for (const id of index.capabilities.keys()) {
+      if (id?.startsWith(pluginProviderPrefix))
+        index.ids.add(id)
+    }
+    if (!index.ids.size)
+      return []
+    const ids = [...index.ids]
     const modelSummaries = this.#modelCatalog.summarize()
-    const builtinInstances = new Map(this.#builtins.list().map(instance => [instance.id, instance]))
-    const instanceIds = new Set([...builtinInstances.keys(), ...customProviders.keys(), ...this.pluginProviderIds(), ...this.#capabilityModels.flatMap(item => item.providerId?.startsWith('plugin:') ? [item.providerId] : [])])
-    const providers = [...instanceIds].map((id) => {
+    const active = Map.groupBy(this.#getActiveRuns(), run => run.provider)
+    const headers = this.#requestHeaders.listForProviders(ids)
+    const providers = ids.map((id) => {
       const provider = this.#modelRuntime.getProvider(id)
-      const capabilities = this.#capabilityModels.filter(item => item.providerId === id)
+      const capabilities = index.capabilities.get(id) ?? []
       const capabilityPlugin = capabilities.find(item => item.plugin)?.plugin
       const chatPlugin = this.#plugins.get(id)?.[0]
       const plugin = id.startsWith(pluginProviderPrefix)
@@ -328,10 +349,10 @@ export class ProviderService {
           ? { id: chatPlugin.extensionId, name: chatPlugin.providerName ?? chatPlugin.extensionName, managementPage: chatPlugin.managementPage }
           : capabilityPlugin ?? { id: id.slice(pluginProviderPrefix.length), name: id.slice(pluginProviderPrefix.length), managementPage: false }
         : undefined
-      const builtin = builtinInstances.get(id)
-      const custom = customProviders.get(id)
+      const builtin = index.builtin.get(id)
+      const custom = index.custom.get(id)
       const template = builtin ? this.#builtinTemplates.get(builtin.builtinProviderId) : undefined
-      const state = providerStates.get(id)
+      const state = index.states.get(id)
       const unauthenticated = custom?.authentication === 'none'
       const credential = plugin || unauthenticated || custom?.credentialRef === null ? null : credentials.lookup(id)
       const credentialUnavailable = credential === 'unknown'
@@ -342,7 +363,7 @@ export class ProviderService {
       const syncUnavailableReason = this.#syncUnavailableReason(custom, storedCredentialType, provider, credentialUnavailable)
       return buddyProviderSchema.parse({
         plugin: plugin ? { id: plugin.id, managementPage: plugin.managementPage } : undefined,
-        requestHeaders: this.#requestHeaders.list(id),
+        requestHeaders: headers.get(id) ?? [],
         id,
         builtinProviderId: builtin?.builtinProviderId ?? null,
         api: custom?.api ?? null,
@@ -356,7 +377,7 @@ export class ProviderService {
         credentialUnavailable,
         status: plugin ? provider || capabilities.some(item => item.available) ? 'available' : 'unavailable' : !provider ? 'unavailable' : unauthenticated ? 'available' : credentialUnavailable ? 'unavailable' : storedCredentialType ? 'available' : 'authentication_required',
         custom: Boolean(custom),
-        activeRunCount: this.#activeRunsForProvider(id).length,
+        activeRunCount: active.get(id)?.length ?? 0,
         added: true,
         enabled,
         enabledModelCount,
@@ -370,7 +391,7 @@ export class ProviderService {
 
   isPluginModelEnabled(extensionId: string, modelId: string): boolean {
     const providerId = `plugin:${extensionId}`
-    return this.#states.findByProviderId(providerId)?.enabled !== false && this.#modelCatalog.list(providerId).find(model => model.id === modelId)?.enabled !== false
+    return this.#states.findByProviderId(providerId)?.enabled !== false && this.#modelCatalog.isPluginModelEnabled(providerId, modelId)
   }
 
   getModelDisplayName(providerId: string, modelId: string): string | null {
@@ -973,16 +994,21 @@ export class ProviderService {
   }
 
   #capture() {
-    const builtin = new Map(this.#builtins.list().map(provider => [provider.id, provider]))
-    const custom = new Map(this.#configs.list().map(provider => [provider.id, provider]))
+    const { builtin, custom, states, ids, capabilities } = this.#providerIndex()
+    const providerIds = [...ids].sort()
+    const headers = this.#requestHeaders.listForProviders(providerIds)
     return {
-      providers: [...new Set([...builtin.keys(), ...custom.keys(), ...this.pluginProviderIds()])].sort().map(id => ({
+      providers: providerIds.map(id => ({
         id,
-        enabled: this.#states.findByProviderId(id)?.enabled ?? false,
-        presentation: { name: custom.get(id)?.displayName ?? builtin.get(id)?.displayName, description: custom.get(id)?.description, capabilities: this.#capabilityModels.filter(model => model.providerId === id).map(model => ({ modelId: model.modelId, available: model.available, plugin: model.plugin })) },
-        execution: { authentication: custom.get(id)?.authentication, credentialRef: custom.get(id)?.credentialRef, plugin: this.#plugins.get(id), api: custom.get(id)?.api, baseUrl: custom.get(id)?.baseUrl, builtin: builtin.get(id)?.builtinProviderId, headers: this.#requestHeaders.list(id) },
+        enabled: states.get(id)?.enabled ?? false,
+        presentation: { name: custom.get(id)?.displayName ?? builtin.get(id)?.displayName, description: custom.get(id)?.description, capabilities: (capabilities.get(id) ?? []).map(model => ({ modelId: model.modelId, available: model.available, plugin: model.plugin })) },
+        execution: { authentication: custom.get(id)?.authentication, credentialRef: custom.get(id)?.credentialRef, plugin: this.#plugins.get(id), api: custom.get(id)?.api, baseUrl: custom.get(id)?.baseUrl, builtin: builtin.get(id)?.builtinProviderId, headers: headers.get(id) ?? [] },
       })),
-      models: this.#modelCatalog.capture().map(({ model, execution }) => ({ model, execution: { ...execution, serviceTiers: this.executionModels.getServiceTiers({ providerId: model.providerId, modelId: model.id, api: model.api }) } })),
+      models: this.#modelCatalog.capture(custom).map(({ model, execution }) => {
+        const source = builtin.get(model.providerId)?.builtinProviderId ?? model.providerId
+        const serviceTiers = this.executionModels.getSourceServiceTiers({ modelId: model.id, api: model.api }, source)
+        return { model, execution: { ...execution, serviceTiers } }
+      }),
       defaultModel: (() => {
         const value = this.#defaultModel.find()
         return value ? { providerId: value.providerId, modelId: value.modelId, reasoning: value.reasoning } : null

@@ -1,7 +1,7 @@
 import type { Buffer } from 'node:buffer'
 import type { BuddyAttachmentUpload } from '../../../shared/conversation/attachmentPolicy'
 import type { AttachmentPreviewResult } from '../../../shared/runtime/attachmentHostProtocol'
-import type { AttachmentRecord, AttachmentRepository } from '../storage/attachmentRepository'
+import type { AttachmentRecord, AttachmentRepository, AttachmentStorageEntry } from '../storage/attachmentRepository'
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import type { AttachmentChange } from './attachmentEvents'
 import type { AttachmentInputScope } from './AttachmentInputReader'
@@ -35,6 +35,7 @@ export { AttachmentError } from './AttachmentError'
 export type { AttachmentRecoveryResult } from './AttachmentInputMaterializer'
 export { inferMimeType, normalizeAttachmentMetadata } from './attachmentMetadata'
 
+const RECONCILIATION_BATCH_SIZE = 32
 export const DRAFT_ATTACHMENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 export interface AttachmentServiceOptions {
   assertConversationWritable?: (conversationId: string) => void
@@ -453,12 +454,12 @@ export class AttachmentService {
       for (const record of records) {
         const id = !input.targetDraftId && record.draftId === input.draftId ? record.id : randomUUID()
         const storedPath = join(directory, `${id}${safeExtension(record.name)}`)
-        if (this.#leasedPaths.has(normalize(storedPath)) || this.#repository.listAll().some(owned => normalize(owned.storedPath) === normalize(storedPath)))
+        if (this.#leasedPaths.has(normalize(storedPath)) || this.#repository.ownedStoredPaths([storedPath]).size)
           throw new AttachmentError('VALIDATION_FAILED')
         lease(record.storedPath)
         lease(storedPath)
-        attemptedPaths.push(storedPath)
         const preparation = this.#repository.persistence?.prepare({ operationId, stagingDirectory: join(this.#paths.root, 'managed-files', 'staging'), availableBytes: await availableStorageBytes(directory), ownerInstance: this.#ownerInstance, kind: input.targetDraftId ? 'copy' : 'message', targetOwnerId: input.targetDraftId ?? input.messageId, path: storedPath, sizeBytes: record.sizeBytes, source: record })
+        attemptedPaths.push(storedPath)
         const proof = await publishFile(record.storedPath, storedPath, record.sizeBytes, this.#repository.persistence?.get(record.storedPath)?.sha256 ?? undefined, preparation?.temporaryPath ?? undefined)
         this.#repository.persistence?.publish(storedPath, proof)
         this.#publish('file-published', 'message', [id], operationId)
@@ -483,16 +484,18 @@ export class AttachmentService {
         throw error
       }
       try {
+        const owned = this.#repository.ownedStoredPaths(attemptedPaths)
+        const removable = attemptedPaths.filter(path => !owned.has(normalize(path)))
         if (this.#repository.persistence) {
-          this.#repository.persistence.settle(attemptedPaths.filter(path => this.#repository.persistence!.get(path)), 'rollback')
+          this.#repository.persistence.settle(attemptedPaths, 'rollback')
           releaseLeases()
-          await this.#collectFiles(attemptedPaths)
+          await this.#collectFiles(removable)
         }
         else {
-          await removeFiles(attemptedPaths)
+          await removeFiles(removable)
         }
         if (attemptedPaths.length)
-          this.#publish('cleanup-completed', 'rollback', bindings.map(binding => binding.id), operationId, attemptedPaths.length)
+          this.#publish('cleanup-completed', 'rollback', bindings.map(binding => binding.id), operationId, removable.length)
       }
       catch (cleanup) {
         this.#publish('cleanup-failed', 'rollback', bindings.map(binding => binding.id), operationId)
@@ -513,15 +516,16 @@ export class AttachmentService {
         try {
           if (outcome === 'retain')
             return
-          const owned = new Set(this.#repository.listAll().map(record => normalize(record.storedPath)))
-          if (outcome === 'commit' && bindings.some(binding => !owned.has(normalize(binding.storedPath))))
-            throw new Error('ATTACHMENT_OWNERSHIP_NOT_COMMITTED')
+          const targets = bindings.map(binding => binding.storedPath)
           const candidates = outcome === 'commit'
             ? bindings.flatMap(binding => binding.sourceDraftId ? [binding.sourceStoredPath] : [])
-            : bindings.map(binding => binding.storedPath)
+            : targets
+          const owned = this.#repository.ownedStoredPaths(outcome === 'commit' ? [...targets, ...candidates] : targets)
+          if (outcome === 'commit' && targets.some(path => !owned.has(normalize(path))))
+            throw new Error('ATTACHMENT_OWNERSHIP_NOT_COMMITTED')
           const removable = candidates.filter(path => !owned.has(normalize(path)))
           if (this.#repository.persistence) {
-            this.#repository.persistence.settle(bindings.map(binding => binding.storedPath), outcome)
+            this.#repository.persistence.settle(targets, outcome)
             releaseLeases()
             await this.#collectFiles(removable)
           }
@@ -737,7 +741,7 @@ export class AttachmentService {
   }
 
   async #releaseDraft(draftId: string): Promise<void> {
-    await this.#release(this.#repository.listAll().filter(record => record.draftId === draftId).map(record => record.id))
+    await this.#release(this.#repository.listIdsForDraft(draftId))
     const directory = this.#paths.draftAttachments(draftId)
     for (const path of [directory, dirname(directory)]) {
       try {
@@ -759,36 +763,31 @@ export class AttachmentService {
 
   async #reconcileStorage(): Promise<AttachmentStorageReconciliation> {
     this.#repository.persistence?.recover(this.#ownerInstance)
-    const records = this.#repository.listAll()
-    const ownedPaths = new Set(records.map(record => normalize(record.storedPath)))
+    const records = this.#repository.listForReconciliation()
     const invalidAttachmentIds: string[] = []
     const missingAttachmentIds: string[] = []
 
-    for (const record of records) {
-      if (this.#repository.persistence && !this.#repository.persistence.get(record.storedPath))
-        throw new Error('ATTACHMENT_CATALOG_INCOMPLETE')
-      try {
-        const metadata = await stat(record.storedPath)
-        if (!metadata.isFile() || metadata.size !== record.sizeBytes) {
-          invalidAttachmentIds.push(record.id)
-          this.#repository.persistence?.unavailable(record.storedPath)
-        }
-      }
-      catch (error) {
-        if (isFileNotFound(error)) {
-          missingAttachmentIds.push(record.id)
-          this.#repository.persistence?.unavailable(record.storedPath)
+    for (let offset = 0; offset < records.length; offset += RECONCILIATION_BATCH_SIZE) {
+      const batch = records.slice(offset, offset + RECONCILIATION_BATCH_SIZE)
+      const results = await Promise.allSettled(batch.map(inspectStoredAttachment))
+      for (const [index, result] of results.entries()) {
+        if (result.status === 'rejected')
+          throw result.reason
+        if (result.value === 'available')
           continue
-        }
-        throw error
+        const record = batch[index]!
+        const ids = result.value === 'missing' ? missingAttachmentIds : invalidAttachmentIds
+        ids.push(record.id)
+        this.#repository.persistence?.unavailable(record.storedPath)
       }
     }
 
     let removedOrphanFiles = 0
     if (this.#repository.persistence) {
-      removedOrphanFiles = await this.#collectFiles(this.#repository.persistence.candidates().map(file => file.path))
+      removedOrphanFiles = await this.#collectFiles(this.#repository.persistence.listCandidatePaths())
     }
     else {
+      const ownedPaths = new Set(records.map(record => normalize(record.storedPath)))
       const roots = [this.#paths.draftsDirectory]
       const conversationDirectories = await listDirectories(this.#paths.conversationsDirectory)
       roots.push(...conversationDirectories.map(directory => join(directory, 'inputs')))
@@ -812,7 +811,7 @@ export class AttachmentService {
     }
   }
 
-  async #pruneEmptyDraftDirectories(records: readonly AttachmentRecord[]): Promise<void> {
+  async #pruneEmptyDraftDirectories(records: readonly AttachmentStorageEntry[]): Promise<void> {
     const root = this.#paths.draftsDirectory
     const directories = await listDirectories(root)
     if (!directories.length)
@@ -844,6 +843,14 @@ export class AttachmentService {
 
   listForConversation(conversationId: string): AttachmentRecord[] {
     return this.#repository.listForConversation(conversationId)
+  }
+
+  listForConversationByIds(conversationId: string, ids: readonly string[]): AttachmentRecord[] {
+    return this.#repository.listForConversationByIds(conversationId, ids)
+  }
+
+  listForMessages(conversationId: string, messageIds: readonly string[]): AttachmentRecord[] {
+    return this.#repository.listForMessages(conversationId, messageIds)
   }
 
   materializeConversationImages(...input: Parameters<AttachmentInputMaterializer['materializeConversationImages']>) {
@@ -966,6 +973,20 @@ export class AttachmentService {
     }
     if (failures.length)
       throw new AggregateError(failures, 'Attachment rollback cleanup failed')
+  }
+}
+
+async function inspectStoredAttachment(record: AttachmentStorageEntry): Promise<'available' | 'invalid' | 'missing'> {
+  if (!record.catalogued)
+    throw new Error('ATTACHMENT_CATALOG_INCOMPLETE')
+  try {
+    const metadata = await stat(record.storedPath)
+    return metadata.isFile() && metadata.size === record.sizeBytes ? 'available' : 'invalid'
+  }
+  catch (error) {
+    if (isFileNotFound(error))
+      return 'missing'
+    throw error
   }
 }
 

@@ -288,7 +288,7 @@ export class ChatQueueService {
       }).catch(() => this.#pauseItem(result))
     }
     else if (!prepared.delivery && prepared.actorIds?.length === 1 && this.#options.queue.activeRun(result, prepared.buddyId)
-      && this.#options.queue.list(result).find(item => item.buddyId === prepared.buddyId)?.id === result.id) {
+      && this.#options.queue.headForActor(result, prepared.buddyId)?.id === result.id) {
       void this.steer(result).catch(() => this.pause(result, prepared.buddyId))
     }
   }
@@ -424,7 +424,7 @@ export class ChatQueueService {
       return await this.#serialize(run, async () => {
         if (signal.aborted || this.#isCancelling(run, run.buddyId) || this.#options.queue.activeRun(run, run.buddyId)?.id !== runId)
           return false
-        const next = this.#options.queue.list(run).find(item => item.buddyId === run.buddyId)
+        const next = this.#options.queue.headForActor(run, run.buddyId)
         if (next?.state !== 'waiting' || (next.delivery && (next.delivery.mode !== 'current' || next.delivery.target?.runId !== runId)))
           return false
         const condition = this.#options.control?.queueTarget(next)
@@ -438,7 +438,7 @@ export class ChatQueueService {
         await this.#options.turns.validatePreparedInput(input)
         if (this.#disposed || this.#isCancelling(run, run.buddyId) || this.#options.eventLog.state !== 'open' || signal.aborted)
           return false
-        const head = this.#options.queue.list(run).find(item => item.buddyId === run.buddyId)
+        const head = this.#options.queue.headForActor(run, run.buddyId)
         if (this.#options.queue.activeRun(run, run.buddyId)?.id !== runId
           || head?.id !== next.id || head.state !== 'waiting'
           || !this.#options.queue.pending(next) || !this.#options.queue.isCurrentInput(input)) {
@@ -552,12 +552,8 @@ export class ChatQueueService {
         this.pause(current)
         return false
       }
-      const visited = new Set<string>()
       let dispatched = false
-      for (const next of this.#options.queue.list(current)) {
-        if (visited.has(next.buddyId))
-          continue
-        visited.add(next.buddyId)
+      for (const next of this.#options.queue.headsByActor(current)) {
         if (next.state !== 'waiting')
           continue
         if (next.delivery?.target) {
@@ -604,7 +600,7 @@ export class ChatQueueService {
     await this.#options.turns.validatePreparedInput(input)
     if (!this.#canDispatch(input) || !this.#options.queue.pending(target) || !this.#options.queue.isCurrentInput(input))
       return false
-    const head = this.#options.queue.list(target).find(item => item.buddyId === input.buddyId)
+    const head = this.#options.queue.headForActor(target, input.buddyId)
     if (!allowPaused && (head?.id !== target.id || head.state !== 'waiting'))
       return false
     const prepared = this.#commitQueue(condition, () => this.#options.requests.prepare({ ...input, createdAt: new Date().toISOString() }))

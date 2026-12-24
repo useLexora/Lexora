@@ -4,9 +4,10 @@ import type { Ref } from 'vue'
 import type { ChatSession } from './conversations/useChatSession'
 import type { TaskModelSelection } from './drafts/typing'
 import type { useTaskWorkspacePersistence } from './drafts/useTaskWorkspacePersistence'
-import type { ChatRunSync } from './runs/typing'
+import type { TaskRunSync } from './runs/useChatRunSync'
 import type { TaskIndexData } from './task-index/useTaskIndexData'
-import { readonly, shallowRef } from 'vue'
+import { onScopeDispose, readonly, shallowRef } from 'vue'
+import { SNAPSHOT_RECONCILIATION_EVENT_TYPES } from './runs/useChatRunSync'
 
 interface TaskLifecycleOptions {
   fresh?: boolean
@@ -15,15 +16,101 @@ interface TaskLifecycleOptions {
   clearError: () => void
   onError: (error: unknown) => void
   refreshBranches: () => Promise<void>
-  runSync: Pick<ChatRunSync, 'clearConversationState' | 'handleRunEvent' | 'refreshActiveConversation'>
+  runSync: Pick<TaskRunSync, 'clearConversationState' | 'handleRunEvent' | 'refreshActiveConversation' | 'scheduleRefresh'>
   session: ChatSession
-  taskIndex: TaskIndexData
-  taskModels: TaskModelSelection
+  taskIndex: Pick<TaskIndexData, 'initialize'>
+  taskModels: Pick<TaskModelSelection, 'currentSelection'>
   restoreScopeModel: (fallback: LocalConversation['modelSelection']) => void
-  workspacePersistence: ReturnType<typeof useTaskWorkspacePersistence>
+  workspacePersistence: Pick<ReturnType<typeof useTaskWorkspacePersistence>, 'restorationState' | 'restore'>
+}
+
+interface RunLookup {
+  scope?: { conversationId: string, branchId: string }
+  expiry?: ReturnType<typeof setTimeout>
+}
+
+const RUN_SCOPE_TTL_MS = 1000
+const taskEvents = new WeakMap<LocalChatApi, ReturnType<typeof createTaskEvents>>()
+
+function createTaskEvents(api: LocalChatApi) {
+  const tasks = new Set<TaskLifecycleOptions['runSync']>()
+  const sourceRevisions = new Map<string, number>()
+  const lookups = new Map<string, RunLookup>()
+
+  function reset() {
+    for (const lookup of lookups.values())
+      clearTimeout(lookup.expiry)
+    lookups.clear()
+  }
+
+  function refresh(scope?: { conversationId: string, branchId?: string }) {
+    for (const task of tasks)
+      task.scheduleRefresh(scope)
+  }
+
+  function refreshCommittedContent(event: { sourceId: string, revision: number, conversationId: string, branchId?: string }) {
+    if ((sourceRevisions.get(event.sourceId) ?? 0) >= event.revision)
+      return
+    sourceRevisions.set(event.sourceId, event.revision)
+    if (sourceRevisions.size > 16)
+      sourceRevisions.delete(sourceRevisions.keys().next().value!)
+    refresh(event)
+  }
+
+  async function refreshUnknownRun(runId: string) {
+    const prior = lookups.get(runId)
+    if (prior) {
+      if (prior.scope)
+        refresh(prior.scope)
+      return
+    }
+    const lookup: RunLookup = {}
+    lookups.set(runId, lookup)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const run = await api.runs.get(runId).catch(() => null)
+      if (lookups.get(runId) !== lookup)
+        return
+      if (run?.id !== runId)
+        continue
+      lookup.scope = { conversationId: run.conversationId, branchId: run.branchId }
+      lookup.expiry = setTimeout(() => lookups.delete(runId), RUN_SCOPE_TTL_MS)
+      refresh(lookup.scope)
+      return
+    }
+    lookups.delete(runId)
+    refresh()
+  }
+
+  const stopRun = api.chat.onRunEvent((event) => {
+    let known = false
+    for (const task of tasks) {
+      if (task.handleRunEvent(event))
+        known = true
+    }
+    if (!known && SNAPSHOT_RECONCILIATION_EVENT_TYPES.has(event.type))
+      void refreshUnknownRun(event.runId)
+  })
+  const stopTimeline = api.conversations.onTimelineChanged(refreshCommittedContent)
+  const stopArtifacts = api.artifacts.onChanged(refreshCommittedContent)
+  const stopChanges = api.changes.onChanged(refreshCommittedContent)
+  return {
+    tasks,
+    reset,
+    dispose() {
+      reset()
+      stopRun()
+      stopTimeline()
+      stopArtifacts()
+      stopChanges()
+      taskEvents.delete(api)
+    },
+  }
 }
 
 export function useTaskLifecycle(options: TaskLifecycleOptions) {
+  const events = taskEvents.get(options.api) ?? createTaskEvents(options.api)
+  taskEvents.set(options.api, events)
+  events.tasks.add(options.runSync)
   const isLoading = shallowRef(true)
   let resolveInitialLoad: () => void
   const initialLoad = new Promise<void>((resolve) => {
@@ -69,6 +156,7 @@ export function useTaskLifecycle(options: TaskLifecycleOptions) {
   }
 
   function refreshRuntimeDependentState(generationChanged = false): Promise<void> {
+    events.reset()
     if (generationChanged)
       options.runSync.clearConversationState()
     if (runtimeRefresh)
@@ -135,28 +223,15 @@ export function useTaskLifecycle(options: TaskLifecycleOptions) {
     }
   }
 
-  const sourceRevisions = new Map<string, number>()
-  let contentRefresh: ReturnType<typeof setTimeout> | null = null
-  function refreshCommittedContent(event: { sourceId: string, revision: number, conversationId: string }) {
-    if (isDisposed || (sourceRevisions.get(event.sourceId) ?? 0) >= event.revision)
+  function dispose() {
+    if (isDisposed)
       return
-    sourceRevisions.set(event.sourceId, event.revision)
-    if (sourceRevisions.size > 16)
-      sourceRevisions.delete(sourceRevisions.keys().next().value!)
-    if (event.conversationId !== options.session.activeConversationId.value)
-      return
-    if (contentRefresh !== null)
-      clearTimeout(contentRefresh)
-    contentRefresh = setTimeout(() => {
-      contentRefresh = null
-      if (!isDisposed)
-        void options.runSync.refreshActiveConversation().catch(options.onError)
-    }, 100)
+    isDisposed = true
+    events.tasks.delete(options.runSync)
+    if (!events.tasks.size)
+      events.dispose()
   }
-  const stopTimeline = options.api.conversations.onTimelineChanged(refreshCommittedContent)
-  const stopArtifacts = options.api.artifacts.onChanged(refreshCommittedContent)
-  const stopChanges = options.api.changes.onChanged(refreshCommittedContent)
-  const stopRunEventListener = options.api.chat.onRunEvent(event => options.runSync.handleRunEvent(event))
+  onScopeDispose(dispose, true)
 
   return {
     hasCompletedInitialLoad: readonly(hasCompletedInitialLoad),
@@ -164,15 +239,6 @@ export function useTaskLifecycle(options: TaskLifecycleOptions) {
     initialize,
     isLoading: readonly(isLoading),
     refreshRuntimeDependentState,
-    dispose() {
-      isDisposed = true
-      stopRunEventListener()
-      stopTimeline()
-      stopArtifacts()
-      stopChanges()
-      if (contentRefresh !== null)
-        clearTimeout(contentRefresh)
-      sourceRevisions.clear()
-    },
+    dispose,
   }
 }

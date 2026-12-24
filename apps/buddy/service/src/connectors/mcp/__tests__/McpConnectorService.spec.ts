@@ -422,6 +422,8 @@ function createCredentialFailureFixture() {
     connectors: {
       findStoredById: () => record,
       configureManaged: () => { throw new Error('database unavailable') },
+      listWithSources: () => [{ record, source: null }],
+      listCatalogs: () => [],
       readCatalog: () => null,
       saveCatalog: () => {},
       clearCatalog: () => {},
@@ -474,6 +476,8 @@ function createAtomicSaveFailureFixture() {
     connectors: {
       findStoredById: () => record,
       configureManaged: () => { throw new Error('database unavailable') },
+      listWithSources: () => [{ record, source: null }],
+      listCatalogs: () => [],
       readCatalog: () => null,
       saveCatalog: () => {},
       clearCatalog: () => {},

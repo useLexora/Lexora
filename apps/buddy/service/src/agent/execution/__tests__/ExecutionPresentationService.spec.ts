@@ -179,6 +179,22 @@ describe('execution presentation ownership', () => {
     expect(f.executions.find('child')).toMatchObject({ phase: 'closed', run: { status: 'cancelled' } })
   })
 
+  it('projects only the requested execution outputs in event order within the visible conversation', async () => {
+    const f = await fixture()
+    f.executions.admitChild(f.child('child'))
+    f.conversations.create({ id: 'other', branchId: 'other-branch', createdAt: executionNow, title: null, spaceId: null, approvalPolicy: 'policy', executionProfile: 'workspace_write' })
+    const repository = createArtifactRepository(f.database)
+    for (const id of ['a', 'b', 'foreign', 'unrelated']) {
+      const conversationId = id === 'foreign' ? 'other' : scope.conversationId
+      repository.save({ id, conversationId, directoryGrantId: conversationId, currentPath: join(tmpdir(), id), directoryRoot: tmpdir(), relativePath: id, name: id, sizeBytes: 1, kind: 'file', mimeType: 'text/plain', createdAt: executionNow, updatedAt: executionNow, sourceArtifactId: null })
+    }
+    expect((await f.service.detail(target)).artifacts).toEqual([])
+    await f.events.append({ runId: 'child', type: 'output.produced', payload: { sourceToolCallId: 'call', sourceToolName: 'present', artifactIds: ['b', 'missing', 'foreign', 'a', 'b'] } })
+    expect((await f.service.detail(target)).artifacts.map(item => item.artifactId)).toEqual(['b', 'a'])
+    expect((await f.service.detail({ ...target, runId: 'root' })).artifacts).toEqual([])
+    await expect(f.service.detail({ ...target, branchId: 'other-branch' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+  })
+
   it('keeps private results out of list and notices, with explicit detail scoped to the visible root', async () => {
     const f = await fixture()
     const notices: ExecutionsChanged[] = []

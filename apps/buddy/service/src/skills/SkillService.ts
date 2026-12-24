@@ -684,7 +684,7 @@ export class SkillService {
 
   #resolutionKey(spaceId: string | null, lightweight: boolean) {
     const space = this.#requireSpace(spaceId)
-    return JSON.stringify([spaceId, skillScopeKey(space), this.#options.repository.list().filter(record => record.spaceId === null || record.spaceId === spaceId), this.#options.repository.hasActiveRuns(null), spaceId && this.#options.repository.hasActiveRuns(spaceId), lightweight, this.#plugins.revision])
+    return JSON.stringify([spaceId, skillScopeKey(space), this.#options.repository.listForSpace(spaceId), this.#options.repository.hasActiveRuns(null), spaceId && this.#options.repository.hasActiveRuns(spaceId), lightweight, this.#plugins.revision])
   }
 
   async #resolveCatalog(spaceId: string | null, lightweight = false) {
@@ -705,7 +705,8 @@ export class SkillService {
     ]
     const discovered = new Map<string, SkillMetadata>()
     const discoveredRoots = new Map<string, string>()
-    const existingRecords = new Map(this.#options.repository.list().map(record => [record.id, record]))
+    const readInstallations = () => lightweight ? this.#options.repository.listForSpace(spaceId) : this.#options.repository.list()
+    const existingRecords = new Map(readInstallations().map(record => [record.id, record]))
     for (const source of sources) {
       try {
         const snapshot = lightweight ? await this.#sources.load({ ...source, allowLooseFiles: source.kind !== 'application' }) : null
@@ -811,7 +812,7 @@ export class SkillService {
         candidates.push(directoryCandidate(id, spaceId, path, name, loaded, null))
       }
     }
-    const records = this.#options.repository.list().filter(record => (!record.spaceId || record.spaceId === spaceId) && !(linux && record.managedBy === 'external'))
+    const records = readInstallations().filter(record => (!record.spaceId || record.spaceId === spaceId) && !(linux && record.managedBy === 'external'))
     const installedDocuments = new Map<string, SkillMetadata | null>()
     if (lightweight) {
       for (const scope of new Set(records.filter(record => record.managedBy === 'user').map(record => record.spaceId))) {
@@ -928,7 +929,7 @@ export class SkillService {
       }
       else { winners.set(candidate.entry.name, candidate.entry.id) }
     }
-    const installations = new Map(this.#options.repository.list().map(record => [record.id, record]))
+    const installations = new Map(readInstallations().map(record => [record.id, record]))
     for (const candidate of candidates) {
       if (linux && candidate.entry.managedBy !== 'directory' && isSkillAvailable(candidate.entry)) {
         try {
@@ -972,7 +973,7 @@ export class SkillService {
         throw new SkillError('SKILL_CHANGED')
       }
     }
-    const record = this.#options.repository.list().find(record => record.id === id)
+    const record = this.#options.repository.findById(id)
     const matchesManagement = revision === skill.managementRevision
     let loaded: ResolvedSkill | null = null
     if ((!matchesManagement || !record) && candidate.loaded && candidate.allowedRoot) {
@@ -1013,7 +1014,7 @@ export class SkillService {
   }
 
   #record(id: string) {
-    const record = this.#options.repository.list().find(record => record.id === id)
+    const record = this.#options.repository.findById(id)
     if (!record)
       throw new SkillError('SKILL_NOT_FOUND')
     return record
@@ -1029,7 +1030,7 @@ export class SkillService {
     for (const item of repository.pendingCleanup()) {
       this.#cleanupChanged(item, 'pending')
       const root = join(paths.skillsDirectory(item.spaceId), item.installationId)
-      if (dirname(item.path) !== root || repository.list().some(record => dirname(dirname(record.path)) === item.path))
+      if (dirname(item.path) !== root || repository.isRevisionDirectoryInUse(item.path))
         continue
       try {
         await requireSkillPath(this.#options.paths.root, item.path)

@@ -19,6 +19,7 @@ import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile }
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { constants } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -28,6 +29,7 @@ import { DEFAULT_BUDDY_SETTINGS } from '../../../shared/buddies/buddySettings'
 
 import { createBuddyUserContent } from '../../../shared/conversation/buddyUserContent'
 import { Emitter } from '../../../shared/events/Emitter'
+import { ServiceLifecycleSource } from '../../../shared/lifecycle/ServiceLifecycleSource'
 import { DEFAULT_NETWORK_PERMISSIONS } from '../../../shared/permissions/networkPermissions'
 import { DEFAULT_RUNTIME_PREFERENCES } from '../../../shared/runtime/runtimePreferences'
 import { readCheckpoint } from '../agent/sessions/tree/BuddyTreeStore'
@@ -44,6 +46,7 @@ import { createApprovalRepository } from '../storage/approvalRepository'
 import { createArtifactRepository } from '../storage/artifactRepository'
 import { createAttachmentRepository } from '../storage/attachmentRepository'
 import { createComposerDraftRepository } from '../storage/composerDraftRepository'
+import { createComposerResourceRepository } from '../storage/composerResourceRepository'
 import { createConversationArchiveRepository } from '../storage/conversationArchiveRepository'
 import { createConversationDeletionRepository } from '../storage/conversationDeletionRepository'
 import { createConversationRepository } from '../storage/conversationRepository'
@@ -65,6 +68,60 @@ afterEach(async () => {
 })
 
 describe('buddy runtime cross-subsystem contract', () => {
+  it('unwinds started services on attachment recovery failure and recovers missing draft files on restart', async () => {
+    const buddyHome = await realpath(await mkdtemp(join(tmpdir(), 'lexora-resource-recovery-')))
+    directories.push(buddyHome)
+    const database = openTrackedDatabase(join(buddyHome, 'buddy.sqlite3'))
+    const draftId = 'recovery-draft'
+    const now = new Date().toISOString()
+    const file = { name: 'missing.txt', mimeType: 'text/plain', sizeBytes: 1 }
+    const resources = createComposerResourceRepository(database)
+    resources.accept(draftId, [{ ...file, resourceId: 'missing' }], now)
+    const attachment = createAttachmentRepository(database).create({
+      ...file,
+      id: 'missing-attachment',
+      draftId,
+      conversationId: null,
+      messageId: null,
+      createdAt: now,
+      storedPath: join(buddyHome, 'drafts', draftId, 'attachments', file.name),
+    })
+    resources.finish({ draftId, resourceId: 'missing', attachmentId: attachment.id, contentHash: 'a'.repeat(64), now })
+    const eventLog = createRunEventLog({ conversationsDirectory: join(buddyHome, 'conversations'), database })
+    const harness = createRuntimeRpcHarness()
+    const options = { buddyHome, database, eventLog, rpc: harness.rpc, builtinSkillsDirectories: [] }
+    const lifecycle = new ServiceLifecycleSource()
+    const subscription = lifecycle.reader.onDidChange(({ component }) => {
+      if (component?.component === 'runtime.attachments' && component.status === 'starting')
+        database.setAuthorizer((action, table) => action === constants.SQLITE_READ && table === 'attachments' ? constants.SQLITE_DENY : constants.SQLITE_OK)
+    })
+    let runtime: Awaited<ReturnType<typeof startBuddyService>> | undefined
+    try {
+      try {
+        await expect(startBuddyService({ ...options, lifecycle }).then(service => service.dispose())).rejects.toMatchObject({ errcode: 23 })
+      }
+      finally {
+        subscription.dispose()
+        database.setAuthorizer(null)
+      }
+      const { components } = lifecycle.reader.snapshot
+      expect(components).toContainEqual(expect.objectContaining({ component: 'runtime.attachments', kind: 'operation', status: 'start_failed' }))
+      const services = components.filter(component => component.kind === 'service')
+      expect(services.length).toBeGreaterThan(0)
+      expect(services.filter(service => service.status !== 'stopped')).toEqual([])
+      expect(resources.findById('missing')).toMatchObject({ state: 'ready', attachmentId: attachment.id })
+
+      const diagnostics: ApplicationDiagnostic[] = []
+      runtime = await startBuddyService({ ...options, record: event => diagnostics.push(event) })
+      expect(await harness.invoke('composerResources.list', { draftId })).toMatchObject([{ resourceId: 'missing', state: 'failed', errorCode: 'IMPORT_INTERRUPTED' }])
+      expect(diagnostics.filter(({ event }) => event === 'attachment.reconciled' || event === 'composer.resources.committed').map(({ event }) => event)).toEqual(['attachment.reconciled', 'composer.resources.committed'])
+    }
+    finally {
+      await runtime?.dispose()
+      await eventLog.close()
+    }
+  })
+
   it('cancels current execution when its platform disappears and only admits new intent after recovery', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-platform-loss-')))
     directories.push(root)
@@ -818,6 +875,9 @@ describe('buddy runtime cross-subsystem contract', () => {
       const usage = createUsageRepository(database)
       expect(usage.listForRun(turn.runId)).toHaveLength(rootPayloads.length)
       for (const child of children) {
+        const owner = await harness.invoke('runs.get', { runId: child.id })
+        expect(owner).toMatchObject({ id: child.id, conversationId: turn.conversationId, branchId: turn.branchId })
+        expect(JSON.stringify(owner)).not.toMatch(/NPC_PRIVATE_INSTRUCTIONS|NPC_TASK_|NPC_RESULT_/)
         expect(usage.listForRun(child.id)).toHaveLength(3)
         expect((await eventLog.read(child.id)).filter(event => event.type === 'execution.mailbox.sent')).toHaveLength(1)
       }

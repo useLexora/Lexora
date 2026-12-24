@@ -8,6 +8,7 @@ import type { ProviderModelType } from '../../../shared/providers/providerModelT
 import type {
   ProviderConfigRecord,
   ProviderConfigRepository,
+  ProviderEndpoint,
 } from '../storage/providerConfigRepository'
 import type {
   ProviderModelResolution,
@@ -18,7 +19,7 @@ import type { InputModel } from './modelCapabilities'
 import type { ModelMetadataCatalog } from './ModelsDevCatalog'
 import type { ProviderModelDefinition, ProviderModelDiscoveryResult } from './ProviderModelDiscovery'
 import type { ModelReconciliationPolicy, ObservedProviderModel } from './providerModelReconciliation'
-import type { ModelSourceMetadata } from './providerModelSource'
+import type { ModelSourceMetadata, ModelSourceReader } from './providerModelSource'
 import type { BuddyModel, ModelParametersOverride } from './providerSchemas'
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
 import { pluginChatApi } from '../../../shared/extensions/extensionChat'
@@ -34,7 +35,7 @@ import { MODEL_RESOLUTION_VERSION, modelResolutionFingerprint } from './modelRes
 import { normalizeProviderBaseUrl, ProviderCatalogMatcher } from './ProviderCatalogMatcher'
 import { ProviderUnavailableError, ProviderValidationError } from './ProviderFailure'
 import { planModelReconciliation } from './providerModelReconciliation'
-import { createSourceMetadata, emptyModelCost, nextSourceRevision, sourceMetadataFromCatalogModel, sourceParametersChanged } from './providerModelSource'
+import { createModelSourceReader, createSourceMetadata, emptyModelCost, nextSourceRevision, sourceInputs, sourceMetadataFromCatalogModel, sourceParametersChanged } from './providerModelSource'
 import { buddyModelSchema, modelParametersOverrideSchema } from './providerSchemas'
 
 export interface ProviderRegistration {
@@ -97,43 +98,49 @@ export class ProviderModelCatalog {
   }
 
   prepareResolutions(providerId: string): void {
+    const read = createModelSourceReader(this.#modelRuntime, this.#configs.listEndpoints([providerId]))
     for (const model of this.#models.list(providerId)) {
       if (effectiveType(model) !== 'chat')
         continue
-      const resolution = this.#resolveSource(model)
+      const resolution = this.#resolveSource(model, read(model))
       if (resolution !== model.resolution)
-        this.#saveModel({ ...model, resolution })
+        this.#models.upsert({ ...model, resolution })
     }
   }
 
   list(providerId?: string): readonly BuddyModel[] {
-    return this.#models.list(providerId).map(model => this.#toBuddyModel(model))
+    const models = this.#models.list(providerId)
+    if (!models.length)
+      return []
+    const ids = [...new Set(models.map(model => model.providerId))]
+    const read = createModelSourceReader(this.#modelRuntime, this.#configs.listEndpoints(ids))
+    return models.map(model => this.#toBuddyModel(model, effectiveType(model) === 'chat' ? this.#chatSource(model, read(model)) : undefined))
   }
 
   getDisplayName(providerId: string, modelId: string): string | null {
     return this.#models.find(providerId, modelId)?.displayName ?? null
   }
 
-  capture() {
+  capture(endpoints: ReadonlyMap<string, ProviderEndpoint>) {
+    const read = createModelSourceReader(this.#modelRuntime, endpoints)
     return this.#models.list().map((state) => {
-      const resolution = effectiveType(state) === 'chat' ? this.#resolveSource(state) : undefined
-      const source = resolution ? this.#sourceModel(state, undefined, resolution) : undefined
-      const model = this.#toBuddyModel(state, source, resolution)
-      if (!source)
+      const chat = effectiveType(state) === 'chat' ? this.#chatSource(state, read(state)) : undefined
+      const model = this.#toBuddyModel(state, chat)
+      if (!chat)
         return { model, execution: { type: effectiveType(state), api: state.api, modelId: state.modelId } }
-      const { name: _name, ...execution } = this.#effectiveModel(state, source)
+      const { name: _name, ...execution } = chat.effectiveModel
       return { model, execution }
     })
   }
 
   summarize(): ReadonlyMap<string, ProviderModelSummary> {
     const summaries = new Map<string, ProviderModelSummary>()
-    for (const model of this.#models.list()) {
-      const current = summaries.get(model.providerId)
-      summaries.set(model.providerId, {
+    for (const { providerId, type, total, enabledAvailable } of this.#models.countByType()) {
+      const current = summaries.get(providerId)
+      summaries.set(providerId, {
         enabledModelCount: (current?.enabledModelCount ?? 0)
-          + Number(model.enabled && this.#available(model)),
-        modelCount: (current?.modelCount ?? 0) + 1,
+          + (enabledAvailable && this.#supportsOperation(providerId, type) ? enabledAvailable : 0),
+        modelCount: (current?.modelCount ?? 0) + total,
       })
     }
     return summaries
@@ -148,6 +155,10 @@ export class ProviderModelCatalog {
     return this.#models.list(providerId).length > 0
   }
 
+  isPluginModelEnabled(providerId: string, modelId: string): boolean {
+    return this.#models.find(providerId, modelId)?.enabled !== false
+  }
+
   isEnabledAvailable(providerId: string, modelId: string): boolean {
     const model = this.#models.find(providerId, modelId)
     return Boolean(model?.enabled && this.#available(model))
@@ -158,22 +169,27 @@ export class ProviderModelCatalog {
   }
 
   registerCustomProvider(provider: ProviderConfigRecord): void {
+    const read = createModelSourceReader(this.#modelRuntime, this.#configs.listEndpoints([provider.id]))
     this.#modelRuntime.registerProvider(provider.id, {
       authentication: provider.authentication ?? 'api_key',
       api: provider.api,
       baseUrl: provider.baseUrl,
-      models: this.#models.list(provider.id).filter(model => effectiveType(model) === 'chat').map(model => this.#sourceModel(model)),
+      models: this.#models.list(provider.id).filter(model => effectiveType(model) === 'chat').map(model => this.#sourceModel(model, read(model))),
       name: provider.displayName,
     })
   }
 
   seedStoredCustomModels(provider: ProviderConfigRecord): void {
+    if (!provider.models.length)
+      return
+    const existing = new Set(this.#models.listIds(provider.id))
+    const read = createModelSourceReader(this.#modelRuntime, new Map([[provider.id, provider]]))
     const now = new Date().toISOString()
     for (const value of provider.models) {
       const model = storedCustomProviderModelSchema.parse(value)
-      const current = this.#models.find(provider.id, model.id)
-      if (current)
+      if (existing.has(model.id))
         continue
+      existing.add(model.id)
       const source = createSourceMetadata({
         type: model.type,
         api: provider.api,
@@ -205,7 +221,7 @@ export class ProviderModelCatalog {
         source: model.source ?? (model.catalogProviderId ? 'synced' : 'manual'),
         sourceRevision: now,
         updatedAt: now,
-      })
+      }, read)
     }
   }
 
@@ -523,16 +539,24 @@ export class ProviderModelCatalog {
       return model
     if (effectiveType(state) !== 'chat')
       throw new ProviderUnavailableError()
-    return this.#effectiveModel(state, this.#sourceModel(state, model))
+    return this.#effectiveModel(state, this.#sourceModel(state, sourceInputs(state, this.#configs.findById(providerId), model)))
   }
 
-  #sourceModel(model: ProviderModelStateRecord, runtimeModel = this.#modelRuntime.getModels(model.providerId).find(candidate => candidate.id === model.modelId), resolution?: ProviderModelResolution): InputModel {
+  #sourceInputs(model: ProviderModelStateRecord) {
+    const runtimeModel = this.#modelRuntime.getModels(model.providerId).find(candidate => candidate.id === model.modelId)
+    return sourceInputs(model, this.#configs.findById(model.providerId), runtimeModel)
+  }
+
+  #chatSource(model: ProviderModelStateRecord, inputs = this.#sourceInputs(model)) {
+    const resolution = this.#resolveSource(model, inputs)
+    const sourceModel = this.#sourceModel(model, inputs, resolution)
+    return { sourceModel, resolution, effectiveModel: this.#effectiveModel(model, sourceModel) }
+  }
+
+  #sourceModel(model: ProviderModelStateRecord, inputs = this.#sourceInputs(model), resolution = this.#resolveSource(model, inputs)): InputModel {
     if (model.sourceContextWindow === null || model.sourceMaxTokens === null)
       throw new ProviderValidationError()
-    const provider = this.#configs.findById(model.providerId)
-    const api = provider?.api ?? runtimeModel?.api ?? model.api
-    const baseUrl = provider?.baseUrl ?? runtimeModel?.baseUrl ?? ''
-    resolution ??= this.#resolveSource(model, api, baseUrl)
+    const { api, baseUrl, runtimeModel } = inputs
     return {
       ...runtimeModel,
       api,
@@ -555,13 +579,7 @@ export class ProviderModelCatalog {
     }
   }
 
-  #resolveSource(model: ProviderModelStateRecord, api?: string, baseUrl?: string): ProviderModelResolution {
-    const provider = this.#configs.findById(model.providerId)
-    if (api === undefined || baseUrl === undefined) {
-      const runtimeModel = this.#modelRuntime.getModels(model.providerId).find(candidate => candidate.id === model.modelId)
-      api ??= provider?.api ?? runtimeModel?.api ?? model.api
-      baseUrl ??= provider?.baseUrl ?? runtimeModel?.baseUrl ?? ''
-    }
+  #resolveSource(model: ProviderModelStateRecord, { provider, api, baseUrl } = this.#sourceInputs(model)): ProviderModelResolution {
     const serviceMetadata = provider ? this.#serviceMetadata(provider, model) : null
     const inputFingerprint = modelResolutionFingerprint({
       version: MODEL_RESOLUTION_VERSION,
@@ -621,7 +639,7 @@ export class ProviderModelCatalog {
     return model.available && this.#supportsOperation(model.providerId, effectiveType(model))
   }
 
-  #toBuddyModel(model: ProviderModelStateRecord, sourceModel?: InputModel, resolution?: ProviderModelResolution): BuddyModel {
+  #toBuddyModel(model: ProviderModelStateRecord, chat?: { sourceModel: InputModel, resolution: ProviderModelResolution, effectiveModel: InputModel }): BuddyModel {
     const type = effectiveType(model)
     if (type !== 'chat') {
       return buddyModelSchema.parse({
@@ -654,9 +672,7 @@ export class ProviderModelCatalog {
         sourceParametersUpdated: false,
       })
     }
-    resolution ??= this.#resolveSource(model)
-    sourceModel ??= this.#sourceModel(model, undefined, resolution)
-    const effectiveModel = this.#effectiveModel(model, sourceModel)
+    const { sourceModel, resolution, effectiveModel } = chat ?? this.#chatSource(model)
     return buddyModelSchema.parse({
       type,
       sourceType: model.type ?? 'chat',
@@ -711,7 +727,7 @@ export class ProviderModelCatalog {
     })
   }
 
-  #serviceMetadata(provider: ProviderConfigRecord, model: ProviderModelStateRecord | null): ServiceModelMetadata | null {
+  #serviceMetadata(provider: ProviderEndpoint, model: ProviderModelStateRecord | null): ServiceModelMetadata | null {
     const source = model?.serviceMetadata
     return source && source.api === provider.api
       && source.baseUrl === modelDiscoveryBaseUrl(provider.baseUrl)
@@ -771,8 +787,8 @@ export class ProviderModelCatalog {
       this.#saveModel(record)
   }
 
-  #saveModel(record: ProviderModelStateRecord): ProviderModelStateRecord {
-    return this.#models.upsert({ ...record, resolution: effectiveType(record) === 'chat' ? this.#resolveSource(record) : null })
+  #saveModel(record: ProviderModelStateRecord, read?: ModelSourceReader): ProviderModelStateRecord {
+    return this.#models.upsert({ ...record, resolution: effectiveType(record) === 'chat' ? this.#resolveSource(record, read?.(record)) : null })
   }
 
   #upsertReconciled(record: ProviderModelStateRecord, current: ProviderModelStateRecord | null, preserveUnchanged = false): ProviderModelStateRecord {

@@ -4,9 +4,7 @@ import type { ChangeCaptureService } from '../changes/ChangeCaptureService'
 import type { BuddyRunEvent } from '../events/BuddyRunEvent'
 import type { RunEventAvailability, RunEventReader } from '../events/RunEventPorts'
 import type { RuntimeRequestRegistrar } from '../rpc/runtimeRequest'
-import type {
-  ArtifactRepository,
-} from '../storage/artifactRepository'
+import type { ArtifactRepository } from '../storage/artifactRepository'
 import type { ConversationHistoryRepository } from '../storage/conversationHistoryRepository'
 import type { ConversationIndexRepository } from '../storage/conversationIndexRepository'
 import type { ConversationRepository } from '../storage/conversationRepository'
@@ -19,9 +17,7 @@ import { conversationHistoryRpc } from '../../../shared/conversation/conversatio
 
 import { PRODUCT_LIMITS } from '../../../shared/productProtocol/limits'
 import { toPublicRunEvent } from '../../../shared/runs/publicRunEvent'
-import {
-  withMessageAttachments,
-} from '../attachments/publicAttachment'
+import { withMessageAttachments } from '../attachments/publicAttachment'
 import { RunEventCorruptionError } from '../events/RunEventFailure'
 import { BuddyServiceError, registerRuntimeRequest } from '../rpc/runtimeRequest'
 import { toPublicRun } from '../runs/publicRun'
@@ -49,7 +45,7 @@ type ConversationRpcRepository = Pick<
 export interface RegisterConversationRpcOptions {
   database: DatabaseSync
   artifacts: Pick<ArtifactRepository, 'listForConversation'>
-  attachments: Pick<AttachmentService, 'listForConversation'>
+  attachments: Pick<AttachmentService, 'listForConversationByIds'>
   changes: Pick<ChangeCaptureService, 'listSummariesForRuns'>
   conversations: ConversationRpcRepository
   metadata: Pick<ConversationMetadataService, 'rename' | 'setPermissionSettings' | 'setModelSelection' | 'getModelControls' | 'listMembers' | 'addMember' | 'removeMember' | 'setBuddy' | 'moveToSpace' | 'activateBranch'>
@@ -57,7 +53,7 @@ export interface RegisterConversationRpcOptions {
   eventLog: { listForRuns: (runIds: readonly string[]) => BuddyRunEvent[] } & Pick<RunEventReader, 'verifyRun'> & Partial<Pick<RunEventAvailability, 'getRecoveryFailures'>>
   isDeleting: (conversationId: string) => boolean
   rpc: RuntimeRequestRegistrar
-  runInputs: Pick<RunInputRepository, 'findByRunId'>
+  runInputs: Pick<RunInputRepository, 'listReasoningByRunIds'>
   runs: Pick<RunRepository, 'listForTimeline'>
 }
 
@@ -132,10 +128,7 @@ export function registerConversationRpc(options: RegisterConversationRpcOptions)
     const page = await readVerifiedHistoryPage(options, readPage, page => page.items.flatMap(item => item.runId ? [item.runId] : []))
     requireActiveConversation(options, input.conversationId)
     return {
-      items: withMessageAttachments(
-        page.items,
-        options.attachments.listForConversation(input.conversationId),
-      ),
+      items: withMessageAttachments(page.items, input.conversationId, options.attachments),
       nextCursor: page.nextBeforeMessageId
         ? createMessagePageCursor({
             beforeMessageId: page.nextBeforeMessageId,
@@ -182,11 +175,9 @@ export function registerConversationRpc(options: RegisterConversationRpcOptions)
       ...page.items.flatMap(item => item.kind === 'message' && item.runId ? [item.runId] : []),
     ], true, input.eventView !== undefined)
     requireActiveConversation(options, input.conversationId)
-    const items = withMessageAttachments(
-      page.items,
-      options.attachments.listForConversation(input.conversationId),
-    )
+    const items = withMessageAttachments(page.items, input.conversationId, options.attachments)
     const runIds = runs.map(run => run.id)
+    const reasoning = options.runInputs.listReasoningByRunIds(runIds)
     const quarantined = new Set(options.eventLog.getRecoveryFailures?.().map(failure => failure.runId))
     const snapshot = input.eventView !== undefined
       ? readTimelineEventSnapshot(options.database, runIds.filter(id => !quarantined.has(id)))
@@ -211,12 +202,12 @@ export function registerConversationRpc(options: RegisterConversationRpcOptions)
         : null,
       outputs: projectRunOutputs(
         snapshot?.outputs ?? runEvents,
-        options.artifacts.listForConversation(input.conversationId),
+        ids => options.artifacts.listForConversation(input.conversationId, ids),
       ),
       runEvents: snapshot ? readTimelineActivities(options.database, [...summarized]) : runEvents.map(toPublicRunEvent),
       runs: runs.map(run => toPublicRun(
         quarantined.has(run.id) ? { ...run, errorCode: 'EVENT_LOG_CORRUPTED' } : run,
-        options.runInputs.findByRunId(run.id)?.reasoning ?? null,
+        reasoning.get(run.id) ?? null,
       )),
     }
   }))

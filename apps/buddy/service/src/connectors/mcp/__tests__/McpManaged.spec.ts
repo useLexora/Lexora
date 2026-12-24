@@ -357,5 +357,13 @@ describe('managed MCP source and configuration', () => {
     const records = (result as unknown[]).map(record => connectorSchema.parse(record))
     expect(records.find(record => record.id === f.source.id)?.managed?.extensionId).toBe('fixture.plugin')
     expect(records.find(record => record.id === 'user-connection')).not.toHaveProperty('managed')
+    f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpConnectorContribution, authentication: 'oauth' } })
+    const updated = (await handlers.get('connectors.list')!({}) as unknown[]).map(record => connectorSchema.parse(record))
+    expect(updated.find(record => record.id === f.source.id)).toMatchObject({
+      enabled: false,
+      managed: { revision: 'v2', unavailableReason: 'authentication_required' },
+      runtime: { authorization: 'oauth', status: 'disabled' },
+    })
+    expect(updated.find(record => record.id === 'user-connection')?.runtime.authorization).toBeNull()
   })
 })

@@ -19,6 +19,19 @@ afterEach(async () => {
 })
 
 describe('mcpConnectionEvents', () => {
+  it('restores each catalog independently and drops only invalid entries', () => {
+    const { manager, repository } = createFixture((storage) => {
+      const { toolNamespace: _namespace, ...fixture } = storage.findById('fixture')!
+      storage.upsert({ ...fixture, id: 'invalid', name: 'Broken' })
+      storage.saveCatalog('invalid', '{}', fixture.createdAt)
+      storage.saveCatalog('fixture', JSON.stringify(tools), fixture.createdAt)
+    })
+    expect(manager.catalog('fixture')).toEqual(tools)
+    expect(manager.state('fixture')).toMatchObject({ toolCount: 1, updatedAt: '2026-01-01T00:00:00Z' })
+    expect(repository.readCatalog('invalid')).toBeNull()
+    expect(manager.catalog('invalid')).toEqual([])
+  })
+
   it('publishes effective pause and resume availability after updating the manager', async () => {
     const fixture = createFixture()
     await fixture.manager.refresh('fixture')
@@ -150,11 +163,12 @@ describe('mcpConnectionEvents', () => {
   })
 })
 
-function createFixture() {
+function createFixture(seed?: (repository: ReturnType<typeof createConnectorRepository>) => void) {
   const database = openBuddyDatabase({ databasePath: ':memory:' })
   databases.push(database)
   const repository = createConnectorRepository(database)
   repository.upsert({ id: 'fixture', name: 'Fixture', transport: 'streamable-http', url: 'https://example.test/mcp?secret=private', args: null, command: null, cwd: null, enabled: true, credentialRef: null, executionConfirmedAt: null, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' })
+  seed?.(repository)
   const listTools = vi.spyOn(McpClientSession.prototype, 'listTools').mockResolvedValue(tools)
   vi.spyOn(McpClientSession.prototype, 'close').mockResolvedValue()
   const observerFailures: unknown[] = []

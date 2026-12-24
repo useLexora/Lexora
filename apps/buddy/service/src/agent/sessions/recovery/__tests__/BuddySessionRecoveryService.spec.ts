@@ -6,6 +6,10 @@ import {
   BuddySessionRecoveryService,
 } from '../BuddySessionRecoveryService'
 
+function byIds<T>(read: (id: string) => T) {
+  return (_conversationId: string, ids: readonly string[]) => new Map(ids.map(id => [id, read(id)]))
+}
+
 describe('buddySessionRecoveryService', () => {
   it('recovers only the receiving actor input references and never another actor materialized prompt', async () => {
     const history = ['a', 'b'].flatMap(id => [
@@ -16,8 +20,8 @@ describe('buddySessionRecoveryService', () => {
       conversations: { listBranchMessages: () => history },
       models: { resolve: () => model() },
       usage: { listForRun: () => [] },
-      runs: { findById: id => ({ id, threadId: `thread-${id.slice(-1)}`, status: 'completed' }) as RunRecord },
-      runInputs: { findByMessageId: id => ({ runId: `run-${id.slice(-1)}`, attachmentIds: [`image-${id.slice(-1)}`], prompt: `Private materialized ${id}`, contextItems: [], reasoning: null, serviceTier: null, createdAt: '2026-10-01T00:00:00.000Z' }) },
+      runs: { findByIds: byIds(id => ({ id, threadId: `thread-${id.slice(-1)}`, status: 'completed' }) as RunRecord) },
+      runInputs: { findByMessageIds: byIds(id => ({ runId: `run-${id.slice(-1)}`, attachmentIds: [`image-${id.slice(-1)}`], prompt: `Private materialized ${id}`, contextItems: [], reasoning: null, serviceTier: null, createdAt: '2026-10-01T00:00:00.000Z' })) },
       attachments: { resolveRecoveryInputReferences: async ids => ({ documents: [], images: ids.map(attachmentId => ({ attachmentId, mimeType: 'image/png' })), missingAttachmentIds: [] }) },
     })
     const recovered = await service.create({ conversationId: 'conversation-1', branchId: 'branch-1', threadId: 'thread-b', fallbackModel: model(), point: { kind: 'branch_head' } })
@@ -34,8 +38,8 @@ describe('buddySessionRecoveryService', () => {
       attachments: { resolveRecoveryInputReferences: async () => ({ documents: [{ attachmentId: 'audio-1', mimeType: 'audio/wav' }], images: [], missingAttachmentIds: [] }) },
       conversations: { listBranchMessages: () => [message('user-1', 'user', { text: 'Inspect audio' }), message('error-1', 'assistant', { text: '' }, 'run-1')] },
       models: { resolve: () => model() },
-      runInputs: { findByMessageId: () => ({ runId: 'run-1', attachmentIds: ['audio-1'], prompt: 'Inspect audio', reasoning: null, serviceTier: null, contextItems: [], createdAt: '2026-09-12T00:00:00.000Z' }) },
-      runs: { findById: () => ({ id: 'run-1', status: 'failed', errorCode: 'MODEL_INPUT_TOO_LARGE' }) as RunRecord },
+      runInputs: { findByMessageIds: byIds(() => ({ runId: 'run-1', attachmentIds: ['audio-1'], prompt: 'Inspect audio', reasoning: null, serviceTier: null, contextItems: [], createdAt: '2026-09-12T00:00:00.000Z' })) },
+      runs: { findByIds: byIds(() => ({ id: 'run-1', status: 'failed', errorCode: 'MODEL_INPUT_TOO_LARGE' }) as RunRecord) },
       usage: { listForRun: () => delivered ? [{ totalTokens: 20 } as UsageRecord] : [] },
     })
     const result = await service.create({ conversationId: 'conversation-1', branchId: 'branch-1', fallbackModel: model(), point: { kind: 'branch_head' } })
@@ -62,7 +66,7 @@ describe('buddySessionRecoveryService', () => {
       conversations: { listBranchMessages: () => history },
       models: { resolve: () => model() },
       runInputs: {
-        findByMessageId: messageId => ({
+        findByMessageIds: byIds(messageId => ({
           attachmentIds: [],
           contextItems: [],
           createdAt: '2026-08-28T00:00:00.000Z',
@@ -70,9 +74,9 @@ describe('buddySessionRecoveryService', () => {
           reasoning: null,
           runId: `run-${messageId}`,
           serviceTier: null,
-        }),
+        })),
       },
-      runs: { findById: () => null },
+      runs: { findByIds: () => new Map() },
     })
 
     const turn = await service.create({
@@ -88,6 +92,15 @@ describe('buddySessionRecoveryService', () => {
       point: { kind: 'branch_head' },
     })
 
+    const recoverAfterTurn = (messageId: string) => service.create({
+      branchId: 'branch-1',
+      conversationId: 'conversation-1',
+      fallbackModel: model(),
+      point: { kind: 'after_turn', messageId },
+    })
+    expect(await recoverAfterTurn('user-1')).toEqual(turn)
+    expect(await recoverAfterTurn('user-2')).toEqual(compaction)
+    expect((await recoverAfterTurn('missing')).messages).toEqual([])
     expect(turn.messages.map(item => item.role)).toEqual(['user', 'assistant'])
     expect((await service.create({ branchId: 'branch-1', conversationId: 'conversation-1', fallbackModel: model(), point: { kind: 'after_message', messageId: 'assistant-1' } })).messages).toEqual(turn.messages)
     expect(compaction.messages.map(item => item.role)).toEqual([

@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
 import { DesktopNotificationInbox } from '../../notifications/DesktopNotificationInbox'
 import { DesktopProductCommands } from '../DesktopProductCommands'
 import { ProductOutboxStore } from '../ProductOutboxStore'
@@ -59,6 +60,51 @@ describe('desktop durable command delivery', () => {
     expect((await restarted.execute(command)).state).toBe('decided')
     expect(calls).toEqual(['commands.get'])
     await expect(restarted.execute({ ...command, intent: { ...command.intent, expectedRevision: '3' } })).rejects.toThrow('OUTBOX_COMMAND_ID_REUSED')
+  })
+
+  it('keeps a lost draft save recoverable across a same-instance retry without advancing its revision', async () => {
+    const { client, store } = await fixture()
+    const content = createBuddyUserContent('pending input')
+    const executionConfig = { approvalPolicy: 'policy', executionProfile: 'workspace_write' } as const
+    const recovery = { draftId: 'draft', editSequence: '2', scope: { kind: 'conversation_branch', conversationId: 'task', branchId: 'branch' } as const, content, executionConfig, modelSelection: null }
+    const save = { method: 'composerDrafts.save' as const, commandId: 'save', intent: { ...command.intent, content, executionConfig, modelSelection: null }, recovery: async () => recovery }
+    const writes: string[] = []
+    const reopened = new ProductOutboxStore(store.directory)
+    const transport = connection(async (method) => {
+      if (method === 'commands.get')
+        return { lookup: 'not_found' }
+      writes.push(method)
+      throw new Error('lost reply')
+    })
+    client.attach(transport)
+    expect((await client.execute(save)).state).toBe('unknown')
+    const restarted = new DesktopProductCommands(reopened)
+    restarted.attach(transport)
+    expect(await restarted.execute(save)).toMatchObject({ state: 'unknown', record: { state: 'uncertain', recovery, envelope: { intent: save.intent } } })
+    await expect(restarted.execute({ ...save, intent: { ...save.intent, expectedRevision: '3' } })).rejects.toThrow('OUTBOX_COMMAND_ID_REUSED')
+    expect(writes).toEqual([save.method])
+    restarted.attach(connection(async () => ({ lookup: 'not_found' }), { serviceInstanceId: 'replacement' }))
+    expect(await restarted.recover()).toMatchObject([{ state: 'not_accepted', record: { recovery, absenceCheckSafe: true } }])
+  })
+
+  it('releases a start that lost its connection during snapshot capture without dispatching it', async () => {
+    const { client, store } = await fixture()
+    const sent: string[] = []
+    const transport = connection(async (method) => {
+      sent.push(method)
+      return { receipt }
+    })
+    const detach = client.attach(transport)
+    const recovery = { draftId: 'draft', editSequence: '2', content: createBuddyUserContent('original') }
+    const result = await client.execute({ ...command, recovery: async () => {
+      detach()
+      return recovery
+    } })
+    expect(result.state).toBe('connection_replaced')
+    expect(await store.list()).toMatchObject([{ state: 'not_accepted', absenceCheckSafe: true, recovery }])
+    client.attach(transport)
+    expect((await client.execute(command)).state).toBe('not_accepted')
+    expect(sent).toEqual([])
   })
 
   it.each(['taskMarks.setRead', 'taskMarks.acknowledgeRunResult'] as const)('retires a confirmed stale %s without prompting on restart', async (method) => {
@@ -131,7 +177,8 @@ describe('desktop durable command delivery', () => {
       calls.push(method)
       return { lookup: 'not_found' }
     }))
-    expect((await client.reconcile(record.record)).state).toBe('not_accepted')
+    expect(record.record.state).toBe('prepared')
+    expect((await client.execute(command)).state).toBe('not_accepted')
     expect((await store.list())[0]!.envelope?.intent).toEqual(command.intent)
     client.attach(connection(async (method) => {
       calls.push(method)

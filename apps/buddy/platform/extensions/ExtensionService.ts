@@ -7,6 +7,7 @@ import type { ExtensionClipboardData } from '../../shared/extensions/extensionCl
 import type { ExtensionConditionRuntime } from '../../shared/extensions/extensionConditionContext'
 import type { ExtensionConditionState } from '../../shared/extensions/extensionConditions'
 import type { ExtensionDiagnostic, ExtensionHostFailure } from '../../shared/extensions/extensionDiagnostic'
+import type { InferenceCapability, InferenceRuntime } from '../../shared/extensions/extensionInference'
 import type { ExtensionNetworkResponse } from '../../shared/extensions/extensionNetwork'
 import type { ExtensionReferenceInput, ExtensionReferenceMaterial, ExtensionReferenceOpening } from '../../shared/extensions/extensionReferences'
 import type { ExtensionFileSource, ExtensionResourceSelection } from '../../shared/extensions/extensionResources'
@@ -664,64 +665,53 @@ export class ExtensionService {
     return Object.values(this.store.installed).filter(record => record.enabled).flatMap(({ current }) => (current.manifest.contributes.inference?.capabilities ?? []).map(capability => ({ ...capability, extensionId: current.manifest.id, extensionName: current.manifest.name, ...current.manifest.contributes.inference?.providerName ? { providerName: current.manifest.contributes.inference.providerName } : {}, revision: current.revision, managementPage: Boolean(current.manifest.contributes.navigation), platforms: current.manifest.contributes.inference!.runtimes.find(runtime => runtime.id === capability.runtime)!.platforms })))
   }
 
-  async inferenceSpeechModels() {
-    await this.initialize()
-    const models = []
-    for (const { current, enabled } of Object.values(this.store.installed)) {
-      if (!enabled || !current.manifest.contributes.inference?.capabilities.some(capability => capability.kind === 'speech.transcribe' || capability.kind === 'speech.synthesize'))
-        continue
-      try {
-        const running = await this.#activate(current.manifest.id)
-        this.#assertCurrent(running)
-        models.push(...(await running.inference?.speechModels() ?? []).map(model => ({ ...model, extensionId: current.manifest.id, extensionName: current.manifest.name, ...current.manifest.contributes.inference?.providerName ? { providerName: current.manifest.contributes.inference.providerName } : {}, revision: current.revision, managementPage: Boolean(current.manifest.contributes.navigation), platforms: current.manifest.contributes.inference!.runtimes.find(runtime => runtime.id === model.runtime)!.platforms })))
-      }
-      catch { continue }
-    }
-    return models
+  inferenceSpeechModels() {
+    return this.#discoverInferenceModels(
+      ['speech.transcribe', 'speech.synthesize'],
+      inference => inference.speechModels(),
+      (_, model, runtimes) => ({ platforms: runtimes.find(runtime => runtime.id === model.runtime)!.platforms }),
+    )
   }
 
-  async inferenceModels() {
-    await this.initialize()
-    const models = []
-    for (const { current, enabled } of Object.values(this.store.installed)) {
-      if (!enabled || !current.manifest.contributes.inference?.capabilities.some(capability => capability.kind === 'chat.completion'))
-        continue
-      try {
-        const running = await this.#activate(current.manifest.id)
-        this.#assertCurrent(running)
-        models.push(...(await running.inference?.models() ?? []).map(model => ({ ...model, extensionId: current.manifest.id, extensionName: current.manifest.name, ...current.manifest.contributes.inference?.providerName ? { providerName: current.manifest.contributes.inference.providerName } : {}, generation: running.generation, revision: current.revision, managementPage: Boolean(current.manifest.contributes.navigation) })))
-      }
-      catch { continue }
-    }
-    return models
+  inferenceModels() {
+    return this.#discoverInferenceModels(['chat.completion'], inference => inference.models(), generation => ({ generation }))
   }
 
-  async inferenceImageModels() {
-    await this.initialize()
-    const models = []
-    for (const { current, enabled } of Object.values(this.store.installed)) {
-      if (!enabled || !current.manifest.contributes.inference?.capabilities.some(capability => capability.kind === 'image.generate'))
-        continue
-      try {
-        const running = await this.#activate(current.manifest.id)
-        this.#assertCurrent(running)
-        models.push(...(await running.inference?.imageModels() ?? []).map(model => ({ ...model, extensionId: current.manifest.id, extensionName: current.manifest.name, ...current.manifest.contributes.inference?.providerName ? { providerName: current.manifest.contributes.inference.providerName } : {}, generation: running.generation, revision: current.revision, managementPage: Boolean(current.manifest.contributes.navigation) })))
-      }
-      catch { continue }
-    }
-    return models
+  inferenceImageModels() {
+    return this.#discoverInferenceModels(['image.generate'], inference => inference.imageModels(), generation => ({ generation }))
   }
 
-  async inferenceImageReaders() {
+  inferenceImageReaders() {
+    return this.#discoverInferenceModels(['image.read'], inference => inference.imageReaders(), generation => ({ generation }))
+  }
+
+  async #discoverInferenceModels<Model, Details>(
+    kinds: InferenceCapability['kind'][],
+    list: (inference: ExtensionInference) => Promise<Model[]>,
+    details: (generation: string, model: Model, runtimes: InferenceRuntime[]) => Details,
+  ) {
     await this.initialize()
     const models = []
     for (const { current, enabled } of Object.values(this.store.installed)) {
-      if (!enabled || !current.manifest.contributes.inference?.capabilities.some(capability => capability.kind === 'image.read'))
+      const { id, name, contributes } = current.manifest
+      const inference = contributes.inference
+      if (!enabled || !inference?.capabilities.some(capability => kinds.includes(capability.kind)))
         continue
       try {
-        const running = await this.#activate(current.manifest.id)
+        const running = await this.#activate(id)
         this.#assertCurrent(running)
-        models.push(...(await running.inference?.imageReaders() ?? []).map(model => ({ ...model, extensionId: current.manifest.id, extensionName: current.manifest.name, ...current.manifest.contributes.inference?.providerName ? { providerName: current.manifest.contributes.inference.providerName } : {}, generation: running.generation, revision: current.revision, managementPage: Boolean(current.manifest.contributes.navigation) })))
+        if (!running.inference)
+          continue
+        const available = await list(running.inference)
+        models.push(...available.map(model => ({
+          ...model,
+          extensionId: id,
+          extensionName: name,
+          ...(inference.providerName ? { providerName: inference.providerName } : {}),
+          ...details(running.generation, model, inference.runtimes),
+          revision: current.revision,
+          managementPage: Boolean(contributes.navigation),
+        })))
       }
       catch { continue }
     }
@@ -1366,10 +1356,7 @@ export class ExtensionService {
 
   viewRequest(id: string, generation: string, token: string, method: string, params: unknown): Promise<JsonValue> {
     const pending = Promise.resolve().then(async () => {
-      const view = this.#views.get(id)
-      if (!view || view.session.generation !== generation || view.session.token !== token)
-        throw new Error('EXTENSION_VIEW_EXPIRED')
-      this.#assertCurrent(view.running)
+      const view = this.#requireView(id, generation, token)
       try {
         return await this.#viewRequest(id, generation, token, method, parseExtensionRequestParams(method, params))
       }
@@ -1382,11 +1369,21 @@ export class ExtensionService {
     return pending
   }
 
-  async #viewRequest(id: string, generation: string, token: string, method: string, params: JsonValue): Promise<JsonValue> {
+  #requireView(id: string, generation: string, token: string): RunningView {
     const view = this.#views.get(id)
     if (!view || view.session.generation !== generation || view.session.token !== token)
       throw new Error('EXTENSION_VIEW_EXPIRED')
     this.#assertCurrent(view.running)
+    return view
+  }
+
+  async #viewRequest(id: string, generation: string, token: string, method: string, params: JsonValue): Promise<JsonValue> {
+    const view = this.#requireView(id, generation, token)
+    const assertView = () => {
+      this.#assertCurrent(view.running)
+      if (view.abort.signal.aborted || this.#views.get(id) !== view)
+        throw new Error('EXTENSION_VIEW_EXPIRED')
+    }
     const contribution = view.running.package.manifest.contributes.views.find(item => item.id === view.input.viewType)!
     const placement = view.running.package.manifest.contributes.placements.find(placement => placement.id === view.input.placementId)
     let result: JsonValue
@@ -1400,21 +1397,16 @@ export class ExtensionService {
       const clipboard = this.#ports.clipboard
       if (!clipboard)
         throw new Error('EXTENSION_CLIPBOARD_UNAVAILABLE')
-      const assertCurrent = () => {
-        this.#assertCurrent(view.running)
-        if (view.abort.signal.aborted || this.#views.get(id) !== view)
-          throw new Error('EXTENSION_VIEW_EXPIRED')
-      }
       if (method === 'clipboard.read') {
         z.null().parse(params)
-        const data = await clipboard.read(view.session, assertCurrent)
-        assertCurrent()
+        const data = await clipboard.read(view.session, assertView)
+        assertView()
         result = extensionClipboardSchema.parse(data)
       }
       else {
         const data = extensionClipboardWriteSchema.parse(params)
-        assertCurrent()
-        await clipboard.write(view.session, data, assertCurrent)
+        assertView()
+        await clipboard.write(view.session, data, assertView)
         result = null
       }
     }
@@ -1437,11 +1429,7 @@ export class ExtensionService {
       result = null
     }
     else if (method === 'themes.request') {
-      result = await this.#themeRequest(view.running, `${view.running.package.manifest.id}:${generation}:${id}`, params, () => {
-        this.#assertCurrent(view.running)
-        if (view.abort.signal.aborted || this.#views.get(id) !== view)
-          throw new Error('EXTENSION_VIEW_EXPIRED')
-      }, view.abort.signal, view.input.resource?.id ?? null)
+      result = await this.#themeRequest(view.running, `${view.running.package.manifest.id}:${generation}:${id}`, params, assertView, view.abort.signal, view.input.resource?.id ?? null)
     }
     else if (['references.add', 'references.capture', 'references.commit', 'references.release'].includes(method)) {
       if (view.running.package.manifest.apiVersion < 4 || !view.running.package.manifest.permissions.references)
@@ -1462,9 +1450,7 @@ export class ExtensionService {
         const material = await this.#referenceMaterial(view, extensionReferenceInputSchema.parse(params))
         if (method === 'references.capture' && view.referenceCapture !== binding.requestId)
           return null
-        this.#assertCurrent(view.running)
-        if (view.abort.signal.aborted || this.#views.get(id) !== view)
-          throw new Error('EXTENSION_VIEW_EXPIRED')
+        assertView()
         const accepted = await this.#ports.workbench({ ...binding, kind: method === 'references.capture' ? 'reference-capture' : 'reference', material }, signal)
         result = method === 'references.capture' ? (accepted === null ? null : extensionReferenceCaptureSchema.parse(accepted)) : accepted === id
       }
@@ -1551,11 +1537,6 @@ export class ExtensionService {
     else if (['resources.beginSave', 'resources.writeChunk', 'resources.commitSave', 'resources.cancelSave'].includes(method)) {
       if (!view.running.package.manifest.permissions.resourceExport || placement?.kind === 'decoration' || contribution.location === 'window-overlay')
         throw new Error('EXTENSION_RESOURCE_EXPORT_DENIED')
-      const assertView = () => {
-        this.#assertCurrent(view.running)
-        if (view.abort.signal.aborted || this.#views.get(id) !== view)
-          throw new Error('EXTENSION_VIEW_EXPIRED')
-      }
       result = await view.exports.request({
         name: view.running.package.manifest.name,
         signal: AbortSignal.any([view.abort.signal, view.running.abort.signal]),
@@ -1592,11 +1573,6 @@ export class ExtensionService {
         const input = z.object({ id: z.string().uuid() }).passthrough().parse(params)
         if (!(await this.store.resources.list(extensionId, false)).some(resource => resource.id === input.id))
           throw new Error('EXTENSION_RESOURCE_DENIED')
-      }
-      const assertView = () => {
-        this.#assertCurrent(view.running)
-        if (view.abort.signal.aborted || this.#views.get(id) !== view)
-          throw new Error('EXTENSION_VIEW_EXPIRED')
       }
       if (method === 'resources.pickFiles' || method === 'resources.pickDirectory') {
         if (placement?.kind === 'decoration' || contribution.location === 'window-overlay')
@@ -1684,16 +1660,11 @@ export class ExtensionService {
         throw new Error('EXTENSION_COMMAND_UNAVAILABLE')
       result = await this.#callCommand(view.running, { ...input, resource: view.input.resource, invocation: { target: 'view', instanceId: view.input.instanceId ?? null } })
     }
-    else {
-      if (method === 'resources.readText') {
-        const resource = z.object({ id: z.string().uuid() }).strict().parse(params)
-        if (resource.id !== view.input.resource?.id)
-          throw new Error('EXTENSION_RESOURCE_DENIED')
-      }
-      else if (!['network.get', 'network.download', 'network.cancel', 'links.openExternal'].includes(method)) {
-        throw new Error('EXTENSION_METHOD_DENIED')
-      }
+    else if (['network.get', 'network.download', 'network.cancel', 'links.openExternal'].includes(method)) {
       result = await this.#broker(view.running, method, params, view.abort.signal, view.session.id)
+    }
+    else {
+      throw new Error('EXTENSION_METHOD_DENIED')
     }
     this.#assertCurrent(view.running)
     if (this.#views.get(id) !== view)

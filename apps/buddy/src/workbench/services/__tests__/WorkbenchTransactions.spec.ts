@@ -12,6 +12,23 @@ function create(beforeClose?: (view: import('../../common/workbench').WorkbenchV
 }
 
 describe('workbench commit and completion', () => {
+  it('deduplicates auxiliary snapshots without losing nested values or persisted ordering', async () => {
+    const controller = create()
+    const value = { tabs: [{ id: 'a', flags: [false, null, 0] }], selections: [['task', 'a']] }
+    controller.setAuxiliary('context', value)
+    const restored = controller.layout
+    controller.setAuxiliary('context', structuredClone(value))
+    expect(controller.layout).toBe(restored)
+    value.tabs[0]!.flags[2] = 1
+    controller.setAuxiliary('context', value)
+    expect(restored.auxiliary.context).toHaveProperty('tabs.0.flags.2', 0)
+    expect(controller.layout.auxiliary.context).toEqual(value)
+    controller.setAuxiliary('context', { selections: value.selections, tabs: value.tabs })
+    expect(Object.keys(controller.layout.auxiliary.context!)).toEqual(['selections', 'tabs'])
+    expect(controller.layoutRevision).toBe(3)
+    await controller.dispose()
+  })
+
   it('rejects direct recursive queue entry from close preparation without losing a view', async () => {
     let nested = true
     const controller: WorkbenchController = create(async () => {

@@ -52,9 +52,11 @@ export function createDraftRecovery(options: { api?: DraftRecoveryApi, drafts: C
         const records = available.get(target) ?? []
         available.set(target, [...records, record])
       }
-      for (const snapshot of options.drafts.listSnapshots()) {
-        if (draftRecoveryWorkspaceKey(snapshot.targetKey) === key)
-          applyScope(snapshot.targetKey)
+      if (available.size) {
+        for (const { targetKey } of options.drafts.listVersions()) {
+          if (draftRecoveryWorkspaceKey(targetKey) === key)
+            applyScope(targetKey)
+        }
       }
     })().catch((error) => {
       workspaces.delete(key)
@@ -65,7 +67,7 @@ export function createDraftRecovery(options: { api?: DraftRecoveryApi, drafts: C
   }
 
   async function initialize() {
-    const keys = new Set(options.drafts.listSnapshots().map(snapshot => draftRecoveryWorkspaceKey(snapshot.targetKey)))
+    const keys = new Set(options.drafts.listVersions().map(({ targetKey }) => draftRecoveryWorkspaceKey(targetKey)))
     await Promise.all([...keys].map(loadWorkspace))
     initialized = true
   }

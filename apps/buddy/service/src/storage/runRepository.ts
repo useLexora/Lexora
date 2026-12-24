@@ -35,6 +35,7 @@ export interface RunRepository {
   clearSessionBindingsWithReceipt: (conversationId: string, branchId: string, piSessionFile: string) => string[]
   create: (input: CreateRunInput) => RunRecord
   findById: (id: string) => RunRecord | null
+  findByIds: (conversationId: string, ids: readonly string[]) => ReadonlyMap<string, RunRecord>
   findLatestForBranch: (conversationId: string, branchId: string) => RunRecord | null
   findLatestForThread: (threadId: string, branchId: string) => RunRecord | null
   listTree: (rootRunId: string) => RunRecord[]
@@ -170,6 +171,17 @@ export function createRunRepository(database: DatabaseSync): RunRepository {
     findById(id) {
       const row = find.get(id) as RunRow | undefined
       return row ? toRunRecord(row) : null
+    },
+    findByIds(conversationId, ids) {
+      const result = new Map<string, RunRecord>()
+      if (ids.length) {
+        const query = database.prepare('SELECT * FROM runs WHERE conversation_id = ? AND id IN (SELECT value FROM json_each(?))')
+        for (const row of query.iterate(conversationId, JSON.stringify(ids))) {
+          const run = toRunRecord(row as unknown as RunRow)
+          result.set(run.id, run)
+        }
+      }
+      return result
     },
     findLatestForBranch(conversationId, branchId) {
       const row = findLatestForBranch.get(conversationId, branchId) as RunRow | undefined

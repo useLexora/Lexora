@@ -632,11 +632,12 @@ async function fixture(options: {
   const product = {
     conversations: {
       findById: (id: string) => ({ id, title: id, activeBranchId: 'branch', deletedAt: null }),
-      listBranchMessages: () => [message],
+      listResourceMessages: () => [],
+      findMessageWindow: () => ({ message, before: [], after: [] }),
       listMessagePage: () => ({ items: [message], nextBeforeMessageId: null }),
     },
     executions: { find: () => ({ run: { id: 'run', ...scope, executionKind: 'root', status: 'running' } }) },
-    publications: { listPublications: () => [] },
+    publications: { listPublications: () => [], findMessageAuthor: () => null, listPublishedArtifactIds: () => [] },
     references: {
       findRunScope: () => scope,
       readGraph: () => null,
@@ -666,6 +667,7 @@ async function fixture(options: {
       },
     },
     artifactService: {
+      resolveConversationArtifactLocations: () => [],
       presentOutputs: unexpected,
       presentLinuxOutputs: async ({ paths, workspace }: Parameters<BuddyCapabilityServices['artifactService']['presentLinuxOutputs']>[0]) => {
         outputs.push((await workspace.bytes(paths[0]!, 1024)).toString())
@@ -674,6 +676,7 @@ async function fixture(options: {
     },
     imageGenerationGateway: { supports: () => false },
     attachmentService: {
+      listForMessages: () => [],
       listForConversation: () => [],
       getInputMetadata: () => [{ id: 'zip', name: 'guide.zip', mimeType: 'application/zip', sizeBytes: archiveBytes.length, storedPath: join(root, 'private') }],
       readSnapshotBytes: async () => archiveBytes,

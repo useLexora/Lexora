@@ -13,7 +13,7 @@ import { withMessageAttachments } from '../attachments/publicAttachment'
 import { BuddyServiceError, registerRuntimeRequest } from '../rpc/runtimeRequest'
 
 export interface RegisterChatRpcOptions {
-  attachments: Pick<AttachmentService, 'listForConversation'>
+  attachments: Pick<AttachmentService, 'listForConversationByIds'>
   conversations: Pick<ConversationHistoryRepository, 'findMessageById'>
   drafts: Pick<ComposerDraftService, 'run'>
   queue: ChatQueueService
@@ -36,7 +36,7 @@ export function registerChatRpc(options: RegisterChatRpcOptions): () => void {
       throw new BuddyServiceError('VALIDATION_FAILED')
     return {
       ...turn,
-      userMessage: withMessageAttachments([message], options.attachments.listForConversation(turn.conversationId))[0]!,
+      userMessage: withMessageAttachments([message], turn.conversationId, options.attachments)[0]!,
     }
   }
 

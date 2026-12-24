@@ -163,6 +163,24 @@ describe('sqlite run event queries', () => {
     await expect(log(database).recoverAll()).rejects.toMatchObject({ code: 'EVENT_STORAGE_FAILED', operation: 'read' })
   })
 
+  it.each([
+    ['bad-format', 'bad-sequence', 'Run event format is not supported'],
+    ['bad-sequence', 'bad-format', 'Run event sequence is unverified or inconsistent'],
+  ])('rechecks metadata in request order after a successful read, starting with %s', async (first, second, error) => {
+    const database = fixture()
+    const events = log(database)
+    for (const runId of ['good', 'bad-format', 'bad-sequence']) {
+      seedSqliteRun(database, runId)
+      await events.append({ runId, type: 'tool.started', payload: {}, createdAt: now })
+    }
+    const ids = ['missing', 'good', first, first, second]
+    expect(events.listToolCounts(ids)).toEqual(new Map([['good', 1], [first, 1], [second, 1]]))
+    database.exec(`UPDATE run_events SET format_version = 2 WHERE run_id != 'good';
+      UPDATE runs SET next_event_sequence = 9223372036854775807 WHERE id = 'bad-sequence'`)
+    expect(() => events.listToolCounts(ids)).toThrow(expect.objectContaining({ cause: expect.objectContaining({ message: error }) }))
+    expect(events.state).toBe('failed')
+  })
+
   it('does not expose same-connection uncommitted events as durable history', async () => {
     const database = fixture()
     seedSqliteRun(database, 'run-1')

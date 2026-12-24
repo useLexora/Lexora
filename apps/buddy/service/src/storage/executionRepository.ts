@@ -1,9 +1,9 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { ExecutionPhase } from '../../../shared/executions/executionApi'
 import type { ExecutionBrief, ExecutionContextMode, ExecutionReview, ExecutionSubmission } from '../../../shared/executions/executionWork'
 import type { ExecutionWorkRecord } from './executionWorkRepository'
 import type { RunInputRecord } from './runInputRepository'
-import type { RunRecord, RunStatus } from './runRecord'
+import type { RunRecord, RunRow, RunStatus } from './runRecord'
 import type { CreateRunInput } from './runRepository'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -18,9 +18,10 @@ import { freezeConversationMemberModel } from './conversationMemberRepository'
 import { createConversationPublicationRepository } from './conversationPublicationRepository'
 import { withTransaction } from './database'
 import { createExecutionPublicContext } from './executionPublicContext'
-import { createExecutionWorkRepository } from './executionWorkRepository'
+import { createExecutionWorkRepository, toExecutionWorkRecord } from './executionWorkRepository'
 import { canInheritRunTarget, readRunExecutionTarget } from './runExecutionContext'
-import { createRunInputRepository } from './runInputRepository'
+import { toRunInputRecord } from './runInputRepository'
+import { toRunRecord } from './runRecord'
 import { createRunRepository } from './runRepository'
 import { createThreadBindingRepository } from './threadBindingRepository'
 
@@ -99,20 +100,29 @@ export function createExecutionRepository(database: DatabaseSync) {
   const buddies = createBuddyRepository(database)
   const runs = createRunRepository(database)
   const threads = createThreadBindingRepository(database)
-  const inputs = createRunInputRepository(database)
   const work = createExecutionWorkRepository(database)
   const publications = createConversationPublicationRepository(database)
   const publicContext = createExecutionPublicContext(database)
 
-  function find(runId: string): ExecutionStateRecord | null {
-    const run = runs.findById(runId)
-    const row = database.prepare('SELECT * FROM execution_state WHERE run_id = ?').get(runId)
-    if (!run || !row)
-      return null
-    const initial = inputs.findByRunId(runId)
-    return {
+  const selectExecution = `SELECT * FROM runs
+    LEFT JOIN execution_state ON execution_state.run_id = runs.id
+    LEFT JOIN execution_work_attempts USING (run_id)
+    LEFT JOIN run_inputs USING (run_id)`
+  const byId = database.prepare(`${selectExecution} WHERE runs.id = ?`)
+  const byRoot = database.prepare(`${selectExecution} WHERE runs.root_run_id = ? ORDER BY runs.rowid`)
+  const byParent = database.prepare(`${selectExecution} WHERE runs.root_run_id = ?
+    AND (runs.parent_run_id = ? OR execution_state.run_id IS NULL) ORDER BY runs.rowid`)
+  const summary = database.prepare(`SELECT COUNT(*) AS total, COUNT(state.run_id) AS states,
+    MAX(state.cleanup_state = 'degraded') AS degraded FROM runs
+    LEFT JOIN execution_state state ON state.run_id = runs.id WHERE runs.root_run_id = ?`)
 
-      work: work.find(runId)!,
+  function toRecord(row: Record<string, SQLOutputValue>): ExecutionStateRecord {
+    const run = toRunRecord(row as unknown as RunRow)
+    if (row.run_id === null)
+      throw new ExecutionAdmissionError('stale')
+    const initial = row.prompt === null ? null : toRunInputRecord(row)
+    return {
+      work: toExecutionWorkRecord(row)!,
       run,
       phase: row.phase as ExecutionPhase,
       phaseVersion: row.phase_version as number,
@@ -127,6 +137,11 @@ export function createExecutionRepository(database: DatabaseSync) {
       cleanupErrorCode: row.cleanup_error_code as string | null,
       fileAccessCeiling: row.file_access_ceiling as 'read_only' | null,
     }
+  }
+
+  function find(runId: string): ExecutionStateRecord | null {
+    const row = byId.get(runId)
+    return row && row.run_id !== null ? toRecord(row) : null
   }
 
   function requireRecord(runId: string): ExecutionStateRecord {
@@ -180,7 +195,14 @@ export function createExecutionRepository(database: DatabaseSync) {
   }
 
   function listTree(rootRunId: string): ExecutionStateRecord[] {
-    return runs.listTree(rootRunId).map(run => requireRecord(run.id))
+    return byRoot.all(rootRunId).map(toRecord)
+  }
+
+  function treeSummary(rootRunId: string) {
+    const row = summary.get(rootRunId)!
+    if (row.total !== row.states)
+      throw new ExecutionAdmissionError('stale')
+    return { childAttempts: Math.max(0, Number(row.total) - 1), degraded: Boolean(row.degraded) }
   }
 
   function descendants(runId: string): string[] {
@@ -332,6 +354,10 @@ export function createExecutionRepository(database: DatabaseSync) {
       return assertFence(fence)
     },
     listTree,
+    treeSummary,
+    listChildren(rootRunId: string, parentRunId: string) {
+      return byParent.all(rootRunId, parentRunId).map(toRecord)
+    },
     submit(runId: string, value: ExecutionSubmission) {
       return withTransaction(database, () => {
         const record = requireRecord(runId)
@@ -403,7 +429,7 @@ export function createExecutionRepository(database: DatabaseSync) {
           || chain.some(ancestor => !isDeepStrictEqual(ancestor.run.executionContext, targetContext.context))) {
           throw new ExecutionAdmissionError('stale')
         }
-        if (listTree(root.run.id).length - 1 >= MAX_CHILD_ATTEMPTS_PER_ROOT)
+        if (treeSummary(root.run.id).childAttempts >= MAX_CHILD_ATTEMPTS_PER_ROOT)
           throw new ExecutionAdmissionError('budget_exceeded')
         const snapshot = buddyExecutionDefinitionSchema.parse(input.run.actorSnapshot)
         const target = readAvailableBuddy(buddies.get, input.run.buddyId)

@@ -34,6 +34,46 @@ afterEach(async () => {
 })
 
 describe('providerService', () => {
+  it('keeps same-name models, headers and live run counts scoped to each provider between reads', async () => {
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    const providers = createProviderRepository(database)
+    const active: { provider: string, model: string }[] = []
+    const service = createProviderServiceForTest({ authInteractions: new AuthInteractionService(), modelRuntime: new FakeModelRuntime(), providers, getActiveRuns: () => active })
+    try {
+      for (const id of ['first', 'second']) {
+        await service.createCustomProvider({
+          id,
+          displayName: id,
+          baseUrl: `https://${id}.example.test/v1`,
+          api: id === 'first' ? 'openai-responses' : 'openai-completions',
+          requestHeaders: [{ name: 'x-fixture', value: id }],
+          models: [{ id: 'shared', input: ['text'], reasoning: false, contextWindow: 32000, maxTokens: 4000 }],
+        })
+      }
+      await service.setModelEnabled('second', 'shared', false)
+      active.push({ provider: 'first', model: 'shared' }, { provider: 'first', model: 'shared' })
+      expect(await service.listModels()).toMatchObject([
+        { providerId: 'first', id: 'shared', api: 'openai-responses', enabled: true },
+        { providerId: 'second', id: 'shared', api: 'openai-completions', enabled: false },
+      ])
+      expect(await service.listProviders()).toMatchObject([
+        { id: 'first', activeRunCount: 2, enabledModelCount: 1, modelCount: 1, requestHeaders: [{ name: 'x-fixture', value: 'first' }] },
+        { id: 'second', activeRunCount: 0, enabledModelCount: 0, modelCount: 1, requestHeaders: [{ name: 'x-fixture', value: 'second' }] },
+      ])
+      active.length = 0
+      providers.states.setRequestHeaders('first', [])
+      await service.setModelEnabled('second', 'shared', true)
+      expect(await service.listProviders()).toMatchObject([
+        { id: 'first', activeRunCount: 0, requestHeaders: [] },
+        { id: 'second', enabledModelCount: 1, requestHeaders: [{ name: 'x-fixture', value: 'second' }] },
+      ])
+    }
+    finally {
+      await service.dispose()
+      database.close()
+    }
+  })
+
   it('merges image and speech capabilities without losing disabled local models', async () => {
     const database = openBuddyDatabase({ databasePath: ':memory:' })
     const service = createProviderServiceForTest({ authInteractions: new AuthInteractionService(), modelRuntime: new FakeModelRuntime(), providers: createProviderRepository(database) })
@@ -49,6 +89,8 @@ describe('providerService', () => {
       await service.setModelEnabled(common.providerId, 'image', false)
       service.setCapabilityModels([{ ...common, modelId: 'voice', kind: 'speech.synthesize', available: false }])
       expect(service.isPluginModelEnabled(plugin.id, 'image')).toBe(false)
+      expect(service.isPluginModelEnabled(plugin.id, 'undiscovered')).toBe(true)
+      expect(await service.listProviders()).toMatchObject([{ id: common.providerId, modelCount: 2, enabledModelCount: 0 }])
       service.setCapabilityModels([], 'images')
       expect(await service.listModels()).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'image', enabled: false, available: false })]))
       service.setCapabilityModels([{ ...common, modelId: 'image', kind: 'image.generate' }], 'images')

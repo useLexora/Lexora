@@ -1,5 +1,5 @@
 import type { EventSnapshot } from '@buddy-shared/events/eventTypes'
-import type { ReadonlyJsonValue } from '@buddy-shared/workbench/workbenchState'
+import type { ReadonlyJsonArray, ReadonlyJsonValue } from '@buddy-shared/workbench/workbenchState'
 import type { CommandContext, PaneSlot, ResourceRef, SplitDirection, ViewLocation, WorkbenchContextTarget, WorkbenchLayout, WorkbenchNode, WorkbenchPane, WorkbenchView, WorkbenchWindowLayout } from '../common/workbench'
 import type { ContributionRegistry } from './ContributionRegistry'
 import type { PendingWorkbenchView } from './WorkbenchNavigation'
@@ -60,6 +60,22 @@ interface PreparedClose {
   owners: Map<string, string | undefined>
   auxiliary: WorkbenchLayout['auxiliary']
   layoutRevision: number
+}
+
+function isJsonArray(value: ReadonlyJsonValue): value is ReadonlyJsonArray {
+  return Array.isArray(value)
+}
+
+function sameAuxiliaryValue(left: ReadonlyJsonValue | undefined, right: ReadonlyJsonValue | undefined): boolean {
+  if (left === right)
+    return true
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object')
+    return false
+  if (isJsonArray(left) || isJsonArray(right))
+    return isJsonArray(left) && isJsonArray(right) && left.length === right.length && left.every((value, index) => sameAuxiliaryValue(value, right[index]))
+  const keys = Object.keys(left)
+  const next = Object.keys(right)
+  return keys.length === next.length && keys.every((key, index) => key === next[index] && sameAuxiliaryValue(left[key], right[key]))
 }
 
 export class WorkbenchController {
@@ -585,7 +601,7 @@ export class WorkbenchController {
   }
 
   setAuxiliary(key: string, value: ReadonlyJsonValue): void {
-    if (JSON.stringify(this.#layout.auxiliary[key]) === JSON.stringify(value))
+    if (sameAuxiliaryValue(this.#layout.auxiliary[key], value))
       return
     this.#commit('auxiliary', () => {
       this.#layout.auxiliary[key] = copyEventSnapshot(value)

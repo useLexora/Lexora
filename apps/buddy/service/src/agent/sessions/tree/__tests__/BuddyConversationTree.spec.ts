@@ -796,7 +796,7 @@ describe('native conversation tree', () => {
     try {
       expect(recovered.session.piSessionFile).not.toBe(originalFile)
       expect(await readFile(originalFile, 'utf8')).toBe('{broken journal}\n')
-      expect(points).toEqual([{ kind: 'before_message', messageId: 'q2' }])
+      expect(points).toEqual([{ kind: 'after_turn', messageId: 'q1' }])
       expect(JSON.stringify(recovered.session.session.messages)).toContain('Recovered answer')
       expect(recovered.cursor.recoveredFromProductHistory).toBe(true)
       expect(recovered.cursor.recoveryDegradation?.missingAttachmentIds).toEqual(['unavailable-image'])
@@ -858,7 +858,6 @@ async function createFixture(recovery?: BuddySessionRecoveryService['create'], i
   const threads = createThreadBindingRepository(database)
   const buddies = createBuddyRepository(database)
   const tree = new BuddyConversationTree({
-    conversations,
     runs,
     conversationsDirectory: join(root, 'conversations'),
     repository,
