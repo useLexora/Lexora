@@ -122,6 +122,45 @@ describe('browser interactions', () => {
     expect(persisted).not.toContain(f.account.id)
   })
 
+  it('projects only the login intent and requires a matching private reply with explicit submission consent', async () => {
+    const f = setup()
+    const interaction = { ...f.request, mode: 'login', submit: true, allowReuse: true } as const
+    const wait = f.interact({ kind: 'request', interaction, accounts: [f.account] }, f.controller.signal)
+    const pending = await f.pending()
+    const target = { runId: pending.runId, approvalId: pending.id, reviewVersion: pending.review!.reviewVersion }
+    const projection = new ProductQueries(f.database, 'desktop-local', 'instance-1').read('approvals.get', { approvalId: pending.id })
+    const document = productApprovalSchema.parse(projection).review!.document!.text
+    const { sessionId, ...visible } = interaction
+    expect(JSON.parse(document).browserInteraction).toEqual(visible)
+    expect(document).not.toContain(sessionId)
+    const login = { kind: 'login', username: 'login-fixture', password: 'private-login-fixture' } as const
+    for (const reply of [login, { kind: 'password', password: login.password }, { kind: 'account', id: f.account.id, submit: true }, { kind: 'otp', code: '004812', submit: true }] as const)
+      expect(f.service.respond({ ...target, reply }, 'phone').accepted).toBe(false)
+    const response = PRODUCT_METHODS['browser.respondPrivate'].input.parse({ ...target, reply: { ...login, submit: true } })
+    expect(f.service.respond(response, 'phone').accepted).toBe(true)
+    await expect(wait).resolves.toEqual(response.reply)
+    const stored = JSON.stringify([projection, f.repository.findById(pending.id), await f.log.read('run-1'), f.database.prepare('SELECT * FROM command_receipts').all()])
+    for (const value of [login.username, login.password, f.account.id, f.account.username])
+      expect(stored).not.toContain(value)
+  })
+
+  it('does not turn old password or saved-account responses into OTP or implicit reuse', async () => {
+    const f = setup()
+    const wait = f.interact({ kind: 'request', interaction: { ...f.request, mode: 'otp' }, accounts: [f.account] }, f.controller.signal)
+    const pending = await f.pending()
+    const target = { runId: pending.runId, approvalId: pending.id, reviewVersion: pending.review!.reviewVersion }
+    expect(f.service.accounts(target)).toEqual({ accounts: [] })
+    expect(f.service.respond({ ...target, reply: { kind: 'password', password: '004812' } }, 'phone').accepted).toBe(false)
+    expect(f.service.respond({ ...target, reply: { kind: 'account', id: f.account.id, reuse: true } }, 'phone').accepted).toBe(false)
+    const reply = { kind: 'otp', code: '004812' } as const
+    const schema = PRODUCT_METHODS['browser.respondPrivate'].input
+    expect(schema.safeParse({ ...target, reply: { ...reply, reuse: true } }).success).toBe(false)
+    expect(schema.safeParse({ ...target, reply: { ...reply, code: '004\n812' } }).success).toBe(false)
+    expect(f.service.respond(schema.parse({ ...target, reply }), 'phone').accepted).toBe(true)
+    await expect(wait).resolves.toEqual(reply)
+    expect(JSON.stringify([f.repository.findById(pending.id), await f.log.read('run-1')])).not.toContain(reply.code)
+  })
+
   it('keeps desktop input local and blocks saved accounts for certificate exceptions', async () => {
     const f = setup()
     const wait = f.interact({ kind: 'request', interaction: { ...f.request, certificate }, accounts: [f.account] }, f.controller.signal)

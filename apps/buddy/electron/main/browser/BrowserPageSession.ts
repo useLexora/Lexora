@@ -2,8 +2,9 @@ import type { ContextMenuParams, Input, MouseInputEvent, Result, WebContents, We
 import type { EventEmitter } from 'node:events'
 import type { BrowserErrorCode } from '../../../shared/browser'
 import type { DesktopBrowserError, DesktopBrowserGuestDescriptor, DesktopBrowserState } from '../../../shared/browser/browserDesktopApi'
-import type { BrowserCertificateInteraction } from '../../../shared/browser/browserInteraction'
+import type { BrowserCertificateInteraction, BrowserPasswordOptions } from '../../../shared/browser/browserInteraction'
 import type { BrowserPageCommand } from '../../../shared/browser/browserPageTools'
+import type { BrowserPasswordAnswer } from '../../../shared/browser/browserPasswords'
 import type { BrowserLocateElementInput, BrowserPickResult } from '../../../shared/browser/browserSelection'
 import type { BrowserPageOwner } from '../../../shared/browser/session'
 import type { BrowserOperationGuard } from './BrowserOperationGuard'
@@ -22,10 +23,11 @@ import { BrowserHostError } from './BrowserHostError'
 import { BrowserNetworkAuthorization } from './BrowserNetworkAuthorization'
 import { BrowserPageActivity } from './BrowserPageActivity'
 import { BrowserPageDiagnostics } from './BrowserPageDiagnostics'
+import { BrowserPageDialogs } from './BrowserPageDialogs'
 import { BrowserPageFeedback } from './BrowserPageFeedback'
 import { BrowserPageFind } from './BrowserPageFind'
 import { BrowserPageInteractions } from './BrowserPageInteractions'
-import { BrowserPasswordPrompt } from './BrowserPasswordPrompt'
+import { BrowserPasswordGrant, BrowserPasswordPrompt } from './BrowserPasswordPrompt'
 import { browserNavigationTarget, BrowserSecurityPolicy, isLoopbackBrowserUrl } from './BrowserSecurityPolicy'
 import { SemanticBrowserDriver } from './SemanticBrowserDriver'
 
@@ -133,6 +135,7 @@ export class BrowserPageSession {
   #favicon?: BrowserFavicon
   #provisional?: { sequence: number, url: string, previousUrl: string, download?: string[] }
   readonly diagnostics = new BrowserPageDiagnostics()
+  dialogs?: BrowserPageDialogs
   actionTail = Promise.resolve()
   activeNavigationSequence: number | null = null
   agentActionDepth = 0
@@ -150,6 +153,7 @@ export class BrowserPageSession {
   locationRevision = 0
   elementPicker: BrowserElementPicker | null = null
   #pickRequest: string | null = null
+  readonly passwordGrant = new BrowserPasswordGrant()
   #passwordPrompt?: BrowserPasswordPrompt
   navigationSequence = 0
   page: BrowserPage | null = null
@@ -201,9 +205,10 @@ export class BrowserPageSession {
     this.elementPicker?.cancel(requestId)
   }
 
-  async requestPassword(origin: string, passwords?: BrowserPasswords): Promise<string | null> {
+  async requestPassword(origin: string, passwords?: BrowserPasswords, options?: BrowserPasswordOptions, turn?: object): Promise<BrowserPasswordAnswer | null> {
     const id = randomUUID()
     const prompt = new BrowserPasswordPrompt({
+      ...options,
       kind: 'password',
       requestId: id,
       sessionId: this.state.sessionId,
@@ -214,9 +219,9 @@ export class BrowserPageSession {
     this.#passwordPrompt = prompt
     try {
       return await prompt.wait(() => {
-        this.state.passwordRequest = { id, origin }
+        this.state.passwordRequest = { id, origin, ...options }
         this.publish()
-      }, passwords)
+      }, passwords, this.passwordGrant, turn)
     }
     finally {
       if (this.#passwordPrompt === prompt)
@@ -225,7 +230,7 @@ export class BrowserPageSession {
     }
   }
 
-  async respondToPassword(id: string, password: string | null): Promise<boolean> {
+  async respondToPassword(id: string, password: BrowserPasswordAnswer | null): Promise<boolean> {
     if (this.state.passwordRequest?.id !== id || !this.#passwordPrompt || this.certificateExpired)
       return false
     return this.#passwordPrompt.respond(password)
@@ -378,6 +383,13 @@ export class BrowserPageSession {
       createId: this.#options.createId,
       page,
     })
+    this.dialogs = new BrowserPageDialogs(
+      this.#connection,
+      () => this.state.workState === 'working' && this.page === page && !this.#connection?.disposed,
+      () => !this.semanticDriver || this.semanticDriver.hasSensitiveInputs,
+      () => this.state.url,
+      page,
+    )
     this.#favicon = new BrowserFavicon(page, (favicon) => {
       if (this.page !== page || this.#connection?.disposed || this.state.favicon === favicon)
         return
@@ -385,6 +397,7 @@ export class BrowserPageSession {
       this.publish()
     })
     this.securityPolicy = new BrowserSecurityPolicy({
+      interactions: this.interactions,
       adopted: !!closeChild,
       onWindowOpen: details => this.interactions.open(details),
       onDownload: (item) => {
@@ -504,7 +517,7 @@ export class BrowserPageSession {
           this.markActive()
           return
         }
-        if (this.agentActionDepth > 0)
+        if (this.#connection?.sendingKeyInput)
           return
         if (this.state.visible && this.#options.onPageShortcut && (input.type === 'keyDown' || input.type === 'rawKeyDown')) {
           const command = browserPageCommand(input.key, input, this.pageFind.active)
@@ -542,7 +555,7 @@ export class BrowserPageSession {
           this.markActive()
           return
         }
-        if (this.agentActionDepth > 0)
+        if (this.#connection?.sendingMouseInput)
           return
         if (input.type === 'mouseMove')
           return this.markActive()
@@ -570,6 +583,9 @@ export class BrowserPageSession {
       ) {
         return
       }
+      if (URL.parse(url)?.origin !== URL.parse(this.state.url)?.origin)
+        this.passwordGrant.revoke()
+      this.dialogs?.clear()
       this.certificates.start()
       this.pageFind.stop(page)
       this.diagnostics.reset()
@@ -599,6 +615,8 @@ export class BrowserPageSession {
         return
       const target = browserNavigationTarget(url)
       if (target) {
+        if (URL.parse(url)?.origin !== URL.parse(this.state.url)?.origin)
+          this.passwordGrant.revoke()
         this.certificates.start()
         this.state.pendingUrl = target
         this.publish()
@@ -649,6 +667,8 @@ export class BrowserPageSession {
     this.#listen(page, 'did-navigate', (event, url: string) => {
       if (normalizeBrowserUrl(url)) {
         this.certificates.commit(url)
+        if (this.certificateException || URL.parse(url)?.origin !== URL.parse(this.state.url)?.origin)
+          this.passwordGrant.revoke()
         this.#provisional = undefined
         this.interactions.committed()
         this.semanticDriver?.didCommitNavigation()
@@ -832,6 +852,7 @@ export class BrowserPageSession {
   }
 
   releasePage(reason: Error = new BrowserHostError('BROWSER_PAGE_FAILED', 'Browser guest was released')): void {
+    this.passwordGrant.revoke()
     this.cancelPasswordRequest()
     this.#connection?.dispose(reason)
   }
@@ -920,6 +941,9 @@ export class BrowserPageSession {
   }
 
   #releaseResources(): void {
+    this.dialogs?.dispose()
+    this.dialogs = undefined
+    this.passwordGrant.revoke()
     delete this.state.devToolsOpen
     this.diagnostics.setRecording(false)
     this.certificates.dispose()

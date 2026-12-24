@@ -2,7 +2,7 @@ import type { DesktopBrowserAttachGuestInput, DesktopBrowserEnsureSessionInput, 
 import { z } from 'zod'
 import { taskFileTargetSchema } from '../files/taskFileApi'
 import { DESKTOP_BROWSER_ERROR_CODES, DESKTOP_BROWSER_PROFILE_MODES, DESKTOP_BROWSER_SECURITY_KINDS } from './browserDesktopApi'
-import { browserCertificateInteractionSchema } from './browserInteraction'
+import { browserCertificateInteractionSchema, browserPasswordOptionsSchema } from './browserInteraction'
 import { browserZoomFactorSchema, screenshotDestinationSchema } from './browserPreferences'
 import { BROWSER_FAILURE_REASONS, BROWSER_NOTICE_KINDS } from './primitives'
 import { browserPageOwnerSchema } from './session'
@@ -167,7 +167,7 @@ export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.objec
     z.object({ status: z.enum(['pending', 'trusted']), info: browserCertificateInteractionSchema, id: z.uuid() }).strict(),
     z.object({ status: z.enum(['blocked', 'expired']), info: browserCertificateInteractionSchema }).strict(),
   ]).optional(),
-  passwordRequest: z.object({ id: z.uuid(), origin: browserOriginSchema }).strict().optional(),
+  passwordRequest: browserPasswordOptionsSchema.extend({ id: z.uuid(), origin: browserOriginSchema }).optional(),
   favicon: browserFaviconSchema.optional(),
   notice: z.object({
     id: z.uuid(),

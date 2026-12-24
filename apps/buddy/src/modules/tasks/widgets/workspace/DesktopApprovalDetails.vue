@@ -65,8 +65,17 @@ const grantNotice = computed(() => {
 const browserAction = computed(() => {
   if (review.value?.card !== 'browser-action')
     return ''
-  if (review.value.action === 'press')
-    return t('desktop.approval.browser.action.pressKey', { key: review.value.key ?? '' })
+  const { intent } = review.value
+  if (intent?.kind === 'dialog')
+    return t(intent.accept ? 'desktop.approval.browser.acceptDialog' : 'desktop.approval.browser.dismissDialog')
+  if (intent?.kind === 'authenticate' && intent.submit)
+    return t('desktop.approval.browser.privateSubmit')
+  if (intent?.kind === 'setChecked')
+    return t(intent.checked ? 'desktop.approval.browser.check' : 'desktop.approval.browser.uncheck')
+  if (review.value.action === 'press') {
+    const modifiers = intent?.kind === 'press' ? intent.modifiers : []
+    return t('desktop.approval.browser.action.pressKey', { key: [...modifiers, review.value.key].join('+') })
+  }
   return t(`desktop.approval.browser.action.${review.value.action}`)
 })
 </script>
@@ -223,10 +232,16 @@ const browserAction = computed(() => {
       <NDescriptionsItem :label="t('desktop.approval.effect')">
         {{ browserEffect }}
       </NDescriptionsItem>
-      <NDescriptionsItem v-if="review.targetName" :label="t('desktop.approval.browser.pageTarget')">
+      <NDescriptionsItem v-if="review.intent?.kind === 'upload'" :label="t('desktop.approval.browser.uploadFiles')">
+        <pre>{{ review.intent.paths.join('\n') }}</pre>
+      </NDescriptionsItem>
+      <NDescriptionsItem v-if="review.intent?.kind === 'batch'" :label="t('desktop.approval.browser.batchFields')">
+        <pre>{{ review.intent.fields.join('\n') }}</pre>
+      </NDescriptionsItem>
+      <NDescriptionsItem v-else-if="review.targetName" :label="t('desktop.approval.browser.pageTarget')">
         {{ review.targetName }}
       </NDescriptionsItem>
-      <NDescriptionsItem v-if="review.targetRole" :label="t('desktop.approval.browser.role')">
+      <NDescriptionsItem v-if="review.targetRole && review.intent?.kind !== 'batch'" :label="t('desktop.approval.browser.role')">
         {{ review.targetRole }}
       </NDescriptionsItem>
       <NDescriptionsItem :label="t('desktop.approval.browser.action')">

@@ -41,7 +41,7 @@ export class BrowserNavigation {
     this.#failedNavigationTargets.delete(session)
   }
 
-  async navigate(sessionId: string, rawUrl: string, readiness: 'load' | 'document-ready' = 'load', assertControl: () => void = () => {}): Promise<DesktopBrowserState> {
+  async navigate(sessionId: string, rawUrl: string, readiness: 'load' | 'document-ready' = 'load', assertControl: () => void = () => {}, onDispatch?: () => void): Promise<DesktopBrowserState> {
     assertControl()
     this.#options.operations.assertCanMutate()
     const session = this.#options.requireSession(sessionId)
@@ -84,7 +84,7 @@ export class BrowserNavigation {
       return snapshot(session.state)
 
     this.#assertNavigationControl(session, navigationSequence, assertControl)
-    return this.#loadPage(sessionId, session, navigationSequence, url, readiness, assertControl)
+    return this.#loadPage(sessionId, session, navigationSequence, url, readiness, assertControl, onDispatch)
   }
 
   async #loadPage(
@@ -94,6 +94,7 @@ export class BrowserNavigation {
     url: string,
     readiness: 'load' | 'document-ready',
     assertControl: () => void,
+    onDispatch?: () => void,
   ): Promise<DesktopBrowserState> {
     return session.runWhileActive(async () => {
       const startedAt = performance.now()
@@ -178,7 +179,7 @@ export class BrowserNavigation {
       try {
         return await Promise.race([
           waiting,
-          this.#loadPageToCompletion(sessionId, session, navigationSequence, url, assertControl),
+          this.#loadPageToCompletion(sessionId, session, navigationSequence, url, assertControl, onDispatch),
         ])
       }
       finally {
@@ -196,6 +197,7 @@ export class BrowserNavigation {
     navigationSequence: number,
     url: string,
     assertControl: () => void,
+    onDispatch?: () => void,
   ): Promise<DesktopBrowserState> {
     const startedAt = performance.now()
     if (url.startsWith('file:')) {
@@ -207,6 +209,7 @@ export class BrowserNavigation {
       if (!this.#shouldContinuePageAction(session, navigationSequence))
         return snapshot(session.state)
       this.#assertNavigationControl(session, navigationSequence, assertControl)
+      onDispatch?.()
       await page.loadURL(url)
       this.#options.recordTiming(session, 'load_complete', startedAt)
       if (!this.#options.sessions.get(sessionId))

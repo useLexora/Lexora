@@ -26,7 +26,7 @@ import DesktopBrowserToolbar from './DesktopBrowserToolbar.vue'
 import { useBrowserAddress } from './useBrowserAddress'
 import { useBrowserContextSurface } from './useBrowserContextSurface'
 import { browserElementPickMenuPosition, useBrowserElementReference } from './useBrowserElementReference'
-import { useBrowserPasswordPanels } from './useBrowserPasswordPanels'
+import { browserPasswordTitle, useBrowserPasswordPanels } from './useBrowserPasswordPanels'
 
 const props = defineProps<{
   tab: TaskBrowserContextTab | null
@@ -200,7 +200,7 @@ const controlLabel = computed(() => {
   switch (controlMode.value) {
     case 'working': return t('desktop.context.browserAgentControlling')
     case 'user_controlled': return t('desktop.context.browserManualMode')
-    case 'password': return t('desktop.context.browserPasswordRequired')
+    case 'password': return t(browserPasswordTitle(passwordRequest.value?.mode))
     case 'allowed': return t('desktop.context.browserControlAllowed')
     default: return ''
   }

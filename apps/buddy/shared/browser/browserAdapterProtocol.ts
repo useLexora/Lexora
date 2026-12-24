@@ -8,7 +8,7 @@ import {
   browserStateSnapshotSchema,
 } from '.'
 import { isLocalNamedPipe } from '../platform/localEndpoint'
-import { browserActionOutcomeSchema } from './results'
+import { browserActionOutcomeSchema, browserActionReceiptSchema } from './results'
 
 export const BROWSER_ADAPTER_PROTOCOL_VERSION = 1 as const
 export const BROWSER_ADAPTER_DEFAULT_LEASE_TTL_MS = 60_000
@@ -104,6 +104,7 @@ export const browserAdapterSuccessResultSchema = z.discriminatedUnion('kind', [
   }).strict(),
   z.object({
     actionKind: browserActionKindSchema,
+    receipt: browserActionReceiptSchema.optional(),
     outcome: browserActionOutcomeSchema.optional(),
     kind: z.literal('action'),
     observation: browserObservationSchema,

@@ -1,9 +1,11 @@
 import type { z } from 'zod'
 import type { BrowserObservation, BrowserObservationTruncation, BrowserObservedElement, BrowserScreenshotRef } from '../../../shared/browser'
 import type { CdpAxNode, CdpAxProperty, cdpDomSnapshotSchema } from './browserCdpSchemas'
-import { BROWSER_DEFAULT_OBSERVATION_ELEMENT_LIMIT, BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT, BROWSER_MAX_OBSERVATION_TEXT_BYTES, getBrowserObservationTextByteLength } from '../../../shared/browser'
+import type { SemanticSnapshotOptions } from './browserSemanticSnapshot'
+import { BROWSER_DEFAULT_OBSERVATION_ELEMENT_LIMIT, BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT } from '../../../shared/browser'
 import { cdpFrameTreeNodeSchema, cdpFrameTreeSchema } from './browserCdpSchemas'
-import { isBrowserValueRole, projectBrowserObservedValue } from './browserPrivacy'
+import { classifyBrowserAuthenticationField, isBrowserValueRole, projectBrowserObservedValue } from './browserPrivacy'
+import { selectSemanticSnapshot } from './browserSemanticSnapshot'
 
 export type BrowserObservationHeader = Omit<
   BrowserObservation,
@@ -25,11 +27,12 @@ type DomFieldMetadata = ReadonlyMap<string, string>
 
 export const MAX_OBSERVED_FRAMES = 32
 
-interface ProjectedNode {
+export interface ProjectedNode {
   backendDOMNodeId: number
   element: ProjectedElement
   focused: boolean
   inViewport: boolean
+  textTruncated: boolean
 }
 
 interface ViewportBounds {
@@ -49,6 +52,7 @@ const SKIPPED_ROLES = new Set([
 const CLICK_ROLES = new Set([
   'button',
   'checkbox',
+  'disclosure-triangle',
   'link',
   'menu-item',
   'menu-item-checkbox',
@@ -81,12 +85,17 @@ const STATUS_ROLES = new Set([
 ])
 
 const FIELD_METADATA_ATTRIBUTES = new Set([
+  'aria-disabled',
   'aria-label',
+  'aria-readonly',
   'autocomplete',
   'contenteditable',
+  'disabled',
   'id',
+  'maxlength',
   'name',
   'placeholder',
+  'readonly',
   'role',
   'type',
   'value',
@@ -108,8 +117,21 @@ const FORM_CONTROL_ROLES = new Set([
 
 export interface DomFieldMetadataEntry {
   attributes: DomFieldMetadata
+  frameId: string
   hasNonEmptyValue: boolean
   isFormControl: boolean
+  tagName?: string
+}
+
+interface ProjectionOptions extends SemanticSnapshotOptions {
+  screenshotOnly?: boolean
+  query?: string
+  region?: { frameId: string, nodes: ReadonlySet<number> }
+  passwordFields?: ReadonlySet<number>
+  frameTree?: unknown
+  domSnapshot?: z.infer<typeof cdpDomSnapshotSchema>
+  fieldEntries?: ReadonlyMap<number, DomFieldMetadataEntry>
+  viewport?: ViewportBounds
 }
 
 const INTERNAL_VALUE_DESCENDANT_ROLES = new Set([
@@ -141,6 +163,35 @@ export function collectFrameIds(input: unknown): {
     frameIds: frameIds.slice(0, MAX_OBSERVED_FRAMES),
     truncated: frameIds.length > MAX_OBSERVED_FRAMES || pending.length > 0,
   }
+}
+
+export function collectTrustedFrameIds(input: unknown, mainFrameId: string, pageUrl: string): Set<string> {
+  const trusted = new Set<string>()
+  const page = URL.parse(pageUrl)
+  if (!page || !['http:', 'https:'].includes(page.protocol) || !mainFrameId)
+    return trusted
+  const tree = cdpFrameTreeSchema.safeParse(input)
+  if (!tree.success)
+    return trusted
+  const pending: { node: unknown, parentId?: string }[] = [{ node: tree.data.frameTree }]
+  while (pending.length && trusted.size < MAX_OBSERVED_FRAMES) {
+    const { node, parentId } = pending.shift()!
+    const parsed = cdpFrameTreeNodeSchema.safeParse(node)
+    if (!parsed.success)
+      continue
+    const { frame, childFrames } = parsed.data
+    if (trusted.has(frame.id) || frame.parentId !== parentId || (!parentId && frame.id !== mainFrameId))
+      continue
+    if ((parentId || frame.securityOrigin !== undefined) && frame.securityOrigin !== page.origin)
+      continue
+    const inheritedOrigin = parentId && (frame.url === 'about:srcdoc' || frame.url === 'about:blank')
+    if (!inheritedOrigin && URL.parse(frame.url ?? '')?.origin !== page.origin)
+      continue
+    trusted.add(frame.id)
+    for (const child of childFrames ?? [])
+      pending.push({ node: child, parentId: frame.id })
+  }
+  return trusted
 }
 
 export function scopeAccessibilityNodes(
@@ -222,6 +273,7 @@ export function createScreenshotRef(
   screenshot: {
     bytes: Uint8Array
     clipped?: boolean
+    fullPage?: boolean
     height: number
     screenshotId: string
     width: number
@@ -231,6 +283,7 @@ export function createScreenshotRef(
   return {
     byteLength: screenshot.bytes.byteLength,
     ...(screenshot.clipped ? { clipped: true } : {}),
+    ...(screenshot.fullPage ? { fullPage: true } : {}),
     height: screenshot.height,
     mimeType: 'image/png',
     reasons: [...reasons],
@@ -259,15 +312,18 @@ export function projectElements(
   observationHeader: BrowserObservationHeader,
   viewportNodeIds: ReadonlySet<number>,
   fieldMetadata: ReadonlyMap<number, DomFieldMetadata>,
-  filter: { query?: string, region?: { frameId: string, nodes: ReadonlySet<number> }, passwordFields?: ReadonlySet<number> } = {},
-): {
-  containsSensitiveInputs: boolean
-  containsVisibleSensitiveValues: boolean
-  elements: BrowserObservedElement[]
-  targets: Map<string, SemanticBrowserTarget>
-  truncationReason: 'element-limit' | 'text-limit' | null
-} {
-  const elements: BrowserObservedElement[] = []
+  filter: ProjectionOptions = {},
+) {
+  const trusted = collectTrustedFrameIds(filter.frameTree, mainFrameId, observationHeader.url)
+  const fieldEntries = filter.fieldEntries ?? (filter.domSnapshot && collectDomFieldEntries(filter.domSnapshot))
+  const otpCounts = new Map<string, number>()
+  for (const entry of fieldEntries?.values() ?? []) {
+    if (entry.tagName === 'INPUT' && /(?:^|\s)one-time-code(?:\s|$)/i.test(entry.attributes.get('autocomplete') ?? ''))
+      otpCounts.set(entry.frameId, (otpCounts.get(entry.frameId) ?? 0) + 1)
+  }
+  const geometry = filter.domSnapshot && filter.viewport && !filter.compact && (filter.query || filter.region || filter.compact === false)
+    ? collectViewportRects(filter.domSnapshot, mainFrameId, filter.viewport)
+    : undefined
   const targets = new Map<string, SemanticBrowserTarget>()
   const valueControlDescendants = collectValueControlDescendants(
     nodes,
@@ -281,18 +337,35 @@ export function projectElements(
       viewportNodeIds,
       fieldMetadata.get(node.backendDOMNodeId ?? 0),
       filter.passwordFields?.has(node.backendDOMNodeId ?? 0),
+      {
+        entry: fieldEntries?.get(node.backendDOMNodeId ?? 0),
+        trusted: trusted.has(node.frameId ?? mainFrameId),
+        singleCode: otpCounts.get(node.frameId ?? mainFrameId) === 1,
+        rect: (node.frameId ?? mainFrameId) === mainFrameId ? geometry?.get(node.backendDOMNodeId ?? 0) : undefined,
+      },
     ))
     .filter((node): node is ProjectedNode => node !== null)
   const containsSensitiveInputs = projectedNodes.some(
-    node => !!node.element.inputMode,
+    node => !!node.element.inputMode || node.element.actions.includes('upload'),
   )
   const containsVisibleSensitiveValues = projectedNodes.some((node) => {
-    if (node.element.valueState !== 'redacted')
+    if (node.element.valueState !== 'redacted' && !node.element.actions.includes('upload'))
       return false
     if (filter.region && (node.element.frameId !== filter.region.frameId || !filter.region.nodes.has(node.backendDOMNodeId)))
       return false
     return node.element.frameId !== mainFrameId || viewportNodeIds.size === 0 || node.inViewport
   })
+  if (filter.screenshotOnly) {
+    return {
+      containsSensitiveInputs,
+      containsVisibleSensitiveValues,
+      diff: undefined,
+      elements: [],
+      semantic: undefined,
+      targets,
+      truncationReason: null,
+    }
+  }
   const tokens = filter.query?.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean) ?? []
   const filteredNodes = projectedNodes.filter((node) => {
     if (filter.region && (node.element.frameId !== filter.region.frameId || !filter.region.nodes.has(node.backendDOMNodeId)))
@@ -310,39 +383,8 @@ export function projectElements(
       node,
       priority: getRelevancePriority(node, index, focusedIndex),
     }))
-    .sort((left, right) => (
-      right.priority - left.priority
-      || left.index - right.index
-    ))
-
-  for (const { node: projected } of rankedNodes) {
-    if (elements.length === maxElements) {
-      return {
-        containsSensitiveInputs,
-        containsVisibleSensitiveValues,
-        elements,
-        targets,
-        truncationReason: 'element-limit',
-      }
-    }
-    const ref = `e${elements.length + 1}`
-    const element = { ...projected.element, ref }
-    if (
-      getBrowserObservationTextByteLength({
-        ...observationHeader,
-        elements: [...elements, element],
-        truncated: false,
-      }) > BROWSER_MAX_OBSERVATION_TEXT_BYTES
-    ) {
-      return {
-        containsSensitiveInputs,
-        containsVisibleSensitiveValues,
-        elements,
-        targets,
-        truncationReason: 'text-limit',
-      }
-    }
-    elements.push(element)
+  const { selected, ...snapshot } = selectSemanticSnapshot(projectedNodes, rankedNodes, observationHeader, maxElements, filter)
+  for (const [ref, projected] of selected) {
     targets.set(ref, {
       actions: [...projected.element.actions],
       backendDOMNodeId: projected.backendDOMNodeId,
@@ -356,9 +398,8 @@ export function projectElements(
   return {
     containsSensitiveInputs,
     containsVisibleSensitiveValues,
-    elements,
+    ...snapshot,
     targets,
-    truncationReason: null,
   }
 }
 
@@ -368,18 +409,31 @@ export function projectElement(
   viewportNodeIds: ReadonlySet<number>,
   fieldMetadata: DomFieldMetadata | undefined,
   passwordField = false,
+  context?: {
+    entry?: DomFieldMetadataEntry
+    rect?: BrowserObservedElement['rect']
+    trusted: boolean
+    singleCode: boolean
+  },
 ): ProjectedNode | null {
   if (node.ignored || !node.backendDOMNodeId)
     return null
-  const role = normalizeRole(readAxString(node.role))
+  const frameId = node.frameId ?? mainFrameId
+  const input = context?.entry?.tagName === 'INPUT' && context.entry.frameId === frameId
+  const type = fieldMetadata?.get('type')?.trim().toLowerCase() ?? ''
+  const file = input && type === 'file'
+  const role = file ? 'button' : normalizeRole(readAxString(node.role))
   if (!role || SKIPPED_ROLES.has(role))
     return null
 
   const properties = new Map(
     (node.properties ?? []).map(property => [property.name, property] as const),
   )
-  const name = normalizeText(readAxString(node.name), 1_024)
-  const description = normalizeText(readAxString(node.description), 1_024)
+  const fileLabel = fieldMetadata?.get('aria-label') || 'Choose file'
+  const nameSource = file ? fileLabel : readAxString(node.name)
+  const descriptionSource = file ? '' : readAxString(node.description)
+  let name = normalizeText(nameSource, 1_024)
+  let description = normalizeText(descriptionSource, 1_024)
   const states = projectStates(properties)
   const observedValue = projectBrowserObservedValue({
     attributes: fieldMetadata,
@@ -390,13 +444,37 @@ export function projectElement(
     role,
     value: node.value?.value,
   })
-  if (observedValue.inputMode && observedValue.valueState === 'empty' && role === 'textbox'
-    && (node.frameId ?? mainFrameId) === mainFrameId && fieldMetadata?.get('type')?.toLowerCase() === 'password'
-    && !/\b(?:new-password|one-time-code|cc-\w+)\b/i.test(fieldMetadata.get('autocomplete') ?? '')
-    && !states.includes('disabled') && !states.includes('readonly')) {
-    observedValue.inputMode = 'password'
+  const eligible = input && context?.trusted && fieldMetadata && !states.includes('disabled') && !states.includes('readonly')
+    && !fieldMetadata.has('disabled') && !fieldMetadata.has('readonly')
+    && fieldMetadata.get('aria-disabled') !== 'true' && fieldMetadata.get('aria-readonly') !== 'true'
+  let actions = observedValue.inputMode ? [] : projectActions(role, properties, context?.entry?.frameId === frameId ? context.entry : undefined)
+  if (observedValue.inputMode && observedValue.valueState === 'redacted') {
+    const privateValues = [readAxString(node.value), fieldMetadata?.get('value') ?? '']
+    if (privateValues.some(value => value && nameSource.includes(value.split(/[\\/]/).pop()!)))
+      name = file ? 'Choose file' : ''
+    description = ''
   }
-  const actions = observedValue.inputMode === 'password' ? ['fillPassword'] : observedValue.inputMode ? [] : projectActions(role, properties)
+  if (file && eligible) {
+    actions = ['upload']
+    delete observedValue.inputMode
+    delete observedValue.valueState
+  }
+  else if (eligible && observedValue.inputMode && observedValue.valueState === 'empty') {
+    const mode = classifyBrowserAuthenticationField({
+      autocomplete: fieldMetadata.get('autocomplete') ?? '',
+      label: [name, description, fieldMetadata.get('name'), fieldMetadata.get('id'), fieldMetadata.get('aria-label'), fieldMetadata.get('placeholder')].join(' '),
+      maxLength: Number(fieldMetadata.get('maxlength') ?? -1),
+      type,
+    })
+    if (mode === 'password' && role === 'textbox') {
+      observedValue.inputMode = mode
+      actions = ['fillPassword']
+    }
+    else if (mode === 'otp' && context.singleCode && (role === 'textbox' || role === 'spin-button')) {
+      observedValue.inputMode = mode
+      actions = ['authenticate']
+    }
+  }
   if (
     !name
     && !description
@@ -413,7 +491,8 @@ export function projectElement(
     element: {
       actions,
       ...(description ? { description } : {}),
-      frameId: node.frameId ?? mainFrameId,
+      frameId,
+      ...(context?.rect ? { rect: context.rect, inViewport: viewportNodeIds.has(node.backendDOMNodeId) } : {}),
       ...(level ? { level } : {}),
       name,
       role,
@@ -422,6 +501,8 @@ export function projectElement(
     },
     focused: readAxBoolean(properties.get('focused')),
     inViewport: viewportNodeIds.has(node.backendDOMNodeId),
+    textTruncated: nameSource.length > 1_024 || descriptionSource.length > 1_024
+      || (observedValue.valueState === 'present' && readAxString(node.value).length > 4_096),
   }
 }
 
@@ -432,7 +513,8 @@ export function collectValueControlDescendants(
   const nodesById = new Map(nodes.map(node => [getAxNodeKey(node), node] as const))
   const valueControlIds = new Set(nodes.flatMap((node) => {
     const role = normalizeRole(readAxString(node.role))
-    if (node.ignored || !isBrowserValueRole(role))
+    const attributes = fieldMetadata.get(node.backendDOMNodeId ?? 0)
+    if (!isBrowserValueRole(role) && !attributes && !node.properties?.some(property => property.name === 'protected'))
       return []
     if (INTERNAL_VALUE_DESCENDANT_ROLES.has(role))
       return [getAxNodeKey(node)]
@@ -440,7 +522,7 @@ export function collectValueControlDescendants(
       (node.properties ?? []).map(property => [property.name, property] as const),
     )
     const projection = projectBrowserObservedValue({
-      attributes: fieldMetadata.get(node.backendDOMNodeId ?? 0),
+      attributes,
       description: normalizeText(readAxString(node.description), 1_024),
       hasValue: node.value !== undefined,
       name: normalizeText(readAxString(node.name), 1_024),
@@ -518,10 +600,19 @@ export function collectDomFieldEntries(
 ): Map<number, DomFieldMetadataEntry> {
   const entries = new Map<number, DomFieldMetadataEntry>()
   for (const document of snapshot.documents) {
+    const frameId = snapshot.strings[document.frameId]
+    const liveValues = new Map<number, string>()
+    for (const values of [document.nodes.inputValue, document.nodes.textValue]) {
+      values?.index.forEach((index, offset) => {
+        const value = snapshot.strings[values.value[offset]]
+        if (value)
+          liveValues.set(index, value)
+      })
+    }
     for (let nodeIndex = 0; nodeIndex < document.nodes.backendNodeId.length; nodeIndex += 1) {
       const backendNodeId = document.nodes.backendNodeId[nodeIndex]
-      const attributeIndexes = document.nodes.attributes?.[nodeIndex]
-      if (!backendNodeId || !attributeIndexes)
+      const attributeIndexes = document.nodes.attributes?.[nodeIndex] ?? []
+      if (!backendNodeId)
         continue
       const attributes = new Map<string, string>()
       for (let index = 0; index + 1 < attributeIndexes.length; index += 2) {
@@ -530,10 +621,13 @@ export function collectDomFieldEntries(
         if (name && value !== undefined && FIELD_METADATA_ATTRIBUTES.has(name))
           attributes.set(name, value)
       }
-      if (attributes.size === 0)
-        continue
+      const liveValue = liveValues.get(nodeIndex)
+      if (liveValue)
+        attributes.set('value', liveValue)
       const tagNameIndex = document.nodes.nodeName?.[nodeIndex]
       const tagName = tagNameIndex !== undefined ? snapshot.strings[tagNameIndex]?.toUpperCase() : undefined
+      if (attributes.size === 0 && tagName !== 'OPTION')
+        continue
       const inputType = attributes.get('type')?.trim().toLowerCase()
       const role = attributes.get('role')?.trim().toLowerCase()
       const contentEditable = attributes.get('contenteditable')?.trim().toLowerCase()
@@ -547,8 +641,10 @@ export function collectDomFieldEntries(
       const rawValue = attributes.get('value')
       entries.set(backendNodeId, {
         attributes,
-        hasNonEmptyValue: Boolean(rawValue && rawValue.length > 0),
+        frameId,
+        hasNonEmptyValue: Boolean(rawValue),
         isFormControl,
+        tagName,
       })
     }
   }
@@ -584,34 +680,44 @@ export function containsVisibleSensitiveFieldMetadata(
   return false
 }
 
+function visitLayout(
+  snapshot: z.infer<typeof cdpDomSnapshotSchema>,
+  mainFrameId: string,
+  visit: (nodeId: number, box: [number, number, number, number]) => void,
+) {
+  const document = snapshot.documents.find(candidate => snapshot.strings[candidate.frameId] === mainFrameId)
+  if (!document)
+    return
+  document.layout.nodeIndex.forEach((nodeIndex, index) => {
+    const nodeId = document.nodes.backendNodeId[nodeIndex]
+    const box = document.layout.bounds[index]
+    if (nodeId && box && box[2] > 0 && box[3] > 0)
+      visit(nodeId, box)
+  })
+}
+
+function collectViewportRects(
+  snapshot: z.infer<typeof cdpDomSnapshotSchema>,
+  mainFrameId: string,
+  viewport: ViewportBounds,
+) {
+  const rects = new Map<number, ViewportBounds>()
+  visitLayout(snapshot, mainFrameId, (nodeId, [x, y, width, height]) => {
+    rects.set(nodeId, { x: Math.round(x - viewport.x), y: Math.round(y - viewport.y), width: Math.ceil(width), height: Math.ceil(height) })
+  })
+  return rects
+}
+
 export function collectViewportNodeIds(
   snapshot: z.infer<typeof cdpDomSnapshotSchema>,
   mainFrameId: string,
   viewport: ViewportBounds,
 ): Set<number> {
-  const document = snapshot.documents.find(candidate => (
-    snapshot.strings[candidate.frameId] === mainFrameId
-  ))
   const nodeIds = new Set<number>()
-  if (!document)
-    return nodeIds
-
-  const layoutLength = Math.min(
-    document.layout.bounds.length,
-    document.layout.nodeIndex.length,
-  )
-  for (let index = 0; index < layoutLength; index += 1) {
-    const nodeIndex = document.layout.nodeIndex[index]
-    const backendNodeId = document.nodes.backendNodeId[nodeIndex]
-    const bounds = document.layout.bounds[index]
-    if (
-      backendNodeId
-      && bounds
-      && intersectsViewport(bounds, viewport)
-    ) {
-      nodeIds.add(backendNodeId)
-    }
-  }
+  visitLayout(snapshot, mainFrameId, (nodeId, box) => {
+    if (intersectsViewport(box, viewport))
+      nodeIds.add(nodeId)
+  })
   return nodeIds
 }
 
@@ -630,9 +736,15 @@ export function intersectsViewport(
 export function projectActions(
   role: string,
   properties: Map<string, CdpAxProperty>,
+  entry?: DomFieldMetadataEntry,
 ): string[] {
-  if (readAxBoolean(properties.get('disabled')))
+  if (readAxBoolean(properties.get('disabled')) || entry?.tagName === 'OPTION' || entry?.attributes.has('disabled'))
     return []
+  if (role === 'spin-button') {
+    const editable = entry?.tagName === 'INPUT' && entry.attributes.get('type')?.toLowerCase() === 'number'
+      && !entry.attributes.has('readonly') && !readAxBooleanish(properties.get('readonly'))
+    return editable ? ['fill', 'type'] : []
+  }
   if (role === 'textbox' || role === 'search-box')
     return ['fill', 'type']
   if (role === 'combo-box' || role === 'list-box')
@@ -657,9 +769,9 @@ export function projectStates(properties: Map<string, CdpAxProperty>): string[] 
   }
 
   const checked = readAxValue(properties.get('checked'))
-  if (checked === true)
+  if (checked === true || checked === 'true')
     states.push('checked')
-  else if (checked === false)
+  else if (checked === false || checked === 'false')
     states.push('unchecked')
   else if (checked === 'mixed')
     states.push('mixed')
@@ -686,6 +798,14 @@ export function normalizeRole(rawRole: string): string {
     return 'text'
   if (role === 'searchbox')
     return 'search-box'
+  if (role === 'spinbutton')
+    return 'spin-button'
+  if (role === 'combobox' || role === 'listbox')
+    return role === 'combobox' ? 'combo-box' : 'list-box'
+  if (role === 'menuitem')
+    return 'menu-item'
+  if (role === 'menuitemcheckbox' || role === 'menuitemradio')
+    return role === 'menuitemcheckbox' ? 'menu-item-checkbox' : 'menu-item-radio'
   return role.slice(0, 256)
 }
 

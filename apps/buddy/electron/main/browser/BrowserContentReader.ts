@@ -64,7 +64,7 @@ export class BrowserContentReader {
           mode: mode ?? 'text',
           pageId: input.pageId,
           sessionId: input.sessionId,
-          title: (diagnostic ? redactBrowserDiagnosticText(input.title) : input.title).slice(0, 512),
+          title: mode === 'form' ? '' : (diagnostic ? redactBrowserDiagnosticText(input.title) : input.title).slice(0, 512),
         },
         expiresAt: this.#now() + this.#ttlMs,
         items,
@@ -168,7 +168,7 @@ async function readDocument(input: ReadInput, context: ReadContext, readId: stri
         items,
         ...input.mode === 'resources' ? { recordingSince } : {},
         sourceTruncated: source.sourceTruncated,
-        url: redactBrowserDiagnosticUrl(input.url),
+        url: input.mode === 'form' && /^https?:/i.test(input.url) ? new URL(input.url).origin : redactBrowserDiagnosticUrl(input.url),
       }
     }
     const source = browserReadSourceSchema.parse(value)

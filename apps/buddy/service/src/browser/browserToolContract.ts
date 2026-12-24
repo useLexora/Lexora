@@ -24,22 +24,28 @@ import { Check } from 'typebox/value'
 import {
   BROWSER_ACTION_KINDS,
   BROWSER_ACTION_TEXT_MAX_LENGTH,
+  BROWSER_BATCH_MAX_ACTIONS,
   BROWSER_ERROR_CODES,
   BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT,
   BROWSER_MAX_VIEWPORT_COORDINATE,
   BROWSER_MAX_WAIT_TIMEOUT_MS,
+  BROWSER_MODIFIERS,
+  BROWSER_MOUSE_BUTTONS,
   BROWSER_PRESS_KEYS,
+  BROWSER_UPLOAD_MAX_FILES,
   BROWSER_WAIT_CONDITIONS,
   BROWSER_WAIT_MAX_QUIET_MS,
   BROWSER_WAIT_TEXT_MAX_LENGTH,
   browserCapabilityActToolInputSchema,
   browserReadOptionsSchema,
+  browserSnapshotOptionsSchema,
 } from '../../../shared/browser'
 import { browserReadModeSchema } from '../../../shared/browser/reading'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
+import { browserToolGroup } from './browserGuidance'
 
-export const BROWSER_TOOLS = toPiToolGroup({ name: 'lexora_browser', description: 'List browser tabs, claim a user tab or resume a task tab by ID, open new tabs in the background or show them in Lexora’s context panel. Read pages, inspect console, network, memory, performance, resource timings, DOM layout and CSS, and interact with elements.', tools: [{ name: 'task_tabs' }, { name: 'open' }, { name: 'snapshot' }, { name: 'read' }, { name: 'act' }] })
+export const BROWSER_TOOLS = toPiToolGroup(browserToolGroup)
 
 export const BROWSER_TASK_TABS_TOOL_NAME = BROWSER_TOOLS.task_tabs.name
 const browserTabId = Type.String({ pattern: '^t[0-9a-f]{12}$', description: 'Use the tabId returned by open or task_tabs.list. Required when multiple tabs are open.' })
@@ -121,7 +127,10 @@ export const browserOpenToolParameters = Type.Union([
 
 export const browserSnapshotToolParameters = Type.Object({
   tabId: Type.Optional(browserTabId),
-  mode: Type.Optional(Type.Union(['semantic', 'screenshot'].map(mode => Type.Literal(mode)), { description: 'Defaults to semantic for DOM/accessibility inspection. Choose screenshot for visual reasoning or unavailable semantics; returns the current viewport image (or the region matched by selector), not an entire PDF or original image. Sensitive-value protection applies.' })),
+  mode: Type.Optional(Type.Union(['semantic', 'screenshot'].map(mode => Type.Literal(mode)), { description: 'Defaults to semantic. A screenshot captures the current viewport unless selector or fullPage is specified. Sensitive-value protection applies.' })),
+  compact: Type.Optional(Type.Boolean({ description: 'Semantic only: request a shorter observation.' })),
+  includeDiff: Type.Optional(Type.Boolean({ description: 'Semantic only: request changes since the previous comparable observation, when available.' })),
+  fullPage: Type.Optional(Type.Boolean({ description: 'Screenshot only: capture the rendered page within size limits. Do not combine with selector.' })),
   query: Type.Optional(Type.String({ minLength: 1, maxLength: 256, description: 'Match all whitespace-separated tokens in element names, descriptions, roles or safe values (semantic mode only).' })),
   selector: Type.Optional(Type.String({ minLength: 1, maxLength: 512, description: 'Limit semantic elements or clip a screenshot to the first matching CSS region in the main document.' })),
   maxElements: Type.Optional(Type.Integer({
@@ -130,7 +139,7 @@ export const browserSnapshotToolParameters = Type.Object({
   })),
 }, { additionalProperties: false })
 
-const browserElementRef = Type.String({ pattern: '^e[1-9]\\d*$', description: 'Element ref from the latest observation; place it inside action.' })
+const browserElementRef = Type.String({ pattern: '^e[1-9]\\d*$', description: 'Element ref from this tab’s latest semantic observation.' })
 const browserFrameId = Type.String({ maxLength: 256, minLength: 1 })
 const browserId = Type.String({
   pattern: '^[\\da-fA-F]{8}-[\\da-fA-F]{4}-[1-8][\\da-fA-F]{3}-[89abAB][\\da-fA-F]{3}-[\\da-fA-F]{12}$',
@@ -144,7 +153,7 @@ export const browserReadToolParameters = Type.Object({
   cursor: Type.Optional(Type.String({ maxLength: 128, pattern: '^[\\da-fA-F-]{36}:\\d{1,6}$', description: 'Continue a captured read with only cursor, tabId and maxItems.' })),
   filter: Type.Optional(Type.String({ minLength: 1, maxLength: 256, description: 'Case-insensitive substring for console (level, message or source) or network (method, URL, resource type, state, status or error) or resources (URL or initiator), after redaction.' })),
   maxItems: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
-  mode: Type.Optional(Type.Union(browserReadModeSchema.options.map(mode => Type.Literal(mode)), { description: 'Defaults to text. Tables return indexed rows. Console, network, memory, performance and resources are tab-wide. Use dom or css with a simple selector or snapshot target; defaults to body.' })),
+  mode: Type.Optional(Type.String({ enum: browserReadModeSchema.options, description: 'Defaults to text. Use form for field structure, not secrets. Console, network, memory, performance and resources are tab-wide. Use dom or css with a simple selector or snapshot target; defaults to body.' })),
   selector: Type.Optional(Type.String({ minLength: 1, maxLength: 512, description: 'CSS region in the main document. For dom/css use simple selectors such as #panel or .form button; no attribute selectors, escapes or :has().' })),
   target: Type.Optional(Type.Object({
     documentRevision: browserRevision,
@@ -154,7 +163,19 @@ export const browserReadToolParameters = Type.Object({
   }, { additionalProperties: false, description: 'Read an element from the latest snapshot, including elements in frames. Use target or selector.' })),
 }, { additionalProperties: false })
 
-const browserPressKey = Type.Union(BROWSER_PRESS_KEYS.map(key => Type.Literal(key)))
+const browserFormFields = {
+  text: Type.Optional(Type.String({ maxLength: BROWSER_ACTION_TEXT_MAX_LENGTH, description: 'fill replaces or clears with ""; type inserts nonempty text. Never pass secrets.' })),
+  slowly: Type.Optional(Type.Boolean({ description: 'type only: send individual keystrokes for up to 256 characters.' })),
+  checked: Type.Optional(Type.Boolean({ description: 'setChecked: desired state, not a toggle.' })),
+  by: Type.Optional(Type.String({ enum: ['value', 'label'], description: 'select: match by exact option value (default) or unique visible label.' })),
+  values: Type.Optional(Type.Array(Type.String({ maxLength: 4_096 }), { minItems: 1, maxItems: 32, uniqueItems: true, description: 'select: use the parent select ref. Pass exact labels with by: "label" when only option names are visible.' })),
+}
+const browserBatchAction = Type.Object({
+  kind: Type.String({ enum: ['fill', 'type', 'select', 'setChecked'] }),
+  ref: browserElementRef,
+  ...browserFormFields,
+}, { additionalProperties: false })
+
 const browserActionIdentity = {
   documentRevision: Type.Optional(browserRevision),
   observationId: Type.Optional(browserId),
@@ -166,28 +187,51 @@ const browserViewportCoordinate = Type.Number({
   minimum: 0,
 })
 
-export const browserActToolParameters = Type.Object({
-  tabId: Type.Optional(browserTabId),
-  ...browserActionIdentity,
-  frameId: Type.Optional(Type.String({ ...browserFrameId, description: 'Optional: defaults to the element\'s frameId from the latest snapshot. Omit for actions without a ref.' })),
-  action: Type.Object({
-    kind: Type.Union(BROWSER_ACTION_KINDS.map(kind => Type.Literal(kind))),
-    ref: Type.Optional(browserElementRef),
-    clickCount: Type.Optional(Type.Union([Type.Literal(1), Type.Literal(2)], { description: 'Only for clickAt. Use 2 for a double click.' })),
-    x: Type.Optional(Type.Number({ ...browserViewportCoordinate, description: 'Required only for clickAt: viewport X coordinate in CSS pixels.' })),
-    y: Type.Optional(Type.Number({ ...browserViewportCoordinate, description: 'Required only for clickAt: viewport Y coordinate in CSS pixels.' })),
-    text: Type.Optional(Type.String({ maxLength: BROWSER_ACTION_TEXT_MAX_LENGTH, description: 'Required for fill and type; fill replaces the field contents, including clearing with an empty string. Also required for wait with text-visible.' })),
-    url: Type.Optional(Type.String({ ...browserUrl, description: 'Required only for navigate.' })),
-    key: Type.Optional(browserPressKey),
-    values: Type.Optional(Type.Array(Type.String({ maxLength: 4_096 }), { maxItems: 32, minItems: 1, uniqueItems: true, description: 'Required only for select: option values.' })),
-    direction: Type.Optional(Type.Union([Type.Literal('up'), Type.Literal('down')], { description: 'Required only for scroll.' })),
-    amount: Type.Optional(Type.Union([Type.Literal('page'), Type.Literal('half-page')], { description: 'Required only for scroll.' })),
-    condition: Type.Optional(Type.Union(BROWSER_WAIT_CONDITIONS.map(condition => Type.Literal(condition)), { description: 'Required only for wait, together with timeoutMs. ref-visible and ref-hidden also require ref.' })),
-    timeoutMs: Type.Optional(browserWaitTimeoutMs),
-    pattern: Type.Optional(Type.String({ ...browserWaitText, description: 'Required only for wait with url-matches.' })),
-    quietMs: Type.Optional(Type.Integer({ maximum: BROWSER_WAIT_MAX_QUIET_MS, minimum: 50, description: 'Optional only for wait with dom-stable.' })),
-  }, { additionalProperties: false, description: 'One action; include only fields for that kind. click/dblclick/hover/fill/fillPassword/type/select require ref. fillPassword takes only kind and ref; never include a password. clickAt requires viewport x and y. press requires key and optionally ref. scroll optionally takes ref. Example: {"kind":"click","ref":"e1"}.' }),
-}, { additionalProperties: false })
+function createBrowserActToolParameters(webOnly: boolean) {
+  const kinds = BROWSER_ACTION_KINDS.filter(kind => !webOnly || (kind !== 'upload' && kind !== 'download'))
+  return Type.Object({
+    tabId: Type.Optional(browserTabId),
+    ...browserActionIdentity,
+    frameId: Type.Optional(Type.String({ ...browserFrameId, description: 'Defaults to the observed element’s frame. Omit for actions without a ref.' })),
+    action: Type.Object({
+      kind: Type.String({ enum: kinds }),
+      ref: Type.Optional(browserElementRef),
+      ...browserFormFields,
+      actions: Type.Optional(Type.Array(browserBatchAction, {
+        minItems: 1,
+        maxItems: BROWSER_BATCH_MAX_ACTIONS,
+        description: 'batch: independent edits to distinct ordinary fields from one observation. No nesting, sensitive input, navigation or submission. May stop partway.',
+      })),
+      usernameRef: Type.Optional(Type.String({ ...browserElementRef, description: 'authenticate only: username field paired with the password ref, not an OTP.' })),
+      submitRef: Type.Optional(Type.String({ ...browserElementRef, description: 'authenticate only: explicit submit control, only if required and authorized. Omit for auto-submit.' })),
+      button: Type.Optional(Type.String({ enum: [...BROWSER_MOUSE_BUTTONS], description: 'click or clickAt only. Defaults to left.' })),
+      modifiers: Type.Optional(Type.Array(Type.String({ enum: [...BROWSER_MODIFIERS] }), { minItems: 1, maxItems: BROWSER_MODIFIERS.length, uniqueItems: true, description: 'click, clickAt or press only.' })),
+      holdMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 2_000, description: 'click or clickAt only: hold the mouse button for this long.' })),
+      clickCount: Type.Optional(Type.Integer({ minimum: 1, maximum: 2, description: 'clickAt only. Use 2 for a double click.' })),
+      x: Type.Optional(Type.Number({ ...browserViewportCoordinate, description: 'clickAt: viewport X in CSS pixels.' })),
+      y: Type.Optional(Type.Number({ ...browserViewportCoordinate, description: 'clickAt: viewport Y in CSS pixels.' })),
+      toRef: Type.Optional(Type.String({ ...browserElementRef, description: 'drag: destination distinct from the source ref.' })),
+      url: Type.Optional(Type.String({ ...browserUrl, description: 'navigate: verified HTTP(S) URL.' })),
+      key: Type.Optional(Type.String({ enum: [...BROWSER_PRESS_KEYS], description: 'press: a, z and y require ref and Control or Meta. No clipboard shortcuts.' })),
+      direction: Type.Optional(Type.String({ enum: ['up', 'down', 'left', 'right'], description: 'scroll: direction.' })),
+      amount: Type.Optional(Type.Union([Type.String({ enum: ['page', 'half-page'] }), Type.Integer({ minimum: 1, maximum: 4_096 })], { description: 'scroll: page fraction or positive pixel count.' })),
+      ...webOnly
+        ? {}
+        : {
+            paths: Type.Optional(Type.Array(browserEntryPath, { minItems: 1, maxItems: BROWSER_UPLOAD_MAX_FILES, uniqueItems: true, description: 'upload: absolute paths of authorized local files for the observed file input ref.' })),
+          },
+      dialogId: Type.Optional(Type.String({ ...browserId, description: 'dialog: current observation.dialog.dialogId for an alert or confirm on this tab. Inspect the message first.' })),
+      accept: Type.Optional(Type.Boolean({ description: 'dialog: true to accept, false to dismiss.' })),
+      condition: Type.Optional(Type.String({ enum: [...BROWSER_WAIT_CONDITIONS], description: 'wait requires condition and timeoutMs. Add ref for ref-visible/ref-hidden or text for text-visible.' })),
+      timeoutMs: Type.Optional(browserWaitTimeoutMs),
+      pattern: Type.Optional(Type.String({ ...browserWaitText, description: 'wait: required for url-matches or network-response. Match a known, non-secret substring. Only new responses count; check read.network for past activity.' })),
+      quietMs: Type.Optional(Type.Integer({ maximum: BROWSER_WAIT_MAX_QUIET_MS, minimum: 50, description: 'wait with dom-stable only.' })),
+    }, { additionalProperties: false, description: 'Supply only fields for the chosen kind. Element actions require ref except clickAt (x,y); press and scroll optionally target a ref. fillPassword takes only ref; authenticate takes a password or single OTP field ref, never values.' }),
+  }, { additionalProperties: false })
+}
+
+export const browserActToolParameters = createBrowserActToolParameters(false)
+export const browserActWebToolParameters = createBrowserActToolParameters(true)
 
 export type BrowserOpenToolInput = Static<typeof browserOpenToolParameters>
 export type BrowserSnapshotToolInput = Static<typeof browserSnapshotToolParameters>
@@ -245,8 +289,8 @@ export function isBrowserOpenToolInput(input: unknown): input is BrowserOpenTool
 export function isBrowserSnapshotToolInput(input: unknown): input is BrowserSnapshotToolInput {
   if (!Check(browserSnapshotToolParameters, input))
     return false
-  return (input.query === undefined || input.query.trim().length > 0)
-    && (input.selector === undefined || input.selector.trim().length > 0)
+  const { tabId: _tabId, ...options } = input
+  return browserSnapshotOptionsSchema.safeParse(options).success
 }
 
 export function isBrowserReadToolInput(input: unknown): input is BrowserReadOptions & { tabId?: string } {
@@ -260,6 +304,8 @@ export function isBrowserActToolInput(input: unknown): input is BrowserCapabilit
   if (!browserCapabilityActToolInputSchema.safeParse(input).success)
     return false
   const { action } = input as BrowserCapabilityActToolInput
+  if (action.kind === 'upload')
+    return action.paths.every(path => isAbsolute(path) && path.trim() === path && !/[\r\n\0]/.test(path))
   return action.kind !== 'navigate' || explicitHttpScheme.test(action.url)
 }
 
@@ -331,10 +377,14 @@ function browserInteractionClassification(
   ) {
     return createToolClassificationFailure('BROWSER_TARGET_STALE')
   }
+  const { action } = input
   return {
-    access: 'interaction',
+    access: action.kind === 'download' ? 'write' : 'interaction',
+    ...action.kind === 'download' && { paths: [] },
+    ...action.kind === 'upload' && { readPaths: action.paths },
     approval: {
       browser: review,
+      ...action.kind === 'upload' || action.kind === 'download' ? { reuse: { operation: [review.sessionId, review.origin, review.actionDigest] } } : {},
       kind: 'browser',
       summary: 'Interact with a browser page',
     },

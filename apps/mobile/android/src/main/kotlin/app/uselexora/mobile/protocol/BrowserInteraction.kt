@@ -3,6 +3,8 @@ package app.uselexora.mobile.protocol
 import org.json.JSONObject
 import java.net.URI
 
+internal enum class BrowserInputMode(val kind: String) { Password("password"), Login("login"), Otp("otp") }
+
 internal sealed interface BrowserInteraction {
     val origin: String
 
@@ -12,16 +14,19 @@ internal sealed interface BrowserInteraction {
         val requestId: String,
         val privateMode: Boolean,
         val certificate: Certificate?,
+        val mode: BrowserInputMode,
+        val submit: Boolean,
+        val allowReuse: Boolean,
     ) : BrowserInteraction {
-        val allowsAccounts get() = origin.startsWith("https://") && certificate == null && !privateMode
+        val allowsAccounts get() = mode != BrowserInputMode.Otp && origin.startsWith("https://") && certificate == null && !privateMode
     }
 
     companion object {
-        private val passwordFields = setOf("kind", "origin", "requestId", "privateMode", "certificate", "sessionId")
+        private val passwordFields = setOf("kind", "origin", "requestId", "privateMode", "certificate", "sessionId", "mode", "submit", "allowReuse")
         private val certificateError = Regex("ERR_CERT_[A-Z0-9_]{1,80}")
         private val certificateFingerprint = Regex("[0-9a-fA-F]{64}")
 
-        private fun origin(value: JSONObject): String? {
+        internal fun origin(value: JSONObject): String? {
             val text = value.opt("origin") as? String ?: return null
             if (text.length > 4096) return null
             val uri = runCatching { URI(text) }.getOrNull() ?: return null
@@ -55,7 +60,14 @@ internal sealed interface BrowserInteraction {
             } else null
             if (value.has("sessionId") && value.uuid("sessionId") == null) return null
             if (value.keys().asSequence().any { it !in passwordFields }) return null
-            return Password(origin, requestId, privateMode, certificate)
+            val mode = if (value.has("mode")) {
+                BrowserInputMode.entries.firstOrNull { it.kind == value.opt("mode") } ?: return null
+            } else BrowserInputMode.Password
+            val submit = if (value.has("submit")) value.opt("submit") as? Boolean ?: return null else false
+            val allowReuse = if (value.has("allowReuse")) value.opt("allowReuse") as? Boolean ?: return null else false
+            val request = Password(origin, requestId, privateMode, certificate, mode, submit, allowReuse)
+            if (allowReuse && (mode != BrowserInputMode.Login || !request.allowsAccounts)) return null
+            return request
         }
     }
 }
@@ -64,6 +76,25 @@ private val uuidPattern = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{
 private fun JSONObject.uuid(key: String) = (opt(key) as? String)?.takeIf(uuidPattern::matches)
 
 internal class BrowserAccount(val id: String, val username: String)
+
+private fun CharSequence.trimBrowserUsername() = trim { it in '\t'..'\r' || it == '\uFEFF' || Character.isSpaceChar(it) }
+
+internal enum class BrowserInputField(val limit: Int) {
+    Username(320), Password(4096), Code(128);
+
+    fun accepts(value: CharSequence): Boolean {
+        if ('\r' in value || '\n' in value) return false
+        val length = if (this == Username) value.trimBrowserUsername().length else value.length
+        return length in 1..limit
+    }
+}
+
+internal sealed class BrowserPrivateReply(val submit: Boolean) {
+    class Password(val password: CharSequence, submit: Boolean = false) : BrowserPrivateReply(submit)
+    class Login(val username: CharSequence, val password: CharSequence, submit: Boolean = false) : BrowserPrivateReply(submit)
+    class Otp(val code: CharSequence, submit: Boolean = false) : BrowserPrivateReply(submit)
+    class Account(val account: BrowserAccount, val reuse: Boolean = false, submit: Boolean = false) : BrowserPrivateReply(submit)
+}
 
 internal data class BrowserPrivateRequest(
     val approvalId: String,
@@ -86,17 +117,32 @@ internal data class BrowserPrivateRequest(
         }
     }
 
-    fun passwordParams(password: String): JSONObject {
-        require(password.length in 1..MAX_PASSWORD_LENGTH)
-        return reference().put("reply", JSONObject().put("kind", "password").put("password", password))
-    }
-
-    fun accountParams(account: BrowserAccount): JSONObject {
-        require(interaction.allowsAccounts)
-        return reference().put("reply", JSONObject().put("kind", "account").put("id", account.id))
-    }
-
-    companion object {
-        const val MAX_PASSWORD_LENGTH = 4096
+    fun params(reply: BrowserPrivateReply): JSONObject {
+        require(reply.submit == interaction.submit)
+        val mode = interaction.mode
+        val value = JSONObject()
+        when (reply) {
+            is BrowserPrivateReply.Password -> {
+                require(mode == BrowserInputMode.Password && BrowserInputField.Password.accepts(reply.password))
+                value.put("kind", mode.kind).put("password", reply.password.toString())
+            }
+            is BrowserPrivateReply.Login -> {
+                require(mode == BrowserInputMode.Login && BrowserInputField.Username.accepts(reply.username) && BrowserInputField.Password.accepts(reply.password))
+                value.put("kind", mode.kind).put("username", reply.username.trimBrowserUsername().toString()).put("password", reply.password.toString())
+            }
+            is BrowserPrivateReply.Otp -> {
+                require(mode == BrowserInputMode.Otp && BrowserInputField.Code.accepts(reply.code))
+                value.put("kind", mode.kind).put("code", reply.code.toString())
+            }
+            is BrowserPrivateReply.Account -> {
+                require(interaction.allowsAccounts && uuidPattern.matches(reply.account.id))
+                require(!reply.reuse || (interaction.allowReuse && mode == BrowserInputMode.Login))
+                value.put("kind", "account").put("id", reply.account.id)
+                if (mode == BrowserInputMode.Login) value.put("mode", mode.kind)
+                if (reply.reuse) value.put("reuse", true)
+            }
+        }
+        if (reply.submit) value.put("submit", true)
+        return reference().put("reply", value)
     }
 }

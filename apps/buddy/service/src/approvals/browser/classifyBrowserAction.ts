@@ -17,7 +17,8 @@ export function classifyBrowserAction(
   if (action.kind === 'press' && !action.ref && input.observationContainsHumanInput)
     return { blocked: true, reason: 'BROWSER_TARGET_REQUIRED' }
   if (target?.inputMode && action.kind !== 'scroll' && action.kind !== 'wait'
-    && !(action.kind === 'fillPassword' && target.inputMode === 'password')) {
+    && !(action.kind === 'fillPassword' && target.inputMode === 'password')
+    && !(action.kind === 'authenticate' && ['password', 'otp'].includes(target.inputMode))) {
     return { blocked: true, reason: 'BROWSER_HUMAN_INPUT_REQUIRED' }
   }
 
@@ -32,6 +33,13 @@ export function classifyBrowserAction(
     case 'navigate':
     case 'fill':
     case 'fillPassword':
+    case 'authenticate':
+    case 'batch':
+    case 'dialog':
+    case 'download':
+    case 'drag':
+    case 'setChecked':
+    case 'upload':
     case 'select':
     case 'type':
     case 'click':

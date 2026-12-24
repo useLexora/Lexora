@@ -24,6 +24,8 @@ export class BrowserDebugger {
   readonly #options: BrowserDebuggerOptions
   readonly #pending = new Set<PendingOperation>()
   #ownsAttachment = false
+  #mouseInputs = 0
+  #keyInputs = 0
   #abortReason: Error | null = null
   #cleanup: Promise<void> | null = null
 
@@ -49,8 +51,39 @@ export class BrowserDebugger {
     this.#ownsAttachment = true
   }
 
+  get sendingMouseInput() { return this.#mouseInputs > 0 }
+  get sendingKeyInput() { return this.#keyInputs > 0 }
+
+  sendKeyInput(send: () => void) {
+    this.#keyInputs++
+    try {
+      send()
+    }
+    finally {
+      this.#keyInputs--
+    }
+  }
+
   sendCommand(...args: Parameters<BrowserDebuggerPort['sendCommand']>): Promise<unknown> {
-    return this.run(() => this.#port.sendCommand(...args))
+    const command = args[0]
+    if (command !== 'Input.dispatchMouseEvent' && command !== 'Input.dispatchKeyEvent')
+      return this.run(() => this.#port.sendCommand(...args))
+    return this.run(async () => {
+      const mouse = command === 'Input.dispatchMouseEvent'
+      if (mouse)
+        this.#mouseInputs++
+      else
+        this.#keyInputs++
+      try {
+        return await this.#port.sendCommand(...args)
+      }
+      finally {
+        if (mouse)
+          this.#mouseInputs--
+        else
+          this.#keyInputs--
+      }
+    })
   }
 
   run<T>(operation: () => Promise<T>, options: { timeoutMs?: number | null } = {}): Promise<T> {

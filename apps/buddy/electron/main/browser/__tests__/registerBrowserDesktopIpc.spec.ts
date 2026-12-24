@@ -113,6 +113,18 @@ describe('registerBrowserDesktopIpc', () => {
     expect(host.pickElement).not.toHaveBeenCalled()
   })
 
+  it('accepts private manual input without a password vault, but never account access or untrusted frames', async () => {
+    const requestId = '00000000-0000-4000-8000-000000000001'
+    const { event, webContents } = fixture({
+      respondToPassword: async (session: string, id: string, reply: { kind: string, code: string }) => session === sessionId && id === requestId && reply.kind === 'otp' && reply.code === '004812',
+    })
+    const channel = DESKTOP_IPC_CHANNELS.browserPasswords
+    const response = { action: 'respond', reply: { sessionId, requestId, choice: 'input', reply: { kind: 'otp', code: '004812' } } }
+    await expect(invoke(channel, event, response)).resolves.toBe('ok')
+    await expect(invoke(channel, event, { action: 'respond', reply: { sessionId, requestId, choice: 'use', id: requestId } })).rejects.toThrow('BROWSER_PASSWORD_UNAVAILABLE')
+    await expect(invoke(channel, { sender: webContents, senderFrame: {} } as unknown as IpcMainInvokeEvent, response)).rejects.toThrow('Untrusted Desktop IPC sender')
+  })
+
   it('allows only the trusted workbench frame to move an identified browser page', async () => {
     const moves: unknown[] = []
     const presentation = {
