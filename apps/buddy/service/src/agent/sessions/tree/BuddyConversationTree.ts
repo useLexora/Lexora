@@ -1,6 +1,5 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
 import type { AgentSession } from '@earendil-works/pi-coding-agent'
-import type { ConversationHistoryRepository } from '../../../storage/conversationHistoryRepository'
 import type { ConversationTreeRepository } from '../../../storage/conversationTreeRepository'
 import type { RunRecord } from '../../../storage/runRecord'
 import type { RunRepository } from '../../../storage/runRepository'
@@ -18,7 +17,6 @@ import { INTERRUPTED_TOOL_CONTEXT, interruptedToolContext } from './interruptedT
 
 export interface BuddyConversationTreeOptions {
   conversationsDirectory: string
-  conversations: Pick<ConversationHistoryRepository, 'listBranchMessages'>
   repository: ConversationTreeRepository
   threads: Pick<ThreadBindingRepository, 'find' | 'findBinding' | 'bind'>
   runs: Pick<RunRepository, 'findById'>

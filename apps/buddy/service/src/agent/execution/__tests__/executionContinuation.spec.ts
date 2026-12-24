@@ -468,7 +468,7 @@ async function fixture(options: { compact?: () => void, pending?: () => Executio
   conversations.create({ id: 'conversation', branchId: 'branch', spaceId: null, title: null, approvalPolicy: 'policy', executionProfile: 'read_only', createdAt: now() })
   conversations.createMessage({ id: 'initial', conversationId: 'conversation', branchId: 'branch', role: 'user', content: { text: 'Initial input' }, runId: null, createdAt: now() })
   const run = runs.create({ id: 'parent-run', conversationId: 'conversation', branchId: 'branch', triggeringMessageId: 'initial', provider: model.provider, model: model.id, purpose: 'chat', status: 'running', piSessionFile: null, approvalPolicy: 'policy', executionProfile: 'read_only', startedAt: now() })
-  const tree = new BuddyConversationTree({ threads: createThreadBindingRepository(database), conversations, runs, conversationsDirectory: join(root, 'conversations'), repository: createConversationTreeRepository(database), recovery: { create: async () => Promise.reject(new Error('Unexpected history recovery')) } })
+  const tree = new BuddyConversationTree({ threads: createThreadBindingRepository(database), runs, conversationsDirectory: join(root, 'conversations'), repository: createConversationTreeRepository(database), recovery: { create: async () => Promise.reject(new Error('Unexpected history recovery')) } })
   const cursor = await tree.open(run, root, model)
   const runContext: BuddyExtensionRunContextStore = { current: null }
   const inputReferences = { pending: null }

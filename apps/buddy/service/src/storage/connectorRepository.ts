@@ -36,6 +36,8 @@ export interface ConnectorRepository {
   findById: (id: string) => McpServerRecord | null
   findStoredById: (id: string) => McpServerRecord | null
   list: () => McpServerRecord[]
+  listWithSources: () => { record: McpServerRecord, source: ManagedCapabilityRecord | null }[]
+  listCatalogs: () => { id: string, toolsJson: string, updatedAt: string }[]
   remove: (id: string) => boolean
   upsert: (record: McpServerWrite) => McpServerRecord
 }
@@ -61,8 +63,7 @@ interface McpServerRow {
 
 export function createConnectorRepository(database: DatabaseSync): ConnectorRepository {
   const managed = createManagedCapabilityRepository(database)
-  function project(record: McpServerRecord): McpServerRecord {
-    const source = managed.get(record.id)
+  function project(record: McpServerRecord, source = managed.get(record.id)): McpServerRecord {
     if (!source || source.kind !== 'mcp' || !('authentication' in source.definition))
       return record
     const definition = source.definition
@@ -136,6 +137,13 @@ export function createConnectorRepository(database: DatabaseSync): ConnectorRepo
         throw error
       }
     },
+    listCatalogs() {
+      return database.prepare(`
+        SELECT s.id, c.tools_json AS toolsJson, c.updated_at AS updatedAt
+        FROM connector_tool_catalogs c JOIN mcp_servers s ON s.id = c.connector_id
+        ORDER BY s.name, s.id
+      `).all() as { id: string, toolsJson: string, updatedAt: string }[]
+    },
     readCatalog(id) {
       const row = readCatalog.get(id) as { tools_json: string, updated_at: string } | undefined
       return row ? { toolsJson: row.tools_json, updatedAt: row.updated_at } : null
@@ -155,7 +163,17 @@ export function createConnectorRepository(database: DatabaseSync): ConnectorRepo
       return row ? project(toMcpServer(row)) : null
     },
     list() {
-      return (list.all() as unknown as McpServerRow[]).map(row => project(toMcpServer(row)))
+      return repository.listWithSources().map(({ record }) => record)
+    },
+    listWithSources() {
+      const rows = list.all() as unknown as McpServerRow[]
+      if (!rows.length)
+        return []
+      const sources = new Map(managed.listForConnectors().map(source => [source.id, source]))
+      return rows.map((row) => {
+        const source = sources.get(row.id) ?? null
+        return { record: project(toMcpServer(row), source), source }
+      })
     },
     remove(id) {
       return Number(remove.run(id).changes) === 1

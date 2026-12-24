@@ -285,6 +285,28 @@ describe('artifactService', () => {
     await expect(service.materializeConversationImages('conversation-1', [artifact!.id], access)).resolves.toMatchObject({ images: [{ data: bytes.toString('base64') }] })
   })
 
+  it('preserves requested image order and duplicates while rejecting an invalid, foreign or deleted selection', async () => {
+    const { database, grants, service, workspace } = await createFixture()
+    const conversationId = 'conversation-1'
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAFElEQVR4AQEJAPb/AAD/AP//AAD/EPgD/UE7EkoAAAAASUVORK5CYII=', 'base64')
+    const paths = ['first.png', 'second.png', 'notes.txt'].map(file => join(workspace, file))
+    for (const path of paths)
+      await writeFile(path, path.endsWith('.png') ? bytes : 'not an image')
+    const access = { cwd: workspace, grants }
+    const [first, second, text] = await service.presentOutputs({ ...access, conversationId, paths })
+    const ids = [second!.id, first!.id, second!.id]
+    const result = await service.materializeConversationImages(conversationId, ids, access)
+    expect(result.records.map(record => record.id)).toEqual(ids)
+    expect(result.images).toHaveLength(3)
+    await expect(service.materializeConversationImages(conversationId, [], access)).resolves.toEqual({ records: [], images: [] })
+    for (const invalid of ['missing', text!.id])
+      await expect(service.materializeConversationImages(conversationId, [first!.id, invalid], access)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await expect(service.materializeConversationImages('another', ids, access)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    createConversationRepository(database).markDeleted(conversationId, '2026-08-28T00:00:00.000Z')
+    await expect(service.materializeConversationImages(conversationId, ids, access)).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' })
+    await service.dispose()
+  })
+
   it('publishes an independent file with a long multibyte name and refuses revoked publication or overwrite', async () => {
     const f = await createFixture()
     const name = `${'文'.repeat(75)}.docx`
@@ -464,7 +486,7 @@ describe('artifactService', () => {
       grants: fixture.grants,
       paths: [sourcePath],
     })).rejects.toMatchObject({ code: 'PATH_OUTSIDE_GRANTED_DIRECTORY' })
-    expect(fixture.service.listConversationArtifacts('conversation-1')).toHaveLength(2)
+    expect(fixture.service.listRecentArtifactLocations('conversation-1')).toHaveLength(2)
   })
 
   it('reads legacy Markdown non-destructively and reports missing files', async () => {

@@ -12,6 +12,7 @@ import { createMailboxRepository, hashExecutionMailboxMessage } from '../../stor
 import { BUDDY_V43_PERSISTENCE_SCHEMA_SQL } from '../../storage/migrations/v43Persistence'
 import { BUDDY_MIGRATION_SCHEMA_VERSION } from '../../storage/schema'
 import { readTransactionFailure, withTransaction } from '../../storage/transaction'
+import { RunEventProjector } from '../RunEventProjector'
 import { RunEventQueries } from '../RunEventQueries'
 import { SqliteRunEventWriter } from '../SqliteRunEventWriter'
 
@@ -283,6 +284,17 @@ describe('sQLite run event sequence and commit notifications', () => {
     expect(() => inconsistent.writer.append(event('audit.recorded'))).toThrow('inconsistent')
     expect(inconsistent.queries.read('run-1')).toHaveLength(14)
     expect(watermark(inconsistent.database)).toBe('14')
+  })
+
+  it('never applies replay conflict handling to a new fact on the same projector', () => {
+    const f = fixture()
+    const original = f.writer.append(event('audit.original'))
+    const projector = new RunEventProjector(f.database)
+    expect(projector.project([original])).toBe(0)
+    expect(() => projector.append([{ ...original, type: 'audit.overwrite' }])).toThrow(/UNIQUE constraint failed/)
+    expect(projector.project([original])).toBe(0)
+    expect(f.queries.read('run-1')).toEqual([original])
+    expect(f.writer.append(event('audit.next')).sequence).toBe(2)
   })
 
   it('refuses to append below an existing higher fact even when the next sequence itself is unused', () => {

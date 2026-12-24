@@ -22,6 +22,46 @@ afterEach(async () => {
 })
 
 describe('legacy artifact output recovery', () => {
+  it('retains live directory order and rechecks deletion between recoveries', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'lexora-buddy-legacy-artifacts-'))
+    directories.push(root)
+    const paths = new BuddyDataPaths(root)
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    databases.push(database)
+    const conversations = createConversationRepository(database)
+    const artifacts = createArtifactRepository(database)
+    const stamp = '2026-09-04T00:00:00.000Z'
+    const ids = Array.from({ length: 35 }, (_, i) => `conversation-${i}`)
+    for (const id of ids) {
+      conversations.create({ id, branchId: id, approvalPolicy: 'policy', executionProfile: 'workspace_write', createdAt: stamp, spaceId: null, title: id })
+      await mkdir(paths.conversationArtifactsDirectory(id), { recursive: true })
+    }
+    await mkdir(paths.conversationArtifactsDirectory('unknown'), { recursive: true })
+    conversations.markDeleted(ids[0]!, stamp)
+    expect(conversations.filterLiveIds(['conversation-5', 'unknown', 'conversation-0', 'conversation-2'])).toEqual(['conversation-5', 'conversation-2'])
+    const seen: string[] = []
+    await reconcileLegacyArtifactOutputs({
+      artifacts,
+      catalogue: new ArtifactService({ repository: artifacts }),
+      conversations,
+      paths,
+      eventLog: {
+        listForConversation(id) {
+          seen.push(id)
+          if (seen.length === 1) {
+            for (const other of ids) {
+              if (other !== id)
+                conversations.markDeleted(other, stamp)
+            }
+          }
+          return []
+        },
+      },
+    })
+    expect(seen).toHaveLength(1)
+    expect(ids.slice(1)).toContain(seen[0])
+  })
+
   it('reconnects one-to-one legacy output events with the files that still exist', async () => {
     const root = await mkdtemp(join(tmpdir(), 'lexora-buddy-legacy-artifacts-'))
     directories.push(root)

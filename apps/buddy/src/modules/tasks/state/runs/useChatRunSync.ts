@@ -9,7 +9,7 @@ import { useChatRunProjection } from './useChatRunProjection'
 
 const INITIAL_TIMELINE_PAGE_SIZE = 32
 const TIMELINE_PAGE_SIZE = 100
-const SNAPSHOT_RECONCILIATION_EVENT_TYPES = new Set([
+export const SNAPSHOT_RECONCILIATION_EVENT_TYPES: ReadonlySet<string> = new Set([
   'approval.requested',
   'approval.resolved',
   'message.completed',
@@ -32,7 +32,12 @@ interface RefreshFlight {
   request: ProjectionRequest
 }
 
-export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
+export interface TaskRunSync extends ChatRunSync {
+  handleRunEvent: (event: LocalRunEvent) => boolean
+  scheduleRefresh: (scope?: { conversationId: string, branchId?: string }) => void
+}
+
+export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
   const projection = useChatRunProjection()
   const detailReads = new Map<string, Promise<void>>()
   let nextDetailRead = Promise.resolve()
@@ -357,14 +362,11 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
   }
 
   function handleRunEvent(event: LocalRunEvent) {
+    if (!projection.hasRun(event.runId))
+      return false
     const request = currentRequest()
     if (!request)
-      return
-    if (!projection.hasRun(event.runId)) {
-      if (SNAPSHOT_RECONCILIATION_EVENT_TYPES.has(event.type))
-        scheduleRefresh()
-      return
-    }
+      return false
     pendingRunEvents.push(event)
     if (SNAPSHOT_RECONCILIATION_EVENT_TYPES.has(event.type)) {
       cancelEventFrame()
@@ -377,6 +379,7 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
         commitPendingRunEvents(request)
       })
     }
+    return true
   }
 
   function commitPendingRunEvents(request: ProjectionRequest) {
@@ -388,9 +391,11 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
       scheduleRefresh()
   }
 
-  function scheduleRefresh() {
+  function scheduleRefresh(scope?: { conversationId: string, branchId?: string }) {
     const request = currentRequest()
     if (!request || refreshTimer !== null)
+      return
+    if (scope && (scope.conversationId !== request.conversationId || (scope.branchId !== undefined && scope.branchId !== request.branchId)))
       return
     refreshTimer = window.setTimeout(() => {
       refreshTimer = null
@@ -488,6 +493,7 @@ export function useChatRunSync(options: ChatRunSyncOptions): ChatRunSync {
     seekMessage,
     showLatest,
     refreshActiveConversation,
+    scheduleRefresh,
     upsertRuns,
   }
 }

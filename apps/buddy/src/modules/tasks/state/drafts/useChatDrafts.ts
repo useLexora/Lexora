@@ -315,11 +315,28 @@ export function useChatDrafts(options: UseChatDraftsOptions): ChatDrafts {
     isPersisted(value: ChatDraftSnapshot) {
       return value.revision !== null && value.confirmedSnapshot === stateValueFingerprint(value)
     },
-    isUnchanged(value: ChatDraftSnapshot) {
+    findSnapshot(targetKey) {
+      const draft = draftsByScope.get(targetKey)
+      return draft && cloneSnapshot(targetKey, draft)
+    },
+    findUnopenedTarget(isWritable) {
+      for (const [targetKey, draft] of draftsByScope) {
+        if (draft.revision === null && isWritable(targetKey))
+          return targetKey
+      }
+      return undefined
+    },
+    isUnchanged(value) {
       const current = draftsByScope.get(value.targetKey)
       return current?.draftId === value.draftId && current.editorSessionId === value.editorSessionId
         && current.editVersion === value.editVersion
     },
+    listVersions: () => Array.from(draftsByScope, ([targetKey, { draftId, editorSessionId, editVersion }]) => ({
+      targetKey,
+      draftId,
+      editorSessionId,
+      editVersion,
+    })),
     listSnapshots: () => [...draftsByScope.keys()].map(snapshot),
     load,
     modelSelection: computed(() => currentDraft.value.modelSelection),

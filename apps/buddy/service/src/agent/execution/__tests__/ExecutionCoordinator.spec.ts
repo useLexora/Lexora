@@ -408,6 +408,20 @@ describe('execution coordination', () => {
     expect(tree.executions.find('child')?.phase).toBe('queued')
   })
 
+  it('wakes current and late waiters on close without replaying finished trees at shutdown', async () => {
+    const f = await fixture()
+    const port = await f.coordinator.begin('root', new AbortController().signal)
+    const { revision } = await port.readPending()
+    const waiting = port.waitForChange({ afterRevision: revision })
+    await f.coordinator.finalize({ runId: 'root', cleanup: 'completed', outcome: { status: 'completed' } })
+    await waiting
+    await port.waitForChange({ afterRevision: revision, signal: AbortSignal.timeout(1000) })
+    const shutdown: string[] = []
+    f.coordinator.onDidChange(({ rootRunId }) => shutdown.push(rootRunId))
+    await f.coordinator.dispose()
+    expect(shutdown).toEqual([])
+  })
+
   it('waits for the child result and durable consumption before sealing the parent', async () => {
     const f = await fixture()
     const parent = await f.coordinator.begin('root', new AbortController().signal)

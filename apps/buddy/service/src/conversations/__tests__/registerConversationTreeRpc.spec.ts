@@ -2,8 +2,11 @@ import type { RuntimeRequestHandler } from '../../../../shared/runtime/rpcPeer'
 import { describe, expect, it } from 'vitest'
 import { conversationResponseSchemas } from '../../../../shared/conversation/conversationApi'
 import { conversationTreeSchema } from '../../../../shared/conversation/conversationTree'
+import { createArtifactRepository } from '../../storage/artifactRepository'
+import { createAttachmentRepository } from '../../storage/attachmentRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyDatabase } from '../../storage/database'
+import { createRunInputRepository } from '../../storage/runInputRepository'
 import { createRunRepository } from '../../storage/runRepository'
 import { registerConversationTreeRpc } from '../registerConversationTreeRpc'
 
@@ -115,10 +118,10 @@ function treeRpc(database: ReturnType<typeof openBuddyDatabase>) {
       handlers.set(method, handler)
       return () => handlers.delete(method)
     } },
-    attachments: { listForConversation: () => [] },
-    artifacts: { listForConversation: () => [] },
+    attachments: createAttachmentRepository(database),
+    artifacts: createArtifactRepository(database),
     changes: { listSummariesForRuns: () => [] },
-    runInputs: { findByRunId: () => null },
+    runInputs: createRunInputRepository(database),
     eventLog: { verifyRun: async () => {}, listForRuns: () => [] },
   })
   return { conversations, runs, invoke: async (method: string, input: unknown) => await handlers.get(method)!(input) }

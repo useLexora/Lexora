@@ -85,38 +85,7 @@ describe('useTaskCapability', () => {
     })
     const models = await api.localChat.providers.listModels()
     vi.mocked(api.localChat.providers.listModels).mockResolvedValue(models.map(model => ({ ...model, type: 'chat', sourceType: 'chat', typeOverride: null })))
-    let child: LocalExecution = {
-      runId: 'isolated-child',
-      threadId: 'isolated-thread',
-      rootRunId: 'root',
-      parentRunId: 'root',
-      buddyId: 'default',
-      buddyName: 'Actor',
-      ordinal: 1,
-      kind: 'actor_child',
-      phase: 'working',
-      status: 'running',
-      startedAt: '2026-08-19T00:00:00.000Z',
-      completedAt: null,
-      updatedAt: '2026-08-19T00:00:00.000Z',
-      progress: null,
-      toolCount: 0,
-      usage: null,
-      stopping: false,
-      task: 'Private task',
-      waitingFor: null,
-      activeChildren: 0,
-      canCancel: true,
-      canSend: true,
-      canAnswer: false,
-      cleanup: 'pending',
-      errorCode: null,
-      affectedResources: [],
-      questions: [],
-    }
-    const root: LocalExecution = { ...child, runId: 'root', rootRunId: 'root', parentRunId: null, kind: 'root', buddyId: 'caller' }
-    api.localChat.executions.list = async () => [{ ...root }, { ...child }]
-    api.localChat.executions.inputs = async () => ({ inputs: [], nextOffset: null })
+    const actors = installActorChild(api)
     let ready = false
     vi.mocked(api.localChat.context.getUsageSnapshot).mockImplementation(async (input) => {
       const identity = { modelId: 'model-1', providerId: 'provider-1', contextWindow: 4096, createdAt: '2026-08-20T00:00:00.000Z' }
@@ -130,17 +99,17 @@ describe('useTaskCapability', () => {
     const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }))!
     try {
       await chat.initialize()
-      await vi.waitFor(() => expect(chat.workspace.execution.inputExecution.value?.runId).toBe(child.runId))
+      await vi.waitFor(() => expect(chat.workspace.execution.inputExecution.value?.runId).toBe(actors.child.runId))
       await vi.waitFor(() => expect(chat.workspace.composer.contextUsage.value).toMatchObject({ status: 'pending', totalTokens: null }))
       await vi.waitUntil(() => vi.mocked(api.localChat.context.getUsageSnapshot).mock.calls.length > 0)
       expect(vi.mocked(api.localChat.context.getUsageSnapshot).mock.calls.at(-1)?.[0]).toMatchObject({
         actorId: 'default',
-        runId: child.runId,
+        runId: actors.child.runId,
         conversationId: 'conversation-1',
         branchId: 'branch-root',
       })
       ready = true
-      child = { ...child, updatedAt: '2026-08-21T00:00:00.000Z' }
+      actors.child = { ...actors.child, updatedAt: '2026-08-21T00:00:00.000Z' }
       await chat.workspace.executionTree.refresh()
       await vi.waitFor(() => expect(chat.workspace.composer.contextUsage.value).toMatchObject({ status: 'ready', totalTokens: 200 }))
     }
@@ -286,6 +255,42 @@ describe('useTaskCapability', () => {
     scope.stop()
   })
 
+  it.each(['current', 'closing', 'navigated'] as const)('keeps a pending stop bound to one actor child and scopes late cancellation failures: %s', async (state) => {
+    const api = createBranchingDesktopApi()
+    const { child } = installActorChild(api)
+    const pending = deferred<{ cancelled: boolean }>()
+    api.localChat.executions.cancel = vi.fn(() => pending.promise)
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }))!
+    try {
+      await chat.initialize()
+      const { execution, status } = chat.workspace
+      await vi.waitUntil(() => execution.inputExecution.value?.runId === child.runId)
+      const stop = execution.cancelActiveRun()
+      const repeated = execution.cancelActiveRun()
+      expect(execution.stoppingRunId.value).toBe(child.runId)
+      expect(vi.mocked(api.localChat.executions.cancel).mock.calls).toEqual([[
+        { conversationId: 'conversation-1', branchId: 'branch-root', rootRunId: child.rootRunId, runId: child.runId },
+      ]])
+      if (state === 'closing')
+        expect(await chat.prepareClose()).toBe(true)
+      if (state === 'navigated') {
+        await chat.session.startTask(null)
+        expect(execution.stoppingRunId.value).toBeNull()
+      }
+      status.dismissError()
+      pending.reject(new Error('STOP_FAILED'))
+      await Promise.all([stop, repeated])
+      expect(execution.stoppingRunId.value).toBeNull()
+      expect(Boolean(status.errorMessage.value)).toBe(state === 'current')
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
   it('updates the loaded conversation scope after a move without replacing its composer draft', async () => {
     const api = createBranchingDesktopApi()
     vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
@@ -385,6 +390,98 @@ describe('useTaskCapability', () => {
     expect(await chat.flushDrafts()).toBe(true)
     expect((await api.localChat.composerDrafts.get(chat.workspace.composer.draftId.value)).content).toEqual(createBuddyUserContent('Input after cancellation'))
     chat.dispose()
+  })
+
+  it('unlocks after a failed save and rechecks pending edit recovery across close and cancellation', async () => {
+    const api = createBranchingDesktopApi()
+    const drafts = api.localChat.composerDrafts
+    const branch = { conversationId: 'conversation-1', branchId: 'branch-root' }
+    const target = { ...branch, userMessageId: 'user-2', draftId: 'saved-edit', revision: '0' }
+    const edit = await drafts.open({
+      draftId: target.draftId,
+      scope: { ...branch, kind: 'message_edit', userMessageId: target.userMessageId },
+      initialContent: createBuddyUserContent('Recovered edit'),
+      initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' },
+      initialModelSelection: null,
+    })
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { ...branch, spaceId: null }))!
+    try {
+      await chat.initialize()
+      const { composer, execution, restoration, status } = chat.workspace
+      const draftId = composer.draftId.value
+      composer.updateComposerContent('Unconfirmed', null)
+      vi.mocked(drafts.save).mockRejectedValueOnce(new Error('SAVE_FAILED'))
+      expect(await chat.prepareClose()).toBe(false)
+      expect(status.isClosing.value).toBe(false)
+      expect(composer.draft.value).toBe('Unconfirmed')
+      expect(execution.canSend.value).toBe(true)
+      composer.updateComposerContent('Revised after failure', null)
+      const read = deferred<LocalComposerDraft>()
+      vi.mocked(drafts.get).mockReturnValueOnce(read.promise)
+      const opening = restoration.openSavedEdit(target, () => true)
+      await vi.waitUntil(() => vi.mocked(drafts.get).mock.calls.some(([id]) => id === target.draftId))
+      expect(await chat.prepareClose()).toBe(true)
+      read.resolve(edit)
+      expect(await opening).toBe(false)
+      expect(execution.canSend.value).toBe(false)
+      expect(composer.draftId.value).toBe(draftId)
+      expect((await drafts.get(draftId)).content).toEqual(createBuddyUserContent('Revised after failure'))
+      chat.cancelClose()
+      expect(await restoration.openSavedEdit(target, () => true)).toBe(true)
+      expect(composer.draft.value).toBe('Recovered edit')
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
+  it('keeps concurrent closes pending through file selection, draft save and import, then releases resource notices', async () => {
+    const api = createDesktopApi()
+    const resources = api.localChat.composerResources
+    const listeners = new Set<Parameters<typeof resources.onChanged>[0]>()
+    resources.onChanged = (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+    const picked = deferred<Awaited<ReturnType<typeof resources.selectFiles>>>()
+    vi.mocked(resources.selectFiles).mockReturnValueOnce(picked.promise)
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api))!
+    try {
+      await chat.initialize()
+      const { composer, status } = chat.workspace
+      const draftId = composer.draftId.value
+      const selecting = composer.selectAttachments()
+      await vi.waitUntil(() => composer.isSelectingFiles.value)
+      const results: boolean[] = []
+      const closes = [chat.prepareClose(), chat.prepareClose()].map(close => close.then(saved => results.push(saved)))
+      expect(status.isClosing.value).toBe(true)
+      composer.updateComposerContent('Ignored while closing', null)
+      const resource = { draftId, resourceId: 'selected', kind: 'text' as const, name: 'notes.txt', mimeType: 'text/plain', sizeBytes: 8 }
+      picked.resolve([{ ...resource, state: 'importing' }])
+      await selecting
+      await vi.waitFor(async () => {
+        const saved = await api.localChat.composerDrafts.get(draftId)
+        expect(saved.content).toEqual({ ...createBuddyUserContent(), panelResourceIds: ['selected'] })
+      })
+      expect(results).toEqual([])
+      vi.mocked(resources.list).mockResolvedValue([{ ...resource, state: 'ready', attachmentId: 'notes', previewUrl: null }])
+      for (const listener of listeners)
+        listener({ draftIds: [draftId], revision: 1 })
+      await Promise.all(closes)
+      expect(results).toEqual([true, true])
+      expect(composer.resources.value[0]?.resource.state).toBe('ready')
+      expect(status.isClosing.value).toBe(true)
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+    expect(listeners.size).toBe(0)
   })
 
   it('displays the first available model without persisting an inherited Draft selection', async () => {
@@ -1211,6 +1308,43 @@ function createBranchingDesktopApi(permissions: Pick<LocalConversation, 'approva
     }
   })
   return api
+}
+
+function installActorChild(api: LexoraDesktopApi) {
+  const child: LocalExecution = {
+    runId: 'isolated-child',
+    threadId: 'isolated-thread',
+    rootRunId: 'root',
+    parentRunId: 'root',
+    buddyId: 'default',
+    buddyName: 'Actor',
+    ordinal: 1,
+    kind: 'actor_child',
+    phase: 'working',
+    status: 'running',
+    startedAt: '2026-08-19T00:00:00.000Z',
+    completedAt: null,
+    updatedAt: '2026-08-19T00:00:00.000Z',
+    progress: null,
+    toolCount: 0,
+    usage: null,
+    stopping: false,
+    task: 'Private task',
+    waitingFor: null,
+    activeChildren: 0,
+    canCancel: true,
+    canSend: true,
+    canAnswer: false,
+    cleanup: 'pending',
+    errorCode: null,
+    affectedResources: [],
+    questions: [],
+  }
+  const root: LocalExecution = { ...child, runId: 'root', rootRunId: 'root', parentRunId: null, kind: 'root', buddyId: 'caller' }
+  const actors = { root, child }
+  api.localChat.executions.list = async () => [{ ...actors.root }, { ...actors.child }]
+  api.localChat.executions.inputs = async () => ({ inputs: [], nextOffset: null })
+  return actors
 }
 
 function conversationSummary(activity: 'idle' | 'running' | 'awaiting_approval') {

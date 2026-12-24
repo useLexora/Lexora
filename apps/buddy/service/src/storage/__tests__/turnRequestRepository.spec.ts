@@ -13,6 +13,7 @@ import { ComposerDraftCommitConflictError } from '../commitComposerDraft'
 import { createComposerDraftRepository } from '../composerDraftRepository'
 import { createConversationRepository } from '../conversationRepository'
 import { openBuddyDatabase, withTransaction } from '../database'
+import { createRunInputRepository } from '../runInputRepository'
 import { createRunRepository } from '../runRepository'
 import { createThreadBindingRepository } from '../threadBindingRepository'
 import {
@@ -106,7 +107,7 @@ describe('turnRequestRepository', () => {
     const repository = createTurnRequestRepository(f.database)
     const service = new ChatTurnService({
       definitions: { resolve: async () => ({ definition: snapshot, selection: { ...snapshot.model, contextWindow: 16384, maxTokens: 1024 }, memberModelSelection: snapshot.model }) },
-      conversations: { findById: f.conversations.findById, listBranchMessages: () => [] },
+      conversations: f.conversations,
       conversationLifecycle: { isDeleting: () => false },
       inputValidation: { validate: async () => {} },
       runs: f.runs,
@@ -620,6 +621,10 @@ describe('turnRequestRepository', () => {
     expect(database.prepare('SELECT model, provider FROM runs WHERE id = ?').get('run-1')).toEqual({ model: createInput().model, provider: createInput().provider })
     expect(conversations.findById('conversation-1')?.modelSelection).toEqual(regeneration.expectedModelSelection)
     expect(database.prepare('SELECT reasoning, service_tier FROM run_inputs WHERE run_id = ?').get('run-2')).toEqual({ reasoning: 'low', service_tier: 'priority' })
+    const inputs = createRunInputRepository(database)
+    const recovered = inputs.findByMessageIds('conversation-1', ['message-1'])
+    expect(recovered.get('message-1')).toEqual(inputs.findByMessageId('message-1'))
+    expect(recovered.get('message-1')?.runId).toBe('run-2')
     expect(createConversationRepository(database)
       .listBranchMessages('conversation-1', 'branch-2')
       .map(message => message.id)).toEqual(['message-1'])

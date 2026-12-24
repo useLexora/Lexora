@@ -130,7 +130,7 @@ describe('durable remote uploads', () => {
     expect(await f.commands().execute('uploads.complete', envelope)).toEqual({ created: false, receipt: ready.receipt })
     expect(await f.commands().get(id)).toMatchObject({ state: 'ready', contentVersion: hash(bytes) })
     expect(f.database.prepare('SELECT state FROM file_preparations').get()!.state).toBe('settled')
-    expect(createAttachmentPersistenceRepository(f.database).candidates()).toEqual([])
+    expect(createAttachmentPersistenceRepository(f.database).listCandidatePaths()).toEqual([])
   })
 
   it('stages input attachments without creating or modifying a composer draft and releases cancelled bytes', async () => {
@@ -288,7 +288,7 @@ describe('durable remote uploads', () => {
     expect(await readFile(attachment.storedPath)).toEqual(bytes)
     await f.commands().execute('uploads.cancel', f.envelope('cancel', { uploadId: id }))
     expect(await f.commands().get(id)).toMatchObject({ state: 'adopted' })
-    expect(createAttachmentPersistenceRepository(f.database).candidates()).toEqual([])
+    expect(createAttachmentPersistenceRepository(f.database).listCandidatePaths()).toEqual([])
   })
 
   it('rejects a corrupt confirmed prefix on restart and releases only its own file to GC', async () => {
@@ -301,7 +301,7 @@ describe('durable remote uploads', () => {
     await f.restart()
     await expect(f.commands().get(id)).rejects.toThrow('RESOURCE_UNAVAILABLE')
     expect(await f.commands().get(id)).toMatchObject({ state: 'failed' })
-    expect(createAttachmentPersistenceRepository(f.database).candidates()).toHaveLength(1)
+    expect(createAttachmentPersistenceRepository(f.database).listCandidatePaths()).toEqual([f.database.prepare('SELECT path FROM managed_files').get()!.path])
     expect(f.database.prepare('SELECT reserved_bytes FROM file_preparations').get()!.reserved_bytes).toBe(0)
   })
 

@@ -38,8 +38,11 @@ describe('branch changes overview', () => {
       turn('later-npc', 'root', '2026-09-09T00:01:00.000Z', 'later')
       conversations.createBranch({ id: 'child', conversationId: 'conversation', parentBranchId: 'root', forkedFromMessageId: 'answer-first', createdAt: now, activate: true })
       turn('child-only', 'child', '2026-09-09T00:02:00.000Z')
+      expect(conversations.listVisibleTreeRunIds('conversation', 'child')).toEqual(['first', 'first-npc', 'child-only'])
+      expect(repository.listCapturesForSets(['later-npc', 'first', 'later-npc']).map(capture => capture.changeSetId))
+        .toEqual(['later-npc', 'first', 'later-npc'])
       const handlers = new Map<string, RuntimeRequestHandler>()
-      const dispose = registerChangeRpc({ conversations, runs, service, rpc: { onRequest: (method, handler) => {
+      const dispose = registerChangeRpc({ conversations, service, rpc: { onRequest: (method, handler) => {
         handlers.set(method, handler)
         return () => handlers.delete(method)
       } } })

@@ -1,11 +1,39 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
 import type { ServiceModelMetadata } from '../../../shared/providers/providerDiscovery'
 import type { ProviderModelType } from '../../../shared/providers/providerModelType'
+import type { ProviderEndpoint } from '../storage/providerConfigRepository'
 import type { ProviderModelStateRecord } from '../storage/providerModelStateRepository'
 import type { CatalogModel } from './ModelsDevCatalog'
 import { createHash } from 'node:crypto'
 import { BUDDY_THINKING_LEVELS } from '../../../shared/conversation/modelSelection'
 import { serializeModelMetadata } from './modelMetadata'
+
+export function sourceInputs(model: ProviderModelStateRecord, provider: ProviderEndpoint | null, runtimeModel: Model<Api> | undefined) {
+  return {
+    provider,
+    runtimeModel,
+    api: provider?.api ?? runtimeModel?.api ?? model.api,
+    baseUrl: provider?.baseUrl ?? runtimeModel?.baseUrl ?? '',
+  }
+}
+
+export function createModelSourceReader(runtime: { getModels: (providerId: string) => readonly Model<Api>[] }, endpoints: ReadonlyMap<string, ProviderEndpoint>) {
+  const providers = new Map<string, Map<string, Model<Api>>>()
+  return (model: ProviderModelStateRecord) => {
+    let models = providers.get(model.providerId)
+    if (!models) {
+      models = new Map<string, Model<Api>>()
+      for (const candidate of runtime.getModels(model.providerId)) {
+        if (!models.has(candidate.id))
+          models.set(candidate.id, candidate)
+      }
+      providers.set(model.providerId, models)
+    }
+    return sourceInputs(model, endpoints.get(model.providerId) ?? null, models.get(model.modelId))
+  }
+}
+
+export type ModelSourceReader = ReturnType<typeof createModelSourceReader>
 
 export function nextSourceRevision(previous: string | undefined, candidate: string): string {
   if (!previous || candidate > previous)

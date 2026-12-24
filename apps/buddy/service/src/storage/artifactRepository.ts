@@ -25,7 +25,8 @@ export interface ArtifactRepository {
   findById: (id: string) => ArtifactRecord | null
   findVisibleById: (id: string) => ArtifactRecord | null
   isPublishedOnBranch: (conversationId: string, branchId: string, artifactId: string) => boolean
-  listForConversation: (conversationId: string) => ArtifactRecord[]
+  listForConversation: (conversationId: string, visibleIds?: readonly string[]) => ArtifactRecord[]
+  listRecentForConversation: (conversationId: string, limit: number) => ArtifactRecord[]
   save: (record: ArtifactRecord) => ArtifactRecord
 }
 
@@ -83,6 +84,18 @@ export function createArtifactRepository(database: DatabaseSync): ArtifactReposi
         mime_type = ?, size_bytes = ?, updated_at = ?
     WHERE id = ? AND conversation_id = ?
   `)
+  const listVisibleByIds = database.prepare(`
+    SELECT artifacts.* FROM json_each(?) AS requested
+    CROSS JOIN artifacts ON artifacts.id = requested.value
+    INNER JOIN conversations ON conversations.id = artifacts.conversation_id
+    WHERE artifacts.conversation_id = ? AND conversations.deleted_at IS NULL
+  `)
+  const listRecent = database.prepare(`
+    SELECT artifacts.* FROM artifacts
+    JOIN conversations ON conversations.id = artifacts.conversation_id
+    WHERE artifacts.conversation_id = ? AND conversations.deleted_at IS NULL
+    ORDER BY artifacts.updated_at DESC, artifacts.id DESC LIMIT ?
+  `)
   const listForConversation = database.prepare(`
     SELECT * FROM artifacts
     WHERE conversation_id = ?
@@ -111,9 +124,16 @@ export function createArtifactRepository(database: DatabaseSync): ArtifactReposi
         return !!published.get(conversationId, segment.branchId, fork, fork, artifactId)
       })
     },
-    listForConversation(conversationId) {
-      return (listForConversation.all(conversationId) as unknown as ArtifactRow[])
-        .map(toArtifact)
+    listRecentForConversation(conversationId, limit) {
+      return (listRecent.all(conversationId, limit) as unknown as ArtifactRow[]).map(toArtifact)
+    },
+    listForConversation(conversationId, visibleIds) {
+      if (visibleIds?.length === 0)
+        return []
+      const rows = visibleIds === undefined
+        ? listForConversation.all(conversationId)
+        : listVisibleByIds.all(JSON.stringify([...new Set(visibleIds)]), conversationId)
+      return (rows as unknown as ArtifactRow[]).map(toArtifact)
     },
     save(record) {
       return withTransaction(database, () => {

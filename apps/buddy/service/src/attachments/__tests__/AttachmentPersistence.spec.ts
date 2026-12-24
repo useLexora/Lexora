@@ -213,6 +213,45 @@ describe('persistent managed attachment lifecycle', () => {
     expect((await readFile(unknown)).toString()).toBe('not in catalog')
   })
 
+  it('keeps references and reports missing and damaged inputs across reconciliation batches', async () => {
+    const { database, repository, service } = await setup()
+    const records = []
+    for (let i = 0; i < 3; i++) {
+      records.push(...await service.registerUploads(`draft-${i}`, Array.from({ length: 12 }, (_, j) => ({
+        name: `${i}-${j}.txt`,
+        bytes: Buffer.from('valid'),
+        mimeType: 'text/plain',
+      }))))
+    }
+    const missing = [records[0]!, records.at(-1)!]
+    const damaged = [records[2]!, records.at(-3)!]
+    for (const file of missing) await unlink(file.storedPath)
+    for (const file of damaged) await writeFile(file.storedPath, 'shortened')
+    const expected = {
+      missingAttachmentIds: missing.map(item => item.id).sort(),
+      invalidAttachmentIds: damaged.map(item => item.id).sort(),
+      removedOrphanFiles: 0,
+    }
+    expect(await service.reconcileStorage()).toEqual(expected)
+    expect(await service.reconcileStorage()).toEqual(expected)
+    expect(database.prepare('SELECT COUNT(*) AS n FROM file_references').get()?.n).toBe(records.length)
+    for (const record of records) {
+      const state = missing.includes(record) || damaged.includes(record) ? 'unavailable' : 'ready'
+      expect(repository.persistence!.get(record.storedPath)?.state).toBe(state)
+    }
+  })
+
+  it('rejects an incomplete migrated catalogue before collecting unreferenced files', async () => {
+    const { database, service, repository } = await setup()
+    const file = await service.registerUploads('draft', [{ name: 'owned.txt', bytes: Buffer.from('keep'), mimeType: 'text/plain' }])
+    repository.removeDraft(file[0]!.id)
+    database.exec(`DROP TRIGGER attachments_file_ready_insert;
+      INSERT INTO attachments (id, draft_id, stored_path, name, mime_type, size_bytes, created_at)
+        VALUES ('partial', 'draft', 'not-catalogued', 'test.txt', 'text/plain', 1, '2026-01-01')`)
+    await expect(service.reconcileStorage()).rejects.toThrow('ATTACHMENT_CATALOG_INCOMPLETE')
+    expect(await readFile(file[0]!.storedPath, 'utf8')).toBe('keep')
+  })
+
   it('recovers a deletion claim after unlink without allowing references or path reuse', async () => {
     const fixture = await setup()
     const record = await fixture.upload()

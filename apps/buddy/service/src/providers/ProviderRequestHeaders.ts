@@ -15,6 +15,10 @@ export class ProviderRequestHeaders {
     return this.#states.getRequestHeaders(providerId)
   }
 
+  listForProviders(ids: readonly string[]) {
+    return this.#states.listRequestHeaders(ids)
+  }
+
   save(providerId: string, input: readonly ProviderRequestHeader[]): void {
     const parsed = providerRequestHeadersSchema.safeParse(input)
     if (!parsed.success)

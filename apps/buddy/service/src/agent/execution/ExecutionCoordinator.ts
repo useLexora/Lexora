@@ -70,7 +70,9 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
     this.onDidChange = this.#changes.event
     this.#subscription = options.events.onDidCommit((event) => {
       const execution = options.executions.find(event.runId)
-      if (execution)
+      if (execution?.phase === 'closed')
+        this.#closed(execution)
+      else if (execution)
         this.#changed(execution.run.rootRunId)
     })
   }
@@ -142,7 +144,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
         this.#options.executions.assertCurrent(this.#fence(current))
         const messages = this.#options.mailbox.listUnconsumed(runId)
         const shouldResume = messages.length > 0 && !(messages.every(isExecutionProgress)
-          && this.#options.executions.listTree(current.run.rootRunId).some(child => child.run.parentRunId === runId && child.phase !== 'closed'))
+          && this.#options.executions.listChildren(current.run.rootRunId, runId).some(child => child.phase !== 'closed'))
         if ((shouldResume || this.#inputs.get(runId)?.hasPendingInput()) && current.phase === 'waiting')
           await this.#claimWorking(runId, signal)
         return { revision: this.#revision(current.run.rootRunId), messages, shouldResume }
@@ -173,7 +175,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       return
     const current = this.#require(runId)
     this.#options.executions.assertCurrent(this.#fence(current))
-    if (current.run.parentRunId !== null || this.#options.executions.listTree(current.run.rootRunId).length > 1)
+    if (current.run.parentRunId !== null || this.#options.executions.treeSummary(current.run.rootRunId).childAttempts > 0)
       throw new ShellSupervisionUnavailableError()
     this.#uncontainedShellRoots.add(current.run.rootRunId)
   }
@@ -504,9 +506,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       const current = this.#options.executions.find(runId)
       if (!current || current.phase !== 'closed')
         throw error
-      this.#changed(current.run.rootRunId)
-      if (current.run.parentRunId === null)
-        this.#uncontainedShellRoots.delete(current.run.rootRunId)
+      this.#closed(current)
       return current.run
     }
   }
@@ -527,7 +527,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       if (input.outcome.closingGeneration !== undefined && input.outcome.closingGeneration !== current.run.generation && !current.cancelRequestedAt)
         throw new ExecutionAdmissionError('stale')
       const degraded = input.cleanup === 'degraded' || effects.hazards.length > 0
-        || (current.run.parentRunId === null && this.#options.executions.listTree(current.run.rootRunId).some(child => child.cleanupState === 'degraded'))
+        || (current.run.parentRunId === null && this.#options.executions.treeSummary(current.run.rootRunId).degraded)
       this.#options.executions.recordCleanup(input.runId, degraded ? 'degraded' : 'clean', degraded ? 'EXECUTION_CLEANUP_DEGRADED' : null)
       const outcome: RunExecutionOutcome = current.cancelRequestedAt
         ? { status: 'cancelled', errorCode: input.outcome.status === 'cancelled' ? input.outcome.errorCode : 'RUN_CANCELLED' }
@@ -552,9 +552,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
         completedAt: new Date().toISOString(),
         precedingEvents,
       })
-      this.#changed(current.run.rootRunId)
-      if (current.run.parentRunId === null)
-        this.#uncontainedShellRoots.delete(current.run.rootRunId)
+      this.#closed(current)
       return result
     })
   }
@@ -597,7 +595,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       }
     })
     if (prepared.stopChildren) {
-      const children = this.#options.executions.listTree(current.run.rootRunId).filter(child => child.run.parentRunId === runId && child.phase !== 'closed')
+      const children = this.#options.executions.listChildren(current.run.rootRunId, runId).filter(child => child.phase !== 'closed')
       await Promise.all(children.map(child => this.cancel(child.run.id, 'RUN_CANCELLED', id => this.#options.stopExecution(id))))
       await Promise.all(children.flatMap(child => this.#children.has(child.run.id) ? [this.#children.get(child.run.id)!] : []))
     }
@@ -620,7 +618,6 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       signal.throwIfAborted()
       this.#options.assertRunAdmission?.(runId)
       const record = this.#require(runId)
-      const revision = this.#revision(record.run.rootRunId)
       if (record.phase === 'working') {
         this.#options.executions.assertCurrent(this.#fence(record))
         return
@@ -633,7 +630,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       catch (error) {
         if (!(error instanceof ExecutionAdmissionError) || error.code !== 'busy')
           throw error
-        await this.#wait(record.run.rootRunId, revision, signal)
+        await this.#wait(record.run.rootRunId, this.#revision(record.run.rootRunId), signal)
       }
     }
   }
@@ -659,7 +656,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
           finish()
       })
       signal?.addEventListener('abort', abort, { once: true })
-      if (this.#revision(rootRunId) !== afterRevision)
+      if (this.#revisions.get(rootRunId) !== afterRevision)
         finish()
     })
   }
@@ -677,11 +674,25 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
   }
 
   #revision(rootRunId: string): number {
-    return this.#revisions.get(rootRunId) ?? 0
+    const revision = this.#revisions.get(rootRunId)
+    if (revision !== undefined)
+      return revision
+    this.#revisions.set(rootRunId, 0)
+    return 0
+  }
+
+  #closed({ run }: ExecutionStateRecord): void {
+    if (run.parentRunId === null) {
+      this.#revisions.delete(run.rootRunId)
+      this.#uncontainedShellRoots.delete(run.rootRunId)
+    }
+    this.#changed(run.rootRunId)
   }
 
   #changed(rootRunId: string): void {
-    this.#revisions.set(rootRunId, this.#revision(rootRunId) + 1)
+    const revision = this.#revisions.get(rootRunId)
+    if (revision !== undefined)
+      this.#revisions.set(rootRunId, revision + 1)
     this.#changes.fire({ rootRunId })
   }
 
@@ -716,6 +727,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
         this.#changed(rootRunId)
       await Promise.allSettled([...this.#children.values(), ...this.#tails.values()])
       this.#subscription.dispose()
+      this.#revisions.clear()
       this.#changes.dispose()
     }
   }

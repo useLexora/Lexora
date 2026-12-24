@@ -4,19 +4,25 @@ import { buddyRunOutputPayloadSchema } from '../../../shared/runs/runOutput'
 
 export function projectRunOutputs(
   events: readonly Pick<BuddyRunEvent, 'type' | 'payload' | 'runId' | 'createdAt'>[],
-  artifacts: readonly ArtifactRecord[],
+  listArtifacts: (ids: readonly string[]) => readonly ArtifactRecord[],
 ) {
-  const artifactsById = new Map(artifacts.map(record => [record.id, record]))
-  return events.flatMap((event) => {
+  const outputs = events.flatMap((event) => {
     if (event.type !== 'output.produced')
       return []
     const output = buddyRunOutputPayloadSchema.safeParse(event.payload)
     if (!output.success)
       return []
-    const projectedArtifacts = [...new Set(output.data.artifactIds)].flatMap((artifactId) => {
+    return [{ event, artifactIds: [...new Set(output.data.artifactIds)], sourceToolCallId: output.data.sourceToolCallId }]
+  })
+  if (!outputs.length)
+    return []
+  const records = listArtifacts(outputs.flatMap(output => output.artifactIds))
+  const artifactsById = new Map(records.map(record => [record.id, record]))
+  return outputs.flatMap(({ event, artifactIds, sourceToolCallId }) => {
+    const projectedArtifacts = artifactIds.flatMap((artifactId) => {
       const artifact = artifactsById.get(artifactId)
       return artifact
-        ? [toPublicArtifact(artifact, event.runId, output.data.sourceToolCallId)]
+        ? [toPublicArtifact(artifact, event.runId, sourceToolCallId)]
         : []
     })
     return projectedArtifacts.length > 0
@@ -24,7 +30,7 @@ export function projectRunOutputs(
           artifacts: projectedArtifacts,
           createdAt: event.createdAt,
           runId: event.runId,
-          sourceToolCallId: output.data.sourceToolCallId,
+          sourceToolCallId,
         }]
       : []
   })

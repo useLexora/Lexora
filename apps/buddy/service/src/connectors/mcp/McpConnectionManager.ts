@@ -60,15 +60,12 @@ export class McpConnectionManager {
   constructor(options: McpConnectionManagerOptions) {
     this.#options = options
     this.#events = new Emitter(options.onListenerError ?? (() => console.error('MCP_CONNECTION_OBSERVER_FAILED')))
-    for (const record of options.repository.list()) {
-      const catalog = options.repository.readCatalog(record.id)
-      if (!catalog)
-        continue
+    for (const { id, toolsJson, updatedAt } of options.repository.listCatalogs()) {
       try {
-        const tools = copyEventSnapshot(readMcpCatalog(catalog.toolsJson))
-        this.#catalogs.set(record.id, { tools, revision: catalogRevision(tools), updatedAt: catalog.updatedAt })
+        const tools = copyEventSnapshot(readMcpCatalog(toolsJson))
+        this.#catalogs.set(id, { tools, revision: catalogRevision(tools), updatedAt })
       }
-      catch { options.repository.clearCatalog(record.id) }
+      catch { options.repository.clearCatalog(id) }
     }
   }
 
@@ -121,14 +118,13 @@ export class McpConnectionManager {
     return this.#catalogs.get(id)?.tools ?? Object.freeze([])
   }
 
-  state(id: string): ConnectorRuntimeState {
-    const record = this.#options.repository.findById(id)
+  state(id: string, enabled = this.#options.repository.findById(id)?.enabled): ConnectorRuntimeState {
     const transient = this.#states.get(id)
     const status = this.#closed
       ? 'disabled'
       : transient?.status === 'connecting' || transient?.status === 'authenticating'
         ? transient.status
-        : record?.enabled ? transient?.status ?? 'idle' : 'disabled'
+        : enabled ? transient?.status ?? 'idle' : 'disabled'
     return Object.freeze({ status, authorization: this.#authorizations.get(id) ?? null, errorCode: transient?.errorCode ?? null, toolCount: this.catalog(id).length, updatedAt: this.#catalogs.get(id)?.updatedAt ?? null })
   }
 

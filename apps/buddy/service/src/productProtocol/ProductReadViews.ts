@@ -1,8 +1,8 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { z } from 'zod'
 import type { BuddyUserContentV1 } from '../../../shared/conversation/buddyUserContent'
 import type { ProductReadSavedTextInput } from '../../../shared/productProtocol/messageText'
-import type { MessageRecord } from '../storage/conversationHistoryRepository'
+import type { ConversationHistoryRepository, MessageRecord } from '../storage/conversationHistoryRepository'
 import type { ProductContentReferences } from './ProductContentReferences'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
@@ -20,7 +20,7 @@ import { createApprovalRepository } from '../storage/approvalRepository'
 import { createArtifactRepository } from '../storage/artifactRepository'
 import { createAttachmentRepository } from '../storage/attachmentRepository'
 import { findPersonalComposerDraft } from '../storage/composerDraftRepository'
-import { createConversationRepository } from '../storage/conversationRepository'
+import { createConversationHistoryStore } from '../storage/conversationHistoryRepository'
 import { ExecutionResourceQueries } from '../storage/ExecutionResourceQueries'
 
 import { readSavedTextPage, savedTextTail } from './ProductSavedText'
@@ -35,12 +35,22 @@ export class ProductReadViews {
   readonly #actorId: string
   readonly #references: ProductContentReferences
   readonly #hasReview: (approvalId: string, version: string) => boolean
+  #history?: Pick<ConversationHistoryRepository, 'findMessageById' | 'listMessagePage'>
+  #findVisibleTask?: StatementSync
 
   constructor(database: DatabaseSync, actorId: string, references: ProductContentReferences, hasReview: (approvalId: string, version: string) => boolean = () => false) {
     this.#database = database
     this.#actorId = actorId
     this.#references = references
     this.#hasReview = hasReview
+  }
+
+  get history() {
+    if (!this.#history) {
+      const { findMessageById, listMessagePage } = createConversationHistoryStore(this.#database).repository
+      this.#history = { findMessageById, listMessagePage }
+    }
+    return this.#history
   }
 
   content(content: BuddyUserContentV1, reference: string, conversationId: string) {
@@ -261,7 +271,7 @@ export class ProductReadViews {
     const payload = JSON.parse(String(row.payload_json)) as Record<string, unknown>
     let detail: z.infer<typeof productRunEventSchema>['detail'] = { kind: 'status' }
     const run = this.#database.prepare('SELECT execution_kind FROM runs WHERE id = ?').get(runId)
-    const publicText = run?.execution_kind === 'root' || (run?.execution_kind === 'actor_child' && typeof payload.messageId === 'string' && Boolean(createConversationRepository(this.#database).findMessageById(payload.messageId)))
+    const publicText = run?.execution_kind === 'root' || (run?.execution_kind === 'actor_child' && typeof payload.messageId === 'string' && Boolean(this.history.findMessageById(payload.messageId)))
     if (publicText && row.event_type === 'message.delta' && typeof payload.messageId === 'string' && typeof payload.delta === 'string' && productByteLength(payload.delta) <= 65_536) {
       detail = { kind: 'text_delta', messageId: payload.messageId, delta: payload.delta, phase: payload.phase === 'commentary' || payload.phase === 'final_answer' ? payload.phase : null }
     }
@@ -290,7 +300,7 @@ export class ProductReadViews {
       const attachment = repository.findVisibleById(id)
       if (!attachment)
         return null
-      if (attachment.messageId && !createConversationRepository(this.#database).findMessageById(attachment.messageId))
+      if (attachment.messageId && !this.history.findMessageById(attachment.messageId))
         return null
       if (attachment.draftId && !findPersonalComposerDraft(this.#database, attachment.draftId) && !this.#database.prepare('SELECT 1 FROM remote_uploads WHERE actor_id = ? AND input_id IS NOT NULL AND attachment_id = ? AND state = \'ready\' AND expires_ms > ?').get(this.#actorId, id, Date.now()) && !this.#database.prepare('SELECT 1 FROM chat_queue q JOIN conversations c ON c.id = q.conversation_id WHERE q.id = ? AND c.deleted_at IS NULL').get(attachment.draftId))
         return null
@@ -304,10 +314,10 @@ export class ProductReadViews {
       return productResourceSchema.parse({ resourceId, kind, name: displayName(artifact.name), mimeType: artifact.mimeType, sizeBytes: encodeProductRevision(artifact.sizeBytes), revision: digest([artifact.id, artifact.updatedAt, artifact.sizeBytes]), availability: 'export_required' })
     }
     if (kind === 'message') {
-      const message = createConversationRepository(this.#database).findMessageById(id)
-      if (!message || !this.#visibleTask(message.conversationId))
+      const message = this.#visibleMessage(id)
+      if (!message)
         return null
-      const bytes = this.document(resourceId)
+      const bytes = this.#messageDocument(message)
       return productResourceSchema.parse({ resourceId, kind, name: '消息内容', mimeType: bytes?.mimeType ?? 'application/json', sizeBytes: encodeProductRevision(bytes?.bytes.byteLength ?? 0), revision: bytes?.revision ?? digest(message.content), availability: bytes ? 'ready' : 'unavailable' })
     }
     if (kind === 'review') {
@@ -331,9 +341,16 @@ export class ProductReadViews {
     }
     if (kind !== 'message')
       return null
-    const message = createConversationRepository(this.#database).findMessageById(id)
-    if (!message || !this.#visibleTask(message.conversationId))
-      return null
+    const message = this.#visibleMessage(id)
+    return message ? this.#messageDocument(message) : null
+  }
+
+  #visibleMessage(id: string) {
+    const message = this.history.findMessageById(id)
+    return message && this.#visibleTask(message.conversationId) ? message : null
+  }
+
+  #messageDocument(message: MessageRecord) {
     const user = buddyUserMessageContentV1Schema.safeParse(message.content)
     if (user.success)
       return { bytes: Buffer.from(JSON.stringify(this.#references.project(user.data.userContent, { kind: 'conversation', id: message.conversationId }))), mimeType: 'application/json', revision: digest(message.content) }
@@ -389,7 +406,8 @@ export class ProductReadViews {
   }
 
   #visibleTask(id: string): boolean {
-    return Boolean(this.#database.prepare('SELECT 1 FROM conversations WHERE id = ? AND deleted_at IS NULL').get(id))
+    this.#findVisibleTask ??= this.#database.prepare('SELECT 1 FROM conversations WHERE id = ? AND deleted_at IS NULL')
+    return Boolean(this.#findVisibleTask.get(id))
   }
 
   #visibleRun(id: string): boolean {

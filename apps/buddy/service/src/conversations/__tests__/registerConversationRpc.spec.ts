@@ -3,12 +3,16 @@ import type { RuntimeRequestHandler } from '../../../../shared/runtime/rpcPeer'
 import type { RuntimeRequestRegistrar } from '../../rpc/runtimeRequest'
 import type { RegisterConversationRpcOptions } from '../registerConversationRpc'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
 import { RunEventCorruptionError } from '../../events/RunEventFailure'
 import { RunEventProjector } from '../../events/RunEventProjector'
+import { createArtifactRepository } from '../../storage/artifactRepository'
+import { createAttachmentRepository } from '../../storage/attachmentRepository'
 import { createBuddyRepository } from '../../storage/buddyRepository'
 import { createConversationArchiveRepository } from '../../storage/conversationArchiveRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyDatabase, openBuddyMigrationCandidate } from '../../storage/database'
+import { createRunInputRepository } from '../../storage/runInputRepository'
 import { createRunRepository } from '../../storage/runRepository'
 import { ConversationMetadataService } from '../ConversationMetadataService'
 import { registerConversationRpc } from '../registerConversationRpc'
@@ -104,52 +108,39 @@ describe('registerConversationRpc', () => {
       sequence: 2,
       type: 'output.produced',
     }
+    createArtifactRepository(database).save({
+      conversationId: 'conversation-1',
+      createdAt: '2026-08-27T00:02:20.000Z',
+      currentPath: '/private/diagram.png',
+      directoryGrantId: 'workspace-1',
+      directoryRoot: '/private',
+      id: 'artifact-1',
+      kind: 'file',
+      mimeType: 'image/png',
+      name: 'diagram.png',
+      relativePath: 'diagram.png',
+      sizeBytes: 42,
+      sourceArtifactId: null,
+      updatedAt: '2026-08-27T00:02:20.000Z',
+    })
+    createAttachmentRepository(database).create({
+      conversationId: 'conversation-1',
+      createdAt: '2026-08-27T00:00:30.000Z',
+      draftId: null,
+      id: 'attachment-1',
+      messageId: 'message-user',
+      mimeType: 'application/json',
+      name: 'input.json',
+      sizeBytes: 24,
+      storedPath: '/private/input.json',
+    })
+    database.prepare(`INSERT INTO run_inputs(run_id, prompt, attachment_ids_json, context_items_json, reasoning, created_at)
+      VALUES (?, 'Inspect this', '["attachment-1"]', '[]', 'high', ?)`).run(run.id, run.startedAt)
     const harness = createRpcHarness()
     registerConversationRpc({
       ...emptyConversationDependencies(database, conversations),
-      artifacts: {
-        listForConversation: () => [{
-          conversationId: 'conversation-1',
-          createdAt: '2026-08-27T00:02:20.000Z',
-          currentPath: '/private/diagram.png',
-          directoryGrantId: 'workspace-1',
-          directoryRoot: '/private',
-          id: 'artifact-1',
-          kind: 'file',
-          mimeType: 'image/png',
-          name: 'diagram.png',
-          relativePath: 'diagram.png',
-          sizeBytes: 42,
-          sourceArtifactId: null,
-          updatedAt: '2026-08-27T00:02:20.000Z',
-        }],
-      },
-      attachments: {
-        listForConversation: () => [{
-          conversationId: 'conversation-1',
-          createdAt: '2026-08-27T00:00:30.000Z',
-          draftId: null,
-          id: 'attachment-1',
-          messageId: 'message-user',
-          mimeType: 'application/json',
-          name: 'input.json',
-          sizeBytes: 24,
-          storedPath: '/private/input.json',
-        }],
-      },
       eventLog: { verifyRun: async () => {}, listForRuns: runIds => runIds.includes(run.id) ? [toolEvent, outputEvent] : [] },
       rpc: harness.rpc,
-      runInputs: {
-        findByRunId: () => ({
-          attachmentIds: ['attachment-1'],
-          contextItems: [],
-          createdAt: '2026-08-27T00:01:00.000Z',
-          prompt: 'Inspect this',
-          reasoning: 'high',
-          runId: 'run-1',
-          serviceTier: null,
-        }),
-      },
       runs,
     })
 
@@ -224,6 +215,60 @@ describe('registerConversationRpc', () => {
     database.prepare('UPDATE runs SET root_run_id = id WHERE id = ?').run(child.id)
     await expect(harness.invoke('conversations.listTimeline', { conversationId: 'conversation-1', limit: 2 })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
   })
+})
+
+it('resolves references across message pages but excludes unrelated, draft and foreign attachments', async () => {
+  const database = openBuddyDatabase({ databasePath: ':memory:' })
+  databases.push(database)
+  const conversations = createConversationRepository(database)
+  const attachments = createAttachmentRepository(database)
+  const createdAt = '2026-11-01T00:00:00.000Z'
+  for (const id of ['task', 'foreign']) {
+    const branchId = `${id}-branch`
+    conversations.create({ id, branchId, createdAt, approvalPolicy: 'policy', executionProfile: 'workspace_write', spaceId: null, title: id })
+    conversations.createMessage({ id: `${id}-source`, conversationId: id, branchId, createdAt, role: 'user', runId: null, content: { text: 'Source' } })
+  }
+  for (const id of ['z', 'a', 'unused', 'foreign', 'draft']) {
+    const conversationId = id === 'foreign' ? 'foreign' : 'task'
+    attachments.create({
+      id,
+      conversationId: id === 'draft' ? null : conversationId,
+      createdAt,
+      draftId: id === 'draft' ? 'draft-id' : null,
+      messageId: id === 'draft' ? null : `${conversationId}-source`,
+      mimeType: 'text/plain',
+      name: `${id}.txt`,
+      sizeBytes: 1,
+      storedPath: `/private/${id}.txt`,
+    })
+  }
+  const base = { conversationId: 'task', branchId: 'task-branch', runId: null, role: 'user' as const }
+  conversations.createMessage({ ...base, id: 'legacy', createdAt: '2026-11-01T00:00:01.000Z', content: { attachmentIds: ['z', 'missing', 'draft', 'foreign', 'a', 'z'] } })
+  conversations.createMessage({
+    ...base,
+    id: 'current',
+    createdAt: '2026-11-01T00:00:02.000Z',
+    content: {
+      userContent: { ...createBuddyUserContent('Inspect'), panelResourceIds: ['resource-z', 'resource-a'] },
+      resourceSnapshots: [{ resourceId: 'resource-z', attachmentId: 'z' }, { resourceId: 'resource-a', attachmentId: 'a' }],
+    },
+  })
+  const harness = createRpcHarness()
+  const dependencies = { ...emptyConversationDependencies(database, conversations), rpc: harness.rpc }
+  registerConversationRpc(dependencies)
+  registerConversationTreeRpc({ ...dependencies, conversations, runs: createRunRepository(database) })
+  const legacy = { id: 'legacy', attachments: [{ attachmentId: 'z' }, { attachmentId: 'a' }, { attachmentId: 'z' }] }
+  const current = { id: 'current', attachments: [{ attachmentId: 'z' }, { attachmentId: 'a' }] }
+  const page = await harness.invoke('conversations.listMessages', { conversationId: 'task', limit: 2 })
+  expect(page).toMatchObject({ items: [legacy, current] })
+  expect(JSON.stringify(page)).not.toContain('/private/')
+  for (const message of [legacy, current]) {
+    const detail = await harness.invoke('conversations.getNodeDetail', { conversationId: 'task', kind: 'question', messageId: message.id })
+    expect(detail).toMatchObject({ items: [message] })
+  }
+  expect(attachments.listForMessages('task', ['task-source', 'foreign-source', 'task-source']).map(item => item.id)).toEqual(['a', 'unused', 'z'])
+  expect(attachments.listForMessages('task', ['legacy', 'current'])).toEqual([])
+  expect(attachments.listForConversationByIds('task', [...Array.from({ length: 1200 }, (_, i) => `missing-${i}`), 'z', 'z', 'foreign', 'draft']).map(item => item.id)).toEqual(['z'])
 })
 
 it('reads archived details, models, members and usage without permitting writes or exposing deleted history', async () => {
@@ -301,17 +346,15 @@ function emptyConversationDependencies(
 ): Omit<RegisterConversationRpcOptions, 'rpc'> {
   return {
     database,
-    artifacts: {
-      listForConversation: () => [],
-    },
-    attachments: { listForConversation: () => [] },
+    artifacts: createArtifactRepository(database),
+    attachments: createAttachmentRepository(database),
     changes: { listSummariesForRuns: () => [] },
     conversations,
     deleteConversation: () => Promise.resolve(false),
     eventLog: { verifyRun: async () => {}, listForRuns: () => [] },
     isDeleting: () => false,
     metadata: new ConversationMetadataService({ repository: conversations, resolveModelSelection: selection => Promise.resolve(selection), sessions: { invalidateConversation: () => Promise.resolve({ pending: 0, degraded: 0 }) } }),
-    runInputs: { findByRunId: () => null },
+    runInputs: createRunInputRepository(database),
     runs: { listForTimeline: () => [] },
   }
 }

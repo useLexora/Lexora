@@ -4,7 +4,7 @@ import type { RunRepository } from '../storage/runRepository'
 import type { RegisterConversationRpcOptions } from './registerConversationRpc'
 import { conversationTreeRpc } from '../../../shared/conversation/conversationTree'
 import { toPublicRunEvent } from '../../../shared/runs/publicRunEvent'
-import { withMessageAttachments } from '../attachments/publicAttachment'
+import { readMessageAttachmentIds, withMessageAttachments } from '../attachments/publicAttachment'
 import { BuddyServiceError, registerRuntimeRequest } from '../rpc/runtimeRequest'
 import { toPublicRun } from '../runs/publicRun'
 import { createConversationTreeReader } from '../storage/conversationTreeRepository'
@@ -30,16 +30,18 @@ export function registerConversationTreeRpc(options: Pick<RegisterConversationRp
     const branches = options.conversations.listBranches(conversationId)
     if (branchId !== undefined && !branches.some(branch => branch.id === branchId))
       throw new BuddyServiceError('VALIDATION_FAILED')
+    const messages = repository.listMessages(conversationId)
+    const attachmentIds = messages.flatMap(message => message.role === 'user' ? readMessageAttachmentIds(message.content) : [])
     return projectConversationTree({
       conversationId,
       activeBranchId: branchId ?? conversation.activeBranchId,
       branches,
-      messages: repository.listMessages(conversationId),
+      messages,
       runs: repository.listRuns(conversationId),
       toolCounts: repository.listToolCounts(conversationId),
       usageByRun: repository.listRunUsage(conversationId),
-      attachments: options.attachments.listForConversation(conversationId),
-      outputs: projectRunOutputs(repository.listOutputEvents(conversationId), options.artifacts.listForConversation(conversationId)),
+      attachments: options.attachments.listForConversationByIds(conversationId, attachmentIds),
+      outputs: projectRunOutputs(repository.listOutputEvents(conversationId), ids => options.artifacts.listForConversation(conversationId, ids)),
     })
   }), registerRuntimeRequest(options.rpc, conversationTreeRpc.detail, async (input) => {
     requireConversation(input.conversationId)
@@ -49,9 +51,8 @@ export function registerConversationTreeRpc(options: Pick<RegisterConversationRp
         : { conversationId: input.conversationId, branchId: input.branchId })
       if (!message || message.conversationId !== input.conversationId || message.role !== 'user')
         throw new BuddyServiceError('VALIDATION_FAILED')
-      const attachments = options.attachments.listForConversation(input.conversationId)
       return {
-        items: withMessageAttachments([{ ...message, kind: 'message' as const }], attachments),
+        items: withMessageAttachments([{ ...message, kind: 'message' as const }], input.conversationId, options.attachments),
         runs: [],
         runEvents: [],
         outputs: [],
@@ -69,13 +70,13 @@ export function registerConversationTreeRpc(options: Pick<RegisterConversationRp
       throw new BuddyServiceError('VALIDATION_FAILED')
     const snapshot = input.eventView === 'paged' ? readTimelineEventSnapshot(options.database, [run.id]) : null
     const events = snapshot ? [] : options.eventLog.listForRuns([run.id])
-    const attachments = options.attachments.listForConversation(input.conversationId)
+    const messages = repository.listRunMessages(input.conversationId, run.id).map(message => ({ ...message, kind: 'message' as const }))
     return {
-      items: withMessageAttachments(repository.listRunMessages(input.conversationId, run.id).map(message => ({ ...message, kind: 'message' as const })), attachments),
-      runs: [toPublicRun(run, options.runInputs.findByRunId(run.id)?.reasoning ?? null)],
+      items: withMessageAttachments(messages, input.conversationId, options.attachments),
+      runs: [toPublicRun(run, options.runInputs.listReasoningByRunIds([run.id]).get(run.id) ?? null)],
       ...(snapshot ? { eventWindows: snapshot.eventWindows } : {}),
       runEvents: events.map(toPublicRunEvent),
-      outputs: projectRunOutputs(snapshot?.outputs ?? events, options.artifacts.listForConversation(input.conversationId)),
+      outputs: projectRunOutputs(snapshot?.outputs ?? events, ids => options.artifacts.listForConversation(input.conversationId, ids)),
       changeSets: options.changes.listSummariesForRuns([run.id]),
       nextCursor: null,
     }

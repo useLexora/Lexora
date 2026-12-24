@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { AttachmentPersistenceRepository } from './attachmentPersistenceRepository'
+import { isAbsolute, normalize, sep } from 'node:path'
 import { createAttachmentPersistenceRepository } from './attachmentPersistenceRepository'
 import { withTransaction } from './transaction'
 
@@ -17,15 +18,22 @@ export interface AttachmentRecord {
   storedPath: string
 }
 
+export type AttachmentStorageEntry = Pick<AttachmentRecord, 'id' | 'draftId' | 'storedPath' | 'sizeBytes'> & { catalogued: number }
+
 export interface AttachmentRepository {
   persistence?: AttachmentPersistenceRepository
   create: (record: AttachmentRecord) => AttachmentRecord
   findById: (id: string) => AttachmentRecord | null
   findVisibleById: (id: string) => AttachmentRecord | null
   listAll: () => AttachmentRecord[]
+  listForReconciliation: () => AttachmentStorageEntry[]
   listComposerDraftIds: () => string[]
   listDraftsBefore: (createdBefore: string) => AttachmentRecord[]
+  listIdsForDraft: (draftId: string) => string[]
   listForConversation: (conversationId: string) => AttachmentRecord[]
+  listForConversationByIds: (conversationId: string, ids: readonly string[]) => AttachmentRecord[]
+  listForMessages: (conversationId: string, messageIds: readonly string[]) => AttachmentRecord[]
+  ownedStoredPaths: (paths: readonly string[]) => ReadonlySet<string>
   removeDraft: (id: string) => boolean
   removeDrafts: (ids: readonly string[]) => number
 }
@@ -63,6 +71,14 @@ export function createAttachmentRepository(database: DatabaseSync): AttachmentRe
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const listAll = database.prepare(`${selection} ORDER BY attachments.created_at, attachments.id`)
+  const listIdsForDraft = database.prepare('SELECT id FROM attachments WHERE draft_id = ? ORDER BY created_at, id')
+  const allStoredPaths = database.prepare('SELECT stored_path FROM attachments')
+  const posixStoredPaths = database.prepare(`
+    SELECT stored_path FROM attachments WHERE stored_path IN (SELECT value FROM json_each(?))
+    UNION ALL
+    SELECT stored_path FROM attachments
+    WHERE instr(stored_path, '//') OR instr(stored_path || '/', '/./') OR instr(stored_path || '/', '/../')
+  `)
   const listDraftsBefore = database.prepare(`
     ${selection}
     WHERE attachments.draft_id IS NOT NULL AND attachments.created_at < ?
@@ -74,13 +90,25 @@ export function createAttachmentRepository(database: DatabaseSync): AttachmentRe
     WHERE messages.conversation_id = ?
     ORDER BY attachments.created_at, attachments.id
   `)
+  const listForConversationByIds = database.prepare(`
+    SELECT attachments.*, messages.conversation_id FROM attachments
+    CROSS JOIN messages ON messages.id = attachments.message_id
+    WHERE attachments.id IN (SELECT value FROM json_each(?)) AND messages.conversation_id = ?
+  `)
+  const listForMessages = database.prepare(`
+    SELECT attachments.*, messages.conversation_id FROM attachments
+    CROSS JOIN messages ON messages.id = attachments.message_id
+    WHERE attachments.message_id IN (SELECT value FROM json_each(?)) AND messages.conversation_id = ?
+    ORDER BY attachments.created_at, attachments.id
+  `)
   const removeDraft = database.prepare(`
     DELETE FROM attachments WHERE id = ? AND draft_id IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM chat_queue WHERE chat_queue.id = attachments.draft_id AND chat_queue.state IN ('waiting', 'paused'))
   `)
 
+  const persistence = database.prepare('SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = \'managed_files\'').get() ? createAttachmentPersistenceRepository(database) : undefined
   return {
-    persistence: database.prepare('SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = \'managed_files\'').get() ? createAttachmentPersistenceRepository(database) : undefined,
+    persistence,
     create(record) {
       return withTransaction(database, () => {
         insert.run(
@@ -109,6 +137,11 @@ export function createAttachmentRepository(database: DatabaseSync): AttachmentRe
     listAll() {
       return (listAll.all() as unknown as AttachmentRow[]).map(toAttachment)
     },
+    listForReconciliation() {
+      const catalogued = persistence ? 'EXISTS (SELECT 1 FROM managed_files WHERE path = attachments.stored_path)' : '1'
+      return database.prepare(`SELECT id, draft_id AS draftId, stored_path AS storedPath, size_bytes AS sizeBytes,
+        ${catalogued} AS catalogued FROM attachments ORDER BY created_at, id`).all() as AttachmentStorageEntry[]
+    },
     listComposerDraftIds() {
       return (database.prepare('SELECT id FROM composer_drafts').all() as { id: string }[]).map(row => row.id)
     },
@@ -116,9 +149,39 @@ export function createAttachmentRepository(database: DatabaseSync): AttachmentRe
       return (listDraftsBefore.all(createdBefore) as unknown as AttachmentRow[])
         .map(toAttachment)
     },
+    listIdsForDraft(draftId) {
+      return (listIdsForDraft.all(draftId) as { id: string }[]).map(row => row.id)
+    },
     listForConversation(conversationId) {
       return (listForConversation.all(conversationId) as unknown as AttachmentRow[])
         .map(toAttachment)
+    },
+    listForConversationByIds(conversationId, ids) {
+      if (!ids.length)
+        return []
+      const rows = listForConversationByIds.all(JSON.stringify([...new Set(ids)]), conversationId)
+      return (rows as unknown as AttachmentRow[]).map(toAttachment)
+    },
+    listForMessages(conversationId, messageIds) {
+      if (!messageIds.length)
+        return []
+      const rows = listForMessages.all(JSON.stringify([...new Set(messageIds)]), conversationId)
+      return (rows as unknown as AttachmentRow[]).map(toAttachment)
+    },
+    ownedStoredPaths(paths) {
+      const candidates = new Set(paths.map(path => normalize(path)))
+      const owned = new Set<string>()
+      if (!candidates.size)
+        return owned
+      const rows = sep === '/' && paths.every(path => isAbsolute(path))
+        ? posixStoredPaths.all(JSON.stringify([...candidates]))
+        : allStoredPaths.all()
+      for (const row of rows as { stored_path: string }[]) {
+        const path = normalize(row.stored_path)
+        if (candidates.has(path))
+          owned.add(path)
+      }
+      return owned
     },
     removeDraft(id) {
       return withTransaction(database, () => Number(removeDraft.run(id).changes) === 1)

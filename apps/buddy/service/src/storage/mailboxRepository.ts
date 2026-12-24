@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { ExecutionMailboxMessage, ExecutionMailboxReceipt } from '../../../shared/executions/executionApi'
 import type { BuddyRunEvent } from '../events/BuddyRunEvent'
 import { createHash } from 'node:crypto'
@@ -28,10 +28,14 @@ export function hashExecutionMailboxMessage(message: Omit<ExecutionMailboxMessag
   })).digest('hex')
 }
 
+function parseSource(row: Record<string, SQLOutputValue>): ExecutionMailboxMessage {
+  return executionMailboxMessageSchema.parse(JSON.parse(row.payload_json as string))
+}
+
 export function createMailboxRepository(database: DatabaseSync) {
   function findSource(messageId: string): ExecutionMailboxMessage | null {
     const row = database.prepare('SELECT payload_json FROM execution_mailbox_sources WHERE id = ?').get(messageId)
-    return row ? executionMailboxMessageSchema.parse(JSON.parse(row.payload_json as string)) : null
+    return row ? parseSource(row) : null
   }
 
   function receiptRows(messageId: string) {
@@ -130,15 +134,21 @@ export function createMailboxRepository(database: DatabaseSync) {
       .run(payload.messageId, event.runId, event.sequence, payload.sourceRunId, payload.payloadHash, kind, 'contextEntryId' in payload ? payload.contextEntryId : null, 'reason' in payload ? payload.reason : null, event.createdAt)
   }
 
-  function find(messageId: string): ExecutionMailboxRecord | null {
-    const message = findSource(messageId)
-    if (!message)
-      return null
-    const rows = receiptRows(messageId)
+  function acceptanceForRead() {
+    const targets = new Map<string, boolean>()
+    return (message: ExecutionMailboxMessage) => {
+      const key = `${message.targetGeneration}:${message.targetRunId}`
+      if (!targets.has(key))
+        targets.set(key, canAccept(message))
+      return targets.get(key)!
+    }
+  }
+
+  function toRecord(messageId: string, message: ExecutionMailboxMessage, rows: ReturnType<typeof receiptRows>, accepts: typeof canAccept): ExecutionMailboxRecord {
     const receipt = rows.find(row => row.kind === 'accepted' || row.kind === 'consumed')
     const state: MailboxDeliveryState = rows.some(row => row.kind === 'consumed')
       ? 'consumed'
-      : rows.some(row => row.kind === 'rejected') || !canAccept(message)
+      : rows.some(row => row.kind === 'rejected') || !accepts(message)
         ? 'undelivered'
         : receipt ? 'accepted' : 'pending'
     return {
@@ -155,11 +165,37 @@ export function createMailboxRepository(database: DatabaseSync) {
     }
   }
 
+  function find(messageId: string): ExecutionMailboxRecord | null {
+    const message = findSource(messageId)
+    return message ? toRecord(messageId, message, receiptRows(messageId), canAccept) : null
+  }
+
+  function listDeliverable(targetRunId: string, mode: 'pending' | 'unconsumed'): ExecutionMailboxMessage[] {
+    const rows = database.prepare(`
+      SELECT ranked.position, source.payload_json, EXISTS (
+        SELECT 1 FROM execution_mailbox_receipts receipt WHERE receipt.mailbox_id = source.id
+          AND (? = 'pending' OR receipt.kind IN ('consumed', 'rejected'))
+      ) AS excluded
+      FROM (
+        SELECT rowid AS source_rowid, row_number() OVER (ORDER BY created_at, source_run_id, source_sequence) AS position
+        FROM execution_mailbox_sources WHERE target_run_id = ?
+      ) ranked CROSS JOIN execution_mailbox_sources source ON source.rowid = ranked.source_rowid
+    `).iterate(mode, targetRunId)
+    const accepts = acceptanceForRead()
+    const messages: { position: number, message: ExecutionMailboxMessage }[] = []
+    for (const row of rows) {
+      const message = parseSource(row)
+      if (!row.excluded && !(message.kind === 'question' && message.audience === 'user') && accepts(message))
+        messages.push({ position: row.position as number, message })
+    }
+    return messages.sort((a, b) => a.position - b.position).map(item => item.message)
+  }
+
   return {
     find,
     listInputPage(runIds: readonly string[], options: { offset: number, limit: number }) {
       const rows = database.prepare(`
-        SELECT id, created_at, length(CAST(payload_json AS BLOB)) AS payload_bytes FROM execution_mailbox_sources
+        SELECT id, length(CAST(payload_json AS BLOB)) AS payload_bytes FROM execution_mailbox_sources
         WHERE target_run_id IN (${runIds.map(() => '?').join(', ')})
           AND json_extract(payload_json, '$.kind') IN ('supplement', 'answer')
         ORDER BY rowid LIMIT ? OFFSET ?
@@ -172,10 +208,22 @@ export function createMailboxRepository(database: DatabaseSync) {
         bytes += Number(row.payload_bytes)
         count++
       }
-      return {
-        records: rows.slice(0, count).map(row => ({ ...find(row.id as string)!, createdAt: row.created_at as string })),
-        hasMore: rows.length > count,
-      }
+      if (!count)
+        return { records: [], hasMore: rows.length > 0 }
+      const ids = JSON.stringify(rows.slice(0, count).map(row => row.id))
+      const receipts = Map.groupBy(database.prepare(`
+        SELECT mailbox_id, kind, source_run_id, payload_hash, context_entry_id FROM execution_mailbox_receipts
+        WHERE mailbox_id IN (SELECT value FROM json_each(?)) ORDER BY target_sequence
+      `).iterate(ids), row => row.mailbox_id)
+      const accepts = acceptanceForRead()
+      const records = database.prepare(`
+        SELECT id, payload_json, created_at FROM execution_mailbox_sources
+        WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid
+      `).all(ids).map(row => ({
+        ...toRecord(row.id as string, parseSource(row), receipts.get(row.id) ?? [], accepts),
+        createdAt: row.created_at as string,
+      }))
+      return { records, hasMore: rows.length > count }
     },
     findQuestion(questionId: string) {
       const question = database.prepare('SELECT id FROM execution_mailbox_sources WHERE json_extract(payload_json, \'$.kind\') = \'question\' AND json_extract(payload_json, \'$.questionId\') = ?').get(questionId)
@@ -187,7 +235,8 @@ export function createMailboxRepository(database: DatabaseSync) {
       return { ...record, answer: answer ? find(answer.id as string)!.message : null, open: !answer && source?.phase !== 'closing' && source?.phase !== 'closed' && source?.cancel_requested_at === null && canAccept(record.message) }
     },
     listQuestions(sourceRunId: string): ExecutionMailboxMessage[] {
-      return database.prepare('SELECT id FROM execution_mailbox_sources WHERE source_run_id = ? AND json_extract(payload_json, \'$.kind\') = \'question\' ORDER BY source_sequence').all(sourceRunId).map(row => findSource(row.id as string)!)
+      const rows = database.prepare('SELECT payload_json FROM execution_mailbox_sources WHERE source_run_id = ? AND json_extract(payload_json, \'$.kind\') = \'question\' ORDER BY source_sequence').iterate(sourceRunId)
+      return Array.from(rows, parseSource)
     },
     validate,
     validateNewFacts(events: readonly BuddyRunEvent[]): void {
@@ -211,16 +260,10 @@ export function createMailboxRepository(database: DatabaseSync) {
     },
     project,
     listUnconsumed(targetRunId: string): ExecutionMailboxMessage[] {
-      return database.prepare('SELECT id FROM execution_mailbox_sources WHERE target_run_id = ? ORDER BY created_at, source_run_id, source_sequence').all(targetRunId).flatMap((row) => {
-        const record = find(row.id as string)!
-        return (record.state === 'pending' || record.state === 'accepted') && !(record.message.kind === 'question' && record.message.audience === 'user') ? [record.message] : []
-      })
+      return listDeliverable(targetRunId, 'unconsumed')
     },
     listPending(targetRunId: string): ExecutionMailboxMessage[] {
-      return database.prepare('SELECT id FROM execution_mailbox_sources WHERE target_run_id = ? ORDER BY created_at, source_run_id, source_sequence').all(targetRunId).flatMap((row) => {
-        const record = find(row.id as string)!
-        return record.state === 'pending' && !(record.message.kind === 'question' && record.message.audience === 'user') ? [record.message] : []
-      })
+      return listDeliverable(targetRunId, 'pending')
     },
     resetOwnedFacts(runId: string): void {
       database.prepare('DELETE FROM execution_mailbox_sources WHERE source_run_id = ?').run(runId)

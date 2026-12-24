@@ -42,6 +42,11 @@ async function send(f: Awaited<ReturnType<typeof fixture>>, messageId = 'result-
   return executionMailboxMessageSchema.parse(event.payload)
 }
 
+async function supplement(f: Awaited<ReturnType<typeof fixture>>, messageId: string, options: { targetRunId?: string, targetGeneration?: number, text?: string } = {}) {
+  const event = await f.log.append({ runId: 'child', type: 'execution.mailbox.sent', createdAt: executionNow, payload: { kind: 'supplement', messageId, targetRunId: 'root', targetGeneration: 0, text: messageId, ...options } })
+  return executionMailboxMessageSchema.parse(event.payload)
+}
+
 describe('durable execution mailbox projection', () => {
   it('preserves legacy hashes and the progress purpose across durable replay', async () => {
     const legacy = { messageId: 'legacy-progress', sourceRunId: 'child', sourceSequence: 1, targetRunId: 'root', targetGeneration: 0, kind: 'supplement' as const, text: 'Progress' }
@@ -94,6 +99,71 @@ describe('durable execution mailbox projection', () => {
       await f.log.replay(runId)
     expect(f.mailbox.find(message.messageId)?.state).toBe('consumed')
     expect(f.mailbox.listUnconsumed('root')).toEqual([])
+  })
+
+  it('orders a mixed inbox while keeping receipts, target generations and private questions separate', async () => {
+    const f = await fixture()
+    f.executions.admitChild(f.child('sibling'))
+    const sibling = await f.log.append({ runId: 'sibling', type: 'execution.mailbox.sent', createdAt: executionNow, payload: { kind: 'result', messageId: 'result-sibling', targetRunId: 'root', targetGeneration: 0, text: 'Sibling result' } })
+    const accepted = await supplement(f, 'accepted')
+    const consumed = await supplement(f, 'consumed')
+    const rejected = await supplement(f, 'rejected')
+    const expired = await supplement(f, 'expired', { targetGeneration: 1 })
+    const cancelled = await supplement(f, 'cancelled', { targetRunId: 'child' })
+    const pending = await supplement(f, 'pending')
+    await f.log.appendBatch([
+      { runId: 'root', type: 'execution.mailbox.accepted', payload: receipt(accepted) },
+      { runId: 'root', type: 'execution.mailbox.accepted', payload: receipt(consumed) },
+      { runId: 'root', type: 'execution.mailbox.consumed', payload: receipt(consumed) },
+      { runId: 'root', type: 'execution.mailbox.rejected', payload: { messageId: rejected.messageId, sourceRunId: 'child', payloadHash: rejected.payloadHash, reason: 'cancelled' } },
+      { runId: 'root', type: 'execution.mailbox.sent', payload: { messageId: 'private', kind: 'question', audience: 'user', questionId: 'private', targetRunId: 'root', targetGeneration: 0, text: 'Choose a file' } },
+    ])
+    f.executions.requestCancel('child', executionNow)
+    expect(f.mailbox.listPending('root')).toEqual([pending, sibling.payload])
+    expect(f.mailbox.listUnconsumed('root')).toEqual([accepted, pending, sibling.payload])
+    expect(f.mailbox.listInputPage(['child', 'root'], { offset: 0, limit: 6 })).toEqual({
+      records: [
+        { message: accepted, state: 'accepted', receipt: receipt(accepted), createdAt: executionNow },
+        { message: consumed, state: 'consumed', receipt: receipt(consumed), createdAt: executionNow },
+        { message: rejected, state: 'undelivered', receipt: null, createdAt: executionNow },
+        { message: expired, state: 'undelivered', receipt: null, createdAt: executionNow },
+        { message: cancelled, state: 'undelivered', receipt: null, createdAt: executionNow },
+        { message: pending, state: 'pending', receipt: null, createdAt: executionNow },
+      ],
+      hasMore: false,
+    })
+    f.executions.requestCancel('root', executionNow)
+    expect(f.mailbox.listInputPage(['root'], { offset: 0, limit: 2 })).toMatchObject({
+      records: [{ state: 'undelivered', receipt: receipt(accepted) }, { state: 'consumed', receipt: receipt(consumed) }],
+      hasMore: true,
+    })
+  })
+
+  it('pages by UTF-8 bytes and advances past a single oversized input', async () => {
+    const f = await fixture()
+    await supplement(f, 'first')
+    await supplement(f, 'large', { text: '界'.repeat(350_000) })
+    await supplement(f, 'last')
+    const page = (offset: number) => {
+      const { records, hasMore } = f.mailbox.listInputPage(['root'], { offset, limit: 3 })
+      return { ids: records.map(record => record.message.messageId), hasMore }
+    }
+    expect(page(0)).toEqual({ ids: ['first'], hasMore: true })
+    expect(page(1)).toEqual({ ids: ['large'], hasMore: true })
+    expect(page(2)).toEqual({ ids: ['last'], hasMore: false })
+  })
+
+  it('reports a damaged source even when its receipts exclude it from delivery', async () => {
+    const f = await fixture()
+    const message = await supplement(f, 'damaged')
+    await f.log.appendBatch([
+      { runId: 'root', type: 'execution.mailbox.accepted', payload: receipt(message) },
+      { runId: 'root', type: 'execution.mailbox.consumed', payload: receipt(message) },
+    ])
+    f.database.prepare(`UPDATE execution_mailbox_sources SET payload_json = json_remove(payload_json, '$.text') WHERE id = ?`).run(message.messageId)
+    expect(() => f.mailbox.listPending('root')).toThrow()
+    expect(() => f.mailbox.listUnconsumed('root')).toThrow()
+    expect(() => f.mailbox.listInputPage(['root'], { offset: 0, limit: 1 })).toThrow()
   })
 
   it('repairs a durable source whose SQL projection failed without losing the required delivery obligation', async () => {

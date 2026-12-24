@@ -226,17 +226,9 @@ export class BrowserNavigation {
         throw error
       if (!this.#options.sessions.get(sessionId))
         throw this.#options.notFound(sessionId)
-      if (!this.#isCurrentPageAction(session, navigationSequence))
-        return snapshot(session.state)
-      if (session.stoppedNavigationSequence === navigationSequence) {
-        session.stoppedNavigationSequence = null
-        this.#finishPageAction(session, navigationSequence)
-        session.state.error = null
-        session.state.status = session.state.url === 'about:blank' ? 'idle' : 'ready'
-        session.refreshPageState()
-        session.publish()
-        return snapshot(session.state)
-      }
+      const interrupted = this.#settleInterruptedLoad(session, navigationSequence)
+      if (interrupted)
+        return interrupted
       return this.#waitForNavigationSettlement(
         sessionId,
         session,
@@ -244,6 +236,28 @@ export class BrowserNavigation {
         error,
       )
     }
+  }
+
+  #settleInterruptedLoad(session: BrowserPageSession, navigationSequence: number): DesktopBrowserState | null {
+    if (!this.#isCurrentPageAction(session, navigationSequence))
+      return snapshot(session.state)
+    if (session.stoppedNavigationSequence !== navigationSequence)
+      return null
+    session.stoppedNavigationSequence = null
+    this.#finishPageAction(session, navigationSequence)
+    session.state.error = null
+    session.state.status = session.state.url === 'about:blank' ? 'idle' : 'ready'
+    session.refreshPageState()
+    session.publish()
+    return snapshot(session.state)
+  }
+
+  #failNavigationSettlement(session: BrowserPageSession, navigationSequence: number, message: string): never {
+    this.#finishPageAction(session, navigationSequence)
+    session.state.error = { code: 'BROWSER_PAGE_FAILED', message }
+    session.state.status = 'error'
+    session.publish()
+    throw new BrowserHostError('BROWSER_PAGE_FAILED', message)
   }
 
   async #waitForNavigationSettlement(
@@ -262,17 +276,9 @@ export class BrowserNavigation {
     while (true) {
       if (this.#options.sessions.get(sessionId) !== session)
         throw this.#options.notFound(sessionId)
-      if (!this.#isCurrentPageAction(session, navigationSequence))
-        return snapshot(session.state)
-      if (session.stoppedNavigationSequence === navigationSequence) {
-        session.stoppedNavigationSequence = null
-        this.#finishPageAction(session, navigationSequence)
-        session.state.error = null
-        session.state.status = session.state.url === 'about:blank' ? 'idle' : 'ready'
-        session.refreshPageState()
-        session.publish()
-        return snapshot(session.state)
-      }
+      const interrupted = this.#settleInterruptedLoad(session, navigationSequence)
+      if (interrupted)
+        return interrupted
       const hasReplacementCommit = session.mainFrameCommitSequence === navigationSequence
       const pageFailure = session.state.error
       const now = session.certificates.navigationTime
@@ -305,26 +311,14 @@ export class BrowserNavigation {
       ) {
         return snapshot(session.state)
       }
-      if (loadFailureDeadline !== null && now >= loadFailureDeadline) {
-        const message = browserLoadErrorMessage(loadError)
-        this.#finishPageAction(session, navigationSequence)
-        session.state.error = { code: 'BROWSER_PAGE_FAILED', message }
-        session.state.status = 'error'
-        session.publish()
-        throw new BrowserHostError('BROWSER_PAGE_FAILED', message)
-      }
+      if (loadFailureDeadline !== null && now >= loadFailureDeadline)
+        this.#failNavigationSettlement(session, navigationSequence, browserLoadErrorMessage(loadError))
       const remainingMs = Math.min(
         pageFailureDeadline ?? deadline,
         loadFailureDeadline ?? deadline,
       ) - now
-      if (remainingMs <= 0) {
-        const message = 'Browser navigation did not settle after the initial load was replaced'
-        this.#finishPageAction(session, navigationSequence)
-        session.state.error = { code: 'BROWSER_PAGE_FAILED', message }
-        session.state.status = 'error'
-        session.publish()
-        throw new BrowserHostError('BROWSER_PAGE_FAILED', message)
-      }
+      if (remainingMs <= 0)
+        this.#failNavigationSettlement(session, navigationSequence, 'Browser navigation did not settle after the initial load was replaced')
       await wait(Math.min(remainingMs, 50))
     }
   }

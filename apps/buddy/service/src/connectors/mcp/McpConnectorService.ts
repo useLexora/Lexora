@@ -121,9 +121,18 @@ export class McpConnectorService {
   }
 
   list(): readonly McpServerRecord[] { return this.#connectors.list() }
+  listWithState() {
+    return this.#connectors.listWithSources().map(({ record, source }) => ({
+      record,
+      runtime: this.#withAuthorization(this.#manager.state(record.id, record.enabled), this.#options.managed ? source : null),
+    }))
+  }
+
   state(id: string): ConnectorRuntimeState {
-    const state = this.#manager.state(id)
-    const source = this.#options.managed?.get(id)
+    return this.#withAuthorization(this.#manager.state(id), this.#options.managed?.get(id))
+  }
+
+  #withAuthorization(state: ConnectorRuntimeState, source: ManagedCapabilityRecord | null | undefined): ConnectorRuntimeState {
     if (!source || source.kind !== 'mcp' || !('authentication' in source.definition))
       return state
     return Object.freeze({ ...state, authorization: source.definition.authentication === 'oauth' ? 'oauth' : source.definition.authentication === 'bearer' ? 'credentials' : null })

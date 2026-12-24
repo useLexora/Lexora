@@ -32,8 +32,27 @@ interface SkillRow {
   updated_at: string
 }
 
+function toSkillInstallation(row: SkillRow): SkillInstallation {
+  return {
+    id: row.id,
+    name: row.name,
+    spaceId: row.space_id,
+    managedBy: row.managed_by,
+    path: row.path,
+    description: row.description,
+    enabled: Boolean(row.enabled),
+    origin: skillOriginSchema.parse(JSON.parse(row.origin_json)),
+    revision: row.revision,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
 export function createSkillRepository(database: DatabaseSync) {
   const list = database.prepare('SELECT * FROM skill_installations ORDER BY name, id')
+  const listForSpace = database.prepare('SELECT * FROM skill_installations WHERE space_id IS NULL OR space_id = ? ORDER BY name, id')
+  const findById = database.prepare('SELECT * FROM skill_installations WHERE id = ?')
+  const installationPaths = database.prepare('SELECT path FROM skill_installations')
   const upsert = database.prepare(`
     INSERT INTO skill_installations (id, name, scope_key, space_id, managed_by, path, description, enabled, origin_json, revision, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -52,21 +71,21 @@ export function createSkillRepository(database: DatabaseSync) {
   return {
     scheduleCleanup,
     completeCleanup,
+    isRevisionDirectoryInUse(directory: string): boolean {
+      for (const { path } of installationPaths.iterate()) {
+        if (dirname(dirname(path as string)) === directory)
+          return true
+      }
+      return false
+    },
     pendingCleanup: () => (database.prepare('SELECT * FROM skill_file_cleanup').all() as { path: string, space_id: string | null, installation_id: string }[])
       .map(row => ({ path: row.path, spaceId: row.space_id, installationId: row.installation_id })),
-    list: (): SkillInstallation[] => (list.all() as unknown as SkillRow[]).map(row => ({
-      id: row.id,
-      name: row.name,
-      spaceId: row.space_id,
-      managedBy: row.managed_by,
-      path: row.path,
-      description: row.description,
-      enabled: Boolean(row.enabled),
-      origin: skillOriginSchema.parse(JSON.parse(row.origin_json)),
-      revision: row.revision,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    })),
+    list: () => (list.all() as unknown as SkillRow[]).map(toSkillInstallation),
+    listForSpace: (spaceId: string | null) => (listForSpace.all(spaceId) as unknown as SkillRow[]).map(toSkillInstallation),
+    findById(id: string) {
+      const row = findById.get(id) as unknown as SkillRow | undefined
+      return row ? toSkillInstallation(row) : undefined
+    },
     save,
     saveAll: (records: readonly SkillInstallation[]) => withTransaction(database, () => {
       for (const record of records) {

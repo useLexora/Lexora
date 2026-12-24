@@ -10,6 +10,8 @@ import { buddyRunOutputPayloadSchema } from '../../../shared/runs/runOutput'
 import { RunEventCorruptionError } from '../events/RunEventFailure'
 import { inferArtifactMimeType } from './ArtifactService'
 
+const DIRECTORY_BATCH_SIZE = 32
+
 const legacyOutputTools = new Set([
   'lexora_artifact_present',
   'lexora_image_generate',
@@ -18,26 +20,35 @@ const legacyOutputTools = new Set([
 export async function reconcileLegacyArtifactOutputs(options: {
   artifacts: Pick<ArtifactRepository, 'findByCurrentPath' | 'findById'>
   catalogue: Pick<ArtifactService, 'recoverLegacyRecords'>
-  conversations: Pick<ConversationRepository, 'findById'>
+  conversations: Pick<ConversationRepository, 'findById' | 'filterLiveIds'>
   eventLog: Pick<RunEventReader, 'listForConversation'>
   paths: Pick<BuddyDataPaths, 'conversationArtifactsDirectory' | 'conversationsDirectory'>
 }): Promise<number> {
   const directories = await listDirectories(options.paths.conversationsDirectory)
 
+  const candidates = directories.filter(entry => entry.isDirectory()).map(entry => entry.name)
+  if (!candidates.length)
+    return 0
+  const ids = options.conversations.filterLiveIds(candidates)
   let recovered = 0
-  for (const entry of directories) {
-    if (!entry.isDirectory())
-      continue
-    const conversation = options.conversations.findById(entry.name)
-    if (!conversation || conversation.deletedAt !== null)
-      continue
-    recovered += await recoverConversationArtifacts({
-      artifacts: options.artifacts,
-      catalogue: options.catalogue,
-      conversationId: conversation.id,
-      eventLog: options.eventLog,
-      paths: options.paths,
-    })
+  for (let offset = 0; offset < ids.length; offset += DIRECTORY_BATCH_SIZE) {
+    const batch = ids.slice(offset, offset + DIRECTORY_BATCH_SIZE)
+    const paths = batch.map(id => options.paths.conversationArtifactsDirectory(id))
+    const checks = await Promise.allSettled(paths.map(directory => stat(directory, { throwIfNoEntry: false })))
+    for (const [index, check] of checks.entries()) {
+      if (check.status === 'rejected' || !check.value?.isDirectory())
+        continue
+      const conversation = options.conversations.findById(batch[index]!)
+      if (!conversation || conversation.deletedAt !== null)
+        continue
+      recovered += await recoverConversationArtifacts({
+        artifacts: options.artifacts,
+        catalogue: options.catalogue,
+        conversationId: conversation.id,
+        eventLog: options.eventLog,
+        directory: paths[index]!,
+      })
+    }
   }
   return recovered
 }
@@ -56,11 +67,9 @@ async function recoverConversationArtifacts(options: {
   catalogue: Pick<ArtifactService, 'recoverLegacyRecords'>
   conversationId: string
   eventLog: Pick<RunEventReader, 'listForConversation'>
-  paths: Pick<BuddyDataPaths, 'conversationArtifactsDirectory'>
+  directory: string
 }): Promise<number> {
-  const files = await listLegacyArtifactFiles(
-    options.paths.conversationArtifactsDirectory(options.conversationId),
-  )
+  const files = await listLegacyArtifactFiles(options.directory)
   if (files === null)
     return 0
 

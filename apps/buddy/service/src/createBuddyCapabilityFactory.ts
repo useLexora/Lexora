@@ -57,7 +57,7 @@ export interface BuddyCapabilityServices {
   pluginAuthoring: PluginAuthoringHost
   pluginBuilder: PluginAuthoringService
   skillAuthoring: Omit<SkillAuthoringServices, 'conversations'>
-  artifactService: ImageGenerationServiceOptions['artifactService'] & Pick<ArtifactService, 'presentOutputs' | 'presentLinuxOutputs' | 'materializeConversationArtifact'> & SessionReferenceServices['artifacts']
+  artifactService: ImageGenerationServiceOptions['artifactService'] & Pick<ArtifactService, 'presentOutputs' | 'presentLinuxOutputs' | 'materializeConversationArtifact'> & ImageReferenceAccessOptions['artifacts'] & SessionReferenceServices['artifacts']
   attachmentService: ImageGenerationServiceOptions['attachmentService'] & SessionReferenceServices['attachments'] & Pick<AttachmentService, 'getInputMetadata' | 'readText' | 'readSnapshotBytes' | 'prepareSnapshotDelivery'>
   automationService: CreateAutomationToolOptions['service']
   browserHost: BrowserCapabilityHost

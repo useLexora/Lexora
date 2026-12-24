@@ -186,6 +186,31 @@ describe('chat queue ownership and delivery', () => {
     expect(f.queue.list(f.scope).map(item => item.id)).toEqual(['A'])
   })
 
+  it('keeps paused legacy mentions and bound delivery on their actor when ordinary input changes lanes', () => {
+    const f = fixture()
+    const other = createBuddyRepository(f.database).create({ name: 'Other' })
+    const conversations = createConversationRepository(f.database)
+    conversations.addMember({ id: 'conversation', buddyId: other.id, updatedAt: 'now' })
+    const mention = (id: string, actorIds: string[]) => f.queue.enqueue({ ...f.input(id), userMessageContent: {
+      userContent: { ...createBuddyUserContent(), body: [{ type: 'paragraph', content: actorIds.map(actorId => ({ type: 'actor_ref', actorId, name: actorId })) }] },
+      resourceSnapshots: [],
+    } })
+    mention('direct', ['default', 'default'])
+    f.queue.pauseItem(f.target('direct'))
+    mention('multiple', ['default', other.id])
+    const delivery = { mode: 'next' as const, actorId: 'default', target: { rootRunId: 'run-initial', runId: 'run-initial' } }
+    f.queue.enqueue({ ...f.input('bound'), delivery })
+    f.database.exec(`UPDATE chat_queue SET prepared_json = json_remove(prepared_json, '$.queueRouting')`)
+    expect(f.queue.headForActor(f.scope, other.id)).toBeUndefined()
+    conversations.setBuddy({ id: 'conversation', buddyId: other.id, updatedAt: 'now' })
+    expect(f.queue.headsByActor(f.scope)).toMatchObject([
+      { id: 'direct', buddyId: 'default', state: 'paused' },
+      { id: 'multiple', buddyId: other.id, state: 'waiting' },
+    ])
+    f.queue.cancel(f.target('direct'))
+    expect(f.queue.headForActor(f.scope, 'default')).toMatchObject({ id: 'bound', delivery })
+  })
+
   it('cancels the middle item and submits the last as steering exactly once without consuming the head', () => {
     const f = fixture()
     for (const id of ['A', 'B', 'C'])
@@ -257,10 +282,16 @@ describe('chat queue ownership and delivery', () => {
     expect(f.queue.list(f.scope)[0]).toMatchObject({ state: 'paused', attachments: [{ id: 'image', name: 'image.png' }] })
     const runInputs = createRunInputRepository(f.database)
     expect(runInputs.findByMessageId('C')).toBeNull()
+    expect(runInputs.findByMessageIds('conversation', ['C']).size).toBe(0)
     f.queue.commitInRun(f.queue.pending(f.target('C'))!, 'run-initial', undefined)
     expect(runInputs.findByMessageId('C')).toMatchObject({ runId: 'run-initial', attachmentIds: ['image'], prompt: 'C' })
     expect(runInputs.findByTriggeringMessageId('C')).toBeNull()
     expect(runInputs.findByMessageId('initial')).toEqual(runInputs.findByRunId('run-initial'))
+    const batch = runInputs.findByMessageIds('conversation', ['initial', 'C', 'missing'])
+    expect(batch.size).toBe(2)
+    expect(batch.get('C')).toEqual(runInputs.findByMessageId('C'))
+    expect(batch.get('initial')).toEqual(runInputs.findByMessageId('initial'))
+    expect(runInputs.findByMessageIds('foreign', ['C', 'initial']).size).toBe(0)
     expect(attachments.findById('image')).toMatchObject({ conversationId: 'conversation', messageId: 'C', draftId: null, storedPath: '/test/snapshot.png' })
   })
 
@@ -285,8 +316,13 @@ describe('chat queue ownership and delivery', () => {
     const f = fixture()
     f.queue.enqueue(f.input('A'))
     expect(f.queue.cancel({ ...f.target('A'), conversationId: 'another' })).toBe(false)
+    f.queue.enqueue(f.input('B'))
+    f.database.exec(`UPDATE chat_queue SET prepared_json = json_set(prepared_json, '$.conversationId', 'missing') WHERE id = 'B'`)
+    expect(() => f.queue.headForActor(f.scope, 'default')).toThrow(expect.objectContaining({ code: 'VALIDATION_FAILED' }))
     f.database.exec('UPDATE conversations SET deleted_at = \'2026-09-10T00:00:04.000Z\'')
     expect(f.queue.list(f.scope)).toEqual([])
+    expect(f.queue.headsByActor(f.scope)).toEqual([])
+    expect(f.queue.headForActor(f.scope, 'default')).toBeUndefined()
     expect(() => f.queue.pending(f.target('A'))).toThrow()
   })
 })

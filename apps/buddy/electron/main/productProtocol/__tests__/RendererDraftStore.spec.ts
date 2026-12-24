@@ -104,6 +104,26 @@ describe('rendererDraftStore', () => {
     await expect(store.load()).rejects.toThrow()
   })
 
+  it('keeps directory order and publishes no partial workspace index after a late invalid entry', async () => {
+    const root = await directory()
+    const store = new RendererDraftStore(root)
+    const target = 'conversation:C:B'
+    const entries = new Map<string, DraftRecoveryRecord>()
+    for (let i = 0; i < 11; i++) {
+      const value = record(`message-edit:C:B:u${i}`)
+      entries.set(await seedLegacy(root, value), value)
+    }
+    const paths = (await readdir(root)).map(name => join(root, name))
+    const last = paths.at(-1)!
+    const original = await readFile(last, 'utf8')
+    await writeFile(last, '{')
+    await expect(store.load(target)).rejects.toThrow()
+    await writeFile(last, original)
+    const expected = paths.map(path => entries.get(path))
+    expect(await store.load(target)).toEqual(expected)
+    expect(await store.load('message-followup:C:B:next')).toEqual(expected)
+  })
+
   it('serializes concurrent windows when the same session moves, is removed, and is reused', async () => {
     const root = await directory()
     const store = new RendererDraftStore(root)

@@ -147,10 +147,10 @@ export function createAttachmentPersistenceRepository(database: DatabaseSync) {
         return file?.state === 'deleting' ? file : null
       })
     },
-    candidates(): ManagedFileRecord[] {
+    listCandidatePaths(): string[] {
       isolation.assertAvailable()
       return (database.prepare(`SELECT path FROM managed_files WHERE state = 'deleting'
-        OR (state IN ('preparing', 'ready', 'unavailable') AND ${protection}) ORDER BY created_at, id LIMIT 100`).all() as { path: string }[]).map(row => get(row.path)!)
+        OR (state IN ('preparing', 'ready', 'unavailable') AND ${protection}) ORDER BY created_at, id LIMIT 100`).all() as { path: string }[]).map(row => row.path)
     },
     deleted(id: string): void {
       withTransaction(database, () => {

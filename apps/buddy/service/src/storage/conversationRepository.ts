@@ -67,6 +67,7 @@ export interface ConversationRepository
   create: (input: CreateConversationInput) => ConversationRecord
   findMember: (conversationId: string, actorId: string) => ConversationMemberRecord | null
   findById: (id: string) => ConversationRecord | null
+  filterLiveIds: (ids: readonly string[]) => string[]
   isDeleted: (id: string) => boolean
   markDeleted: (id: string, deletedAt: string) => boolean
   rename: (input: RenameConversationInput) => ConversationRecord
@@ -188,13 +189,26 @@ export function createConversationRepository(database: DatabaseSync): Conversati
       const row = findConversation.get(id) as ConversationRow | undefined
       return row ? toConversationRecord(row) : null
     },
+    filterLiveIds(ids) {
+      const rows = database.prepare(`
+        SELECT c.id FROM json_each(?) candidate
+        CROSS JOIN conversations c ON c.id = candidate.value
+        WHERE c.deleted_at IS NULL ORDER BY candidate.key
+      `).all(JSON.stringify(ids))
+      return rows.map(row => row.id as string)
+    },
     findMessageById: history.repository.findMessageById,
+    findVisibleMessageRole: history.repository.findVisibleMessageRole,
+    findMessageWindow: history.repository.findMessageWindow,
     isDeleted(id) {
       const row = findConversation.get(id) as ConversationRow | undefined
       return row?.deleted_at !== null && row?.deleted_at !== undefined
     },
+    hasBranch: history.repository.hasBranch,
+    listResourceMessages: history.repository.listResourceMessages,
     listBranchMessages: history.repository.listBranchMessages,
     listVisibleRootIds: history.repository.listVisibleRootIds,
+    listVisibleTreeRunIds: history.repository.listVisibleTreeRunIds,
     findMessageIdAtOffset: history.repository.findMessageIdAtOffset,
     listBranches: history.repository.listBranches,
     listMessagePage: history.repository.listMessagePage,
