@@ -105,6 +105,7 @@ export function createBuddyCapabilityFactory(
       ...context.toolResults ? [createToolResultCapability(context, context.toolResults)] : [],
       createBrowserCapability({
         linuxWorkspace: context.linuxWorkspace,
+        getExecutionProfile: () => context.executionProfile,
         authorizeNetwork,
         interactionForTool: context.sessionMode === 'interactive'
           ? (toolCallId, toolName) => {
@@ -118,6 +119,7 @@ export function createBuddyCapabilityFactory(
         conversationId,
         getGrants: () => context.grants,
         getExecutionGrants: context.getExecutionGrants,
+        getExecutionInputFiles: context.getExecutionInputFiles,
         host: services.browserHost,
         getOwner: getBrowserOwner,
         getTurn: context.getTurn,

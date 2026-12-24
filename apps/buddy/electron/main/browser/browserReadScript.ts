@@ -10,8 +10,12 @@ export const BROWSER_READ_FUNCTION = String.raw`function (mode, selector) {
   }
   if (!root || !root.isConnected) return { error: 'missing-region' }
   const blocked = 'script,style,noscript,template,input,textarea,select,option,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="searchbox"],[role="combobox"],[aria-hidden="true"],[hidden]'
-  function visible(element) {
+  function visible(node) {
+    const element = node.nodeType === 1 ? node : node.parentElement
     if (!element || element.closest(blocked)) return false
+    for (let details = node.parentElement?.closest('details:not([open])'); details; details = details.parentElement?.closest('details:not([open])')) {
+      if (!details.querySelector(':scope > summary')?.contains(node)) return false
+    }
     const style = view.getComputedStyle(element)
     return style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse' && (style.display === 'contents' || element.getClientRects().length > 0)
   }
@@ -36,7 +40,7 @@ export const BROWSER_READ_FUNCTION = String.raw`function (mode, selector) {
     let node, text = ''
     while ((node = walker.nextNode())) {
       if (++visited > 20000) { sourceTruncated = true; break }
-      if (visible(node.parentElement)) {
+      if (visible(node)) {
         const raw = node.textContent
         if (raw.length > max - text.length) sourceTruncated = true
         text += raw.slice(0, Math.max(0, max - text.length)) + ' '
@@ -50,7 +54,7 @@ export const BROWSER_READ_FUNCTION = String.raw`function (mode, selector) {
     let node = root.nodeType === 3 ? root : walker.nextNode()
     while (node) {
       if (++visited > 20000) { sourceTruncated = true; break }
-      if (!visible(node.parentElement)) { node = walker.nextNode(); continue }
+      if (!visible(node)) { node = walker.nextNode(); continue }
       const raw = node.textContent
       if (raw.length > 262144 - characters) sourceTruncated = true
       const text = raw.slice(0, Math.max(0, 262144 - characters)).replace(/\s+/g, ' ').trim()

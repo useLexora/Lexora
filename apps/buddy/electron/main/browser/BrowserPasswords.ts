@@ -1,9 +1,11 @@
+import type { BrowserPrivateReply } from '../../../shared/browser/browserInteraction'
 import type { PasswordChange, PasswordChangeResult, PasswordCommand, PasswordReply, SavedAccount } from '../../../shared/browser/browserPasswords'
 import type { CredentialVault } from '../secrets/CredentialVault'
 import type { BrowserHost } from './BrowserHost'
 import { Buffer } from 'node:buffer'
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
+import { matchesBrowserPrivateReply } from '../../../shared/browser/browserInteraction'
 import { passwordOriginSchema, savedAccountSchema } from '../../../shared/browser/browserPasswords'
 
 const dataSchema = z.object({
@@ -34,12 +36,15 @@ function matches(a: Data['accounts'][number], b: Target) {
 
 export class BrowserPasswords {
   readonly #vault: Pick<CredentialVault, 'read' | 'write'>
+  readonly #grants = new Map<string, Set<() => void>>()
+  readonly #onAutofillChanged?: () => void
   #queue = Promise.resolve()
   #attempts = 0
   #blockedUntil = 0
 
-  constructor(vault: Pick<CredentialVault, 'read' | 'write'>) {
+  constructor(vault: Pick<CredentialVault, 'read' | 'write'>, onAutofillChanged?: () => void) {
     this.#vault = vault
+    this.#onAutofillChanged = onAutofillChanged
   }
 
   execute(host: BrowserHost, input: PasswordCommand) {
@@ -49,14 +54,32 @@ export class BrowserPasswords {
       const { sessionId, requestId } = input.reply
       const state = host.getState(sessionId)
       const request = state.passwordRequest
-      if (!request || request.id !== requestId || state.profileMode !== 'default' || (state.security.kind !== 'secure' && state.security.kind !== 'local'))
+      if (!request || request.id !== requestId)
         return 'expired'
-      return this.respond({ origin: request.origin }, input.reply, (password) => {
+      const reply = input.reply
+      if (reply.choice === 'input') {
+        if (!matchesBrowserPrivateReply(request, reply.reply))
+          return 'expired'
+        return await host.respondToPassword(sessionId, requestId, reply.reply) ? 'ok' : 'expired'
+      }
+      if (state.profileMode !== 'default' || (state.security.kind !== 'secure' && state.security.kind !== 'local') || !passwordOriginSchema.safeParse(request.origin).success)
+        return 'expired'
+      const { mode, submit } = reply
+      const answer: BrowserPrivateReply = reply.choice === 'use'
+        ? { kind: 'account', mode, id: reply.id, reuse: reply.reuse, submit }
+        : mode === 'login'
+          ? { kind: 'login', username: reply.username, password: reply.password, submit }
+          : { kind: 'password', password: reply.password, submit }
+      if (!matchesBrowserPrivateReply(request, answer))
+        return 'expired'
+      if (reply.choice === 'use')
+        return await host.respondToPassword(sessionId, requestId, answer) ? 'ok' : 'expired'
+      return this.respond({ origin: request.origin }, reply, () => {
         const current = host.getState(sessionId)
         return current.pageId === state.pageId && current.documentVersion === state.documentVersion
           && current.controlEpoch === state.controlEpoch && current.profileMode === 'default' && current.security.kind === state.security.kind
-          && current.passwordRequest?.origin === request.origin
-          && host.respondToPassword(sessionId, requestId, password)
+          && current.passwordRequest?.id === requestId && current.passwordRequest.origin === request.origin
+          && host.respondToPassword(sessionId, requestId, answer)
       })
     })
     this.#queue = next.then(() => {}, () => {})
@@ -70,11 +93,35 @@ export class BrowserPasswords {
     return data.accounts.filter(account => matches(account, { origin })).slice(0, 100).map(({ id, username }) => ({ id, username }))
   }
 
-  async passwordForAccount(origin: string, id: string) {
+  async accountForOrigin(origin: string, id: string) {
     if (!passwordOriginSchema.safeParse(origin).success)
       return null
     const data = await this.#read()
-    return data.accounts.find(account => account.id === id && matches(account, { origin }))?.password ?? null
+    const account = data.accounts.find(item => item.id === id && matches(item, { origin }))
+    return account ? { username: account.username, password: account.password } : null
+  }
+
+  async passwordForAccount(origin: string, id: string) {
+    return (await this.accountForOrigin(origin, id))?.password ?? null
+  }
+
+  watchAccount(id: string, revoke: () => void) {
+    const group = this.#grants.get(id) ?? new Set<() => void>()
+    group.add(revoke)
+    if (!this.#grants.has(id)) {
+      this.#grants.set(id, group)
+      this.#onAutofillChanged?.()
+    }
+    return () => {
+      if (group.delete(revoke) && !group.size) {
+        this.#grants.delete(id)
+        this.#onAutofillChanged?.()
+      }
+    }
+  }
+
+  #revoke(id: string) {
+    this.#grants.get(id)?.forEach(revoke => revoke())
   }
 
   authorizeSsh(passphrase: string, create: boolean) {
@@ -133,21 +180,28 @@ export class BrowserPasswords {
       data.lock = await createLock(input.passphrase)
     }
     const { origin, username, password } = input
-    if (account)
+    if (account) {
+      this.#revoke(account.id)
       Object.assign(account, { username, password })
-    else
+    }
+    else {
       data.accounts.push({ id: randomUUID(), origin, username, password })
+    }
     return 'ok'
   }
 
   async manage(input: Exclude<PasswordCommand, { action: 'respond' }>) {
+    if (input.action === 'revoke') {
+      this.#revoke(input.id)
+      return 'ok'
+    }
     const data = await this.#read()
     switch (input.action) {
       case 'list':
         return data.accounts.filter(account => !account.profileId && (!input.origin || input.origin === account.origin))
           .map(({ id, username, origin }) => ({ id, username, origin }))
       case 'settings':
-        return { enabled: data.enabled, configured: !!data.lock }
+        return { enabled: data.enabled, configured: !!data.lock, ...(this.#grants.size && { authorized: [...this.#grants.keys()] }) }
       case 'enable':
         data.enabled = input.enabled
         break
@@ -169,17 +223,20 @@ export class BrowserPasswords {
         const auth = await this.#authenticate(data, input.passphrase)
         if (auth !== 'ok')
           return auth
-        if (input.action === 'rotate')
+        if (input.action === 'rotate') {
           data.lock = await createLock(input.next)
-        else
+        }
+        else {
+          this.#revoke(input.id)
           data.accounts = data.accounts.filter(account => account.profileId || account.id !== input.id)
+        }
         break
       }
     }
     return this.#write(data)
   }
 
-  async respond(target: Target, input: PasswordReply, accept: (password: string) => boolean | Promise<boolean>): Promise<PasswordChangeResult> {
+  async respond(target: Target, input: Exclude<PasswordReply, { choice: 'input' }>, accept: (password: string) => boolean | Promise<boolean>): Promise<PasswordChangeResult> {
     if (!passwordOriginSchema.safeParse(target.origin).success)
       return 'expired'
     const data = await this.#read()

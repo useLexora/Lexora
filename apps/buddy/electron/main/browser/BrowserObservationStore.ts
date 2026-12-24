@@ -1,5 +1,6 @@
 import type { BrowserScreenshotRef } from '../../../shared/browser'
 import type { SemanticBrowserTarget } from './browserObservationProjection'
+import type { BrowserSemanticSnapshot } from './browserSemanticSnapshot'
 import { BrowserHostError } from './BrowserHostError'
 
 interface BrowserObservationEntry {
@@ -26,6 +27,8 @@ export class BrowserObservationStore {
   readonly #observations = new Map<string, StoredObservation>()
   readonly #options: Options
   #expiryTimer: ReturnType<typeof setTimeout> | null = null
+  #semantic?: { snapshot: BrowserSemanticSnapshot, expiresAt: number }
+  #lastRef = 0
   #disposed = false
 
   constructor(options: Options) {
@@ -37,15 +40,24 @@ export class BrowserObservationStore {
     return this.#observations.get(id)
   }
 
-  store(id: string, observation: BrowserObservationEntry): void {
+  nextRef(): string {
+    return `e${++this.#lastRef}`
+  }
+
+  latestSemantic(): BrowserSemanticSnapshot | undefined {
+    this.#prune()
+    return this.#semantic?.snapshot
+  }
+
+  store(id: string, { semantic, ...observation }: BrowserObservationEntry & { semantic?: BrowserSemanticSnapshot }): void {
     if (this.#disposed)
       throw new BrowserHostError('BROWSER_PAGE_FAILED', 'Browser observation store is disposed')
     this.#prune()
+    const expiresAt = this.#options.now() + this.#options.ttlMs
+    if (semantic)
+      this.#semantic = { snapshot: semantic, expiresAt }
     this.#observations.delete(id)
-    this.#observations.set(id, {
-      ...observation,
-      expiresAt: this.#options.now() + this.#options.ttlMs,
-    })
+    this.#observations.set(id, { ...observation, expiresAt })
     let bytes = [...this.#observations.values()].reduce((total, entry) => total + (entry.screenshot?.bytes.byteLength ?? 0), 0)
     while (this.#observations.size > (this.#options.maxObservations ?? 8) || bytes > MAX_SCREENSHOT_CACHE_BYTES) {
       const oldest = this.#observations.keys().next().value
@@ -59,6 +71,7 @@ export class BrowserObservationStore {
 
   invalidateChildFrames(): void {
     this.#prune()
+    this.#semantic = undefined
     for (const [id, entry] of this.#observations) {
       if (!entry.mainFrameId)
         continue
@@ -79,11 +92,11 @@ export class BrowserObservationStore {
     }
   }
 
-  clear(): void {
-    if (this.#expiryTimer)
-      clearTimeout(this.#expiryTimer)
-    this.#expiryTimer = null
+  clear(preserveSemantic = false): void {
+    if (!preserveSemantic)
+      this.#semantic = undefined
     this.#observations.clear()
+    this.#scheduleExpiry()
   }
 
   dispose(): void {
@@ -93,6 +106,8 @@ export class BrowserObservationStore {
 
   #prune(): void {
     const now = this.#options.now()
+    if (this.#semantic && this.#semantic.expiresAt <= now)
+      this.#semantic = undefined
     for (const [id, observation] of this.#observations) {
       if (observation.expiresAt <= now)
         this.#observations.delete(id)
@@ -103,9 +118,9 @@ export class BrowserObservationStore {
     if (this.#expiryTimer)
       clearTimeout(this.#expiryTimer)
     this.#expiryTimer = null
-    if (!this.#observations.size)
+    if (!this.#observations.size && !this.#semantic)
       return
-    const expiresAt = Math.min(...[...this.#observations.values()].map(observation => observation.expiresAt))
+    const expiresAt = Math.min(this.#semantic?.expiresAt ?? Infinity, ...[...this.#observations.values()].map(observation => observation.expiresAt))
     this.#expiryTimer = setTimeout(() => {
       this.#expiryTimer = null
       this.#prune()

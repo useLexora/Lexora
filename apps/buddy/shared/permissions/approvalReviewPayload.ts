@@ -1,7 +1,7 @@
 import type { BrowserInteraction } from '../browser/browserInteraction'
 import { z } from 'zod'
 import { browserInteractionSchema } from '../browser/browserInteraction'
-import { BROWSER_ACTION_KINDS, BROWSER_PRESS_KEYS } from '../browser/primitives'
+import { BROWSER_ACTION_KINDS, BROWSER_BATCH_MAX_ACTIONS, BROWSER_MODIFIERS, BROWSER_PRESS_KEYS, BROWSER_UPLOAD_MAX_FILES, browserPathSchema } from '../browser/primitives'
 import {
   BUDDY_DEFAULT_EXECUTION_PROFILE,
   BUDDY_EXECUTION_PROFILES,
@@ -88,6 +88,15 @@ const browserApprovalEffectSchema = z.enum([
   'send',
   'submit',
 ])
+const browserIntentSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('upload'), paths: z.array(browserPathSchema).min(1).max(BROWSER_UPLOAD_MAX_FILES) }).strict(),
+  z.object({ kind: z.literal('batch'), fields: z.array(z.string().max(1_024)).min(1).max(BROWSER_BATCH_MAX_ACTIONS) }).strict(),
+  z.object({ kind: z.literal('dialog'), accept: z.boolean() }).strict(),
+  z.object({ kind: z.literal('authenticate'), submit: z.boolean() }).strict(),
+  z.object({ kind: z.literal('setChecked'), checked: z.boolean() }).strict(),
+  z.object({ kind: z.literal('press'), modifiers: z.array(z.enum(BROWSER_MODIFIERS)).min(1).max(4) }).strict(),
+])
+
 const browserApprovalOriginSchema = z.union([
   z.literal('about:blank'),
   z.string().trim().min(1).max(4_096).refine((value) => {
@@ -229,6 +238,7 @@ export const approvalReviewPayloadSchema = z.discriminatedUnion('card', [
     card: z.literal('browser-action'),
     documentRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     effect: browserApprovalEffectSchema.nullable(),
+    intent: browserIntentSchema.optional(),
     key: z.enum(BROWSER_PRESS_KEYS).nullable(),
     observationId: z.uuid(),
     origin: browserApprovalOriginSchema,
@@ -240,6 +250,8 @@ export const approvalReviewPayloadSchema = z.discriminatedUnion('card', [
     targetRole: z.string().trim().min(1).max(1_024).nullable(),
     toolName: toolNameSchema,
   }).strict().superRefine((review, context) => {
+    if (review.intent && review.intent.kind !== review.action)
+      context.addIssue({ code: 'custom', message: 'Browser intent does not match the action', path: ['intent'] })
     if ((review.risk === 'commit-like') !== (review.effect !== null)) {
       context.addIssue({
         code: 'custom',

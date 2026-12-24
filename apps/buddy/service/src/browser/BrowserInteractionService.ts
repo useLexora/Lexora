@@ -1,6 +1,11 @@
 import type { BrowserInteractionHandler, BrowserInteractionResult, BrowserPasswordInteraction, BrowserPrivateAccount, BrowserPrivateResponse, BrowserPrivateTarget } from '../../../shared/browser/browserInteraction'
 import type { ApprovalService } from '../approvals/ApprovalService'
-import { canUseBrowserAccounts } from '../../../shared/browser/browserInteraction'
+import { canUseBrowserAccounts, matchesBrowserPrivateReply } from '../../../shared/browser/browserInteraction'
+
+function requestSummary(request: BrowserPasswordInteraction) {
+  const field = request.mode === 'otp' ? '验证码' : request.mode === 'login' ? '账号和密码' : '密码'
+  return `私密填写${field}${request.submit ? '并提交' : ''}`
+}
 
 interface PrivateRequest {
   interaction: BrowserPasswordInteraction
@@ -63,7 +68,7 @@ export class BrowserInteractionService {
           signal,
           toolCallId,
           toolName,
-          summary: `${interaction.kind === 'certificate' ? '确认网站证书' : '私密填写密码'} · ${interaction.origin}`,
+          summary: `${interaction.kind === 'certificate' ? '确认网站证书' : requestSummary(interaction)} · ${interaction.origin}`,
         })
         signal.throwIfAborted()
         if (result.decision !== 'approved_once')
@@ -94,9 +99,11 @@ export class BrowserInteractionService {
     return { accepted: this.#complete(target, actorId, reply) }
   }
 
-  #complete(target: BrowserPrivateTarget, actorId: string, reply: BrowserInteractionResult): boolean {
+  #complete(target: BrowserPrivateTarget, actorId: string, reply: Exclude<BrowserInteractionResult, { kind: 'approved' }>): boolean {
     const request = this.#pending(target)
-    if (!request || (reply.kind === 'account' && !request.accounts.some(account => account.id === reply.id)))
+    if (!request || (reply.kind !== 'local' && reply.kind !== 'denied' && !matchesBrowserPrivateReply(request.interaction, reply)))
+      return false
+    if (reply.kind === 'account' && !request.accounts.some(account => account.id === reply.id))
       return false
     if (!this.#approvals.resolveBrowserInput(target, actorId, reply.kind !== 'denied'))
       return false

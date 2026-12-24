@@ -68,12 +68,12 @@ export function browserRecovery(
     case 'BROWSER_CONTROL_REQUIRED': return 'list_tabs'
     case 'BROWSER_USER_CONTROLLED': return 'wait_for_handback'
     case 'BROWSER_HUMAN_INPUT_REQUIRED': return 'request_human_input'
-    case 'BROWSER_DIALOG_PENDING': return 'request_human_control'
     case 'BROWSER_PAGE_CRASHED':
     case 'BROWSER_SESSION_EVICTED':
     case 'BROWSER_SESSION_NOT_FOUND':
       return 'open_again'
     case 'BROWSER_IN_USE':
+    case 'BROWSER_DIALOG_PENDING':
     case 'BROWSER_PAGE_UNRESPONSIVE':
     case 'BROWSER_TARGET_REQUIRED':
     case 'BROWSER_TARGET_STALE':

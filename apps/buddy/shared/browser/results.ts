@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { browserWaitOutcomeSchema } from './actions'
 import { browserObservationSchema, browserScreenshotImageSchema } from './observation'
-import { BROWSER_NOTICE_KINDS, browserActionKindSchema, browserErrorSchema } from './primitives'
+import { BROWSER_BATCH_MAX_ACTIONS, BROWSER_NOTICE_KINDS, BROWSER_UPLOAD_MAX_FILES, browserActionKindSchema, browserErrorCodeSchema, browserErrorSchema, browserPathSchema } from './primitives'
 import { browserReadContentSchema } from './reading'
 import { browserClaimTargetSchema, browserControlLeaseSchema, browserStateSnapshotSchema, browserTabIdSchema } from './session'
 
@@ -66,7 +66,40 @@ export const browserReadResultSchema = z.discriminatedUnion('ok', [
 
 export type BrowserReadResult = z.infer<typeof browserReadResultSchema>
 
+const actionEffect = z.enum(['not-dispatched', 'dispatched', 'confirmed', 'no-effect', 'unknown'])
+const actionEvidence = z.enum([
+  'value-matched',
+  'value-mismatch',
+  'checked',
+  'selection',
+  'scrolled',
+  'focused',
+  'input-events',
+  'navigation',
+  'dialog',
+  'new-tab',
+  'download',
+  'files-selected',
+  'submitted',
+  'form-invalid',
+  'wait-satisfied',
+  'wait-timeout',
+  'blocked',
+  'page-changed',
+])
+const actionStep = z.object({
+  effect: actionEffect,
+  evidence: z.array(actionEvidence).max(16).optional(),
+}).strict()
+export const browserActionReceiptSchema = actionStep.extend({
+  steps: z.array(actionStep.extend({ code: browserErrorCodeSchema.optional() })).max(BROWSER_BATCH_MAX_ACTIONS).optional(),
+  skipped: z.number().int().min(0).max(BROWSER_BATCH_MAX_ACTIONS).optional(),
+})
+export type BrowserActionReceipt = z.infer<typeof browserActionReceiptSchema>
+
 export const browserActionOutcomeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('uploaded'), filenames: z.array(z.string().min(1).max(1_024)).min(1).max(BROWSER_UPLOAD_MAX_FILES) }).strict(),
+  z.object({ kind: z.literal('downloaded'), path: browserPathSchema, bytes: z.number().int().nonnegative().safe() }).strict(),
   z.object({ kind: z.literal('opened-tab'), tabId: browserTabIdSchema }).strict(),
   z.object({ kind: z.literal('blocked'), reason: z.enum(BROWSER_NOTICE_KINDS), requiresUser: z.boolean() }).strict(),
 ])
@@ -75,12 +108,13 @@ export type BrowserActionOutcome = z.infer<typeof browserActionOutcomeSchema>
 export const browserActResultSchema = z.discriminatedUnion('ok', [
   z.object({
     actionKind: browserActionKindSchema,
+    receipt: browserActionReceiptSchema.optional(),
     outcome: browserActionOutcomeSchema.optional(),
     observation: browserObservationSchema,
     ok: z.literal(true),
     state: browserStateSnapshotSchema,
   }).strict(),
-  browserFailureResultSchema,
+  browserFailureResultSchema.extend({ receipt: browserActionReceiptSchema.optional() }),
 ])
 
 export const browserValidateActionResultSchema = z.discriminatedUnion('ok', [

@@ -3,7 +3,7 @@ import { BROWSER_MAX_OBSERVATION_TEXT_BYTES, browserElementRefSchema, browserFra
 import { browserPageOwnerSchema } from './session'
 
 export const BROWSER_MAX_READ_ITEMS = 100
-const inspectionModes = z.enum(['performance', 'resources', 'dom', 'css'])
+const inspectionModes = z.enum(['performance', 'resources', 'dom', 'css', 'form'])
 const diagnosticModes = z.enum(['console', 'network', 'memory', ...inspectionModes.options])
 export const browserReadModeSchema = z.enum(['text', 'links', 'tables', ...diagnosticModes.options])
 export type BrowserDiagnosticMode = z.infer<typeof diagnosticModes>
@@ -32,10 +32,10 @@ export const browserReadOptionsSchema = z.object({
   selector: z.string().trim().min(1).max(512).optional(),
   target: browserReadTargetSchema.optional(),
 }).strict().superRefine((input, context) => {
-  const element = input.mode === 'dom' || input.mode === 'css'
+  const element = input.mode === 'dom' || input.mode === 'css' || input.mode === 'form'
   if (isBrowserDiagnosticMode(input.mode) && !element && (input.selector || input.target))
     context.addIssue({ code: 'custom', message: 'Tab diagnostics cannot select an element' })
-  if (element && input.selector && /[[\\]|:has\(/i.test(input.selector))
+  if (element && input.selector && (/[[\\]|:has\(/i.test(input.selector) || (input.mode === 'form' && input.selector.includes(':'))))
     context.addIssue({ code: 'custom', message: 'Use a simple selector or a snapshot target for element diagnostics' })
   if (input.filter && input.mode !== 'console' && input.mode !== 'network' && input.mode !== 'resources')
     context.addIssue({ code: 'custom', message: 'Filters require console, network or resources mode' })
@@ -98,7 +98,71 @@ export const BROWSER_INSPECTED_STYLES = [
   'textAlign',
   'whiteSpace',
 ] as const
+export const BROWSER_VALIDITY_ISSUES = [
+  'badInput',
+  'customError',
+  'patternMismatch',
+  'rangeOverflow',
+  'rangeUnderflow',
+  'stepMismatch',
+  'tooLong',
+  'tooShort',
+  'typeMismatch',
+  'valueMissing',
+] as const
+const formControlSchema = z.object({
+  kind: z.literal('form'),
+  index: count,
+  formIndex: count.optional(),
+  tag: z.enum(['input', 'textarea', 'select', 'button']),
+  type: z.enum([
+    'button',
+    'checkbox',
+    'color',
+    'date',
+    'datetime-local',
+    'email',
+    'file',
+    'image',
+    'month',
+    'number',
+    'password',
+    'radio',
+    'range',
+    'reset',
+    'search',
+    'select-multiple',
+    'select-one',
+    'submit',
+    'tel',
+    'text',
+    'textarea',
+    'time',
+    'url',
+    'week',
+  ]),
+  visible: z.boolean(),
+  disabled: z.boolean(),
+  readOnly: z.boolean(),
+  required: z.boolean(),
+  noValidate: z.boolean(),
+  willValidate: z.boolean(),
+  protected: z.boolean(),
+  ariaInvalid: z.boolean().optional(),
+  valid: z.boolean().optional(),
+  issues: z.array(z.enum(BROWSER_VALIDITY_ISSUES)).max(BROWSER_VALIDITY_ISSUES.length).optional(),
+}).strict().refine((item) => {
+  if ((item.type === 'password' || item.type === 'file') && !item.protected)
+    return false
+  if (item.protected && item.ariaInvalid !== undefined)
+    return false
+  if (item.protected || !item.willValidate)
+    return item.valid === undefined && item.issues === undefined
+  return !!item.issues && item.valid === (item.issues.length === 0)
+}, 'Only ordinary controls subject to constraint validation may report validity')
+
 const inspectionItemSchema = z.discriminatedUnion('kind', [
+  formControlSchema,
   z.object({
     kind: z.literal('performance'),
     timestamp,

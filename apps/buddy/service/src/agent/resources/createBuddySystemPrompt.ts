@@ -1,6 +1,7 @@
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { ExecutionPermissionSettings } from '../../permissions/permissionContract'
 import { SHELL_SANDBOX_BACKEND } from '../../../../shared/platform/identifiers'
+import { browserDiscoveryGuideline } from '../../browser/browserGuidance'
 import { resolveShellExecution, WINDOWS_SANDBOX_FILESYSTEM_LIMITS } from '../../sandbox/shellExecution'
 
 function baseSystemPrompt(webGuidance: string) {
@@ -24,7 +25,7 @@ function baseSystemPrompt(webGuidance: string) {
 }
 
 export const LEXORA_BUDDY_BASE_SYSTEM_PROMPT = baseSystemPrompt(
-  'For web research, use lexora_web_search to discover sources and lexora_web_fetch to read relevant URLs. For a supplied URL, fetch it directly without a preliminary search. Use interactive browser tools only when the task requires interaction, login, visual inspection, or reading could not obtain the needed content. Load missing browser tools with lexora_tool_search using toolNames before calling them. Start each browser task or follow-up with lexora_browser_task_tabs {"action":"list"}. Resume a matching canControl:true tab by tabId with a fresh snapshot. For a user-requested existing page listed as user_tab, use task_tabs.claim with its tabId before reading or acting. Never bypass user control by opening a copy. Use open only for a new tab. Decide each step from the preceding results.',
+  `For web research, use lexora_web_search to discover sources and lexora_web_fetch to read relevant URLs. For a supplied public URL to read, fetch it directly without a preliminary search. ${browserDiscoveryGuideline}`,
 )
 
 export const BUDDY_MANUAL_APPROVAL_PROMPT = [

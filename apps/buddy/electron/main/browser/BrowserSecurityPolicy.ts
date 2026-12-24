@@ -4,6 +4,7 @@ import type { DesktopBrowserErrorCode } from '../../../shared/browser/browserDes
 import type { NetworkAuthorizer } from '../../../shared/network/networkAuthorization'
 import type { BrowserCertificates } from './BrowserCertificates'
 import type { BrowserPageDiagnostics } from './BrowserPageDiagnostics'
+import type { BrowserPageInteractions } from './BrowserPageInteractions'
 import { isIP } from 'node:net'
 import { extname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -72,6 +73,7 @@ export interface BrowserSecuritySession {
 
 interface BrowserSecurityPolicyOptions {
   authorizeNetwork?: NetworkAuthorizer
+  interactions?: BrowserPageInteractions
   connection?: BrowserDebugger
   diagnostics?: BrowserPageDiagnostics
   certificates?: BrowserCertificates
@@ -85,6 +87,8 @@ interface BrowserSecurityPolicyOptions {
 }
 
 interface BrowserRequestDetails {
+  id: number
+  initiatorOrigin?: string
   resourceType: string
   url: string
   webContentsId?: number
@@ -111,7 +115,7 @@ type CertificateErrorListener = (
 ) => void
 
 type BeforeRequestListener = (
-  details: BrowserRequestDetails & { id: number, method: string },
+  details: BrowserRequestDetails & { method: string },
   callback: (response: { cancel: boolean }) => void,
 ) => void
 
@@ -121,6 +125,7 @@ type HeadersReceivedListener = (
 ) => void
 
 interface BrowserSecurityRoute {
+  interactions?: BrowserPageInteractions
   certificates?: BrowserCertificates
   diagnostics?: BrowserPageDiagnostics
   isActive: () => boolean
@@ -178,11 +183,16 @@ class BrowserSecuritySessionCoordinator {
       const headers = new Headers()
       for (const [key, values] of Object.entries(details.responseHeaders ?? {}))
         headers.set(key, values.join(', '))
-      if (!isFileDownload(headers, details.resourceType)) {
+      const download = route.interactions?.agentDownload
+      const candidate = download?.matches(details)
+      if (!candidate && !isFileDownload(headers, details.resourceType)) {
         callback({ cancel: false })
         return
       }
-      void route.authorizeDownload(details.url).then(
+      const approval = download && candidate
+        ? download.authorizeResponse(details, route.authorizeDownload)
+        : route.authorizeDownload(details.url)
+      void approval.then(
         () => callback({ cancel: !route.isActive() }),
         () => {
           route.onRequestBlocked(details)
@@ -286,6 +296,7 @@ export class BrowserSecurityPolicy {
   readonly #authorizeNetwork: NetworkAuthorizer | undefined
   readonly #certificateErrorListener: CertificateErrorListener
   readonly #onPermissionDenied: () => void
+  readonly #interactions?: BrowserPageInteractions
   readonly #onRequestBlocked: (details: BrowserRequestDetails) => void
   readonly #page: BrowserSecurityPage
   readonly #releaseSessionPolicy: () => void
@@ -300,6 +311,7 @@ export class BrowserSecurityPolicy {
 
   constructor(options: BrowserSecurityPolicyOptions) {
     this.#authorizeNetwork = options.authorizeNetwork
+    this.#interactions = options.interactions
     this.#onPermissionDenied = options.onPermissionDenied ?? (() => {})
     this.#onRequestBlocked = options.onRequestBlocked ?? (() => {})
     this.#page = options.page
@@ -313,6 +325,7 @@ export class BrowserSecurityPolicy {
       {
         certificates: options.certificates,
         diagnostics: options.diagnostics,
+        interactions: options.interactions,
         isActive: () => !this.#disposed && !this.#quarantined,
         isRequestAllowed: details => this.#isRequestAllowed(details),
         authorizeDownload: async (url) => { await this.#authorizeNetwork?.(url, 'download') },
@@ -448,15 +461,31 @@ export class BrowserSecurityPolicy {
     const isWebRequest = ['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)
     if (!isWebRequest || url.username || url.password)
       return false
-    const upload = details.uploadData?.some(part => part.file || (part.bytes && /^content-disposition:\s*form-data;[^\r\n]*\bfilename\*?\s*=/im.test(new TextDecoder().decode(part.bytes.subarray(0, 64 * 1024)))))
-    if (upload)
+    if (details.uploadData?.some(part => part.file !== undefined))
       return false
-    await this.#authorizeNetwork?.(
-      url.href,
-      'access',
-      undefined,
-      details.resourceType === 'mainFrame' ? undefined : { subresource: true },
-    )
+    const upload = details.uploadData?.some(part => (part.blobUUID && this.#interactions?.hasSelection)
+      || (part.bytes && /^content-disposition:\s*form-data;[^\r\n]*\bfilename\*?\s*=/im.test(new TextDecoder().decode(part.bytes.subarray(0, 64 * 1024)))))
+    if (upload) {
+      if (!['http:', 'https:'].includes(url.protocol) || !await this.#interactions?.authorizeUpload(url, details.initiatorOrigin))
+        return false
+    }
+    else {
+      const access = async () => {
+        await this.#authorizeNetwork?.(
+          url.href,
+          'access',
+          undefined,
+          details.resourceType === 'mainFrame' ? undefined : { subresource: true },
+        )
+      }
+      const download = this.#interactions?.agentDownload
+      if (download && !this.#authorizeNetwork)
+        return false
+      if (download)
+        await download.access(details, access)
+      else
+        await access()
+    }
     if (this.#disposed)
       return false
     if (details.resourceType === 'mainFrame')

@@ -31,21 +31,47 @@ const SENSITIVE_AUTOCOMPLETE_TOKENS = new Set([
   'one-time-code',
 ])
 
-const SENSITIVE_FIELD_PATTERN = /\b(?:password|passphrase|passwd|pwd|credential|otp|totp|2fa|mfa)\b|\b(?:one[-_\s]?time|verification|authentication|auth|security)[-_\s]?(?:password|passcode|code)\b|\b(?:api[-_\s]?(?:key|token)|access[-_\s]?token|refresh[-_\s]?token|personal[-_\s]?access[-_\s]?token|bearer[-_\s]?token|client[-_\s]?secret|secret[-_\s]?(?:key|token)|token)\b|\b(?:credit[-_\s]?card|card[-_\s]?(?:number|no|holder|expiry|expiration|security|verification)|cc[-_\s]?(?:number|name|exp|csc)|cvv|cvc|csc)\b|密码|口令|验证码|动态码|一次性(?:密码|口令|验证码)|令牌|密钥|银行卡|卡号|持卡人|有效期|安全码|支付密码/i
+export const SENSITIVE_FIELD_PATTERN = /\b(?:password|passphrase|passwd|pwd|credential|otp|totp|2fa|mfa)\b|\b(?:one[-_\s]?time|verification|authentication|auth|security)[-_\s]?(?:password|passcode|code)\b|\b(?:api[-_\s]?(?:key|token)|access[-_\s]?token|refresh[-_\s]?token|personal[-_\s]?access[-_\s]?token|bearer[-_\s]?token|client[-_\s]?secret|secret[-_\s]?(?:key|token)|token)\b|\b(?:credit[-_\s]?card|card[-_\s]?(?:number|no|holder|expiry|expiration|security|verification)|cc[-_\s]?(?:number|name|exp|csc)|cvv|cvc|csc)\b|密码|口令|验证码|动态码|一次性(?:密码|口令|验证码)|令牌|密钥|银行卡|卡号|持卡人|有效期|安全码|支付密码/i
+
+export function classifyBrowserAuthenticationField(field: {
+  autocomplete: string
+  label: string
+  maxLength: number
+  type: string
+}): 'password' | 'otp' | undefined {
+  const type = field.type.trim().toLowerCase() || 'text'
+  const tokens = field.autocomplete.trim().toLowerCase().split(/\s+/)
+  const label = field.label.normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ')
+  if (tokens.some(token => token === 'new-password' || token.startsWith('cc-') || token.startsWith('transaction-'))
+    || /\b(?:new|repeat|confirm|reset|change|retype|create|register|signup|token|secret|payment|pay|card|cc|csc|cvc|cvv|pin)\b|\b(?:api|private|secret)\s*key\b|新密码|设置密码|确认密码|重复密码|再次输入|支付|交易|卡号|持卡人|银行卡|有效期|安全码|令牌|密钥/i.test(label)) {
+    return undefined
+  }
+  if (tokens.includes('one-time-code')) {
+    if (!tokens.includes('current-password') && ['text', 'tel', 'number'].includes(type) && (field.maxLength === -1 || field.maxLength >= 4))
+      return 'otp'
+    return undefined
+  }
+  if (type === 'password' && !/\b(?:otp|totp|2fa|mfa|verification code|one time)\b|验证码|一次性|动态码/i.test(label))
+    return 'password'
+  return undefined
+}
 
 export function projectBrowserObservedValue(
   input: BrowserFieldObservationInput,
 ): BrowserObservedValue {
-  if (!isBrowserValueRole(input.role))
+  const type = input.attributes?.get('type')?.trim().toLowerCase()
+  const valueRole = isBrowserValueRole(input.role)
+  const explicitField = input.protectedField || type === 'file' || type === 'password' || input.attributes?.has('autocomplete')
+  if (!valueRole && !explicitField)
     return {}
-  if (isSensitiveBrowserField(input)) {
+  if (type === 'file' || isSensitiveBrowserField(input)) {
     const value = input.hasValue ? readObservedValue(input.value) : undefined
     return {
       inputMode: 'human',
-      valueState: input.hasValue && value !== '' ? 'redacted' : 'empty',
+      valueState: (input.hasValue && value !== '') || input.attributes?.get('value') ? 'redacted' : 'empty',
     }
   }
-  if (!input.hasValue)
+  if (!valueRole || !input.hasValue)
     return {}
 
   const value = readObservedValue(input.value)
@@ -125,7 +151,7 @@ function isSensitiveBrowserField(input: BrowserFieldObservationInput): boolean {
     .split(/\s+/)
     .filter(Boolean) ?? []
   if (autocomplete.some(token => (
-    token.startsWith('cc-') || SENSITIVE_AUTOCOMPLETE_TOKENS.has(token)
+    token.startsWith('cc-') || token.startsWith('transaction-') || SENSITIVE_AUTOCOMPLETE_TOKENS.has(token)
   ))) {
     return true
   }
@@ -138,8 +164,8 @@ function isSensitiveBrowserField(input: BrowserFieldObservationInput): boolean {
     input.attributes?.get('label'),
     input.attributes?.get('aria-label'),
     input.attributes?.get('placeholder'),
-  ].filter((value): value is string => Boolean(value)).join(' ').normalize('NFKC')
-  return SENSITIVE_FIELD_PATTERN.test(metadata)
+  ].filter((value): value is string => Boolean(value)).join(' ').normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ')
+  return SENSITIVE_FIELD_PATTERN.test(metadata) || /\b(?:pin|secret|passcode|payment)\b|交易密码/i.test(metadata)
 }
 
 function readObservedValue(value: unknown): string | undefined {
