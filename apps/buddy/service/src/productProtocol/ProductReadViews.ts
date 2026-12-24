@@ -15,7 +15,7 @@ import { productQuestionSchema, productRunExecutionSchema } from '../../../share
 import { encodeProductRevision } from '../../../shared/productProtocol/scalars'
 import { productApprovalDecisionSchema, productApprovalSchema, productMessageSchema, productQueueItemSchema, productResourceSchema, productRunEventSchema } from '../../../shared/productProtocol/views'
 import { toPublicRunEvent } from '../../../shared/runs/publicRunEvent'
-import { buddyToolPresentationSchema } from '../../../shared/runs/runEventPresentation'
+import { buddyToolPresentationSchema, webToolPresentationSchema } from '../../../shared/runs/runEventPresentation'
 import { createApprovalRepository } from '../storage/approvalRepository'
 import { createArtifactRepository } from '../storage/artifactRepository'
 import { createAttachmentRepository } from '../storage/attachmentRepository'
@@ -25,6 +25,7 @@ import { ExecutionResourceQueries } from '../storage/ExecutionResourceQueries'
 
 import { readSavedTextPage, savedTextTail } from './ProductSavedText'
 import { readProductTurnCommentary, readProductTurnCommentaryPage } from './ProductTurnCommentary'
+import { legacyWebPresentation, mobileWebDocument, mobileWebTarget } from './productWebPresentation'
 import { projectProductMessageAuthor } from './projectProductMessageAuthor'
 
 const inlineBytes = 131_072
@@ -151,9 +152,11 @@ export class ProductReadViews {
       const presentation = this.#toolPresentation(message, source)
       if (presentation) {
         const fields = presentation as Record<string, unknown>
-        const summary = ['description', 'command', 'path', 'query', 'glob', 'target', 'operation', 'tool']
-          .map(key => fields[key])
-          .find(value => typeof value === 'string' && value.trim())
+        const summary = presentation.card === 'web'
+          ? mobileWebTarget(presentation)
+          : ['description', 'command', 'path', 'query', 'glob', 'target', 'operation', 'tool']
+              .map(key => fields[key])
+              .find(value => typeof value === 'string' && value.trim())
         if (typeof summary === 'string')
           body.previewText = truncateText(redactSensitiveText(summary).replace(/\s+/g, ' ').trim(), 240)
       }
@@ -250,6 +253,11 @@ export class ProductReadViews {
     // Protocol 1.1 transcript readers accept only the original failure payload.
     if (event.type === 'run.failed')
       delete event.payload.launchFailure
+    if (event.payload.toolName === 'lexora_web_search' || event.payload.toolName === 'lexora_web_fetch') {
+      const web = webToolPresentationSchema.safeParse(event.payload.presentation)
+      if (web.success)
+        event.payload.presentation = legacyWebPresentation(web.data)
+    }
     const redact = (value: unknown): unknown => {
       if (typeof value === 'string')
         return redactSensitiveText(value)
@@ -359,6 +367,10 @@ export class ProductReadViews {
       return { bytes: Buffer.from(typeof message.content === 'string' ? message.content : String(source!.text)), mimeType: 'text/plain; charset=utf-8', revision: digest(message.content) }
     if (message.role === 'tool' && message.runId && typeof source?.toolCallId === 'string' && typeof source.toolName === 'string') {
       const presentation = this.#toolPresentation(message, source)
+      if (presentation?.card === 'web') {
+        const text = mobileWebDocument(presentation, source.isError === true)
+        return { bytes: Buffer.from(text), mimeType: 'text/plain; charset=utf-8', revision: digest(text) }
+      }
       const lines = [`工具：${source.toolName}`, `结果：${source.isError === true ? '执行失败' : '已完成'}`]
       if (presentation) {
         const labels: Record<string, string> = { description: '说明', command: '命令', cwd: '工作目录', path: '文件', query: '查询', glob: '文件匹配', target: '目标', operation: '操作', tool: '调用', connector: '连接器', exitCode: '退出码', signal: '信号', diff: '文件变更', output: '输出', status: '状态', errorCode: '错误' }

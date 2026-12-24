@@ -39,6 +39,7 @@ interface StoredResult {
 }
 
 export interface SessionToolResultWriter {
+  isCurrent: () => boolean
   saveText: (text: string) => TextResultReference | null
   saveBytes: (bytes: Uint8Array, mimeType: string) => ToolResultReference | null
 }
@@ -99,9 +100,12 @@ export class SessionToolResults {
     const owner = this.#owner()
     if (!owner)
       return null
-    const save = <T extends ToolResultReference>(reference: T, data: string | Buffer) => {
+    const isCurrent = () => {
       const active = this.#owner()
-      if (owner.signal?.aborted || active?.key !== owner.key || active.runId !== owner.runId || available?.() === false)
+      return !owner.signal?.aborted && active?.key === owner.key && active.runId === owner.runId && available?.() !== false
+    }
+    const save = <T extends ToolResultReference>(reference: T, data: string | Buffer) => {
+      if (!isCurrent())
         return null
       const cost = typeof data === 'string' ? Math.max(data.length * 2, reference.sizeBytes) : data.length
       for (const [id] of this.#results) {
@@ -116,6 +120,7 @@ export class SessionToolResults {
       return reference
     }
     return {
+      isCurrent,
       saveText: (text) => {
         const sizeBytes = Buffer.byteLength(text)
         if (sizeBytes > MAX_TOOL_RESULT_BYTES)

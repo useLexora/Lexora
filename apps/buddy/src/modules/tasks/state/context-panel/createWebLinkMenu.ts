@@ -10,15 +10,6 @@ interface WebLinkMenuOptions {
   conversationId: () => string | null
   language: () => BuddyLocale
   writeClipboardText: (text: string) => Promise<void>
-  platform?: () => string
-}
-
-export function isMacDesktopPlatform(platform?: string): boolean {
-  if (platform)
-    return platform === 'darwin' || /mac/i.test(platform)
-  if (typeof navigator === 'undefined')
-    return false
-  return /mac/i.test(navigator.platform || navigator.userAgent)
 }
 
 export function createWebLinkMenu(options: WebLinkMenuOptions) {
@@ -27,37 +18,14 @@ export function createWebLinkMenu(options: WebLinkMenuOptions) {
       return []
     const expectedConversationId = source?.conversationId ?? options.conversationId()
     const locale = options.language()
-    const mac = isMacDesktopPlatform(options.platform?.())
     const t = (key: Parameters<typeof translateBuddy>[1]) => translateBuddy(locale, key)
-    const current = () => options.conversationId() === expectedConversationId
     const run = (action: () => void | Promise<void>) => async () => {
-      if (current())
+      if (options.conversationId() === expectedConversationId)
         await action()
     }
     return [
-      {
-        key: 'openInNewTab',
-        label: t('desktop.webLink.openInNewTab'),
-        shortcut: t(mac ? 'desktop.webLink.shortcutNewTabMac' : 'desktop.webLink.shortcutNewTab'),
-        disabled: !expectedConversationId,
-        run: run(() => options.resources.openWebLink(href, source, 'in-app-new-tab')),
-      },
-      {
-        key: 'openInSystemBrowser',
-        label: t('desktop.webLink.openInSystemBrowser'),
-        shortcut: t(mac ? 'desktop.webLink.shortcutSystemMac' : 'desktop.webLink.shortcutSystem'),
-        run: run(() => options.resources.openWebLink(href, source, 'system')),
-      },
-      {
-        key: 'divider',
-        label: '',
-        type: 'divider',
-      },
-      {
-        key: 'copyLink',
-        label: t('desktop.webLink.copyLink'),
-        run: run(() => options.writeClipboardText(href)),
-      },
+      { key: 'open', label: t('desktop.webLink.open'), run: run(() => options.resources.openWebLink(href, source, 'default')) },
+      { key: 'copyLink', label: t('desktop.webLink.copyLink'), run: run(() => options.writeClipboardText(href)) },
     ]
   }
 }

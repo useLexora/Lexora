@@ -4,7 +4,13 @@ import { DesktopNetwork } from '../DesktopNetwork'
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => void>(),
-  resolver: { setProxy: vi.fn(async () => {}), resolveProxy: vi.fn(async () => 'DIRECT'), closeAllConnections: vi.fn(async () => {}) },
+  resolver: {
+    setSpellCheckerLanguages() {},
+    setSpellCheckerEnabled() {},
+    setProxy: vi.fn(async () => {}),
+    resolveProxy: vi.fn(async () => 'DIRECT'),
+    closeAllConnections: vi.fn(async () => {}),
+  },
   defaultSession: { setProxy: vi.fn(async () => {}) },
   start: vi.fn(async () => {}),
   stop: vi.fn(async () => {}),

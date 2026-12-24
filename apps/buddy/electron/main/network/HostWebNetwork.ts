@@ -22,7 +22,7 @@ export class HostWebNetwork {
     return publicWebUrl(raw)
   }
 
-  async fetch(input: Pick<WebNetworkRequest, 'body' | 'bytes' | 'headers' | 'method' | 'scope' | 'url'>, signal: AbortSignal, options: { redirect?: 'manual', authorize: NetworkAuthorizer, track?: (closed: Promise<void>) => void }): Promise<{ response: Response, url: string }> {
+  async fetch(input: Pick<WebNetworkRequest, 'body' | 'bytes' | 'headers' | 'method' | 'scope' | 'url' | 'redirects'>, signal: AbortSignal, options: { redirect?: 'manual', authorize: NetworkAuthorizer, track?: (closed: Promise<void>) => void, session?: Session }): Promise<{ response: Response, url: string }> {
     let url = new URL(input.url)
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
       throw new WebError('WEB_URL_BLOCKED')
@@ -34,13 +34,15 @@ export class HostWebNetwork {
         url = await this.authorizePublicUrl(url.href)
       await options.authorize(url.href, 'access', signal)
       signal.throwIfAborted()
-      const response = await this.#request(this.session, { url: url.href, method: input.method, headers: input.headers, body: input.bytes === undefined ? input.body : Buffer.from(input.bytes) }, signal, options.track)
+      const response = await this.#request(options.session ?? this.session, { url: url.href, method: input.method, headers: input.headers, body: input.bytes === undefined ? input.body : Buffer.from(input.bytes) }, signal, options.track)
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         await response.body?.cancel()
         const location = response.headers.get('location')
         if (input.scope !== 'public' || !location)
           throw new WebError('WEB_HTTP_ERROR', response.status)
         const target = new URL(location, url)
+        if (input.redirects === 'same-origin' && target.origin !== url.origin)
+          throw new WebError('WEB_URL_BLOCKED')
         if (options?.redirect === 'manual') {
           await this.authorizePublicUrl(target.href)
           return { response: new Response(null, { status: response.status, headers: { location: target.href } }), url: url.href }

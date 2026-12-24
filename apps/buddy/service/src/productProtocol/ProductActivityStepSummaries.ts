@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { ProductActivityStep } from '../../../shared/productProtocol/turns'
 import { redactSensitiveText, redactShellCommand } from '../../../shared/permissions/approvalReviewPayload'
 import { buddyToolPresentationSchema } from '../../../shared/runs/runEventPresentation'
+import { mobileWebTarget } from './productWebPresentation'
 
 interface Observation { fromSequence: number | null, observationSequence: number | null, toolCallId: string }
 export function isActivityCommand(name: string) {
@@ -49,21 +50,26 @@ export function withActivityStepSummaries(db: DatabaseSync, runId: string, page:
   const rows = db.prepare(`SELECT sequence, json_extract(payload_json,'$.toolName') AS name,
     json_extract(payload_json,'$.toolCallId') AS callId,
     CASE WHEN json_type(payload_json,'$.toolLabel') = 'text' THEN json_extract(payload_json,'$.toolLabel') END AS label,
-    CASE WHEN json_extract(payload_json,'$.presentation.card') = 'terminal' AND json_type(payload_json,'$.presentation.output') IN ('text','null')
-      THEN json_replace(json_extract(payload_json,'$.presentation'),'$.output',NULL) END AS terminal
+    CASE WHEN json_extract(payload_json,'$.presentation.card') IN ('terminal','web') AND json_type(payload_json,'$.presentation.output') IN ('text','null')
+      THEN json_replace(json_extract(payload_json,'$.presentation'),'$.output',NULL) END AS presentation
     FROM run_events WHERE run_id = ? AND sequence IN (SELECT value FROM json_each(?))
     AND event_type IN ('tool.preparing','tool.started','tool.completed') AND octet_length(payload_json) <= 16384
     ORDER BY sequence`)
   const summaries = new Map<string, string>()
   for (const row of rows.iterate(runId, JSON.stringify([...selected.keys()]))) {
     const { step, toolCallId } = selected.get(Number(row.sequence))!
-    if (row.name !== step.toolName || row.callId !== toolCallId || summaries.has(step.id))
+    const web = step.toolName === 'lexora_web_search' || step.toolName === 'lexora_web_fetch'
+    if (row.name !== step.toolName || row.callId !== toolCallId || (summaries.has(step.id) && !web))
       continue
     let summary: string | undefined
-    if (isActivityCommand(step.toolName)) {
-      const p = typeof row.terminal === 'string' && buddyToolPresentationSchema.safeParse(JSON.parse(row.terminal))
-      if (p && p.success && p.data.card === 'terminal')
-        summary = commandSummary(p.data.command)
+    if (web || isActivityCommand(step.toolName)) {
+      const p = typeof row.presentation === 'string' && buddyToolPresentationSchema.safeParse(JSON.parse(row.presentation))
+      if (p && p.success) {
+        if (web && p.data.card === 'web')
+          summary = singleLine(mobileWebTarget(p.data))
+        else if (!web && p.data.card === 'terminal')
+          summary = commandSummary(p.data.command)
+      }
     }
     else if (typeof row.label === 'string') {
       summary = singleLine(row.label)

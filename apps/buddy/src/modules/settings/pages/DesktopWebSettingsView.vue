@@ -8,7 +8,7 @@ const { webSettings, ready } = useSettingsContext()
 onMounted(() => {
   void ready.then(() => webSettings.load())
 })
-const { busy, error, language, snapshot, searchSources, load, setSearchEnabled, reorderSearch, setFetchEnabled, saveCredential, revealCredential } = webSettings
+const { busy, error, language, snapshot, searchSources, load, setSearchModel, setSearchEnabled, reorderSearch, setFetchEnabled, saveCredential, revealCredential } = webSettings
 </script>
 
 <template>
@@ -20,6 +20,7 @@ const { busy, error, language, snapshot, searchSources, load, setSearchEnabled, 
       :snapshot="snapshot"
       :search-sources="searchSources"
       :load="load"
+      :set-search-model="setSearchModel"
       :set-search-enabled="setSearchEnabled"
       :reorder-search="reorderSearch"
       :set-fetch-enabled="setFetchEnabled"

@@ -45,6 +45,23 @@ describe('host network routing', () => {
     expect(visited).toEqual(['https://example.com/start', 'https://docs.example.com/page?q=a%2Fb'])
   })
 
+  it.each(['https://other.example.org/result', 'http://docs.example.org/result'])('keeps site discovery on its HTTPS origin before authorizing or sending a redirect to %s', async (location) => {
+    const visited: string[] = []
+    const approved: string[] = []
+    const network = new HostWebNetwork({} as Session, async (_session, input) => {
+      visited.push(input.url)
+      return new Response(null, { status: 302, headers: { location: visited.length === 1 ? '/index' : location } })
+    })
+    const input = { ...request('https://docs.example.org/llms.txt'), redirects: 'same-origin' as const }
+    await expect(network.fetch(input, signal(), {
+      authorize: async (url) => {
+        approved.push(url)
+      },
+    })).rejects.toThrow('WEB_URL_BLOCKED')
+    expect(visited).toEqual([input.url, 'https://docs.example.org/index'])
+    expect(approved).toEqual(visited)
+  })
+
   it('revalidates redirects against the public URL policy', async () => {
     const url = 'http://169.254.169.254/'
     const network = new HostWebNetwork({} as Session, async () => new Response(null, { status: 302, headers: { location: url } }))

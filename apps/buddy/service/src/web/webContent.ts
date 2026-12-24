@@ -2,14 +2,16 @@ import type { WebResource } from '../../../shared/network/webTransport'
 import { Buffer } from 'node:buffer'
 import { Readability } from '@mozilla/readability'
 import { parseHTML } from 'linkedom'
-import TurndownService from 'turndown'
 import { WebError } from '../../../shared/network/webProtocol'
 import { requireWebSuccess } from '../../../shared/network/webTransport'
+import { htmlMarkdown, prepareHtmlAnchors } from './webHtmlMarkdown'
+import { checkHtmlContent, inspectHtml } from './webHtmlStatus'
 
 export interface WebDocument {
   url: string
   title: string
   content: string
+  anchorOffsets?: ReadonlyMap<string, number>
   contentType: string
   acquisitionIncomplete: boolean
   warnings: string[]
@@ -25,19 +27,24 @@ export function decodeWebText(bytes: Uint8Array, contentType: string): string {
   catch { return new TextDecoder().decode(bytes) }
 }
 
-export function extractHtml(html: string, url: string): WebDocument {
+function parseDocument(html: string) {
   const { document } = parseHTML(html)
-  const title = document.title?.trim() || url
-  const visible = document.body?.textContent?.trim() ?? ''
-  if (document.querySelector('#challenge-form, #cf-challenge-running, form[action*="captcha"], #b_captcha')
-    || /^(?:just a moment|access denied|verify you are human|security verification)/i.test(title)) {
-    throw new WebError('WEB_CHALLENGE')
+  if (document.documentElement?.localName !== 'html')
+    return parseHTML(`<html><body>${html}</body></html>`).document
+  if (!document.querySelector('body')) {
+    const { head, body } = document
+    for (const node of Array.from(document.documentElement.childNodes)) {
+      if (node !== head && node !== body)
+        body.appendChild(node)
+    }
   }
-  if (document.querySelector('input[type="password"]') && visible.length < 2000)
-    throw new WebError('WEB_ACCESS_DENIED')
-  const hasScripts = Boolean(document.querySelector('script'))
-  for (const element of document.querySelectorAll('script, style, noscript, svg, iframe, form, nav, footer, header'))
-    element.remove()
+  return document
+}
+
+export function extractHtml(html: string, url: string, fragments?: readonly string[]): WebDocument {
+  const document = parseDocument(html)
+  const title = document.title?.trim() || document.querySelector('html > title, body > title')?.textContent?.trim()
+  const page = inspectHtml(document, title)
   for (const element of document.querySelectorAll('[href], [src]')) {
     for (const attribute of ['href', 'src']) {
       const raw = element.getAttribute(attribute)
@@ -53,32 +60,17 @@ export function extractHtml(html: string, url: string): WebDocument {
       catch { element.removeAttribute(attribute) }
     }
   }
-  const article = new Readability(document as unknown as ConstructorParameters<typeof Readability>[0], { charThreshold: 120 }).parse()
-  const source = article?.content || document.querySelector('main, article')?.innerHTML || document.body?.innerHTML || ''
-  const markdown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' })
-  markdown.addRule('table', {
-    filter: 'table',
-    replacement: (_content, node) => {
-      const table = parseHTML(`<html><body>${node.outerHTML}</body></html>`).document
-      const rows: string[][] = [...table.querySelectorAll('tr')].map(row => [...row.querySelectorAll('th, td')]
-        .map(cell => (cell.textContent ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim()))
-      if (!rows.length)
-        return ''
-      const width = Math.max(...rows.map(row => row.length))
-      const line = (cells: string[]) => `| ${Array.from({ length: width }, (_, index) => cells[index] ?? '').join(' | ')} |`
-      return `\n\n${[line(rows[0]!), line(Array.from<string>({ length: width }).fill('---')), ...rows.slice(1).map(line)].join('\n')}\n\n`
-    },
-  })
-  const content = markdown.turndown(source).trim()
-  if (content.length < 80 && hasScripts)
-    throw new WebError('WEB_RENDER_REQUIRED')
-  if (!content)
-    throw new WebError('WEB_EMPTY_CONTENT')
-  return { url, title: article?.title || title, content, contentType: 'text/markdown', acquisitionIncomplete: false, warnings: [], handler: 'html' }
+  const anchors = prepareHtmlAnchors(document, url, fragments)
+  const main = document.querySelector('main, [role="main"]')
+  const article = anchors || main ? undefined : new Readability(document as unknown as ConstructorParameters<typeof Readability>[0], { charThreshold: 120 }).parse()
+  const source = anchors ?? main?.innerHTML ?? article?.content ?? document.querySelector('article')?.innerHTML ?? document.body?.innerHTML ?? ''
+  const result = htmlMarkdown(source)
+  checkHtmlContent(result.content, page)
+  return { url, title: article?.title || title || url, ...result, contentType: 'text/markdown', acquisitionIncomplete: false, warnings: [], handler: 'html' }
 }
 
-export async function extractWebResource(resource: WebResource, signal: AbortSignal): Promise<WebDocument> {
-  requireWebSuccess(resource.status)
+export async function extractWebResource(resource: WebResource, signal: AbortSignal, fragments?: readonly string[]): Promise<WebDocument> {
+  requireWebSuccess(resource.status, resource.headers, resource.bytes)
   const type = resource.headers.get('content-type') ?? ''
   const mime = type.split(';')[0]!.trim().toLowerCase()
   const base = { url: resource.url, title: resource.url, acquisitionIncomplete: false, warnings: [] as string[] }
@@ -121,7 +113,7 @@ export async function extractWebResource(resource: WebResource, signal: AbortSig
   }
   const text = decodeWebText(resource.bytes, type)
   if (mime === 'text/html' || mime === 'application/xhtml+xml' || (!mime && /^\s*(?:<!doctype html|<html)/i.test(text)))
-    return extractHtml(text, resource.url)
+    return extractHtml(text, resource.url, fragments)
   if (mime.startsWith('text/') || ['application/json', 'application/xml', 'application/ld+json'].includes(mime)) {
     if (!text.trim())
       throw new WebError('WEB_EMPTY_CONTENT')
