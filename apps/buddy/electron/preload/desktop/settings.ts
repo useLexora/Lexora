@@ -24,6 +24,8 @@ export function createNotificationSoundsApi(): NotificationSoundsApi {
 
 export function createSettingsApi(): DesktopSettingsApi {
   return Object.freeze<DesktopSettingsApi>({
+    getAppIcon: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appIconGet),
+    setAppIcon: change => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appIconSet, change),
     onChanged: listener => subscribe(DESKTOP_IPC_CHANNELS.settingsChanged, listener),
     get: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.settingsGet),
     update: patch => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.settingsUpdate, patch),

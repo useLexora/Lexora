@@ -169,7 +169,7 @@ pub fn run(input: impl Read, output: impl Write) -> Result<(), ProcessError> {
 }
 
 #[cfg(windows)]
-pub use windows::wait_for_service_exit;
+pub use windows::{refresh_shortcut_icons, wait_for_service_exit};
 
 #[cfg(windows)]
 pub fn executable_running(executable: &str) -> Result<bool, ProcessError> {

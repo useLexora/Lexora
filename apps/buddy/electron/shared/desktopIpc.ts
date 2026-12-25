@@ -137,6 +137,8 @@ export const DESKTOP_IPC_CHANNELS = {
   clipboardWriteImage: 'lexora:clipboard:write-image',
   commandExecute: 'lexora:command:execute',
   settingsGet: 'lexora:settings:get',
+  appIconGet: 'lexora:settings:app-icon:get',
+  appIconSet: 'lexora:settings:app-icon:set',
   settingsUpdate: 'lexora:settings:update',
   settingsChanged: 'lexora:settings:changed',
   windowCloseImagePreview: 'lexora:window:close-image-preview',

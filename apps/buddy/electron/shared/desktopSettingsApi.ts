@@ -1,6 +1,7 @@
 import type { DesktopNavigationLayout } from '../../shared/desktopNavigationLayout'
 import type { NotificationSoundPreferences } from '../../shared/notifications/notificationSound'
 import type { ThemePreference } from '../../shared/theme/themePreferences'
+import type { AppIconChange, AppIconSnapshot } from './desktopAppIcon'
 import type { DesktopChatWelcomeItem, DesktopChatWelcomePreference } from './desktopChatWelcome'
 import { BUDDY_DEFAULT_PERMISSION_MODE } from '../../shared/permissions/permissionMode'
 import { DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS } from './desktopChatWelcome'
@@ -139,6 +140,8 @@ export interface LexoraConfigPatch {
 }
 
 export interface DesktopSettingsApi {
+  getAppIcon: () => Promise<AppIconSnapshot>
+  setAppIcon: (change: AppIconChange) => Promise<AppIconSnapshot>
   onChanged: (listener: (config: LexoraConfig) => void) => () => void
   get: () => Promise<LexoraConfig>
   update: (patch: LexoraConfigPatch) => Promise<LexoraConfig>

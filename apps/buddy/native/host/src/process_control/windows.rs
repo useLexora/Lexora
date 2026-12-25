@@ -61,6 +61,38 @@ fn running(handle: &Handle, wait_ms: u32) -> Result<bool, ProcessError> {
     }
 }
 
+pub fn refresh_shortcut_icons(
+    paths: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<(), ProcessError> {
+    use windows_sys::Win32::UI::Shell::{
+        SHCNE_RENAMEITEM, SHCNE_UPDATEITEM, SHCNF_FLUSH, SHCNF_PATHW, SHChangeNotify,
+    };
+
+    let paths: Vec<_> = paths.collect();
+    if paths.is_empty()
+        || paths.iter().any(|path| {
+            !path
+                .to_str()
+                .is_some_and(|path| crate::windows_path::valid(path) && path.ends_with(".lnk"))
+        })
+    {
+        return Err(ProcessError::Invalid);
+    }
+    for path in paths {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<_> = path.encode_wide().chain([0]).collect();
+        let item = wide.as_ptr().cast();
+        let flags = SHCNF_PATHW | SHCNF_FLUSH;
+        // Windows 11 can retain the pinned link's old identity across UPDATEITEM alone.
+        // SAFETY: Both synchronous notifications borrow the same live, nul-terminated path.
+        unsafe {
+            SHChangeNotify(SHCNE_RENAMEITEM as i32, flags, item, item);
+            SHChangeNotify(SHCNE_UPDATEITEM as i32, flags, item, std::ptr::null());
+        }
+    }
+    Ok(())
+}
+
 pub fn wait_for_service_exit(input: impl std::io::Read) -> Result<bool, ProcessError> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]

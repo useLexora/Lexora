@@ -11,12 +11,12 @@ import { readDiagnosticError } from '../../../shared/diagnostics/applicationDiag
 import { ApplicationEvents } from '../../../shared/observability/ApplicationEvents'
 import { OPERATING_SYSTEM } from '../../../shared/platform/identifiers'
 import { DesktopDiagnosticLogger } from '../desktopDiagnostics'
+import { DesktopAppIconService } from '../icons/DesktopAppIconService'
 import { desktopHosts } from '../platform/desktopHost'
 import { resolveDesktopLaunchIntent } from '../startupIntent'
 import { requestPersistenceUpgrade } from '../storage/requestPersistenceUpgrade'
 import { prepareStorageBootstrap, readStorageBootstrap, unifiedStoragePaths } from '../storage/storageBootstrap'
 import { bootstrapStep } from './desktopBootstrap'
-import { desktopIcons } from './desktopIcons'
 import { resolveDesktopRuntimePaths } from './desktopRuntimePaths'
 import { DesktopStartup } from './DesktopStartup'
 import { checkDesktopDirectories, criticalDesktopDirectories, DesktopInstanceLockUnavailable, prepareDesktopPrivateStorage } from './desktopStorage'
@@ -81,14 +81,13 @@ export async function prepareDesktopEnvironment(platformHost?: DesktopEnvironmen
     diagnostics,
     events,
     startup,
-    desktopIconPath: desktopIcons[paths.profile].app,
+    appIcon: new DesktopAppIconService(paths),
     initialLaunchIntent: resolveDesktopLaunchIntent(process.argv, currentPlatform.id === OPERATING_SYSTEM.MacOS && app.getLoginItemSettings().wasOpenedAtLogin),
     isSmokeTest,
     paths,
     storage,
     windowStateAvailable: true,
     setAutostart: desktopHost.setAutostart,
-    trayIconPath: desktopIcons[paths.profile].tray,
   }
 }
 

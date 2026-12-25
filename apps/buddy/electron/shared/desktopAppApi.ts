@@ -20,6 +20,7 @@ export interface SystemUserProfile {
 }
 
 export interface DesktopAppInfo {
+  appIconUrl?: string
   updateCapabilities?: DesktopUpdateCapabilities
   runtimeProfile: BuddyRuntimeProfile
   isPackaged: boolean

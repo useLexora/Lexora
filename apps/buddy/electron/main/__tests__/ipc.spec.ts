@@ -33,6 +33,7 @@ function fixture() {
   const webContents = { mainFrame: {} }
   let window = { webContents } as unknown as BrowserWindow | null
   registerDesktopIpc({
+    appIcon: { activePreview: undefined, snapshot: vi.fn(), update: vi.fn() },
     checkForUpdates: vi.fn(),
     configPath: '/home/example/.lexora/config.toml',
     runtimeProfile: 'test',
@@ -56,6 +57,16 @@ function fixture() {
 }
 
 describe('registerDesktopIpc', () => {
+  it('protects app icon previews and writes from child frames and unrelated windows', () => {
+    const { trustedEvent, untrustedEvent } = fixture()
+    for (const name of ['get', 'set']) {
+      const invoke = electron.handlers.get(`lexora:settings:app-icon:${name}`)!
+      const change = { action: 'select', id: 'minimal' }
+      expect(() => invoke(untrustedEvent, change)).toThrow('Untrusted Desktop IPC sender')
+      expect(() => invoke({ ...trustedEvent, senderFrame: null }, change)).toThrow('Untrusted Desktop IPC sender')
+    }
+  })
+
   const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAFAAAAAwCAIAAAAJh2qgAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAVklEQVR4nO3PgQnAIADAMAVv9GTPkn2xQZdc0M579viT9XXA2wzXGa4zXGe4znCd4TrDdYbrDNcZrjNcZ7jOcJ3hOsN1husM1xmuM1xnuM5wneE6w3UP69UC2Ffb+dkAAAAASUVORK5CYII=', 'base64'))
 
   it('writes PNG bytes without file access and waits for native clipboard completion', async () => {

@@ -4,6 +4,7 @@ import type { LexoraConfig, LexoraConfigPatch } from '../shared/desktopApi'
 import type { DesktopUpdateCapabilities } from '../shared/desktopUpdates'
 import type { LexoraConfigStore } from './config/LexoraConfigStore'
 import type { ExecuteDesktopCommand } from './desktopCommands'
+import type { DesktopAppIconService } from './icons/DesktopAppIconService'
 import process from 'node:process'
 import { app, clipboard, ClipboardItem, ipcMain } from 'electron'
 import buddyVersion from '../../buddy.version.json'
@@ -25,6 +26,7 @@ import { getSystemUserProfile } from './platform/systemProfile'
 import { readDesktopWindowState } from './window'
 
 export interface RegisterDesktopIpcOptions {
+  appIcon: Pick<DesktopAppIconService, 'activePreview' | 'snapshot' | 'update'>
   checkForUpdates: () => Promise<unknown>
   updateCapabilities?: DesktopUpdateCapabilities
   getSandboxStatus: () => Promise<unknown>
@@ -59,6 +61,7 @@ export function registerDesktopIpc(options: RegisterDesktopIpcOptions): void {
     return {
       capabilities: describeBuddyCapabilities(currentPlatform),
       updateCapabilities: options.updateCapabilities,
+      appIconUrl: options.appIcon.activePreview,
       chromiumVersion: process.versions.chrome,
       configPath: options.configPath,
       runtimeProfile: options.runtimeProfile,
@@ -104,6 +107,14 @@ export function registerDesktopIpc(options: RegisterDesktopIpcOptions): void {
     await options.openReleasePage(url)
   })
 
+  ipcMain.handle(DESKTOP_IPC_CHANNELS.appIconGet, (event) => {
+    assertTrustedSender(event, options.getWindow())
+    return options.appIcon.snapshot()
+  })
+  ipcMain.handle(DESKTOP_IPC_CHANNELS.appIconSet, (event, input: unknown) => {
+    assertTrustedSender(event, options.getWindow())
+    return options.appIcon.update(input)
+  })
   ipcMain.handle(DESKTOP_IPC_CHANNELS.settingsGet, (event) => {
     assertTrustedSender(event, options.getWindow())
     return options.configStore.read()

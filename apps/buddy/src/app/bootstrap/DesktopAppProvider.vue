@@ -296,6 +296,7 @@ useProvideConnections({
   platform: computed(() => userProfile.value.platform),
 })
 const desktopUi = useProvideDesktopUi({
+  appIconUrl: computed(() => shell.appInfo.value?.appIconUrl),
   isDark: desktopTheme.isDark,
   chat: computed(() => stores.applicationSettings.config.value?.desktop.chat ?? DEFAULT_DESKTOP_CHAT_PREFERENCES),
   language: stores.applicationSettings.language,
