@@ -49,7 +49,9 @@ internal fun ConversationFeedbackLayer(
         val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
             originalTimeoutMillis = baseTimeout, containsIcons = true, containsText = true, containsControls = true,
         ) ?: baseTimeout
-        LaunchedEffect(message, timeout) { delay(timeout); currentDismiss() }
+        if (!checkReceipt || state.historyInputLabel == null) {
+            LaunchedEffect(message, timeout) { delay(timeout); currentDismiss() }
+        }
 
         MobileFeedbackSurface(
             Modifier.padding(horizontal = 16.dp).padding(top = if (maxHeight >= 56.dp) 4.dp else 0.dp).testTag("conversation-feedback"),

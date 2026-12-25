@@ -6,11 +6,15 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.uselexora.mobile.network.MobileConnection
+import app.uselexora.mobile.network.MobileFiles
+import app.uselexora.mobile.protocol.DraftContext
 import app.uselexora.mobile.protocol.CommandOutbox
+import app.uselexora.mobile.storage.TransferStore
 import app.uselexora.mobile.protocol.ProtocolSchemas
 import app.uselexora.mobile.storage.LocalStore
 import app.uselexora.mobile.ui.MainActivity
@@ -39,6 +43,13 @@ class HistoryInstrumentedTest {
         fun marker(stage: String) = File(context.filesDir, "history-$token-$stage.json")
         fun signal(stage: String, value: JSONObject = JSONObject()) { marker(stage).writeText(value.toString()) }
         fun awaitSignal(stage: String) = waitFor(60000) { marker(stage).isFile }
+        fun capture(stage: String) {
+            instrumentation.uiAutomation.waitForIdle(300, 5000)
+            instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
+                File(context.filesDir, "history-$token-$stage.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                bitmap.recycle()
+            }
+        }
         fun task() = client.call("conversations.get", JSONObject().put("conversationId", conversationId))
         fun messages(branchId: String) = client.call("conversations.listMessages", JSONObject().put("conversationId", conversationId).put("branchId", branchId)).getJSONArray("items").let { values -> (0 until values.length()).map { values.getJSONObject(it) } }
         fun replyTarget(text: String): JSONObject {
@@ -77,6 +88,16 @@ class HistoryInstrumentedTest {
                 input("从第一条回复继续 😀")
                 val followupScope = "message-followup:$conversationId:$originalBranch:${source.getString("id")}"
                 waitFor { store.draft(partition, followupScope)?.value?.getJSONObject("content")?.let { MobileContentAdapter.text(it) } == "从第一条回复继续 😀" }
+                TransferStore(context).use { transfers ->
+                    val files = MobileFiles(context, transfers, store, connection)
+                    val file = File(File(context.filesDir, "exports").apply { mkdirs() }, "history-$token.png").apply {
+                        writeBytes(android.util.Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAFElEQVR4AQEJAPb/AP8AAP8AAP//D/kD/aYucFEAAAAASUVORK5CYII=", android.util.Base64.DEFAULT))
+                    }
+                    val transfer = try {
+                        files.stage(FileProvider.getUriForFile(context, "${context.packageName}.files", file), partition, followupScope, DraftContext.target(followupScope))
+                    } finally { file.delete() }
+                    assertEquals("accepted", files.upload(client, transfer, JSONObject().put("inputId", store.inputId(partition, followupScope))).getString("decision"))
+                }
                 val before = store.outbox(partition).size
                 scenario.recreate()
                 waitFor { MobileUiTestDriver.enabled("发送") && text("接续选中的历史回复") && inputIs("从第一条回复继续 😀") }
@@ -88,14 +109,41 @@ class HistoryInstrumentedTest {
                 waitFor { released(followupTarget.getString("runId")) }
                 longClickContaining("从第一条回复继续"); click("编辑")
                 waitFor { text("正在编辑历史输入") && inputIs("从第一条回复继续 😀") }
-                input("编辑后的接续输入 😀")
+                val originalInput = messages(followupTarget.getString("branchId")).single { it.optString("role") == "user" && it.getJSONArray("resources").length() == 1 }
+                val originalFile = originalInput.getJSONArray("resources").getJSONObject(0)
+                val editScope = "message-edit:$conversationId:${followupTarget.getString("branchId")}:${originalInput.getString("id")}"
+                val removeFile = "移除附件 ${originalFile.getString("name")}"
+                waitFor { MobileUiTestDriver.exists(removeFile) }
+                MobileUiTestDriver.setComposerText("编辑后的接续输入 😀")
+                click("返回普通输入")
+                waitFor { inputIs("") && !text("返回普通输入") }
+                longClickContaining("从第一条回复继续"); click("编辑")
+                waitFor { inputIs("编辑后的接续输入 😀") && MobileUiTestDriver.exists(removeFile) }
+                val edit = store.draft(partition, editScope)!!
+                edit.value.getJSONObject("content").getJSONArray("panelResourceIds").put(store.newId())
+                store.edit(partition, editScope, edit.value)
                 scenario.recreate()
-                waitFor { MobileUiTestDriver.enabled("发送") && text("正在编辑历史输入") && inputIs("编辑后的接续输入 😀") }
+                waitFor { MobileUiTestDriver.enabled("发送") && MobileUiTestDriver.exists(removeFile) && inputIs("编辑后的接续输入 😀") }
                 click("发送")
-                waitFor { text("历史回复 4") }
+                waitFor { text("发送失败") && MobileUiTestDriver.enabled("发送") }
+                assertTrue(inputIs("编辑后的接续输入 😀"))
+                assertTrue(MobileUiTestDriver.exists(removeFile))
+                assertTrue(store.pendingOutbox(partition).none { it.inputScope == editScope })
+                click("移除附件 已附加文件")
+                waitFor { !MobileUiTestDriver.exists("移除附件 已附加文件") && MobileUiTestDriver.enabled("发送") }
+                click("发送")
+                waitFor { text("历史回复 4") && !text("返回普通输入") && inputIs("") }
+                capture("edited")
                 val editTarget = replyTarget("历史回复 4")
                 assertNotEquals(followupTarget.getString("branchId"), editTarget.getString("branchId"))
                 waitFor { released(editTarget.getString("runId")) }
+                val editedInput = messages(editTarget.getString("branchId")).single { it.optString("role") == "user" && it.getJSONArray("resources").length() == 1 }
+                val editedFile = editedInput.getJSONArray("resources").getJSONObject(0)
+                assertEquals("image/png", editedFile.getString("mimeType"))
+                assertEquals(originalFile.getString("name"), editedFile.getString("name"))
+                assertEquals(originalFile.getString("revision"), editedFile.getString("revision"))
+                assertNotEquals(originalFile.getString("resourceId"), editedFile.getString("resourceId"))
+                assertEquals(originalInput.toString(), messages(followupTarget.getString("branchId")).single { it.getString("id") == originalInput.getString("id") }.toString())
                 assertTrue(messages(followupTarget.getString("branchId")).any { it.getJSONObject("body").optString("kind") == "user" && MobileContentAdapter.text(it.getJSONObject("body").getJSONObject("content")) == "从第一条回复继续 😀" })
                 openReplyMenu("历史回复 4 😀"); click("重新生成这条回复")
                 waitFor { text("历史回复 5") }
@@ -154,8 +202,7 @@ class HistoryInstrumentedTest {
                 assertTrue(inputIs("任务已删除时必须保留的编辑"))
                 assertEquals("原分支保留输入", MobileContentAdapter.text(store.draft(partition, originalScope)!!.value.getJSONObject("content")))
                 signal("done", JSONObject().put("sourceMessageId", source.getString("id")).put("followup", followupTarget).put("edit", editTarget).put("regenerate", regeneratedTarget).put("independentEdit", independentTarget).put("deletedSourceRejection", rejection).put("originalInputPreserved", true).put("recreationPreservesTarget", true).put("independentBranchEditAccepted", true).put("deletedSourceUiBlocked", true))
-                instrumentation.uiAutomation.waitForIdle(300, 5000)
-                instrumentation.uiAutomation.takeScreenshot()?.let { bitmap -> File(context.filesDir, "history-$token-branches.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle() }
+                capture("branches")
             }
         } } finally { client.close(); connection.description()?.let { connection.logout(it) } }
     }

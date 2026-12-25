@@ -810,6 +810,13 @@ describe('composer resource import', () => {
     const filtered = await fixture.service.listSources({ ...scope, query: 'Image #2' })
     expect(filtered.files).toHaveLength(1)
     expect(filtered.files[0]).toMatchObject({ label: '[Image #2]', source: { messageId: 'images', resourceId: 'first-image' }, history: { messageNumber: 2 } })
+    const edited = { ...createBuddyUserContent('Edited'), panelResourceIds: ['first-image', 'second-image'] }
+    expect(await resolveInputs(fixture.service, 'new-input', edited, { ...scope, editMessageId: 'images' })).toEqual([
+      { resourceId: 'first-image', attachmentId: 'first-image' },
+      { resourceId: 'second-image', attachmentId: 'second-image' },
+    ])
+    await expect(fixture.service.resolveInput('new-input', edited, { ...scope, editMessageId: 'first' })).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+    await expect(fixture.service.resolveInput('new-input', edited, scope)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
     const selected = await fixture.service.selectSource({ draftId: 'draft', resourceId: 'selected-image', source: filtered.files[0]!.source })
     expect(await resolveInputs(fixture.service, 'draft', { ...createBuddyUserContent(), panelResourceIds: [selected.resourceId] }, scope)).toEqual([{ resourceId: selected.resourceId, attachmentId: 'first-image' }])
   })

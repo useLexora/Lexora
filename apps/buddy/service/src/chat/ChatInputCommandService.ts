@@ -10,6 +10,7 @@ import type { ComposerDraftService } from './ComposerDraftService'
 import type { PreparedTurnAttachments } from './persistPreparedTurn'
 import type { PreparedRunCommandService } from './PreparedRunCommandService'
 import { randomUUID } from 'node:crypto'
+import { AttachmentError } from '../attachments/AttachmentError'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { CommandRequestConflictError } from '../storage/commandRequestRepository'
 import { ComposerDraftCommitConflictError } from '../storage/commitComposerDraft'
@@ -209,6 +210,8 @@ export class ChatInputCommandService {
 }
 
 function rejectInputCommand(error: unknown): CommandRejection | null {
+  if (error instanceof AttachmentError && error.code === 'ATTACHMENT_NOT_FOUND')
+    return { errorCode: 'RESOURCE_UNAVAILABLE', target: {}, result: {} }
   if (error instanceof ComposerDraftCommitConflictError || error instanceof ComposerDraftConflictError
     || (error instanceof BuddyServiceError && error.code === 'DRAFT_CONFLICT')) {
     return { errorCode: 'DRAFT_CONFLICT', target: {}, result: {} }

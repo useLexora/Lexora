@@ -173,6 +173,7 @@ class AttachmentComposerInstrumentedTest {
                     driver.click("移除附件 等待.txt")
                     driver.waitUntil { driver.exists("保留.txt") && !driver.exists("等待.txt") }
                     assertTrue(InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+                    driver.waitUntil { !driver.exists("添加到输入") && driver.composerText() == body && driver.existsTag("composer-attach") }
                     scenario.recreate()
                     driver.waitUntil { driver.composerText() == body && driver.exists("保留.txt") }
                     driver.clickTag("composer-attach")

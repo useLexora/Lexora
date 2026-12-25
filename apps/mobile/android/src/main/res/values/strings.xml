@@ -109,7 +109,6 @@
     <string name="mobile_history_location">Reading an earlier message</string>
     <string name="mobile_return_latest">Return to latest</string>
     <string name="mobile_load_earlier">Load earlier messages</string>
-    <string name="mobile_history_input">Editing a separate history input</string>
     <string name="mobile_exit_history_input">Return to ordinary input</string>
     <string name="mobile_sync_required">Waiting for this task to finish syncing. Your input is kept.</string>
     <string name="mobile_sync_failed_input">Task sync failed. Retry syncing before sending; your input is kept.</string>
