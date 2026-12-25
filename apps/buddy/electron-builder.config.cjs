@@ -1,6 +1,7 @@
 const { resolve } = require('node:path')
 const process = require('node:process')
 const { desktopArtifactName } = require('../../packaging/buddy/release/artifacts.mjs')
+const { dockTileBundle } = require('../../packaging/buddy/release/macos-dock.mjs')
 const { macosSigningMode } = require('../../packaging/buddy/release/macos.mjs')
 const { nativeHostResources } = require('../../packaging/buddy/release/native-host.mjs')
 const { withDesktopNativeVersion } = require('../../packaging/buddy/release/native-version.mjs')
@@ -46,7 +47,7 @@ module.exports = withDesktopNativeVersion({
   },
   productName: 'lexora-buddy',
   asar: true,
-  asarUnpack: ['node_modules/@anthropic-ai/sandbox-runtime/vendor/**'],
+  asarUnpack: ['node_modules/@anthropic-ai/sandbox-runtime/vendor/**', 'resources/icons/tray-icon.ico'],
   electronFuses: {
     enableCookieEncryption: true,
     enableNodeCliInspectArguments: false,
@@ -66,7 +67,7 @@ module.exports = withDesktopNativeVersion({
     'package.json',
     'resources/icons/**/*.png',
     ...(target.platform === OPERATING_SYSTEM.Windows
-      ? workspaceRuntimeTargets.map(id => `${workspaceRuntimeChecksumDirectory}/${workspaceRuntimeArtifactName(version, id)}.sha256`)
+      ? ['resources/icons/tray-icon.ico', ...workspaceRuntimeTargets.map(id => `${workspaceRuntimeChecksumDirectory}/${workspaceRuntimeArtifactName(version, id)}.sha256`)]
       : []),
     '!**/__tests__/**',
     '!node_modules/**/*.map',
@@ -78,7 +79,10 @@ module.exports = withDesktopNativeVersion({
     target: [{ target: 'dmg', arch: ['arm64'] }, { target: 'zip', arch: ['arm64'] }],
     artifactName: target.platform === OPERATING_SYSTEM.MacOS ? desktopArtifactName(target, 'dmg', macro('version')).replace(/\.dmg$/, `.${macro('ext')}`) : undefined,
     category: 'public.app-category.productivity',
-    extendInfo: { NSMicrophoneUsageDescription: 'Lexora uses the microphone when you record voice input or test your microphone.' },
+    extendInfo: {
+      NSMicrophoneUsageDescription: 'Lexora uses the microphone when you record voice input or test your microphone.',
+      NSDockTilePlugIn: dockTileBundle,
+    },
     minimumSystemVersion: target.minimumSystemVersion,
     icon: 'resources/icons/app-icon.png',
     identity: signedMacos ? undefined : '-',

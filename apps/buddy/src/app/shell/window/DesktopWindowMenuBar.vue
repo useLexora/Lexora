@@ -16,6 +16,7 @@ import { NDropdown, NTooltip } from 'naive-ui'
 import { computed, h, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { BRAND_ASSET_URLS } from '@/shared/branding/brandAssets'
+import { useOptionalDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 const props = defineProps<{
@@ -30,6 +31,7 @@ const emit = defineEmits<{
   toggleSidebar: []
 }>()
 
+const ui = useOptionalDesktopUi()
 const activeMenu = shallowRef<DesktopCommandMenu | null>(null)
 const { t } = useBuddyI18n(() => props.language)
 const sidebarLabel = computed(() => props.sidebarTarget === 'app'
@@ -150,7 +152,7 @@ const nodeProps: DropdownNodeProps = () => ({
         aria-haspopup="menu"
         @mouseenter="switchOpenMenu(menu.id)"
       >
-        <img v-if="menu.id === 'application'" :src="BRAND_ASSET_URLS.appIcon" alt="" draggable="false">
+        <img v-if="menu.id === 'application'" :src="ui?.appIconUrl?.value ?? BRAND_ASSET_URLS.appIcon" alt="" draggable="false">
         <span>{{ menu.label }}</span>
       </button>
     </NDropdown>

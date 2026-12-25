@@ -113,6 +113,16 @@ fn main() -> ExitCode {
             };
         }
         #[cfg(windows)]
+        if command == "--refresh-shortcut-icons" {
+            return match lexora_buddy_host::process_control::refresh_shortcut_icons(arguments) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        #[cfg(windows)]
         if command == "--check-installation" && arguments.next().is_none() {
             return match lexora_buddy_host::installation_gate::installation_active() {
                 Ok(false) => ExitCode::SUCCESS,

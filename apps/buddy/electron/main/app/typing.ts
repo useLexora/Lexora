@@ -2,6 +2,7 @@ import type { BrowserWindow } from 'electron'
 import type { ApplicationEvents } from '../../../shared/observability/ApplicationEvents'
 import type { LexoraConfig } from '../../shared/desktopApi'
 import type { DesktopDiagnosticLogger } from '../desktopDiagnostics'
+import type { DesktopAppIconService } from '../icons/DesktopAppIconService'
 import type { BuddyRuntimePaths } from '../paths'
 import type { PlatformHostConnection } from '../runtime/platformHostBootstrap'
 import type { DesktopLaunchIntent } from '../startupIntent'
@@ -13,14 +14,13 @@ export interface DesktopEnvironment {
   events: ApplicationEvents
   startup: DesktopStartup
   diagnostics: DesktopDiagnosticLogger
-  desktopIconPath: string
+  appIcon: DesktopAppIconService
   initialLaunchIntent: DesktopLaunchIntent
   isSmokeTest: boolean
   paths: BuddyRuntimePaths
   storage: DesktopStorage
   windowStateAvailable: boolean
   setAutostart: (enabled: boolean) => Promise<void>
-  trayIconPath: string
 }
 
 export interface DesktopQuitOptions {

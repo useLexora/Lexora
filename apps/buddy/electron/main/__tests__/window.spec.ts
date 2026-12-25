@@ -161,6 +161,7 @@ describe('desktop window theme', () => {
   function createHost(platform: NodeJS.Platform) {
     return new DesktopWindowHost({
       paths: { appName: 'Lexora' },
+      appIcon: { path: '/tmp/active-icon.png' },
       isSmokeTest: true,
       events: { publish() {} },
       windowStateAvailable: false,
@@ -177,6 +178,7 @@ describe('desktop window theme', () => {
       await host.initialize(bindings)
       const first = electron.FakeBrowserWindow.instances.at(-1)!
       expect(first.options).toMatchObject({
+        icon: '/tmp/active-icon.png',
         backgroundColor: original.canvas,
         titleBarStyle: 'hidden',
         titleBarOverlay: { color: '#00000000', symbolColor: original.muted, height: 31 },
@@ -202,6 +204,7 @@ describe('desktop window theme', () => {
       await host.initialize(bindings)
       const rebuilt = electron.FakeBrowserWindow.instances.at(-1)!
       expect(rebuilt.options).toMatchObject({
+        icon: '/tmp/active-icon.png',
         backgroundColor: 'rgba(38, 72, 91, 0.2)',
         titleBarOverlay: { symbolColor: 'rgba(128, 206, 171, 0.8)' },
       })
