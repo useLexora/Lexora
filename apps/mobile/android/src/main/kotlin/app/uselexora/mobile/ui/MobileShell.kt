@@ -170,9 +170,11 @@ fun MobileShell(
                 }
             }
             if (conversation) {
-                if (state.historyInput) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(mobileText(R.string.mobile_history_input), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                    TextButton(onClick = { act(MobileAction.ExitHistoryInput) }) { Text(mobileText(R.string.mobile_exit_history_input)) }
+                state.historyInputLabel?.let { label ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                        TextButton(onClick = { act(MobileAction.ExitHistoryInput) }) { Text(mobileText(R.string.mobile_exit_history_input)) }
+                    }
                 }
                 if (!fullscreenInput) {
                     val openGroup: (ConversationTodo) -> Unit = { group ->

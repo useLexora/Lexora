@@ -16,6 +16,8 @@ data class LocalDraft(val partition: String, val scope: String, val editSequence
     val dirty: Boolean get() = editSequence > confirmedSequence
     val bodySequence: Long get() = value.optLong("bodySequence", editSequence)
 
+    internal fun historyResource(id: String) = value.optJSONObject("historyResources")?.optJSONObject(id)
+
     internal fun removeResource(id: String): Boolean {
         val resources = value.getJSONObject("content").getJSONArray("panelResourceIds")
         val before = resources.length()
@@ -70,6 +72,15 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db
     }
     @Synchronized fun draft(partition: String, scope: String): LocalDraft? = readableDatabase.rawQuery("SELECT edit_sequence,value,confirmed_sequence FROM drafts WHERE partition=? AND scope=?", arrayOf(partition, scope)).use { cursor ->
         if (!cursor.moveToFirst()) null else LocalDraft(partition, scope, cursor.getLong(0), JSONObject(cursor.getString(1)), cursor.getLong(2))
+    }
+    @Synchronized fun openHistoryEdit(partition: String, scope: String, initial: JSONObject, resources: JSONObject) {
+        val current = draft(partition, scope)
+        if (current == null) {
+            edit(partition, scope, initial.put("historyResources", resources))
+        } else if (!sameDraftJson(current.value.opt("historyResources"), resources)) {
+            val value = current.value.put("historyResources", resources)
+            writableDatabase.update("drafts", ContentValues().apply { put("value", value.toString()) }, "partition=? AND scope=?", arrayOf(partition, scope))
+        }
     }
     @Synchronized fun edit(partition: String, scope: String, value: JSONObject): LocalDraft {
         val previous = draft(partition, scope)
@@ -272,6 +283,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "lexora-mobile.db
                         val submitted = item.envelope.getJSONObject("intent").getJSONObject("input")
                         if (current != null && current.value.optString("inputId") == submitted.optString("inputId")) {
                             val value = JSONObject(current.value.toString())
+                            value.remove("historyResources")
                             val submittedContent = submitted.getJSONObject("content")
                             if (current.editSequence == sequence) {
                                 TaskModelTarget.followConfirmed(value)

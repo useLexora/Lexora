@@ -80,6 +80,7 @@ export interface ComposerResourceServiceOptions {
 }
 
 export interface ComposerSourceScope {
+  editMessageId?: string
   branchId: string | null
   conversationId: string | null
   spaceId: string | null
@@ -262,7 +263,8 @@ export class ComposerResourceService {
       const resourceIds = getBuddyUserContentResourceIds(content)
       if (resourceIds.length > BUDDY_ATTACHMENT_COUNT_LIMIT)
         throw new AttachmentError('VALIDATION_FAILED')
-      const resources = resourceIds.map((resourceId) => {
+      const inherited = this.#editAttachments(scope, content.panelResourceIds)
+      const resources = resourceIds.filter(id => !inherited.has(id)).map((resourceId) => {
         const candidate = this.#repository.findById(resourceId)
         const resource = this.#requireOwned({ draftId: candidate?.draftId === legacyResourceDraftId ? legacyResourceDraftId! : draftId, resourceId })
         if (resource.state !== 'ready')
@@ -284,6 +286,8 @@ export class ComposerResourceService {
           throw new Error('COMPOSER_INPUT_SETTLED')
         if (!sameLinuxWorkspace(linux, workspace()))
           throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+        if (inherited.size && !sameAttachments(inherited, this.#editAttachments(scope, content.panelResourceIds)))
+          throw new AttachmentError('ATTACHMENT_NOT_FOUND')
         for (const resource of resources) {
           if (resource.source && 'workspaceReference' in resource.source) {
             const reference = resource.source.workspaceReference
@@ -315,9 +319,9 @@ export class ComposerResourceService {
         return promise
       }
       try {
-        const result: BuddyUserMessageResourceSnapshot[] = []
+        const result: BuddyUserMessageResourceSnapshot[] = Array.from(inherited, ([resourceId, attachment]) => ({ resourceId, attachmentId: attachment.id }))
         const orderedResources = resources.toSorted((left, right) => Number(isNewLocalReference(left)) - Number(isNewLocalReference(right)))
-        let totalBytes = 0
+        let totalBytes = Array.from(inherited.values()).reduce((sum, attachment) => sum + attachment.sizeBytes, 0)
         for (const resource of orderedResources) {
           if (resource.source && 'workspaceReference' in resource.source) {
             const reference = resource.source.workspaceReference
@@ -500,6 +504,23 @@ export class ComposerResourceService {
     return { attachmentId: null, bytes: Uint8Array.from(bytes), metadata }
   }
 
+  #editAttachments(scope: ComposerSourceScope, selected: readonly string[]) {
+    const attachments = new Map<string, AttachmentRecord>()
+    const { conversationId, branchId, editMessageId: messageId } = scope
+    if (!messageId || !conversationId || !branchId || !selected.length)
+      return attachments
+    const source = { conversationId, branchId, messageId }
+    const content = readBuddyUserMessageContent(this.#requireHistoryInput(source).content)
+    if (!content)
+      return attachments
+    for (const { resourceId, attachmentId } of content.resourceSnapshots) {
+      if (!attachmentId || !selected.includes(resourceId) || !content.userContent.panelResourceIds.includes(resourceId))
+        continue
+      attachments.set(resourceId, this.#messageAttachment({ ...source, attachmentId }))
+    }
+    return attachments
+  }
+
   #resolveMessageResource(source: BuddyMessageResourceSource): BuddyUserMessageResourceSnapshot {
     const message = this.#requireHistoryInput(source)
     const snapshot = readBuddyUserMessageContent(message.content)?.resourceSnapshots.find(item => item.resourceId === source.resourceId)
@@ -590,6 +611,10 @@ export class ComposerResourceService {
 
   #resolveMessageInput(source: BuddyMessageInputSource): AttachmentRecord {
     this.#requireHistoryInput(source)
+    return this.#messageAttachment(source)
+  }
+
+  #messageAttachment(source: BuddyMessageInputSource): AttachmentRecord {
     const [attachment] = this.#attachments.getInputMetadata([source.attachmentId], source.conversationId)
     if (!attachment || attachment.messageId !== source.messageId)
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
@@ -901,6 +926,10 @@ export class ComposerResourceService {
 
 function isLiveReference(source: BuddyComposerSourceOrigin): source is BuddyLocalResourceOrigin | { workspaceReference: BuddyWorkspaceResource } {
   return 'localReference' in source || 'workspaceReference' in source
+}
+
+function sameAttachments(before: Map<string, AttachmentRecord>, after: Map<string, AttachmentRecord>) {
+  return before.size === after.size && Array.from(before).every(([id, file]) => file.id === after.get(id)?.id)
 }
 
 function isNewLocalReference(resource: ComposerResourceRecord): boolean {

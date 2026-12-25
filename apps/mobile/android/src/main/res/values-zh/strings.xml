@@ -108,7 +108,6 @@
     <string name="mobile_history_location">正在阅读历史位置</string>
     <string name="mobile_return_latest">回到最新</string>
     <string name="mobile_load_earlier">加载更早消息</string>
-    <string name="mobile_history_input">正在编辑独立的历史输入</string>
     <string name="mobile_exit_history_input">返回普通输入</string>
     <string name="mobile_sync_required">等待当前任务同步完成，输入已保留。</string>
     <string name="mobile_sync_failed_input">任务同步失败，请先重试同步；输入已保留。</string>
