@@ -1,10 +1,13 @@
 package app.uselexora.mobile
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Bundle
+import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -15,6 +18,7 @@ import app.uselexora.mobile.protocol.ProtocolSchemas
 import app.uselexora.mobile.storage.LocalStore
 import app.uselexora.mobile.ui.ApprovalDialog
 import app.uselexora.mobile.ui.MainActivity
+import app.uselexora.mobile.ui.MobileAction
 import app.uselexora.mobile.ui.MobileAppearance
 import app.uselexora.mobile.ui.MobileQuestions
 import okhttp3.CertificatePinner
@@ -146,12 +150,88 @@ class MobileDialogUiInstrumentedTest {
         }
     }
 
+    @Test fun keyboardKeepsQuestionActionsAndUnderlyingComposerInPlace() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.uiAutomation
+        val originalFlags = automation.serviceInfo.flags
+        val schemas = MobileApplication.schemas(context)
+        QuestionFixture(schemas).use { fixture ->
+            LocalStore(context).use { store ->
+                val question = JSONObject(fixture.question.toString()).put("id", UUID.randomUUID().toString())
+                val key = "${fixture.client.identity!!.partition}:${question.getString("id")}"
+                try {
+                    automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+                    ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).putExtra("fixture", true)).use { scenario ->
+                        val ready = AtomicBoolean()
+                        lateinit var questions: MobileQuestions
+                        lateinit var composer: View
+                        scenario.onActivity { activity ->
+                            activity.handleAction(MobileAction.NewTask, null)
+                            questions = MobileQuestions(activity, store, schemas, work = { error("Unexpected submission") },
+                                ui = { activity.runOnUiThread(it) }, changed = { ready.set(it.isNotEmpty()) }, notice = {})
+                            questions.bind(fixture.client, "task", "branch")
+                        }
+                        fun composerY(): Int {
+                            val xy = IntArray(2)
+                            instrumentation.runOnMainSync { composer.getLocationOnScreen(xy) }
+                            return xy[1]
+                        }
+                        fun keyboardTop(): Int? = automation.windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                            ?.let { Rect().apply { it.getBoundsInScreen(this) }.top }
+                        fun field() = findNode { it.isVisibleToUser && it.isFocused && it.className == "android.widget.EditText" }
+                        MobileUiTestDriver.waitUntil { ready.get() && MobileUiTestDriver.existsTag("composer-compact") }
+                        scenario.onActivity { composer = it.findViewById(MainActivity.INPUT_ID) }
+                        val before = composerY()
+                        val title = mobileText(R.string.confirm_question, "Lexora")
+                        val submit = mobileText(R.string.question_submit)
+                        fun verifyEditing() {
+                            scenario.onActivity { questions.show(question) }
+                            MobileUiTestDriver.waitUntil { MobileUiTestDriver.exists(submit) }
+                            if (question.getJSONArray("questions").length() > 1) MobileUiTestDriver.click("改短")
+                            else MobileUiTestDriver.waitUntil {
+                                findNode { it.isVisibleToUser && it.className == "android.widget.EditText" }?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                            }
+                            MobileUiTestDriver.waitUntil { keyboardTop() != null && field() != null }
+                            automation.waitForIdle(250, 5000)
+                            val header = requireNotNull(MobileUiTestDriver.bounds(title))
+                            val footer = requireNotNull(MobileUiTestDriver.bounds(submit))
+                            assertTrue("$footer overlaps keyboard ${keyboardTop()}", footer.bottom <= requireNotNull(keyboardTop()))
+                            for (answer in listOf("输入", "输入第一行\n继续写第二行\n第三行\n第四行", "改短")) {
+                                setAnswerText(answer, focused = true)
+                                MobileUiTestDriver.waitUntil { field()?.text?.toString() == answer }
+                                automation.waitForIdle(250, 5000)
+                                val geometry = "lines=${answer.lines().size} ime=${keyboardTop()}"
+                                assertEquals(geometry, header.top, MobileUiTestDriver.bounds(title)?.top)
+                                assertEquals(geometry, footer.bottom, MobileUiTestDriver.bounds(submit)?.bottom)
+                                assertEquals(geometry, before, composerY())
+                                val bounds = Rect().apply { requireNotNull(field()).getBoundsInScreen(this) }
+                                assertTrue("$bounds outside question body", bounds.top >= header.bottom && bounds.bottom <= footer.top)
+                            }
+                            MobileUiTestDriver.click(mobileText(R.string.question_later))
+                            MobileUiTestDriver.waitUntil { keyboardTop() == null && !MobileUiTestDriver.exists(submit) }
+                        }
+                        try {
+                            verifyEditing()
+                            val first = JSONObject().put("id", "first").put("kind", "text").put("question", "还有什么补充？").put("options", JSONArray())
+                            question.put("questions", JSONArray().put(first).put(question.getJSONArray("questions").getJSONObject(0)))
+                            verifyEditing()
+                        } finally { scenario.onActivity { questions.close() } }
+                    }
+                } finally {
+                    automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
+                    context.getSharedPreferences("question-inputs", android.content.Context.MODE_PRIVATE).edit().remove(key).commit()
+                }
+            }
+        }
+    }
+
     private fun isChecked(label: String): Boolean = findNode {
         it.isVisibleToUser && it.className?.toString() == "android.widget.CheckBox" && it.text?.toString()?.startsWith(label) == true
     }?.isChecked == true
 
-    private fun setAnswerText(value: String) = MobileUiTestDriver.waitUntil {
-        val edit = findNode { it.isVisibleToUser && it.className?.toString() == "android.widget.EditText" } ?: return@waitUntil false
+    private fun setAnswerText(value: String, focused: Boolean = false) = MobileUiTestDriver.waitUntil {
+        val edit = findNode { it.isVisibleToUser && (!focused || it.isFocused) && it.className?.toString() == "android.widget.EditText" } ?: return@waitUntil false
         edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) })
     }
 

@@ -19,6 +19,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -393,6 +396,12 @@ class MobileQuestions(
             val skin = rememberMobileDialogSkin()
             val colors = MaterialTheme.colorScheme
             val scroll = rememberScrollState()
+            val density = LocalDensity.current
+            var editing by remember { mutableStateOf<String?>(null) }
+            var bodyHeight by remember { mutableStateOf(0.dp) }
+            val bodySize = if (editing != null && bodyHeight > 0.dp) {
+                Modifier.height(bodyHeight)
+            } else Modifier.onSizeChanged { bodyHeight = with(density) { it.height.toDp() } }
             val busy = busyState.value
             val checkingOriginal = checkingOriginalState.value
             val editable = !busy && !checkingOriginal
@@ -435,6 +444,7 @@ class MobileQuestions(
                         modifier = Modifier
                             .weight(1f, fill = false)
                             .fillMaxWidth()
+                            .then(bodySize)
                             .verticalScroll(scroll)
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -501,7 +511,10 @@ class MobileQuestions(
                                         persist()
                                     },
                                     enabled = editable,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                                        if (it.isFocused) editing = spec.id
+                                        else if (editing == spec.id) editing = null
+                                    },
                                     minLines = if (spec.kind == "text") 2 else 1,
                                     maxLines = 5,
                                     shape = skin.cardShape,
