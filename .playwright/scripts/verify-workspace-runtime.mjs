@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { inspectLinuxDirectory, inspectLinuxInstallation, inspectWslDirectory, prepareReleasedLinuxRuntime, prepareWslWorkspaceRuntime, probeWslIdentity, readLinuxFileBytes, searchLinuxFiles, spawnLinuxFileService, spawnLinuxShellSupervisor, startWslFileService, statLinuxPath, verifyRuntimeProbe } from '../../apps/buddy/platform/linuxWorkspace/workspaceRuntime.ts'
+import { inspectLinuxDirectory, inspectLinuxInstallation, inspectWslDirectory, prepareReleasedLinuxRuntime, prepareWslWorkspaceRuntime, probeWslIdentity, readLinuxFileBytes, resolveSshFileOwner, searchLinuxFiles, spawnLinuxFileService, spawnLinuxShellSupervisor, startWslFileService, statLinuxPath, verifyRuntimeProbe } from '../../apps/buddy/platform/linuxWorkspace/workspaceRuntime.ts'
 import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from '../../apps/buddy/platform/linuxWorkspace/workspaceRuntimeDownload.ts'
 import { fileEngineReady, terminalReady } from '../../apps/buddy/platform/native/workspaceProtocol.ts'
 import { SshHostStore } from '../../apps/buddy/platform/ssh/sshHosts.ts'
@@ -276,6 +276,8 @@ async function verifySsh(archive, alias, bootstrap, version) {
     assert.ok(installed.candidates.some(candidate => candidate.sha256 === runtime.release.sha256))
     await hosts.update({ action: 'import', workspace })
     await hosts.authorize(workspace)
+    const owners = [randomUUID(), randomUUID()]
+    const resolveOwner = owner => resolveSshFileOwner(runtime, profile, owner, bootstrap, signal)
     const root = await fixture('mktemp -d /tmp/lexora-ssh-XXXXXXXX')
     assert.match(root, /^\/tmp\/lexora-ssh-[A-Za-z0-9]+$/)
     try {
@@ -285,12 +287,25 @@ async function verifySsh(archive, alias, bootstrap, version) {
       await assert.rejects(statLinuxPath({ ...workspace, identity: '0'.repeat(64) }, root, bootstrap), { message: 'SSH_IDENTITY_CHANGED' })
       await assert.rejects(statLinuxPath({ ...workspace, uid: workspace.uid + 1 }, root, bootstrap), { message: 'SSH_IDENTITY_CHANGED' })
       await assert.rejects(statLinuxPath(workspace, fullPath, bootstrap), { message: 'FILE_NOT_FOUND' })
-      const open = () => spawnLinuxFileService(runtime, profile, bootstrap, signal)
+      const open = (lifetime = signal) => spawnLinuxFileService(runtime, profile, bootstrap, lifetime)
       const register = { type: 'register', key: 'workspace', path: root }
       const operationId = randomUUID()
       const request = { root: 'workspace', path: filename, operationId, action: { kind: 'createFile' } }
       const mutation = { type: 'mutate', request }
+      assert.deepEqual(await Promise.all(owners.map(resolveOwner)), owners)
       assert.equal((await fileCommands([register, mutation], open))[1].result.status, 'applied')
+      const claimed = await Promise.all(owners.map(resolveOwner))
+      const winner = claimed.indexOf(profile)
+      assert.notEqual(winner, -1)
+      const separate = owners[1 - winner]
+      assert.equal(claimed[1 - winner], separate)
+      await verifyExternalChange(open, root, async () => {
+        const create = { ...request, operationId: randomUUID(), path: 'parallel' }
+        const results = await fileCommands([register, { type: 'query', operationId }, { type: 'mutate', request: create }], () => spawnLinuxFileService(runtime, separate, bootstrap, signal))
+        assert.equal(results[1].result, null)
+        assert.equal(results[2].result.status, 'applied')
+      })
+      assert.deepEqual(await Promise.all(owners.map(resolveOwner)), claimed)
       await fixture('printf retained > "$1"; ln -s /etc/hostname "$2/escape"; mkdir "$2/.ssh"; printf retained > "$2/.ssh/ignored.txt"', fullPath, root)
       const recovered = await fileCommands([register, { type: 'query', operationId }, mutation, { type: 'read', root: 'workspace', path: filename }], open)
       assert.equal(recovered[1].result.operationId, operationId)
@@ -310,7 +325,7 @@ async function verifySsh(archive, alias, bootstrap, version) {
       writeOutput(`Verified OpenSSH discovery, enable/disable, identity, file transfer, symlink denial, search, offline operation recovery and supervised shell (${target})`)
     }
     finally {
-      await fixture('rm -rf -- "$1" "$HOME/.local/share/lexora/workspace-runtime/state/$2"', root, profile)
+      await fixture('rm -rf -- "$1"; shift; for id do rm -rf -- "$HOME/.local/share/lexora/workspace-runtime/state/$id"; done', root, profile, ...owners)
     }
   }
   finally {
@@ -524,6 +539,12 @@ async function main() {
     const escaped = commands([register, { type: 'read', root: 'workspace', path: '../outside' }])
     assert.ok(escaped[1].error)
     const installed = join(base, 'versions', digest)
+    const original = await stat(installed)
+    run('install', { input: bytes })
+    assert.equal((await stat(installed)).ino, original.ino)
+    await writeFile(join(installed, 'lexora-buddy-terminal'), 'damaged')
+    run('install', { input: bytes })
+    assert.notEqual((await stat(installed)).ino, original.ino)
     for (const binary of ['lexora-buddy-process-control', 'lexora-buddy-terminal', 'search-tools/rg']) {
       await chmod(join(installed, binary), 0o600)
       assert.equal(run('check', { status: 4 }), 'WORKSPACE_RUNTIME_DAMAGED\n')
