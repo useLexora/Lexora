@@ -1,0 +1,46 @@
+[package]
+name = "lexora-buddy-agent"
+
+version.workspace = true
+
+edition.workspace = true
+
+publish.workspace = true
+
+license = "AGPL-3.0-only"
+
+[dependencies]
+lexora-agent-core.workspace = true
+
+lexora-ai.workspace = true
+
+lexora-agent-session.workspace = true
+
+async-trait.workspace = true
+
+base64.workspace = true
+
+futures.workspace = true
+
+serde.workspace = true
+
+serde_json = { workspace = true, features = [ "preserve_order" ] }
+tokio = { workspace = true, features = [
+  "rt-multi-thread",
+  "sync",
+  "time",
+  "macros"
+] }
+
+tokio-util.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+ring = "0.17"
+
+tempfile.workspace = true
+
+[lints]
+workspace = true

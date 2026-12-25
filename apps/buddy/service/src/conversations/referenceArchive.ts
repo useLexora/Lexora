@@ -1,5 +1,5 @@
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { Static } from 'typebox'
+import type { ToolDefinition } from '../agent/contracts/session'
 import type { AttachmentZip, ZipMember } from './attachmentZip'
 import type { ReferenceSnapshotAccess } from './ReferenceSnapshotAccess'
 import { Buffer } from 'node:buffer'

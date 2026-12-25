@@ -5,10 +5,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAssistantMessageEventStream, InMemoryCredentialStore } from '@earendil-works/pi-ai'
-import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
+import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createBuddyInputReference, readBuddyInputReference } from '../../context/BuddyInputReference'
+import { createIsolatedBuddySession } from '../../sessions/__tests__/isolatedBuddySession'
 import { createReusableBuddySession } from '../../sessions/createReusableBuddySession'
 import { createChatQueueExtension } from '../chatQueueExtension'
 import { createInputReferenceExtension } from '../inputReferenceExtension'
@@ -19,7 +20,7 @@ afterEach(async () => {
     await cleanup()
 })
 
-describe('native Pi follow-up extension', () => {
+describe('native Buddy follow-up extension', () => {
   it('continues one prompt as B steering, A follow-up and C follow-up across real tool cycles', async () => {
     const f = await fixture({ toolCalls: [1, 3] })
     const completion = f.prompt()
@@ -45,6 +46,21 @@ describe('native Pi follow-up extension', () => {
     expect(messages.map(readBuddyInputReference).filter(Boolean).map(input => input!.messageId)).toEqual(['initial', 'B', 'A', 'C'])
     expect(f.contexts[2]!.messages.some(message => message.role === 'user' && Array.isArray(message.content) && message.content.some(block => block.type === 'image'))).toBe(true)
     expect(JSON.stringify(messages)).not.toContain('offline-image-bytes')
+    expect(f.session.agent.hasQueuedMessages()).toBe(false)
+  })
+
+  it('takes one steering input at a time before a follow-up queued at agent_end', async () => {
+    const f = await fixture({ validate: async () => {
+      if (f.pending.length !== 3)
+        return
+      for (const id of f.pending.splice(1))
+        expect(f.reusable.steer?.(() => f.reference(id))).toBe(true)
+    } })
+    await f.prompt()
+    expect(f.contexts.map(context => context.messages.filter(message => message.role === 'user').length))
+      .toEqual([1, 2, 3, 4])
+    expect(f.events.filter(event => event.startsWith('user:')))
+      .toEqual(['user:initial', 'user:B', 'user:C', 'user:A'])
     expect(f.session.agent.hasQueuedMessages()).toBe(false)
   })
 
@@ -145,18 +161,19 @@ async function fixture(options: {
     images: id === 'A' ? [{ attachmentId: 'a-image', mimeType: 'image/png' }] : [],
   })
   let enqueue: (prepare: () => BuddyInputReferenceV1) => boolean = () => false
-  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } })
-  const agentDir = join(root, 'agent')
-  const resourceLoader = new DefaultResourceLoader({
+  const { session, shutdown } = await createIsolatedBuddySession({
     cwd: root,
-    agentDir,
-    settingsManager,
-    noExtensions: true,
-    noSkills: true,
-    noPromptTemplates: true,
-    noThemes: true,
-    noContextFiles: true,
-    extensionFactories: [
+    canonicalRoot: root,
+    agentDir: join(root, 'agent'),
+    conversationsDirectory: join(root, 'conversations'),
+    conversationId: 'queue',
+    branchId: 'queue',
+    approvalPolicy: 'policy',
+    executionProfile: 'workspace_write',
+    model,
+    modelRuntime: runtime,
+    resources: { skillReadRoots: [], skillReferences: [], approvedSkills: [], context: { agentsFiles: [], diagnostics: [] }, directoryContext: '', revision: 'empty' },
+    inProcessExtensions: [
       createInputReferenceExtension(inputReferences),
       createChatQueueExtension({
         getRunContext: () => runContext.current,
@@ -173,8 +190,8 @@ async function fixture(options: {
           }
         },
       }),
-      { name: 'offline-tool', factory(pi) {
-        pi.registerTool({ name: 'probe', label: 'Probe', description: 'Offline gated tool', parameters: Type.Object({}), async execute(_id, _parameters, signal) {
+      { name: 'lexora-offline-tool', factory(pi) {
+        pi.registerTool({ name: 'lexora_probe', label: 'Probe', description: 'Offline gated tool', parameters: Type.Object({}), async execute(_id, _parameters, signal) {
           events.push('tool')
           toolStarted.resolve()
           signal?.addEventListener('abort', () => toolRelease.resolve(), { once: true })
@@ -184,14 +201,14 @@ async function fixture(options: {
       } },
     ],
   })
-  await resourceLoader.reload()
-  const { session } = await createAgentSession({ cwd: root, agentDir, modelRuntime: runtime, model, settingsManager, sessionManager: SessionManager.inMemory(root), resourceLoader, tools: ['probe'] })
-  await session.bindExtensions({ mode: 'rpc' })
+  session.settingsManager.setRetryEnabled(false)
+  session.settingsManager.setCompactionEnabled(false)
+  session.setActiveToolsByName(['lexora_probe'])
   session.agent.streamFunction = (requestModel, context) => {
     contexts.push(JSON.parse(JSON.stringify(context)))
     const index = contexts.length
     return terminalStream(requestModel, options.toolCalls?.includes(index)
-      ? { stopReason: 'toolUse', content: [{ type: 'toolCall', id: `call-${index}`, name: 'probe', arguments: {} }] }
+      ? { stopReason: 'toolUse', content: [{ type: 'toolCall', id: `call-${index}`, name: 'lexora_probe', arguments: {} }] }
       : { stopReason: options.stopReason ?? 'stop' })
   }
   const reusable = createReusableBuddySession({
@@ -201,7 +218,7 @@ async function fixture(options: {
     skillReferences: [skill],
     assertModelAccess: async () => model,
     materializeInput: async input => [{ type: 'text', text: input.prompt }, ...input.images.map(image => ({ type: 'image' as const, mimeType: image.mimeType, data: 'offline-image-bytes' }))],
-    shutdown: async () => { session.dispose() },
+    shutdown,
   })
   enqueue = prepare => reusable.followUp!(prepare, options.skillMismatch ? [{ ...skill, revision: 'two' }] : [])
   await reusable.activateTurn({ generation: 0, deferQueuedInputs: options.deferQueuedInputs, runId: 'run-initial', model: model.id, provider: model.provider, contextWindow: null, maxTokens: null, signal: controller.signal, flushProjectedEvents: async () => {}, onToolExecutionAuthorized: async () => {}, onToolExecutionDenied: async () => {} })
@@ -217,7 +234,7 @@ async function fixture(options: {
     controller.abort()
     toolRelease.resolve()
     await reusable.abort()
-    session.dispose()
+    await shutdown('quit')
     await rm(root, { recursive: true, force: true })
   })
   return { session, reusable, controller, pending, reference, events, contexts, toolStarted, toolRelease, prompt: () => reusable.prompt('initial', { source: 'rpc', inputReference: reference('initial') }) }

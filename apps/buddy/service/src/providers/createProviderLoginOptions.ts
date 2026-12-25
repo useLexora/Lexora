@@ -1,4 +1,4 @@
-import type { LoginOptions } from '@earendil-works/pi-ai'
+import type { LoginOptions } from '../agent/contracts/ai'
 import type { WorkspaceRepository } from '../storage/workspaceRepository'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'

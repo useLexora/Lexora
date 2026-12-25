@@ -19,3 +19,18 @@ export function registerContextReader(factory: Factory, handlers?: readonly obje
 export function onlyContextReaders(handlers: readonly object[]): boolean {
   return handlers.every(handler => readers.has(handler))
 }
+
+// These internal callbacks do not read or append journal entries between
+// the opening system delta and the user's message. Preserve that property
+// across our registration wrappers, never infer it from an extension name.
+const inputObservers = new WeakSet<object>()
+
+export function inputObserver<T extends object>(handler: T, wrapped?: object): T {
+  if (!wrapped || inputObservers.has(wrapped))
+    inputObservers.add(handler)
+  return handler
+}
+
+export function observesInputOnly(handler: object): boolean {
+  return inputObservers.has(handler)
+}

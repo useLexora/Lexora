@@ -1,9 +1,3 @@
-import type {
-  Api,
-  AssistantMessage,
-  Model,
-  UserMessage,
-} from '@earendil-works/pi-ai'
 import type { AttachmentService } from '../../../attachments/AttachmentService'
 import type { ProviderExecutionModelResolver } from '../../../providers/ProviderExecutionModelResolver'
 import type { ConversationHistoryRepository, MessageRecord } from '../../../storage/conversationHistoryRepository'
@@ -11,6 +5,12 @@ import type { RunInputRepository } from '../../../storage/runInputRepository'
 import type { RunRecord } from '../../../storage/runRecord'
 import type { RunRepository } from '../../../storage/runRepository'
 import type { UsageRepository } from '../../../storage/usageRepository'
+import type {
+  Api,
+  AssistantMessage,
+  Model,
+  UserMessage,
+} from '../../contracts/ai'
 import { BuddyAgentRunError } from '../../../runs/runError'
 import { readBuddyInputReference } from '../../context/BuddyInputReference'
 import { isRejectedModelInput, rejectedBuddyInputMessage } from '../../context/prepareBuddyInputHistory'

@@ -1,5 +1,5 @@
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
 import type { ExecutionMailboxMessage, ExecutionMailboxReceipt } from '../../../../shared/executions/executionApi'
+import type { AgentSession } from '../contracts/session'
 import type { BuddyExtensionRunContext, BuddyExtensionRunContextStore } from '../extensions/BuddyExtensionRunContext'
 import { EXECUTION_MAILBOX_ENTRY_TYPE, executionMailboxMessageSchema, executionMailboxReceiptSchema } from '../../../../shared/executions/executionApi'
 import { BuddyAgentRunError } from '../../runs/runError'

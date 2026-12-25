@@ -98,6 +98,66 @@ describe('native SDK writes to the SQLite session tree', () => {
     expect(manager.getLeafId()).toBe(entries[2]!.id)
   })
 
+  it('commits a generated system patch and the user input together before the first request', async () => {
+    const { sql, create, manager, persisted } = await fixture()
+    const session = await create()
+    const read = () => persisted().flatMap(entry => entry.type === 'message' ? [entry.message.role] : [])
+    const beforeProvider: string[][] = []
+    const stream = session.agent.streamFunction!
+    session.agent.streamFunction = (...args) => {
+      beforeProvider.push(read())
+      return stream(...args)
+    }
+    sql.mockClear()
+    await session.prompt('First')
+    expect(beforeProvider).toEqual([['system', 'user']])
+    expect(read()).toEqual(['system', 'user', 'assistant'])
+    expect(sql.mock.calls.filter(([sql]) => sql === 'COMMIT')).toHaveLength(2)
+    expect(manager.getEntries()).toEqual(persisted())
+  })
+
+  it('rolls back the system patch with rejected input and leaves the session unchanged', async () => {
+    const { database, sql, create, manager, persisted } = await fixture()
+    const session = await create()
+    const original = persisted()
+    database.exec(`CREATE TEMP TRIGGER reject_input BEFORE INSERT ON session_entries
+      WHEN json_extract(NEW.entry_json, '$.message.role') = 'user'
+      BEGIN SELECT RAISE(ABORT, 'input rejected'); END`)
+    sql.mockClear()
+    await expect(session.prompt('First')).rejects.toThrow()
+    expect(sql.mock.calls).toEqual([['BEGIN IMMEDIATE'], ['ROLLBACK']])
+    expect(manager.getEntries()).toEqual(original)
+    expect(persisted()).toEqual(original)
+    expect(session.messages).toEqual([])
+  })
+
+  it.each(['extension', 'subscriber'])('keeps the committed system patch visible to a custom %s', async (kind) => {
+    const { create, persisted } = await fixture()
+    const seen: string[][] = []
+    function inspect() {
+      seen.push(persisted().flatMap(entry => entry.type === 'message' ? [entry.message.role] : []))
+    }
+    const session = await create(kind === 'extension'
+      ? [{
+          name: 'lexora-read-journal',
+          factory(pi) {
+            pi.on('message_end', ({ message }) => {
+              if (message.role === 'user')
+                inspect()
+            })
+          },
+        }]
+      : [])
+    if (kind === 'subscriber') {
+      session.subscribe((event) => {
+        if (event.type === 'message_start' && event.message.role === 'user')
+          inspect()
+      })
+    }
+    await session.prompt('First')
+    expect(seen).toEqual([['system']])
+  })
+
   it('leaves no model change behind when the thinking level is rejected', async () => {
     const { database, sql, create, manager, persisted, rootId } = await fixture()
     const original = persisted()

@@ -9,20 +9,14 @@ import { resolveBuddyOutputPaths } from './output-paths.mjs'
 import { resolveBuildTarget } from './targets.mjs'
 
 const repoRoot = resolve(import.meta.dirname, '../../..')
-// Each agent crate owns its lockfile and test suite outside the native workspace.
-const nativeManifests = ['Cargo.toml', 'agent-core/Cargo.toml', 'pi-ai/Cargo.toml', 'pi-coding-agent/Cargo.toml', 'pi-desktop/Cargo.toml', 'pi-session/Cargo.toml']
+const nativeManifest = ['--manifest-path', 'apps/buddy/native/Cargo.toml']
+const nativeOptions = ['--locked', ...nativeManifest, '--target-dir', 'apps/buddy/.output/build/native', '--workspace']
 const qualitySteps = [
   ['Lint workspace', 'pnpm', ['--filter', '@uselexora/lexora-buddy', 'lint']],
   ['Type-check workspace', 'pnpm', ['--filter', '@uselexora/lexora-buddy', 'type-check']],
-  ...nativeManifests.flatMap((name) => {
-    const manifest = ['--manifest-path', `apps/buddy/native/${name}`]
-    const options = ['--locked', ...manifest, '--target-dir', 'apps/buddy/.output/build/native', '--workspace']
-    return [
-      [`Native format (${name})`, 'cargo', ['fmt', ...manifest, '--all', '--', '--check']],
-      [`Native clippy (${name})`, 'cargo', ['clippy', ...options, '--all-targets', '--', '-D', 'warnings']],
-      [`Native tests (${name})`, 'cargo', ['test', ...options]],
-    ]
-  }),
+  ['Native format', 'cargo', ['fmt', ...nativeManifest, '--all', '--', '--check']],
+  ['Native clippy', 'cargo', ['clippy', ...nativeOptions, '--all-targets', '--', '-D', 'warnings']],
+  ['Native tests', 'cargo', ['test', ...nativeOptions]],
 ]
 const packageSteps = {
   dmg: ['macOS DMG package', 'pnpm', ['--filter', '@uselexora/lexora-buddy', 'package:macos']],

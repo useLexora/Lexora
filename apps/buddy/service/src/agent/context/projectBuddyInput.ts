@@ -1,5 +1,5 @@
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
 import type { InputModel } from '../../providers/modelCapabilities'
+import type { AgentSession } from '../contracts/session'
 import type { BuddyInputReferenceV1 } from './BuddyInputReference'
 import { supportsModelFileInput } from '../../providers/modelCapabilities'
 import { base64BytesLength, getModelImageLimits, getModelImageResize } from '../../providers/modelInputBudget'

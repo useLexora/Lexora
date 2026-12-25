@@ -1,5 +1,5 @@
 import type { AssistantMessage, Context, ImageContent, UserMessage } from '@earendil-works/pi-ai'
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { AgentSession } from '../../contracts/session'
 import type { BuddyExtensionRunContextStore } from '../../extensions/BuddyExtensionRunContext'
 import type { BuddyInProcessExtension } from '../../extensions/BuddyInProcessExtension'
 import type { BuddyInputReferenceMessage } from '../BuddyInputReference'

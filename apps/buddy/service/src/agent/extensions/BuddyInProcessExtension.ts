@@ -1,4 +1,4 @@
-import type { InlineExtension } from '@earendil-works/pi-coding-agent'
+import type { InlineExtension } from '../contracts/session'
 
 export interface BuddyInProcessExtension {
   factory: Exclude<InlineExtension, (...arguments_: never[]) => unknown>['factory']

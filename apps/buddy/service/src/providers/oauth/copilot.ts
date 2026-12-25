@@ -1,4 +1,4 @@
-import type { OAuthCredential, ProviderAuthInteraction } from '@earendil-works/pi-ai'
+import type { OAuthCredential, ProviderAuthInteraction } from '../../agent/contracts/ai'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 import { builtinModels } from '../nativeCatalog'

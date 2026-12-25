@@ -1,4 +1,4 @@
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { ToolDefinition } from '../../agent/contracts/session'
 import type { BuddyCapability } from '../../agent/extensions/BuddyCapability'
 import type { BuddyInProcessExtension } from '../../agent/extensions/BuddyInProcessExtension'
 import type { BuddyMcpTools } from './McpConnectorService'

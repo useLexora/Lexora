@@ -1,5 +1,5 @@
-import type { ToolResultMessage } from '@earendil-works/pi-ai'
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { ToolResultMessage } from '../contracts/ai'
+import type { AgentSession } from '../contracts/session'
 import { z } from 'zod'
 import { imageBlobReferenceSchema } from '../../attachments/ImageBlobStore'
 

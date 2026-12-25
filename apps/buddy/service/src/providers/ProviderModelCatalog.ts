@@ -1,10 +1,10 @@
-import type { Api, Model, Provider } from '@earendil-works/pi-ai'
 import type { ExtensionModel } from '../../../shared/extensions/extensionChat'
 import type { ModelCapabilityOverrides } from '../../../shared/providers/providerCapabilities'
 import type { ModelCatalogReference } from '../../../shared/providers/providerCatalog'
 import type { ServiceModelMetadata } from '../../../shared/providers/providerDiscovery'
 import type { ProviderModelInput } from '../../../shared/providers/providerInput'
 import type { ProviderModelType } from '../../../shared/providers/providerModelType'
+import type { Api, Model, Provider } from '../agent/contracts/ai'
 import type {
   ProviderConfigRecord,
   ProviderConfigRepository,

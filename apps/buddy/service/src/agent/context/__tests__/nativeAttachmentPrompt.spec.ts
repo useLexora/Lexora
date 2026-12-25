@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/pi-ai'
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
 import type { InputModel } from '../../../providers/modelCapabilities'
+import type { AgentSession } from '../../contracts/session'
 import { Buffer } from 'node:buffer'
 import { getCurrentSystemPrompt, getCurrentTools, normalizeContext } from '@earendil-works/pi-ai'
 import { streamSimple } from '@earendil-works/pi-ai/compat'

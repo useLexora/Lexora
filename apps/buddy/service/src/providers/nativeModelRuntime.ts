@@ -1,5 +1,5 @@
-import type { AnyModel, Api, AuthOperationOptions, CredentialStore, Model, ModelsRefreshOptions, ModelsRefreshResult, Provider, ProviderHeaders } from '@earendil-works/pi-ai'
-import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import type { AnyModel, Api, AuthOperationOptions, CredentialStore, Model, ModelsRefreshOptions, ModelsRefreshResult, Provider, ProviderHeaders } from '../agent/contracts/ai'
+import type { ModelRuntime } from '../agent/contracts/session'
 import type { ProviderRegistration } from './ProviderModelCatalog'
 import { normalizeContext } from '../agent/native/messages'
 import { lazyStream } from '../agent/native/stream'

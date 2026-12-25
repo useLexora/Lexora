@@ -1,6 +1,6 @@
-import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import type { OwnedProcessSettlement } from '../../../platform/process/supervisedShellProcess'
 import type { ShellProgram } from '../../../shared/shell/shellProgram'
+import type { BashOperations } from '../agent/contracts/session'
 import process from 'node:process'
 import { buildHostShellInvocation, createShellProgramEnvironment } from '../../../platform/process/shellPrograms'
 import { runSupervisedShellProcess } from '../../../platform/process/supervisedShellProcess'

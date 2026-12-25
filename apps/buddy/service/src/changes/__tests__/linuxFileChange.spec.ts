@@ -1,5 +1,5 @@
-import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { LinuxWorkspace } from '../../../../shared/spaces/linuxWorkspace'
+import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '../../agent/contracts/session'
 import type { BuddyExtensionRunContext } from '../../agent/extensions/BuddyExtensionRunContext'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'

@@ -1,6 +1,6 @@
-import type { AgentSession, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { PublicConversationMaterial } from '../../../conversations/publicConversationContext'
 import type { ConversationTreeRepository } from '../../../storage/conversationTreeRepository'
+import type { AgentSession, SessionManager } from '../../contracts/session'
 import { hasPublicMaterialContent, PUBLIC_CONTEXT_TYPE, publicConversationMaterialSchema } from '../../../conversations/publicConversationContext'
 import { BuddyAgentRunError } from '../../../runs/runError'
 import { readBuddyInputReference } from '../../context/BuddyInputReference'

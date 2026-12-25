@@ -1,10 +1,10 @@
-import type { AssistantMessage } from '@earendil-works/pi-ai'
+import type { AssistantMessage } from '../contracts/ai'
 import type {
   CacheWarmingStatus,
   ModelRuntime,
   SessionManager,
   SettingsManager,
-} from '@earendil-works/pi-coding-agent'
+} from '../contracts/session'
 import process from 'node:process'
 import { loadBinding } from './binding'
 import { nativeTurn } from './turn'

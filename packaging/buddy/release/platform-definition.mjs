@@ -11,14 +11,8 @@ export function desktopHostResources(target) {
 export const builtinSkills = definitions.skills
 
 export function excludedDependencyFiles(target) {
-  const tuiNative = 'node_modules/@earendil-works/pi-tui/native'
   const sandboxVendor = 'node_modules/@anthropic-ai/sandbox-runtime/vendor'
   return [
-    ...Object.values(OPERATING_SYSTEM).flatMap(platform => platform !== target.platform
-      ? [`!${tuiNative}/${platform}/**`]
-      : Object.values(CPU_ARCHITECTURE)
-          .filter(architecture => architecture !== target.architecture)
-          .map(architecture => `!${tuiNative}/${platform}/prebuilds/${platform}-${architecture}/**`)),
     ...(target.platform !== OPERATING_SYSTEM.Linux
       ? [`!${sandboxVendor}/**`]
       : Object.values(CPU_ARCHITECTURE)

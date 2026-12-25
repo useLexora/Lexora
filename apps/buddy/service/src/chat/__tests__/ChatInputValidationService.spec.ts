@@ -1,4 +1,4 @@
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { AgentSession } from '../../agent/contracts/session'
 import type { InputModel } from '../../providers/modelCapabilities'
 import type { AttachmentRecord } from '../../storage/attachmentRepository'
 import type { ChatInputValidationInput } from '../ChatInputValidationService'

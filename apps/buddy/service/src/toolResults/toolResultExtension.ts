@@ -1,5 +1,5 @@
-import type { JsonObject } from '@earendil-works/pi-ai'
 import type { Static } from 'typebox'
+import type { JsonObject } from '../agent/contracts/ai'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { SessionToolResults } from './SessionToolResults'
 import { Check } from 'typebox/value'

@@ -1,4 +1,4 @@
-import type { EditToolDetails, EditToolInput } from '@earendil-works/pi-coding-agent'
+import type { EditToolDetails, EditToolInput } from '../contracts/session'
 
 export interface ToolBinding {
   editText: (path: string, original: string, edits: EditToolInput['edits']) => { text: string, details: EditToolDetails }

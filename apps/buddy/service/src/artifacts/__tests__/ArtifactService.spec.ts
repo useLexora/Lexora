@@ -1,6 +1,6 @@
 import type { Model } from '@earendil-works/pi-ai'
-import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { DatabaseSync } from 'node:sqlite'
+import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '../../agent/contracts/session'
 import type { CapturedFileWriter } from '../../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
 import type { ArtifactEvent } from '../ArtifactService'

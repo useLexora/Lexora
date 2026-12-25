@@ -1,10 +1,3 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
-import type {
-  AgentSession,
-  CreateAgentSessionOptions,
-  LoadExtensionsResult,
-  SessionManager,
-} from '@earendil-works/pi-coding-agent'
 import type { BuddyServiceTier } from '../../../../shared/conversation/modelSelection'
 import type { BuddyApprovalPolicy } from '../../../../shared/permissions/approvalPolicy'
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
@@ -13,6 +6,13 @@ import type { ImageReader } from '../../images/ImageReadingService'
 import type { ExecutionPermissionSettings } from '../../permissions/permissionContract'
 import type { BuddyModelRuntime } from '../../providers/nativeModelRuntime'
 import type { BuddyInputReferenceV1 } from '../context/BuddyInputReference'
+import type { Api, Model } from '../contracts/ai'
+import type {
+  AgentSession,
+  CreateAgentSessionOptions,
+  LoadExtensionsResult,
+  SessionManager,
+} from '../contracts/session'
 import type { BuddyInProcessExtension } from '../extensions/BuddyInProcessExtension'
 import type { BuddySessionResources } from '../resources/BuddySessionResources'
 import type { BoundedContextDiagnostic } from '../resources/loadBoundedContextFiles'
@@ -88,16 +88,20 @@ export interface CreatedBuddySession {
 
 export type BuddyContextSnapshot = ReturnType<typeof createEstimatedContextUsage> | null
 
+function resolveSessionPaths({ canonicalRoot, cwd }: CreateBuddySessionOptions) {
+  // Share a lookup only for identical inputs within this operation. Resolving
+  // or normalizing either path first could erase a symlink traversal.
+  const root = realpath(canonicalRoot)
+  return Promise.all([root, cwd === canonicalRoot ? root : realpath(cwd)])
+}
+
 export async function createBuddySession(
   options: CreateBuddySessionOptions,
 ): Promise<CreatedBuddySession> {
   validateSessionIdentity(options.conversationId)
   validateSessionIdentity(options.branchId)
 
-  const [canonicalRoot, cwd] = await Promise.all([
-    realpath(options.canonicalRoot),
-    realpath(options.cwd),
-  ])
+  const [canonicalRoot, cwd] = await resolveSessionPaths(options)
   if (!containsCanonicalPath(canonicalRoot, cwd))
     throw new BuddySessionCreationError()
 
@@ -148,10 +152,7 @@ export async function createBuddyContextSnapshot(
   validateSessionIdentity(options.conversationId)
   validateSessionIdentity(options.branchId)
 
-  const [canonicalRoot, cwd] = await Promise.all([
-    realpath(options.canonicalRoot),
-    realpath(options.cwd),
-  ])
+  const [canonicalRoot, cwd] = await resolveSessionPaths(options)
   if (!containsCanonicalPath(canonicalRoot, cwd))
     throw new BuddySessionCreationError()
 
@@ -281,6 +282,7 @@ async function createConfiguredBuddySession(
     settingsManager,
     thinkingLevel: options.thinkingLevel,
   })
+  const hostPayload = result.session.agent.onPayload
   const platform = options.platform ?? process.platform
   const filterImages = result.session.agent.convertToLlm
   const applyImagePolicy = (messages: Awaited<ReturnType<typeof filterImages>>) =>
@@ -316,7 +318,8 @@ async function createConfiguredBuddySession(
     ) ?? previousPayload
   }
   markStandardPayload(result.session.agent.onPayload, model =>
-    !result.session.extensionRunner.hasHandlers('before_provider_request')
+    previousPayloadTransform === hostPayload
+    && !result.session.extensionRunner.hasHandlers('before_provider_request')
     && model.api !== 'openai-codex-responses'
     && (model.api !== 'openai-responses' || !options.getServiceTier?.()))
   return result

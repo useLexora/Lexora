@@ -43,13 +43,21 @@ interface SessionBinding extends ProviderBinding, ToolBinding, SessionTreeBindin
   NativeJournal: new (options: string, external: boolean, stored?: Uint8Array) => JournalDriver
 }
 
+// Reuse the loaded addon, but never retain a failed load or ignore a
+// different configured path (including a change of cwd for relative paths).
+let cached: { absolute: string, binding: SessionBinding } | undefined
+
 // Resolve lazily so loading extensions or discovering providers needs no session.
 export function loadBinding(): SessionBinding {
   const path = process.env.LEXORA_BUDDY_SESSION
   if (!path)
     throw new Error('Missing Buddy native session binding')
   const absolute = resolve(path)
-  return createRequire(absolute)(absolute)
+  if (cached?.absolute === absolute)
+    return cached.binding
+  const binding: SessionBinding = createRequire(absolute)(absolute)
+  cached = { absolute, binding }
+  return binding
 }
 
 export class NativeJournal {

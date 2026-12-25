@@ -1,7 +1,7 @@
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { ConnectorCredential, OAuthConnectorCredential } from '../../../../shared/connectors/connectorCredentials'
 import type { ConnectorRuntimeState, ConnectorToolSummary } from '../../../../shared/connectors/connectorState'
 import type { Event, ListenerErrorHandler } from '../../../../shared/events/Emitter'
+import type { ToolDefinition } from '../../agent/contracts/session'
 import type { BuddyCapabilityResourceRevision } from '../../agent/extensions/BuddyCapability'
 import type { BuddyToolDisclosurePolicy } from '../../agent/extensions/discovery/toolDiscoveryContract'
 import type { BuddyToolClassification } from '../../approvals/toolClassification'

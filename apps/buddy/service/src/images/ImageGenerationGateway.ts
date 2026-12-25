@@ -1,6 +1,6 @@
-import type { Api, ImageContent, Model } from '@earendil-works/pi-ai'
 import type { ImageGenerationErrorCode, ImageGenerationErrorDiagnostic, ImageGenerationOutcome, ImageGenerationRetainedOutput, ImageRequestRef } from '../../../shared/images/imageGeneration'
 import type { ImageOutputOptions, ImagePreferencesSnapshot, ImageSource, ImageSupport, ImageTarget } from '../../../shared/images/imagePreferences'
+import type { Api, ImageContent, Model } from '../agent/contracts/ai'
 import { imageGenerationRetainedOutputSchema, readImageDiagnostic } from '../../../shared/images/imageGeneration'
 
 export { IMAGE_GENERATION_ERROR_CODES } from '../../../shared/images/imageGeneration'

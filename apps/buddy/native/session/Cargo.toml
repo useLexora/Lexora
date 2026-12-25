@@ -1,0 +1,38 @@
+[package]
+name = "lexora-buddy-session"
+
+version.workspace = true
+
+edition.workspace = true
+
+publish.workspace = true
+
+license = "AGPL-3.0-only"
+
+[lib]
+name = "lexora_buddy_session"
+crate-type = [ "cdylib" ]
+
+[dependencies]
+lexora-buddy-agent.workspace = true
+
+lexora-agent-session.workspace = true
+
+napi = { version = "3", default-features = false, features = [
+  "napi8",
+  "dyn-symbols"
+] }
+napi-derive = { version = "3", default-features = false }
+
+serde.workspace = true
+
+serde_json = { workspace = true, features = [
+  "preserve_order",
+  "float_roundtrip"
+] }
+
+[build-dependencies]
+napi-build = "2"
+
+[lints]
+workspace = true

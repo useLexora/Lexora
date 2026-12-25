@@ -20,6 +20,7 @@ export class BufferedRunEventWriter {
   #pendingSince = 0
   #tail = Promise.resolve()
   #timer: NodeJS.Timeout | undefined
+  #immediate: NodeJS.Immediate | undefined
 
   constructor(
     eventLog: Pick<RunEventWriter, 'appendBatch'>,
@@ -32,56 +33,70 @@ export class BufferedRunEventWriter {
   }
 
   append(event: BuddyProjectedEvent): void {
-    const timestamped = { ...event, createdAt: this.#timestamp() }
-    if (!isBufferedStreamEvent(timestamped)) {
-      this.#flushPending()
-      this.#enqueue([timestamped])
-      return
-    }
-
-    const bytes = Buffer.byteLength(JSON.stringify({ ...timestamped, runId: this.#runId }))
-    if (this.#pendingCount > 0 && (
-      this.#pendingBytes + bytes > STREAM_BYTE_LIMIT
-      || performance.now() - this.#pendingSince >= STREAM_WINDOW_MS
-    )) {
-      this.#flushPending()
-    }
-    if (this.#pendingCount === 0)
-      this.#pendingSince = performance.now()
-    this.#pendingCount += 1
-    this.#pendingBytes += bytes
-    const previous = this.#pending.at(-1)
-    const merged = previous ? mergeStreamDelta(previous, timestamped) : null
-    if (merged)
-      this.#pending[this.#pending.length - 1] = merged
-    else
-      this.#pending.push(timestamped)
-    if (this.#pendingCount >= STREAM_EVENT_LIMIT || this.#pendingBytes >= STREAM_BYTE_LIMIT) {
-      this.#flushPending()
-      return
-    }
-    if (!this.#timer) {
-      this.#timer = setTimeout(() => this.#flushPending(), STREAM_WINDOW_MS)
-      this.#timer.unref()
-    }
+    this.#append([{ ...event, createdAt: this.#timestamp() }], isBufferedStreamEvent(event))
   }
 
   appendBatch(events: readonly BuddyProjectedEvent[]): void {
-    if (events.length === 0)
+    if (!events.length)
       return
-    if (
-      events.length === 1
-      || events.some(isBufferedStreamEvent)
-    ) {
+    if (events.length === 1 || events.some(isBufferedStreamEvent)) {
       for (const event of events)
         this.append(event)
       return
     }
-    this.#flushPending()
-    this.#enqueue(events.map(event => ({
-      ...event,
-      createdAt: this.#timestamp(),
-    })))
+    this.#append(events.map(event => ({ ...event, createdAt: this.#timestamp() })), false)
+  }
+
+  #append(events: TimestampedBuddyProjectedEvent[], stream: boolean): void {
+    // Keep authorization decisions in their own transaction. A failed
+    // preflight must never look like a committed grant to the observer.
+    if (events.length >= STREAM_EVENT_LIMIT || events.some(event => event.type === 'tool.started' || event.type === 'tool.denied')) {
+      this.#flushPending()
+      this.#enqueue(events)
+      return
+    }
+
+    const intermediate = !stream && events.every(event =>
+      event.type === 'run.progress' || event.type === 'tool.phase'
+      || event.type === 'tool.preparing' || event.type === 'message.block.started')
+    const immediate = !stream && !intermediate
+    if (immediate && !this.#pendingCount) {
+      this.#enqueue(events)
+      return
+    }
+
+    const bytes = events.reduce((total, event) =>
+      total + Buffer.byteLength(JSON.stringify({ ...event, runId: this.#runId })), 0)
+    if (this.#pendingCount && (
+      this.#pendingCount + events.length > STREAM_EVENT_LIMIT
+      || this.#pendingBytes + bytes > STREAM_BYTE_LIMIT
+      || performance.now() - this.#pendingSince >= STREAM_WINDOW_MS
+    )) {
+      this.#flushPending()
+    }
+    if (!this.#pendingCount)
+      this.#pendingSince = performance.now()
+    this.#pendingCount += events.length
+    this.#pendingBytes += bytes
+    const previous = this.#pending.at(-1)
+    const merged = stream && previous ? mergeStreamDelta(previous, events[0]!) : null
+    if (merged)
+      this.#pending[this.#pending.length - 1] = merged
+    else
+      this.#pending.push(...events)
+
+    // A completion and its preceding deltas become visible together, before
+    // append returns. Only stream deltas may wait for the full 25 ms window.
+    if (immediate || this.#pendingCount >= STREAM_EVENT_LIMIT || this.#pendingBytes >= STREAM_BYTE_LIMIT) {
+      this.#flushPending()
+    }
+    else if (intermediate) {
+      // An unreferenced immediate can wait for unrelated I/O while poll is idle.
+      this.#immediate ??= setImmediate(() => this.#flushPending())
+    }
+    else if (!this.#immediate && !this.#timer) {
+      this.#timer = setTimeout(() => this.#flushPending(), STREAM_WINDOW_MS).unref()
+    }
   }
 
   async drain(): Promise<void> {
@@ -101,6 +116,10 @@ export class BufferedRunEventWriter {
   }
 
   #flushPending(): void {
+    if (this.#immediate) {
+      clearImmediate(this.#immediate)
+      this.#immediate = undefined
+    }
     if (this.#timer) {
       clearTimeout(this.#timer)
       this.#timer = undefined

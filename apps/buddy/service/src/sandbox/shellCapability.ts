@@ -1,6 +1,6 @@
-import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import type { OwnedProcessSettlement } from '../../../platform/process/supervisedShellProcess'
 import type { SandboxNetworkTarget } from '../../../shared/permissions/shellSandbox'
+import type { BashOperations } from '../agent/contracts/session'
 import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { BuddyExtensionRunContext } from '../agent/extensions/BuddyExtensionRunContext'
 import type { MutationCoordinator } from '../changes/MutationCoordinator'

@@ -1,7 +1,7 @@
-import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { ProviderRequestDiagnostic } from '../../../shared/diagnostics/providerRequestDiagnostic'
 import type { ModelFailureFeedbackCode } from '../../../shared/providers/modelFailureFeedback'
 import type { ModelLaunchFailureRecord } from '../../../shared/providers/modelLaunchFailure'
+import type { AssistantMessage } from '../agent/contracts/ai'
 import { inferenceDiagnosticCodeSchema } from '../../../shared/diagnostics/inferenceDiagnostic'
 import { providerRequestDiagnosticSchema } from '../../../shared/diagnostics/providerRequestDiagnostic'
 import { pluginChatApi, pluginProviderId } from '../../../shared/extensions/extensionChat'

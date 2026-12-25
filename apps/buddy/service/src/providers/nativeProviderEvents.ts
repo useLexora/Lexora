@@ -1,4 +1,4 @@
-import type { AssistantMessage, AssistantMessageEvent, ToolCall } from '@earendil-works/pi-ai'
+import type { AssistantMessage, AssistantMessageEvent, ToolCall } from '../agent/contracts/ai'
 import { ToolCallArgumentsStream } from '../agent/native/stream'
 
 // Mirrors lexora_agent_core::ProviderEvent. The terminal result arrives once

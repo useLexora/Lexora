@@ -1,5 +1,5 @@
 import type { AssistantMessage, UserMessage } from '@earendil-works/pi-ai'
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { AgentSession } from '../../contracts/session'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 import { describe, expect, it, vi } from 'vitest'
 import { installNativeSession, projectBranch, releaseNativeSession, restoreNativeSession } from '../session'

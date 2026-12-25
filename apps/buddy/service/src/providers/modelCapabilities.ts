@@ -1,5 +1,5 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
 import type { ModelCapabilities, ModelCapabilityOverrides } from '../../../shared/providers/providerCapabilities'
+import type { Api, Model } from '../agent/contracts/ai'
 import { BUDDY_DOCUMENT_MIME_TYPES } from '../../../shared/conversation/attachmentFormats'
 import { BUDDY_THINKING_LEVELS } from '../../../shared/conversation/modelSelection'
 import { supportsAudioInputApi, supportsAudioInputMimeType, supportsVideoInputApi } from '../../../shared/providers/mediaInput'

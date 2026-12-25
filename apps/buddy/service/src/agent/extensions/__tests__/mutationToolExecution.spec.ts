@@ -1,8 +1,9 @@
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { BuddyExecutionProfile } from '../../../../../shared/permissions/executionProfile'
 import type { ToolExecutionPhaseChange } from '../../../../../shared/runs/toolExecutionPhase'
 import type { BuddyToolClassification } from '../../../approvals/toolClassification'
+import type { ToolDefinition } from '../../contracts/session'
 import type { BuddyExtensionRunContext } from '../BuddyExtensionRunContext'
+import type { MutationToolOptions } from '../changeCaptureExtension'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -31,6 +32,44 @@ afterEach(async () => {
 })
 
 describe('authorized mutation execution', () => {
+  it('waits for this invocation’s receipt check and fails the batch if it cannot confirm release', async () => {
+    const checking = Promise.withResolvers<readonly string[] | undefined>()
+    const release = Promise.withResolvers<void>()
+    const fixture = await setup({
+      mutationRecovery: {
+        async recheck(input) {
+          checking.resolve(input?.invocationIds)
+          await release.promise
+        },
+      },
+    })
+    const shell = fixture.actor('run-1', async () => {
+      fixture.mutations.recordOwnedProcessSettlement({ processId: 'missing-receipt', settlement: 'unknown' })
+      throw new Error('SETTLEMENT_NOTIFICATION_LOST')
+    }, 'bash', { profile: 'full_access' })
+    const failed = expect(shell.execute({ path: fixture.path, content: 'unused' })).rejects.toMatchObject({ code: 'OWNED_PROCESS_CLEANUP_UNCONFIRMED' })
+    try {
+      const ids = await checking.promise
+      expect(ids).toEqual([fixture.mutations.getRunState('run-1').hazards[0]!.invocationId])
+      expect(shell.phases.at(-1)?.phase).toBe('cleaning')
+    }
+    finally { release.resolve() }
+    await failed
+    expect(shell.phases.at(-1)).toMatchObject({ phase: 'finished', outcome: 'failed' })
+  })
+
+  it('reports unresolved process cleanup even if the shell returned success', async () => {
+    const fixture = await setup()
+    const shell = fixture.actor('run-1', async () => {
+      expect(fixture.mutations.recordOwnedProcessSettlement({ processId: 'unconfirmed', settlement: 'unknown' })).toBe(true)
+    }, 'bash', { profile: 'full_access' })
+    await expect(shell.execute({ path: fixture.path, content: 'unused' })).rejects.toMatchObject({
+      code: 'OWNED_PROCESS_CLEANUP_UNCONFIRMED',
+    })
+    expect(shell.phases.at(-1)).toMatchObject({ phase: 'finished', outcome: 'failed' })
+    expect(fixture.mutations.getRunState('run-1').hazards).toMatchObject([{ reason: 'OWNED_PROCESS_CLEANUP_UNCONFIRMED' }])
+  })
+
   it('cancels a concurrent full-access shell without any late writes', async () => {
     const fixture = await setup()
     const active = await fixture.mutations.acquire({ runId: 'run-1', invocationId: 'held', lifetime: 'external', claims: [{ kind: 'tree', canonicalPath: fixture.root }], signal: new AbortController().signal })
@@ -369,7 +408,7 @@ describe('authorized mutation execution', () => {
   })
 })
 
-async function setup(options: { afterCapture?: () => void, beforeFinish?: () => void } = {}) {
+async function setup(options: { afterCapture?: () => void, beforeFinish?: () => void, mutationRecovery?: MutationToolOptions['mutationRecovery'] } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'buddy-tool-mutations-')))
   cleanups.push(() => rm(root, { force: true, recursive: true }))
   const path = join(root, 'shared.txt')
@@ -411,6 +450,7 @@ async function setup(options: { afterCapture?: () => void, beforeFinish?: () => 
       cwd,
       authorization,
       mutations,
+      mutationRecovery: options.mutationRecovery,
       getRunContext: () => run,
       getGrants: () => grants,
       getWorkspaceGrants: () => grants,

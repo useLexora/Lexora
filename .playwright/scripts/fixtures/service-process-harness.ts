@@ -12,6 +12,8 @@ import { DEFAULT_NETWORK_PERMISSIONS } from '../../../apps/buddy/shared/permissi
 import { networkPermissionsRpc } from '../../../apps/buddy/shared/permissions/networkPermissionsRpc'
 import { HOST_SPEECH_MODELS } from '../../../apps/buddy/shared/speech/speechApi'
 
+export { DesktopNotificationInbox } from '../../../apps/buddy/electron/main/notifications/DesktopNotificationInbox'
+export { ProductDesktopGateway } from '../../../apps/buddy/electron/main/productProtocol/ProductDesktopGateway'
 export { RuntimeRpcPeer } from '../../../apps/buddy/platform/ipc/runtimeRpcPeer'
 export { createBuddyServiceEnvironment } from '../../../apps/buddy/platform/process/serviceEnvironment'
 export { DEFAULT_RUNTIME_PREFERENCES } from '../../../apps/buddy/shared/runtime/runtimePreferences'

@@ -4,7 +4,7 @@ import type {
   Message,
   TextContent,
   Tool,
-} from '@earendil-works/pi-ai'
+} from '../contracts/ai'
 import { getCurrentSystemMessage, getSystemMessageText, normalizeContext } from '../native/messages'
 
 export interface BuddyContextUsageBreakdown {

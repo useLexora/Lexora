@@ -1,6 +1,6 @@
-import type { EventBus, ExtensionAPI, LoadExtensionsResult, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { EventBus, ExtensionAPI, LoadExtensionsResult, ToolDefinition } from '../contracts/session'
 import type { BuddyInProcessExtension } from '../extensions/BuddyInProcessExtension'
-import { registerContextReader } from '../native/contextHandlers'
+import { inputObserver, registerContextReader } from '../native/contextHandlers'
 
 type Extension = LoadExtensionsResult['extensions'][number]
 type Runtime = LoadExtensionsResult['runtime']
@@ -81,7 +81,7 @@ export function createInlineExtensions() {
         // Keep registrations distinct even if two factories share a handler.
         const handler: Handler = (...args) => callback(...args)
         const handlers = extension.handlers.get(event) ?? []
-        handlers.push(handler)
+        handlers.push(inputObserver(handler, callback))
         extension.handlers.set(event, handlers)
         return () => {
           const index = handlers.indexOf(handler)

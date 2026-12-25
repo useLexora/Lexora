@@ -1,4 +1,4 @@
-import type { SessionManager } from '@earendil-works/pi-coding-agent'
+import type { SessionManager } from '../../contracts/session'
 import { BuddyAgentRunError } from '../../../runs/runError'
 import { ensureNativeManager } from '../../native/manager'
 import { toBuddySessionStorageError } from '../BuddySessionErrors'

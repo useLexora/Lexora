@@ -1,4 +1,4 @@
-import type { SessionEntry } from '@earendil-works/pi-coding-agent'
+import type { SessionEntry } from '../contracts/session'
 import { z } from 'zod'
 import { EXECUTION_DELEGATION_TOOL_NAME } from '../../../../shared/executions/executionApi'
 import { readCheckpoint } from '../sessions/tree/BuddyTreeStore'

@@ -1,4 +1,4 @@
-import type { ReadToolDetails } from '@earendil-works/pi-coding-agent'
+import type { ReadToolDetails } from '../contracts/session'
 import { loadBinding } from '../native/binding'
 
 interface TextPageDetails extends ReadToolDetails {

@@ -1,14 +1,16 @@
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
 import type { ImageBlobStore } from '../../attachments/ImageBlobStore'
 import type { ToolMediaReferenceMessage } from '../context/ToolMediaReference'
+import type { AgentSession } from '../contracts/session'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import { readToolMediaReference } from '../context/ToolMediaReference'
+
+import { inputObserver } from '../native/contextHandlers'
 
 export function createToolMediaExtension(store: ImageBlobStore): BuddyInProcessExtension {
   return {
     name: 'lexora-tool-media',
     factory(pi) {
-      pi.on('message_end', async ({ message }) => {
+      pi.on('message_end', inputObserver(async ({ message }) => {
         if (message.role !== 'toolResult' || readToolMediaReference(message))
           return
         const images: ToolMediaReferenceMessage['buddyToolMedia']['images'] = []
@@ -32,7 +34,7 @@ export function createToolMediaExtension(store: ImageBlobStore): BuddyInProcessE
           content.push({ type: 'text' as const, text: `Inspection-only image handles (in order): ${images.map(image => `image:${image.sha256}`).join(', ')}. These handles work only with lexora_image_read, not with lexora_image_generate. For generation use the original paths, attachment:<id> or artifact:<id> from lexora_image_list.` })
           return { message: { ...message, content, buddyToolMedia: { version: 1, images } } satisfies ToolMediaReferenceMessage }
         }
-      })
+      }))
     },
   }
 }

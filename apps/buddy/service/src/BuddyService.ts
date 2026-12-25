@@ -506,13 +506,14 @@ export async function startBuddyService(
       await service.initialize()
       return service
     }, ['runtime.file_engine'])
-    await host.start('runtime.mutation_recovery', async ({ defer }) => {
+    const mutationRecovery = await host.start('runtime.mutation_recovery', async ({ defer }) => {
       const service = new MutationRecoveryService({ mutations, record, evidence: mutationEvidence, receiptDirectory: join(options.buddyHome, 'process-receipts') })
       defer(async () => {
         mutations.stopAdmission()
         await service.dispose()
       })
       await service.start()
+      return service
     }, ['runtime.mutations'])
     const changeCaptureService = await host.start('runtime.change_capture', ({ defer }) => {
       const service = new ChangeCaptureService({ paths, repository: createChangeSetRepository(options.database), onMaintenanceDeferred: count => record({ event: 'changes.maintenance_deferred', level: 'warn', count }), onMaintenanceFailure: () => record({ event: 'changes.maintenance_failed', level: 'warn' }), onListenerError: () => record({ event: 'observer.failed', component: 'runtime.change_capture', level: 'warn' }) })
@@ -1001,6 +1002,7 @@ export async function startBuddyService(
       getInputProjection: (conversationId, messageId) => extensionReferences.inputProjection(conversationId, messageId),
       changeCaptureService,
       mutations,
+      mutationRecovery,
       receiptDirectory: join(options.buddyHome, 'process-receipts'),
       directoryGrants,
       recordPermissions: record,

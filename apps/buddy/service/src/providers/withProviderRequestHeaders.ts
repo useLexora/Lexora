@@ -1,4 +1,4 @@
-import type { Api, AssistantMessageEventStream, Model, Provider, ProviderRequestOptions } from '@earendil-works/pi-ai'
+import type { Api, AssistantMessageEventStream, Model, Provider, ProviderRequestOptions } from '../agent/contracts/ai'
 import type { ProviderRequestHeaders } from './ProviderRequestHeaders'
 import { lazyStream } from '../agent/native/stream'
 

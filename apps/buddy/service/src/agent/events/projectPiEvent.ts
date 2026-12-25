@@ -1,15 +1,15 @@
-import type {
-  AssistantMessage,
-  AssistantMessageEvent,
-  TextContent,
-  ToolResultMessage,
-} from '@earendil-works/pi-ai'
-import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { ModelLaunchFailureRecord } from '../../../../shared/providers/modelLaunchFailure'
 import type { BuddyAssistantTextPhase } from '../../../../shared/runs/assistantTextPhase'
 import type { BuddyToolPresentation } from '../../../../shared/runs/runEventPresentation'
 import type { BuddyRunProgress, BuddyRunRetry } from '../../../../shared/runs/runProgress'
 import type { ModelRequestFailureCode } from '../../providers/modelRequestFailure'
+import type {
+  AssistantMessage,
+  AssistantMessageEvent,
+  TextContent,
+  ToolResultMessage,
+} from '../contracts/ai'
+import type { AgentSessionEvent } from '../contracts/session'
 import type { PiToolInputObservation } from './piToolInputProgress'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'

@@ -1,4 +1,4 @@
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { AgentSession } from '../agent/contracts/session'
 import type { BuddySessionRegistry } from '../agent/sessions/BuddySessionRegistry'
 import type { ReusableBuddySession } from '../agent/sessions/ReusableBuddySession'
 import type { BuddyConversationTree } from '../agent/sessions/tree/BuddyConversationTree'

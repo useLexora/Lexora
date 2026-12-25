@@ -1,8 +1,14 @@
 [workspace]
 resolver = "3"
 members = [
+  "agent",
+  "agent-core",
+  "agent-session",
+  "ai",
+  "codemode",
   "host",
   "image",
+  "session",
   "terminal"
 ]
 
@@ -12,6 +18,16 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+lexora-agent-core = { path = "agent-core" }
+lexora-agent-session = { path = "agent-session" }
+lexora-ai = { path = "ai" }
+lexora-buddy-agent = { path = "agent" }
+async-trait = "0.1"
+base64 = "0.22"
+futures = "0.3"
+tokio = "1"
+tokio-util = "0.7"
+tempfile = "3"
 png = "0.18.1"
 serde = { version = "1", features = [ "derive" ] }
 serde_json = "1"

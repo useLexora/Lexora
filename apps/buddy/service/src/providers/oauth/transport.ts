@@ -1,4 +1,4 @@
-import type { ProviderAuthInteraction } from '@earendil-works/pi-ai'
+import type { ProviderAuthInteraction } from '../../agent/contracts/ai'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 export type Fields = Record<string, string>

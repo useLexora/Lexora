@@ -1,23 +1,26 @@
-import type { ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { TSchema } from 'typebox'
 import type { ToolExecutionPhase, ToolExecutionTiming } from '../../../../shared/runs/toolExecutionPhase'
 import type { BuddyToolClassification, BuddyToolClassificationResult } from '../../approvals/toolClassification'
 import type { ChangeCaptureService, ChangeInvocationHandle, ChangeInvocationInput } from '../../changes/ChangeCaptureService'
 import type { MutationClaim, MutationCoordination, MutationCoordinator, MutationLease } from '../../changes/MutationCoordinator'
+import type { MutationRecoveryService } from '../../changes/MutationRecoveryService'
 import type { DirectoryGrant } from '../../directories/resolveGrantedPath'
 import type { ToolAuthorizationService, ToolExecutionPermit } from '../../permissions/ToolAuthorizationService'
 import type { LinuxMutationResult } from '../../spaces/linuxFileMutation'
 import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
+import type { ToolCallEvent, ToolDefinition } from '../contracts/session'
 import type { BuddyExtensionRunContext } from './BuddyExtensionRunContext'
 import { randomUUID } from 'node:crypto'
 import { resolveFilePath } from '../../../../platform/filesystem/resolveFilePath'
 import { linuxWorkspaceKey } from '../../../../shared/spaces/linuxWorkspace'
 import { isToolClassificationFailure } from '../../approvals/toolClassification'
 import { linuxFileScope } from '../../changes/linuxFileChange'
+import { readToolCallBlockReason } from '../../permissions/permissionContract'
 import { ShellCommandDeadline } from '../../sandbox/ShellCommandDeadline'
 import { observeLinuxMutation } from '../../spaces/linuxFileMutation'
 import { linuxWorkspaceFailure } from '../../spaces/linuxWorkspaceFailure'
 import { isShellToolName } from './piBuiltinTools'
+import { ToolBatchError } from './toolBatchError'
 
 export type BuddyToolWrapper = <Parameters extends TSchema, Details>(tool: ToolDefinition<Parameters, Details>) => ToolDefinition<Parameters, Details>
 
@@ -45,6 +48,7 @@ export interface MutationToolOptions {
   authorization: ToolAuthorizationService
   changes: Pick<ChangeCaptureService, 'beginInvocation' | 'finishInvocation' | 'markPartial'>
   mutations: MutationCoordinator
+  mutationRecovery?: Pick<MutationRecoveryService, 'recheck'>
   getRunContext: () => BuddyExtensionRunContext | null
   getGrants: (run: BuddyExtensionRunContext, toolCallId: string) => readonly DirectoryGrant[]
   getWorkspaceGrants: (run: BuddyExtensionRunContext) => readonly DirectoryGrant[]
@@ -59,7 +63,7 @@ export function createMutationToolWrapper(options: MutationToolOptions): BuddyTo
     async execute(toolCallId, parameters, signal, onUpdate, context) {
       const run = options.getRunContext()
       if (!run)
-        throw new Error('RUN_CONTEXT_UNAVAILABLE')
+        throw new ToolBatchError('RUN_CONTEXT_UNAVAILABLE')
       const deadline = isShellToolName(tool.name) || tool.name === 'lexora_host_shell' ? new ShellCommandDeadline((parameters as Record<string, unknown>).timeout) : undefined
       const executionSignal = AbortSignal.any([run.signal, ...signal ? [signal] : [], ...deadline ? [deadline.signal] : []])
       const event: ToolCallEvent = { type: 'tool_call', toolCallId, toolName: tool.name, input: parameters as Record<string, unknown>, signal: executionSignal }
@@ -171,15 +175,24 @@ export function createMutationToolWrapper(options: MutationToolOptions): BuddyTo
               }
             }
             finally {
-              await releaseMutation(lease, settlement)
+              await releaseMutation(lease, settlement, options, executionSignal)
             }
           }
         }
       }
       catch (error) {
+        if (error instanceof ToolBatchError) {
+          outcome = failureOutcome()
+          throw error
+        }
         outcome ??= failureOutcome()
         if (deadline?.signal.aborted && !run.signal.aborted && !signal?.aborted) {
-          await run.onToolExecutionDenied?.({ toolCallId, toolName: tool.name, denialCode: deadline.errorCode })
+          try {
+            await run.onToolExecutionDenied?.({ toolCallId, toolName: tool.name, denialCode: deadline.errorCode })
+          }
+          catch (cause) {
+            throw new ToolBatchError('TOOL_AUTHORIZATION_RECORD_FAILED', { cause })
+          }
           throw deadline.signal.reason
         }
         const code = options.linuxWorkspace && linuxWorkspaceFailure(error)
@@ -197,15 +210,23 @@ export function createMutationToolWrapper(options: MutationToolOptions): BuddyTo
 }
 
 async function authorize(event: ToolCallEvent, run: BuddyExtensionRunContext, options: MutationToolOptions): Promise<ToolExecutionPermit> {
-  const classification = await options.classify(event, run)
-  if (isToolClassificationFailure(classification))
-    throw new Error(classification.reason)
-  const denial = await options.authorization.authorize(event, run, classification, { signal: event.signal })
+  let denial: string | null
+  try {
+    const classification = await options.classify(event, run)
+    denial = isToolClassificationFailure(classification)
+      ? classification.reason
+      : await options.authorization.authorize(event, run, classification, { signal: event.signal })
+  }
+  catch (cause) {
+    if (event.signal?.aborted || readToolCallBlockReason(cause))
+      throw cause
+    throw new ToolBatchError('TOOL_POLICY_FAILED', { cause })
+  }
   if (denial)
     throw new Error(denial)
   const permit = options.authorization.getExecutionPermit(event, run)
   if (!permit)
-    throw new Error('TOOL_AUTHORIZATION_UNAVAILABLE')
+    throw new ToolBatchError('TOOL_AUTHORIZATION_UNAVAILABLE')
   return permit
 }
 
@@ -308,6 +329,26 @@ async function markPartial(options: MutationToolOptions, runId: string): Promise
   catch {}
 }
 
-function releaseMutation(lease: MutationLease, settlement: 'released' | 'unknown'): Promise<void> {
-  return settlement === 'unknown' ? lease.markHazard('OWNED_PROCESS_CLEANUP_UNCONFIRMED') : lease.release()
+async function releaseMutation(lease: MutationLease, settlement: 'released' | 'unknown', options: MutationToolOptions, signal: AbortSignal): Promise<void> {
+  if (settlement === 'unknown')
+    await lease.markHazard('OWNED_PROCESS_CLEANUP_UNCONFIRMED')
+  else
+    await lease.release()
+  // Settlement can prove an unstarted dispatch safe, or discover a persistence
+  // failure. Only a remaining hazard for this invocation stops the batch.
+  const currentHazard = () => options.mutations.getRunState(lease.runId).hazards.find(item => item.invocationId === lease.invocationId)
+  let hazard = currentHazard()
+  if (hazard && options.mutationRecovery) {
+    // Join the receipt check already started by the coordinator. A lost
+    // notification can be resolved without ever replaying the command.
+    try {
+      await options.mutationRecovery.recheck({ invocationIds: [lease.invocationId], signal })
+    }
+    catch (cause) {
+      throw new ToolBatchError('TOOL_MUTATION_SETTLEMENT_FAILED', { cause })
+    }
+    hazard = currentHazard()
+  }
+  if (hazard)
+    throw new ToolBatchError(hazard.reason === 'OWNED_PROCESS_CLEANUP_UNCONFIRMED' ? hazard.reason : 'TOOL_MUTATION_SETTLEMENT_FAILED')
 }

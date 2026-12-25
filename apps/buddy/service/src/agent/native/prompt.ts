@@ -1,5 +1,5 @@
-import type { Api, Model, SystemMessage } from '@earendil-works/pi-ai'
-import type { BeforeAgentStartEvent, ResourceLoader } from '@earendil-works/pi-coding-agent'
+import type { Api, Model, SystemMessage } from '../contracts/ai'
+import type { BeforeAgentStartEvent, ResourceLoader } from '../contracts/session'
 import { getCurrentSystemMessage } from './messages'
 
 type Prompt = BeforeAgentStartEvent['systemPromptOptions']

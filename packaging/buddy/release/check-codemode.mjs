@@ -1,33 +1,29 @@
 import assert from 'node:assert/strict'
-import { realpathSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { sep } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { readFileSync, realpathSync } from 'node:fs'
+import { join, sep } from 'node:path'
 import process from 'node:process'
-import { fileURLToPath } from 'node:url'
 
-async function main() {
-  const wasm = createRequire(import.meta.url).resolve('quickjs-wasi/quickjs.wasm')
-  const entry = import.meta.resolve('@earendil-works/pi-codemode')
-  const root = `${realpathSync(process.cwd())}${sep}`
-  for (const path of [wasm, fileURLToPath(entry)])
-    assert.ok(realpathSync(path).startsWith(root), `CodeMode dependency outside packaged service: ${path}`)
+// Run from the staged service, without npm resolution or a development PATH.
+const root = realpathSync(process.cwd())
+const binary = `lexora-buddy-codemode${process.platform === 'win32' ? '.exe' : ''}`
+const worker = realpathSync(join(root, 'resources', 'native-host', binary))
+assert.ok(worker.startsWith(`${root}${sep}`), 'CodeMode executable outside packaged service')
+const { packages } = JSON.parse(readFileSync(join(root, 'resources.json'), 'utf8'))
+for (const { name } of packages)
+  assert.ok(!name.startsWith('@earendil-works/pi-') && name !== 'quickjs-wasi', `Unexpected service package: ${name}`)
 
-  const { CodemodeSandbox, loadQuickJSWasm } = await import(entry)
-  const sandbox = new CodemodeSandbox({
-    wasm: loadQuickJSWasm(wasm),
-    tools: [{ name: 'double', execute: ({ value }) => value * 2 }],
-  })
-  try {
-    const result = await sandbox.execute('return await tools.double({ value: 21 })')
-    assert.ok(result.ok, JSON.stringify(result.error))
-    assert.equal(result.value, 42)
-  }
-  finally {
-    await sandbox.close()
-  }
-}
-
-process.exitCode = 1
-main().then(() => {
-  process.exitCode = 0
-}).catch(error => console.error(error))
+const request = [
+  { type: 'start', code: 'return await tools.double({ value: 21 })', tools: [{ name: 'double', jsName: 'double', description: '' }] },
+  { type: 'result', id: 1, ok: true, payload: '42' },
+]
+const lines = execFileSync(worker, [], {
+  input: request.map(frame => `${JSON.stringify(frame)}\n`).join(''),
+  encoding: 'utf8',
+  timeout: 5000,
+  windowsHide: true,
+})
+assert.deepEqual(lines.trim().split('\n').map(line => JSON.parse(line)), [
+  { type: 'call', target: 'tool', id: 1, name: 'double', args: '{"value":21}' },
+  { type: 'done', ok: true, value: '42', writes: '[]' },
+])

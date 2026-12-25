@@ -1,4 +1,4 @@
-import type { AuthType, CredentialInfo } from '@earendil-works/pi-ai'
+import type { AuthType, CredentialInfo } from '../agent/contracts/ai'
 import { createHash } from 'node:crypto'
 import { ProviderAuthenticationRequiredError, ProviderUnavailableError } from './ProviderFailure'
 

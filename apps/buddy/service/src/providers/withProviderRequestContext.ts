@@ -1,4 +1,4 @@
-import type { Api, Model, Provider, StreamOptions } from '@earendil-works/pi-ai'
+import type { Api, Model, Provider, StreamOptions } from '../agent/contracts/ai'
 
 type SessionCompat = NonNullable<Model<Api>['compat']> & { supportsPromptCacheKey?: boolean, sendSessionAffinityHeaders?: boolean }
 

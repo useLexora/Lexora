@@ -1,4 +1,4 @@
-import type { BashOperations, BashToolDetails, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { BashOperations, BashToolDetails, ToolDefinition } from '../agent/contracts/session'
 import { Type } from 'typebox'
 
 const parameters = Type.Object({

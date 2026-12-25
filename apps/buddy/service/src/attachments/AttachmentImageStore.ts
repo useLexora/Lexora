@@ -1,4 +1,4 @@
-import type { ImageContent } from '@earendil-works/pi-ai'
+import type { ImageContent } from '../agent/contracts/ai'
 import type { InputModel } from '../providers/modelCapabilities'
 import type { AttachmentRecord } from '../storage/attachmentRepository'
 import { Buffer } from 'node:buffer'

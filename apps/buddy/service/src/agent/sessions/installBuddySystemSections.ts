@@ -1,4 +1,4 @@
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { AgentSession } from '../contracts/session'
 import { supportsModelToolCalls } from '../../providers/modelCapabilities'
 import { BUDDY_SYSTEM_SECTION_NAMES, buildBuddySystemSections } from '../context/buddySystemSections'
 import { getCurrentSystemMessage } from '../native/messages'

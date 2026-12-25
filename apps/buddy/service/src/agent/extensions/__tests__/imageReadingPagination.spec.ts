@@ -1,5 +1,5 @@
-import type { ExtensionToolContext } from '@earendil-works/pi-coding-agent'
 import type { ImageReader } from '../../../images/ImageReadingService'
+import type { ExtensionToolContext } from '../../contracts/session'
 import { Buffer } from 'node:buffer'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'

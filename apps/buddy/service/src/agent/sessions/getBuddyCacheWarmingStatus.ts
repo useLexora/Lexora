@@ -1,7 +1,7 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
-import type { CacheWarmingStatus } from '@earendil-works/pi-coding-agent'
 import type { LocalCacheWarmingStatus } from '../../../../shared/runs/conversationStatusApi'
 import type { RuntimePreferences } from '../../../../shared/runtime/runtimePreferences'
+import type { Api, Model } from '../contracts/ai'
+import type { CacheWarmingStatus } from '../contracts/session'
 
 export function getBuddyCacheWarmingStatus(input: {
   mode: RuntimePreferences['cacheWarming']

@@ -53,6 +53,35 @@ function loop(transcript: Transcript, messages: object[]) {
 }
 
 describe('native journal snapshots', () => {
+  it('isolates nested extension data and preserves special JSON keys on a live resume', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'buddy-live-json-'))
+    roots.push(root)
+    const manager = NativeSessionManager.create(root, root)
+    const message = {
+      ...user('original'),
+      metadata: {
+        ['__proto__']: { list: [{ value: 'initial' }] },
+        constructor: [null, 1, true],
+      },
+    }
+    manager.appendMessage(message)
+    const journal = preloadJournal(manager, root)!
+    resources.push(journal)
+    const messages = manager.buildSessionContext().messages as typeof message[]
+    const restored = (await journal.claim(messages))!
+    resources.push(restored.transcript)
+    const live = restored.messages[0]!
+    expect(Object.getPrototypeOf(live.metadata)).toBe(Object.prototype)
+    expect(Object.hasOwn(live.metadata, '__proto__')).toBe(true)
+    expect(live).toEqual(message)
+    const nested = Object.getOwnPropertyDescriptor(live.metadata, '__proto__')!.value as { list: { value: string }[] }
+    nested.list[0]!.value = 'updated'
+    live.metadata.constructor.push(false)
+    expect(messages[0]).toEqual(message)
+    expect(restored.transcript.read(0)).toEqual(message)
+    expect(restored.transcript.project(restored.messages)).toEqual({ keep: 0, append: [1] })
+  })
+
   it('seeds the worker from the selected live projection, including edits without a disk snapshot', async () => {
     const root = await mkdtemp(join(tmpdir(), 'buddy-live-'))
     roots.push(root)

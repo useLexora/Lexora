@@ -1,16 +1,14 @@
-import type { ModelThinkingLevel, SystemMessage, Tool, TranscriptContext } from '@earendil-works/pi-ai'
+import type { AnyModel, Api, Context, Message, Model, ModelThinkingLevel, SystemMessage, Tool, TranscriptContext, TranscriptMessages, Usage } from '../contracts/ai'
+import type { AgentMessage, CompactionPreparation, CompactionSettings, SessionEntry } from '../contracts/session'
 import { loadBinding } from './binding'
 
-type Api = typeof import('@earendil-works/pi-ai')
-type Agent = typeof import('@earendil-works/pi-coding-agent')
-
-export const normalizeContext: Api['normalizeContext'] = ({ messages, systemPrompt, tools }) => {
+export function normalizeContext({ messages, systemPrompt, tools }: Context): TranscriptContext {
   if (!systemPrompt && !tools?.length)
-    return { messages } as TranscriptContext
+    return { messages }
   const initial: SystemMessage = { role: 'system', content: systemPrompt ?? '', timestamp: 0 }
   if (tools?.length)
     initial.toolsAdded = tools
-  return { messages: [initial, ...messages] } as TranscriptContext
+  return { messages: [initial, ...messages] }
 }
 
 function text(content: SystemMessage['content']) {
@@ -19,8 +17,9 @@ function text(content: SystemMessage['content']) {
     : content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
 }
 
-export const getSystemMessageText: Api['getSystemMessageText'] = message =>
-  [text(message.content), ...Object.values(message.sections ?? {})].filter(Boolean).join('\n\n')
+export function getSystemMessageText(message: SystemMessage): string {
+  return [text(message.content), ...Object.values(message.sections ?? {})].filter(Boolean).join('\n\n')
+}
 
 function mergeTools(tools: Map<string, Tool>, message: SystemMessage) {
   for (const item of message.toolsRemoved ?? [])
@@ -29,7 +28,7 @@ function mergeTools(tools: Map<string, Tool>, message: SystemMessage) {
     tools.set(item.name, item)
 }
 
-export const getCurrentTools: Api['getCurrentTools'] = (messages) => {
+export function getCurrentTools(messages: TranscriptMessages): Tool[] {
   const tools = new Map<string, Tool>()
   for (const message of messages) {
     if (message.role === 'system')
@@ -39,7 +38,7 @@ export const getCurrentTools: Api['getCurrentTools'] = (messages) => {
 }
 
 // Apply system section and tool changes together, without copying user messages.
-export const getCurrentSystemMessage: Api['getCurrentSystemMessage'] = (messages) => {
+export function getCurrentSystemMessage(messages: TranscriptMessages): SystemMessage | undefined {
   const paragraphs: string[] = []
   const sections = new Map<string, string>()
   const tools = new Map<string, Tool>()
@@ -74,18 +73,18 @@ export const getCurrentSystemMessage: Api['getCurrentSystemMessage'] = (messages
   return result
 }
 
-export const resolveTranscript: Api['resolveTranscript'] = (context, supportsUpdates) => {
+export function resolveTranscript(context: TranscriptContext, supportsUpdates: boolean | undefined): TranscriptContext {
   if (supportsUpdates)
     return context
   const current = getCurrentSystemMessage(context.messages)
   if (!current)
     return context
-  return { messages: [current, ...context.messages.filter(m => m.role !== 'system')] } as TranscriptContext
+  return { messages: [current, ...context.messages.filter(m => m.role !== 'system')] }
 }
 
 const levels: ModelThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
-export const getSupportedThinkingLevels: Api['getSupportedThinkingLevels'] = (model) => {
+export function getSupportedThinkingLevels<TApi extends Api>(model: Model<TApi>): ModelThinkingLevel[] {
   if (!model.reasoning)
     return ['off']
   return levels.filter((level) => {
@@ -94,13 +93,13 @@ export const getSupportedThinkingLevels: Api['getSupportedThinkingLevels'] = (mo
   })
 }
 
-export const clampThinkingLevel: Api['clampThinkingLevel'] = (model, requested) => {
+export function clampThinkingLevel<TApi extends Api>(model: Model<TApi>, requested: ModelThinkingLevel): ModelThinkingLevel {
   const supported = getSupportedThinkingLevels(model)
   const index = levels.indexOf(requested)
   return supported.find(item => levels.indexOf(item) >= index) ?? supported.at(-1) ?? 'off'
 }
 
-export const calculateCost: Api['calculateCost'] = ({ cost }, usage) => {
+export function calculateCost({ cost }: AnyModel, usage: Usage): Usage['cost'] {
   const count = usage.input + usage.cacheWrite + usage.cacheRead
   const tier = cost.tiers?.reduce<typeof cost.tiers[number] | undefined>(
     (best, next) => next.inputTokensAbove < count && (!best || best.inputTokensAbove < next.inputTokensAbove)
@@ -120,16 +119,18 @@ export const calculateCost: Api['calculateCost'] = ({ cost }, usage) => {
   return value
 }
 
-export const convertToLlm: Agent['convertToLlm'] = messages =>
-  JSON.parse(loadBinding().convertHistory(JSON.stringify(messages)))
+export function convertToLlm(messages: AgentMessage[]): Message[] {
+  return JSON.parse(loadBinding().convertHistory(JSON.stringify(messages)))
+}
 
-export const estimateTokens: Agent['estimateTokens'] = message =>
-  loadBinding().estimateTokens(JSON.stringify(message))
+export function estimateTokens(message: AgentMessage): number {
+  return loadBinding().estimateTokens(JSON.stringify(message))
+}
 
 export function prepareCompaction(
-  entries: Parameters<Agent['prepareCompaction']>[0],
-  settings: Parameters<Agent['prepareCompaction']>[1],
+  entries: SessionEntry[],
+  settings: CompactionSettings,
 ) {
   const raw = loadBinding().prepareSummary(JSON.stringify(entries), JSON.stringify(settings))
-  return raw ? JSON.parse(raw) as NonNullable<ReturnType<Agent['prepareCompaction']>> : undefined
+  return raw ? JSON.parse(raw) as CompactionPreparation : undefined
 }

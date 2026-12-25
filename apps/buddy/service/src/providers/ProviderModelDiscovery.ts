@@ -1,7 +1,7 @@
-import type { Credential } from '@earendil-works/pi-ai'
 import type { ApplicationDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
 import type { ProviderRequestDiagnostic } from '../../../shared/diagnostics/providerRequestDiagnostic'
 import type { DiscoveredModelMetadata } from '../../../shared/providers/providerDiscovery'
+import type { Credential } from '../agent/contracts/ai'
 import type { ProviderRequestHeaders } from './ProviderRequestHeaders'
 import { z } from 'zod'
 import { safeDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'

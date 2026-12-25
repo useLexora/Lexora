@@ -1,5 +1,5 @@
-import type { AssistantMessage, Message, ToolResultMessage } from '@earendil-works/pi-ai'
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { AssistantMessage, Message, ToolResultMessage } from '../contracts/ai'
+import type { AgentSession } from '../contracts/session'
 import type { preloadJournal } from './journal'
 import { runNative } from './client'
 import { getNativeJournal, NativeSessionManager } from './manager'

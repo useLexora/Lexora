@@ -1,5 +1,6 @@
 import type { AnyModel, Api, AssistantMessage, Context, Model, Provider } from '@earendil-works/pi-ai'
 import type { DatabaseSync } from 'node:sqlite'
+import type { Provider as BuddyProvider } from '../../agent/contracts/ai'
 import { createModels, InMemoryCredentialStore, InMemoryModelsStore, isModelType, lazyStream } from '@earendil-works/pi-ai'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -17,6 +18,17 @@ import { ProviderRequestHeaders } from '../ProviderRequestHeaders'
 import { providerAuthChallengeSchema } from '../providerSchemas'
 import { ProviderService } from '../ProviderService'
 import { resolveInteractiveModelSelection } from '../resolveInteractiveModelSelection'
+
+// The SDK consumes its own stream class with private fields. Pass the
+// service's async iterators through its public stream adapter at this boundary.
+function forSdk(provider: BuddyProvider): Provider {
+  return {
+    ...provider,
+    fetchDeferred: provider.fetchDeferred && ((model, handle, options) => lazyStream(model, async () => provider.fetchDeferred!(model, handle, options), undefined, options?.signal)),
+    stream: (model, context, options) => lazyStream(model, async () => provider.stream(model, context, options), undefined, options?.signal),
+    streamSimple: (model, context, options) => lazyStream(model, async () => provider.streamSimple(model, context, options), undefined, options?.signal),
+  }
+}
 
 const databases: DatabaseSync[] = []
 afterEach(() => databases.splice(0).forEach(database => database.close()))
@@ -250,7 +262,7 @@ describe('built-in provider instances', () => {
             },
           })
         }
-        models.setProvider(createBuiltinProviderInstance({ id, name: id, source: provider, getCatalogModels: () => [] }))
+        models.setProvider(forSdk(createBuiltinProviderInstance({ id, name: id, source: provider, getCatalogModels: () => [] })))
       }
       return models
     }
@@ -386,7 +398,7 @@ describe('built-in provider instances', () => {
     const credentials = new InMemoryCredentialStore()
     const runtime = await ModelRuntime.create({ credentials, modelsPath: null, modelsStore: new InMemoryModelsStore(), refreshOnCreate: false })
     for (const id of ['account-a', 'account-b']) {
-      runtime.registerNativeProvider(createBuiltinProviderInstance({ id, name: id, source: sources.provider, getCatalogModels: () => sources.provider.getModels() }))
+      runtime.registerNativeProvider(forSdk(createBuiltinProviderInstance({ id, name: id, source: sources.provider, getCatalogModels: () => sources.provider.getModels() })))
       await runtime.login(id, 'oauth', { notify: () => {}, prompt: async () => id })
     }
     const model = runtime.getModels('account-a')[0]!

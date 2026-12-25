@@ -1,4 +1,4 @@
-import type { ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { ExtensionToolContext, ToolDefinition } from '../agent/contracts/session'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddyToolDisclosurePolicy } from '../agent/extensions/discovery/toolDiscoveryContract'
 import type { ImageBlobStore } from '../attachments/ImageBlobStore'

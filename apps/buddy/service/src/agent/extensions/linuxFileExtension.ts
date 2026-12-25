@@ -1,5 +1,5 @@
-import type { EditToolDetails, EditToolInput } from '@earendil-works/pi-coding-agent'
 import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
+import type { EditToolDetails, EditToolInput } from '../contracts/session'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import { Buffer } from 'node:buffer'
 import { Type } from 'typebox'

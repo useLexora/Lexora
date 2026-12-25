@@ -1,12 +1,12 @@
+import type { AttachmentDocumentReference } from '../../../attachments/AttachmentDocumentReference'
+import type { AttachmentImageReference } from '../../../attachments/AttachmentImageReference'
+import type { MessageRecord } from '../../../storage/conversationHistoryRepository'
 import type {
   Api,
   AssistantMessage,
   Model,
   UserMessage,
-} from '@earendil-works/pi-ai'
-import type { AttachmentDocumentReference } from '../../../attachments/AttachmentDocumentReference'
-import type { AttachmentImageReference } from '../../../attachments/AttachmentImageReference'
-import type { MessageRecord } from '../../../storage/conversationHistoryRepository'
+} from '../../contracts/ai'
 import { readBuddyInterruptedMessageContent } from '../../../../../shared/conversation/buddyMessageContent'
 import {
   createBuddyInputReference,

@@ -1,4 +1,4 @@
-import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { ExtensionContext } from '../agent/contracts/session'
 import { readBuddyInputReference } from '../agent/context/BuddyInputReference'
 
 export function imageReadingRequest(context: Pick<ExtensionContext, 'sessionManager'>): string {

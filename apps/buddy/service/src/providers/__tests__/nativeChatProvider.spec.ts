@@ -7,7 +7,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
 import { createBuiltinProviderInstance } from '../createBuiltinProviderInstance'
 import { createProviderModelRuntime } from '../createProviderModelRuntime'
-import { markBudgetCheck, markStandardPayload, requestLimits } from '../nativePayload'
+import { isUnchangedPayload, markBudgetCheck, markStandardPayload, requestLimits } from '../nativePayload'
 import { prepareNativeRequest } from '../nativeProviderRequest'
 import { ProviderRequestHeaders } from '../ProviderRequestHeaders'
 
@@ -41,6 +41,10 @@ describe('native chat providers', () => {
     let extensionLoaded = false
     markStandardPayload(original, () => !extensionLoaded)
     markBudgetCheck(guarded, original)
+    expect(isUnchangedPayload(limited, { onPayload: original })).toBe(true)
+    expect(isUnchangedPayload(limited, { onPayload: guarded })).toBe(false)
+    expect(isUnchangedPayload(limited, { onPayload: original, fetch: globalThis.fetch })).toBe(false)
+    expect(isUnchangedPayload(limited, { onPayload: vi.fn() })).toBe(false)
     expect(requestLimits(limited, { onPayload: original })).toBeUndefined()
     expect(requestLimits(limited, { onPayload: guarded, fetch: globalThis.fetch })).toBeUndefined()
     expect(requestLimits(limited, { onPayload: guarded })?.bytes).toBe(4)
@@ -49,8 +53,49 @@ describe('native chat providers', () => {
     expect(result.errorMessage).toContain('MODEL_INPUT_TOO_LARGE')
     expect(guarded).not.toHaveBeenCalled()
     extensionLoaded = true
+    expect(isUnchangedPayload(limited, { onPayload: original })).toBe(false)
     expect(requestLimits(limited, { onPayload: guarded })).toBeUndefined()
     expect(requestLimits(limited, { onPayload: vi.fn() })).toBeUndefined()
+  })
+
+  it('rechecks the same payload hook on each HTTP request in a live session', async () => {
+    const requests: Record<string, unknown>[] = []
+    const server = createServer(async (req, res) => {
+      let body = ''
+      for await (const data of req)
+        body += data
+      requests.push(JSON.parse(body))
+      res.writeHead(200, headers)
+      res.end(chunk({ content: 'ok' }, 'stop') + done)
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string')
+        throw new Error('Expected a loopback server')
+      const { runtime, model } = await setup(`http://127.0.0.1:${address.port}/v1`)
+      let enabled = false
+      const onPayload = vi.fn((body: unknown) => {
+        if (enabled)
+          Object.assign(body as object, { sample: 'extension' })
+        return body
+      })
+      markStandardPayload(onPayload, () => !enabled)
+      const send = () => runtime.completeSimple(model, context, { sessionId: 'live', onPayload })
+      expect((await send()).stopReason).toBe('stop')
+      expect(onPayload).not.toHaveBeenCalled()
+      enabled = true
+      expect((await send()).stopReason).toBe('stop')
+      expect(onPayload).toHaveBeenCalledOnce()
+      expect(requests).toHaveLength(2)
+      expect(requests[0]).not.toHaveProperty('sample')
+      expect(requests[1]).toMatchObject({ sample: 'extension', messages: requests[0]!.messages })
+    }
+    finally {
+      server.close()
+      server.closeAllConnections()
+    }
   })
 
   it('streams through the native HTTP client and keeps the request hooks and usage diagnostics', async () => {

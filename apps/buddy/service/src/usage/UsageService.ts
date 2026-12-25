@@ -1,5 +1,5 @@
-import type { Usage } from '@earendil-works/pi-ai'
-import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
+import type { Usage } from '../agent/contracts/ai'
+import type { AgentSessionEvent } from '../agent/contracts/session'
 import type { RunEventWriter } from '../events/RunEventPorts'
 import type { UsageRecord, UsageRepository } from '../storage/usageRepository'
 import type { BuddyUsagePurpose } from './recordPiUsage'

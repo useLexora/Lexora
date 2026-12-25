@@ -108,6 +108,28 @@ describe('sQLite session trees', () => {
     expect(other.read('task', 'thread', 'sqlite:session:missing')).toBeNull()
   })
 
+  it('prepares only requested operations before BEGIN and reuses batch SQL across writes', () => {
+    const { database, repository } = fixture()
+    const prepare = database.prepare.bind(database)
+    const queries: string[] = []
+    database.prepare = (sql) => {
+      expect(database.isTransaction).toBe(false)
+      queries.push(sql)
+      return prepare(sql)
+    }
+    const locator = repository.create('task', 'thread', root.id, seed)
+    repository.append(locator, JSON.stringify([first]), 1, root.id)
+    repository.append(locator, JSON.stringify(second), 2, root.id, 'record')
+    expect(queries.filter(sql => sql.includes('json_each'))).toHaveLength(1)
+    expect(queries.join(' ')).not.toMatch(/group_concat|main\.encoding|actor_public_cursors/)
+    const expected = JSON.stringify([...seed, ...branch])
+    expect(repository.read('task', 'thread', locator)).toBe(expected)
+    const count = queries.length
+    expect(queries.filter(sql => sql.includes('group_concat'))).toHaveLength(1)
+    expect(repository.read('task', 'thread', locator)).toBe(expected)
+    expect(queries).toHaveLength(count)
+  })
+
   it.each([undefined, 'UTF-16le', 'UTF-16be'] as const)('reads independent UTF-8 snapshots without losing integer tokens in a %s database', (encoding) => {
     const { database, repository } = fixture(encoding)
     expect(database.prepare('PRAGMA encoding').get()?.encoding).toBe(encoding ?? 'UTF-8')

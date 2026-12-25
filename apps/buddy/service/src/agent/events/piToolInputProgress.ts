@@ -1,5 +1,5 @@
-import type { AssistantMessage, AssistantMessageEvent } from '@earendil-works/pi-ai'
 import type { BuddyRunProgress } from '../../../../shared/runs/runProgress'
+import type { AssistantMessage, AssistantMessageEvent } from '../contracts/ai'
 import { redactSensitiveText } from '../../../../shared/permissions/approvalReviewPayload'
 import { displayToolPath } from './toolPresentation'
 

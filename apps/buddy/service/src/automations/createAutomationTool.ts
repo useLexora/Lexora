@@ -1,4 +1,3 @@
-import type { ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { TSchema } from 'typebox'
 import type {
   Automation,
@@ -8,6 +7,7 @@ import type {
 } from '../../../shared/automation'
 import type { AutomationApprovalReviewInput } from '../../../shared/permissions/approvalReviewPayload'
 import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
+import type { ToolCallEvent, ToolDefinition } from '../agent/contracts/session'
 import type { BuddyToolClassificationResult } from '../approvals/toolClassification'
 import type { AutomationService } from './AutomationService'
 import type {

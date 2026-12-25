@@ -1,4 +1,5 @@
-import type { Message, Usage } from '@earendil-works/pi-ai'
+import type { SessionCursorWrite } from '../../storage/sessionTreeRepository'
+import type { Message, Usage } from '../contracts/ai'
 import type {
   FileEntry,
   NewSessionOptions,
@@ -7,8 +8,7 @@ import type {
   SessionManager,
   SessionProjection,
   SessionTreeNode,
-} from '@earendil-works/pi-coding-agent'
-import type { SessionCursorWrite } from '../../storage/sessionTreeRepository'
+} from '../contracts/session'
 import type { PersistEntries } from './binding'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
@@ -138,7 +138,7 @@ function createOptions(cwd: string, directory: string, options?: NewSessionOptio
  * selection and projection. JS keeps only immutable decoded results so that
  * extensions see stable object identities when revisiting the same entry.
  */
-export class NativeSessionManager implements Omit<SessionManager, '_persist' | 'createBranchedSession'> {
+export class NativeSessionManager implements SessionManager {
   readonly #journal: NativeJournal
   #header: SessionHeader
   #path?: string
@@ -184,12 +184,6 @@ export class NativeSessionManager implements Omit<SessionManager, '_persist' | '
     this.#directory = directory ? resolve(directory) : undefined
   }
 
-  // The SDK's nominal class contains private fields. Keep the conversion at
-  // this one boundary and check the public interface at compile time.
-  #asSdk(): NativeManager {
-    return this as unknown as NativeManager
-  }
-
   #open(options: JournalOptions, current?: NativeJournal) {
     const path = options.path && resolve(options.path)
     try {
@@ -220,41 +214,41 @@ export class NativeSessionManager implements Omit<SessionManager, '_persist' | '
       this.#projection.current = false
   }
 
-  static create(cwd: string, directory?: string, options?: NewSessionOptions) {
+  static create(cwd: string, directory?: string, options?: NewSessionOptions): NativeManager {
     return new NativeSessionManager(
       createOptions(cwd, directory ?? defaultDirectory(cwd), options),
       directory,
-    ).#asSdk()
+    )
   }
 
-  static open(path: string, directory?: string, cwd?: string) {
-    return new NativeSessionManager({ mode: 'open', path, cwd }, directory).#asSdk()
+  static open(path: string, directory?: string, cwd?: string): NativeManager {
+    return new NativeSessionManager({ mode: 'open', path, cwd }, directory)
   }
 
-  static snapshot(path: string, cwd?: string) {
-    return new NativeSessionManager({ mode: 'snapshot', path, cwd }).#asSdk()
+  static snapshot(path: string, cwd?: string): NativeManager {
+    return new NativeSessionManager({ mode: 'snapshot', path, cwd })
   }
 
-  static inMemory(cwd = process.cwd(), options?: NewSessionOptions, entries?: readonly FileEntry[]) {
+  static inMemory(cwd = process.cwd(), options?: NewSessionOptions, entries?: readonly FileEntry[]): NativeManager {
     const header = options && entries?.[0]?.type !== 'session' ? headerFor(cwd, options) : undefined
-    return new NativeSessionManager({ mode: 'memory', cwd, entries, header }).#asSdk()
+    return new NativeSessionManager({ mode: 'memory', cwd, entries, header })
   }
 
-  static stored(cwd: string | undefined, records: string | Uint8Array, storage?: StoredJournal) {
-    return new NativeSessionManager({ mode: 'memory', cwd }, undefined, records, storage).#asSdk()
+  static stored(cwd: string | undefined, records: string | Uint8Array, storage?: StoredJournal): NativeManager {
+    return new NativeSessionManager({ mode: 'memory', cwd }, undefined, records, storage)
   }
 
   static owner(manager: SessionManager) {
     return manager instanceof NativeSessionManager ? manager.#owner : undefined
   }
 
-  static createExclusive(path: string, directory: string, cwd: string, entries: readonly FileEntry[]) {
-    return new NativeSessionManager({ mode: 'exclusive', cwd, path, entries }, directory).#asSdk()
+  static createExclusive(path: string, directory: string, cwd: string, entries: readonly FileEntry[]): NativeManager {
+    return new NativeSessionManager({ mode: 'exclusive', cwd, path, entries }, directory)
   }
 
   static from(manager: SessionManager): NativeManager {
     if (manager instanceof NativeSessionManager)
-      return manager.#asSdk()
+      return manager
     const path = manager.getSessionFile()
     const cwd = manager.getCwd()
     const header = manager.getHeader()
@@ -271,7 +265,7 @@ export class NativeSessionManager implements Omit<SessionManager, '_persist' | '
             entries: [header, ...manager.getEntries()],
           },
           directory,
-        ).#asSdk()
+        )
     if (native.getSessionId() !== header.id || native.getEntryCount() !== manager.getEntryCount())
       throw new InvalidSessionJournalError('Session changed during transfer')
     const leaf = manager.getLeafId()

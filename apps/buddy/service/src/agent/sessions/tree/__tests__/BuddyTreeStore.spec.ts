@@ -54,7 +54,7 @@ describe('validated Buddy session journals', () => {
       unbind()
 
     const parse = vi.spyOn(JSON, 'parse')
-    let resumed: SessionManager
+    let resumed: typeof manager
     try {
       resumed = (await open()).manager
       expect(getNativeJournal(resumed)).toBeDefined()

@@ -6,6 +6,39 @@ import { ToolAuthorizationService } from '../../../permissions/ToolAuthorization
 import { createToolPolicyExtension } from '../toolPolicyExtension'
 
 describe('toolPolicyExtension always-confirm', () => {
+  it.each(['allowed', 'denied'])('stops the batch if recording an %s call fails, even with a denial-shaped error', async (state) => {
+    const record = vi.fn().mockRejectedValue(new ApprovalCancelledError())
+    const run = {
+      flushProjectedEvents: async () => {},
+      onToolExecutionAuthorized: record,
+      onToolExecutionDenied: record,
+      runId: 'run-1',
+      signal: new AbortController().signal,
+    }
+    const authorization = new ToolAuthorizationService({
+      approvalAvailable: false,
+      approvalService: { request: vi.fn() },
+      owner: { id: 'conversation-1', kind: 'conversation' },
+      cwd: '/tmp',
+      approvalPolicy: 'policy',
+      executionProfile: 'full_access',
+      getToolScopeDenial: () => state === 'denied' ? 'READ_ONLY_PROFILE' : null,
+      getGrants: () => [],
+    })
+    let invoke!: (event: unknown) => Promise<unknown>
+    createToolPolicyExtension({ authorization, getRunContext: () => run }).factory({
+      on: (_event: string, callback: typeof invoke) => { invoke = callback },
+    } as never)
+    const event = { input: {}, toolCallId: 'tool-1', toolName: 'echo' }
+    await expect(invoke(event)).resolves.toMatchObject({
+      block: true,
+      reason: 'TOOL_AUTHORIZATION_RECORD_FAILED',
+      batchFailure: 'TOOL_AUTHORIZATION_RECORD_FAILED',
+    })
+    expect(record).toHaveBeenCalledOnce()
+    expect(authorization.getExecutionPermit(event, run)).toBeNull()
+  })
+
   it('does not record execution until a requested approval is granted', async () => {
     const order: string[] = []
     const onToolExecutionAuthorized = vi.fn(async () => {
@@ -212,6 +245,7 @@ describe('toolPolicyExtension always-confirm', () => {
     })).resolves.toEqual({
       block: true,
       reason: 'TOOL_POLICY_FAILED',
+      batchFailure: 'TOOL_POLICY_FAILED',
       terminate: false,
     })
   })
@@ -246,6 +280,7 @@ describe('toolPolicyExtension always-confirm', () => {
     })).resolves.toEqual({
       block: true,
       reason: 'RUN_CONTEXT_UNAVAILABLE',
+      batchFailure: 'RUN_CONTEXT_UNAVAILABLE',
       terminate: false,
     })
     expect(classifyTool).not.toHaveBeenCalled()

@@ -1,5 +1,5 @@
-import type { Context, TranscriptContext } from '@earendil-works/pi-ai'
-import type { ToolInfo } from '@earendil-works/pi-coding-agent'
+import type { Context, TranscriptContext } from '../contracts/ai'
+import type { ToolInfo } from '../contracts/session'
 import { getCurrentTools, normalizeContext } from '../native/messages'
 import { buildBuddySystemSections } from './buddySystemSections'
 import { withRequestSystemSection } from './withRequestSystemSection'

@@ -6,13 +6,15 @@ import {
   matchesBuddyInputText,
 } from '../context/BuddyInputReference'
 
+import { inputObserver } from '../native/contextHandlers'
+
 export function createInputReferenceExtension(
   store: BuddyInputReferenceStore,
 ): BuddyInProcessExtension {
   return {
     name: 'lexora-input-reference',
     factory(pi) {
-      pi.on('message_end', (event) => {
+      pi.on('message_end', inputObserver((event) => {
         const input = store.pending
         if (!input || event.message.role !== 'user')
           return
@@ -20,7 +22,7 @@ export function createInputReferenceExtension(
           throw new BuddyInputReferenceError('INPUT_REFERENCE_MISMATCH')
         store.pending = null
         return { message: { ...event.message, ...createBuddyInputReferenceMessage(input, event.message.timestamp) } }
-      })
+      }))
     },
   }
 }

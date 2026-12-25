@@ -1,7 +1,7 @@
-import type { ImageContent } from '@earendil-works/pi-ai'
 import type { BuddyPromptDirective, BuddyUserContentV1, BuddyUserMessageContentV1, BuddyUserMessageResourceSnapshot } from '../../../shared/conversation/buddyUserContent'
 import type { InputMaterialProjectionState } from '../../../shared/conversation/inputMaterialProjection'
 import type { BuddyInputReferenceV1 } from '../agent/context/BuddyInputReference'
+import type { ImageContent } from '../agent/contracts/ai'
 import type { InputModel } from '../providers/modelCapabilities'
 import type { AttachmentRecord } from '../storage/attachmentRepository'
 import type { AttachmentDocumentReference, AttachmentFileInput } from './AttachmentDocumentReference'

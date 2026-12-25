@@ -1,4 +1,3 @@
-import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
 import type { Static } from 'typebox'
 import type {
   BrowserAction,
@@ -12,6 +11,7 @@ import type {
   BrowserWaitSpec,
 } from '../../../shared/browser'
 import type { BrowserApprovalReviewInput } from '../../../shared/permissions/approvalReviewPayload'
+import type { ToolCallEvent } from '../agent/contracts/session'
 import type { BuddyToolClassificationResult } from '../approvals/toolClassification'
 import type { GrantedPathError } from '../directories/resolveGrantedPath'
 import type {

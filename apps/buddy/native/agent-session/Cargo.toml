@@ -1,0 +1,58 @@
+[package]
+name = "lexora-agent-session"
+
+version.workspace = true
+
+edition.workspace = true
+
+publish.workspace = true
+
+license = "AGPL-3.0-only"
+
+[dependencies]
+lexora-agent-core.workspace = true
+
+lexora-ai.workspace = true
+
+async-trait.workspace = true
+
+base64.workspace = true
+
+futures.workspace = true
+
+regex = "1"
+
+serde.workspace = true
+
+serde_json = { workspace = true, features = [ "preserve_order" ] }
+similar = "2"
+
+thiserror.workspace = true
+
+time = { version = "0.3", features = [
+  "formatting",
+  "parsing"
+] }
+tokio = { workspace = true, features = [
+  "rt",
+  "macros",
+  "time",
+  "sync"
+] }
+
+tokio-util.workspace = true
+
+uuid = { version = "1", features = [
+  "v4",
+  "v7"
+] }
+unicode-normalization = "0.1"
+serde_yaml_ng = "0.10"
+
+[dev-dependencies]
+tokio = { workspace = true, features = [ "test-util" ] }
+
+tempfile.workspace = true
+
+[lints]
+workspace = true

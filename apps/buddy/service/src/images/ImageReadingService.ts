@@ -1,6 +1,6 @@
-import type { Api, AssistantMessage, Context, ImageContent, Model, TextContent } from '@earendil-works/pi-ai'
 import type { ImagePreferences, ImagePreferencesSnapshot, ImageReadingCandidate, ImageReadingOperation, ImageSource, ImageTarget } from '../../../shared/images/imagePreferences'
 import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
+import type { Api, AssistantMessage, Context, ImageContent, Model, TextContent } from '../agent/contracts/ai'
 import type { ModelRequestFailureCode } from '../providers/modelRequestFailure'
 import type { ProviderService } from '../providers/ProviderService'
 import type { UsageService } from '../usage/UsageService'

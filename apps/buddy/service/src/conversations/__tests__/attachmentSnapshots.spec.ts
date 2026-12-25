@@ -1,6 +1,6 @@
-import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { LinuxWorkspace } from '../../../../shared/spaces/linuxWorkspace'
+import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition } from '../../agent/contracts/session'
 import { Buffer } from 'node:buffer'
 import { createHash, Hash, randomUUID } from 'node:crypto'
 import { link, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'

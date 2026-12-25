@@ -1,6 +1,6 @@
-import type { SessionManager } from '@earendil-works/pi-coding-agent'
 import type { ConversationTreeRepository } from '../../../storage/conversationTreeRepository'
 import type { RunRecord } from '../../../storage/runRecord'
+import type { SessionManager } from '../../contracts/session'
 import { readCheckpoint } from './BuddyTreeStore'
 
 export const INTERRUPTED_TOOL_CONTEXT = 'lexora.interrupted-tools.v1'

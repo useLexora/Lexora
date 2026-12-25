@@ -1,5 +1,5 @@
-import type { ProviderHeaders } from '@earendil-works/pi-ai'
 import type { ProviderRequestHeader } from '../../../shared/providers/providerHeaders'
+import type { ProviderHeaders } from '../agent/contracts/ai'
 import type { ProviderStateRepository } from '../storage/providerStateRepository'
 import { providerHeaderValueSchema, providerRequestHeadersSchema } from '../../../shared/providers/providerHeaders'
 import { ProviderAuthenticationRequiredError, ProviderValidationError } from './ProviderFailure'

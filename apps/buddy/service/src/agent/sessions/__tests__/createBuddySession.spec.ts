@@ -426,6 +426,25 @@ describe('createBuddySession', () => {
     expect(snapshot).toBeNull()
   })
 
+  it('resolves a distinct working directory before authorizing a session or preview', async () => {
+    const root = await createDirectory()
+    const cwd = join(root, 'linked')
+    await symlink(await createDirectory(), cwd, 'junction')
+    const options = {
+      agentDir: join(root, '.lexora-buddy'),
+      branchId: 'branch-1',
+      canonicalRoot: root,
+      conversationId: 'conversation-1',
+      conversationsDirectory: join(root, 'conversations'),
+      cwd,
+      ...createRuntimeOptions(),
+      modelRuntime: {} as ModelRuntime,
+      resources: emptyResources(),
+    }
+    await expect(createBuddySession(options)).rejects.toMatchObject({ code: 'SESSION_BINDING_INVALID' })
+    await expect(createBuddyContextSnapshot(options)).rejects.toMatchObject({ code: 'SESSION_BINDING_INVALID' })
+  })
+
   it('rejects invalid Buddy session identifiers before creating storage', async () => {
     const root = await createDirectory()
 

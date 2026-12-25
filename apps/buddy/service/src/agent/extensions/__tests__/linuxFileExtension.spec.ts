@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '../../contracts/session'
 import { Buffer } from 'node:buffer'
 import { describe, expect, it } from 'vitest'
 import { LinuxTextPageReader } from '../../../spaces/linuxTextPage'

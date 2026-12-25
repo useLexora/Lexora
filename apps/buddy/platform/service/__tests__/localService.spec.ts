@@ -14,6 +14,7 @@ import { attachmentHostRpc } from '../../../shared/runtime/attachmentHostProtoco
 import { serviceLaunchSchema } from '../../../shared/service/localServiceProtocol'
 import { localTransports } from '../../ipc/localTransport'
 import { RuntimeRpcPeer } from '../../ipc/runtimeRpcPeer'
+import nodeRuntime from '../../native/nodeRuntime.json'
 import { storageBootstrapRoot } from '../../storage/StorageLocationStore'
 import { connectLocalService } from '../connectLocalService'
 import { HostConnection } from '../HostConnection'
@@ -59,7 +60,7 @@ async function installedFixture() {
   const profile = join(root, 'profile')
   const core = join(root, 'core')
   const entries = []
-  const files = ['service.mjs', 'deep/dependency.js', 'resources/native-host/lexora-buddy-session.node', 'resources/native-host/lexora-buddy-process-control', 'resources/native-host/lexora-buddy-file-reader', 'resources/native-host/lexora-buddy-terminal', 'resources/native-image/lexora-buddy-image-transform', 'resources/search-tools/fd', 'resources/search-tools/rg']
+  const files = ['service.mjs', 'deep/dependency.js', 'resources/native-host/lexora-buddy-session.node', 'resources/native-host/lexora-buddy-codemode', 'resources/native-host/lexora-buddy-process-control', 'resources/native-host/lexora-buddy-file-reader', 'resources/native-host/lexora-buddy-terminal', 'resources/native-image/lexora-buddy-image-transform', 'resources/search-tools/fd', 'resources/search-tools/rg']
   for (const path of files) {
     const content = path.endsWith('process-control') ? '#!/bin/sh\nexit 0\n' : 'original'
     await mkdir(dirname(join(core, path)), { recursive: true })
@@ -68,7 +69,7 @@ async function installedFixture() {
   }
   const inventory = JSON.stringify({ version: 1, files: entries })
   const coreManifest = JSON.stringify({ entry: 'service.mjs', bundled: [entries[0]], inventory: { path: 'inventory.json', sha256: hash(inventory) } })
-  const release = createReleaseSet({ version: 1, target: process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64', productVersion: '1.0', core: { manifest: 'core/resources.json', manifestSha256: hash(coreManifest), entry: 'core/service.mjs' }, host: { kind: 'asar', path: 'host.asar', sha256: hash('host') }, node: { version: '26.2.0', entry: 'node', archiveSha256: hash('archive'), binarySha256: hash('node') } })
+  const release = createReleaseSet({ version: 1, target: process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64', productVersion: '1.0', core: { manifest: 'core/resources.json', manifestSha256: hash(coreManifest), entry: 'core/service.mjs' }, host: { kind: 'asar', path: 'host.asar', sha256: hash('host') }, node: { version: nodeRuntime.version, entry: 'node', archiveSha256: hash('archive'), binarySha256: hash('node') } })
   const path = join(root, 'release-set.json')
   await mkdir(profile)
   await Promise.all([writeFile(join(profile, 'user-data'), 'untouched'), writeFile(join(root, 'node'), 'node'), writeFile(join(root, 'host.asar'), 'host'), writeFile(join(core, 'resources.json'), coreManifest), writeFile(join(core, 'inventory.json'), inventory), writeFile(path, JSON.stringify(release))])
@@ -109,6 +110,7 @@ it.skipIf(process.platform !== 'linux')('requires an installed full scan, never 
 
 it.skipIf(process.platform !== 'linux').each([
   { component: 'file reader', resource: 'lexora-buddy-file-reader' },
+  { component: 'CodeMode worker', resource: 'lexora-buddy-codemode' },
   { component: 'session addon', resource: 'lexora-buddy-session.node' },
 ])('invalidates a cached activation when the native $component changes', async ({ resource }) => {
   const f = await installedFixture()

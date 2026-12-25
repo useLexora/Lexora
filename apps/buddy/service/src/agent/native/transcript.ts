@@ -109,15 +109,26 @@ export class Transcript {
       this.#expand()
     }
     const offset = this.#base?.count ?? 0
-    const ids = this.encode(offset ? values.slice(offset) : values)
+    // Tool turns prepare the same committed journal twice. Entries in the
+    // previous trusted projection are recursively frozen, including images.
+    // A different identity still needs the exact wire comparison.
+    let shared = 0
+    const previous = this.#trusted
+    if (previous) {
+      const limit = Math.min(this.#context.length, values.length - offset)
+      while (shared < limit && previous[offset + shared] === values[offset + shared])
+        shared++
+    }
+    const start = offset + shared
+    const ids = this.encode(start ? values.slice(start) : values)
     let keep = 0
-    while (keep < ids.length && ids[keep] === this.#context[keep])
+    while (keep < ids.length && ids[keep] === this.#context[shared + keep])
       keep++
     if (commit) {
-      this.#context = ids
+      this.#context = shared ? this.#context.slice(0, shared).concat(ids) : ids
       this.#trusted = trusted ? values.slice() : undefined
     }
-    return { keep: offset + keep, append: keep === 0 ? ids : ids.slice(keep) }
+    return { keep: start + keep, append: keep === 0 ? ids : ids.slice(keep) }
   }
 
   // Provider-only materialization (e.g. attachment references) never

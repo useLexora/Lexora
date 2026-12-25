@@ -3,7 +3,7 @@ import type {
   AuthResult,
   AuthType,
   Model,
-} from '@earendil-works/pi-ai'
+} from '../agent/contracts/ai'
 import type {
   ImageGenerationErrorDiagnostic,
   ImageGenerationGateway,

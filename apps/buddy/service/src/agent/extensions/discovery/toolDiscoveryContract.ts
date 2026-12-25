@@ -1,6 +1,6 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
-import type { ToolNamespace } from '@earendil-works/pi-coding-agent'
 import type { Static } from 'typebox'
+import type { Api, Model } from '../../contracts/ai'
+import type { ToolNamespace } from '../../contracts/session'
 import { Type } from 'typebox'
 
 export const TOOL_SEARCH_NAME = 'lexora_tool_search'

@@ -1,5 +1,5 @@
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { Tool } from '@modelcontextprotocol/client'
+import type { ToolDefinition } from '../../../agent/contracts/session'
 import type { CreateMcpToolsOptions } from '../createMcpTools'
 import { Buffer } from 'node:buffer'
 import process from 'node:process'

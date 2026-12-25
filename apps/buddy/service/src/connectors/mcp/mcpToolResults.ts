@@ -1,5 +1,5 @@
-import type { ImageContent, JsonObject, TextContent } from '@earendil-works/pi-ai'
 import type { CallToolResult } from '@modelcontextprotocol/client'
+import type { ImageContent, JsonObject, TextContent } from '../../agent/contracts/ai'
 import type { SessionToolResultWriter, ToolResultReference } from '../../toolResults/SessionToolResults'
 import { Buffer } from 'node:buffer'
 import { readTextMaterialPage } from '../../../../shared/conversation/textMaterialRead'

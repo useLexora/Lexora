@@ -1,4 +1,4 @@
-import type { Api, Model, StreamOptions, TranscriptContext } from '@earendil-works/pi-ai'
+import type { Api, Model, StreamOptions, TranscriptContext } from '../agent/contracts/ai'
 import process from 'node:process'
 import { loadBinding } from '../agent/native/binding'
 

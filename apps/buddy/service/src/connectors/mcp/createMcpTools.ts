@@ -1,7 +1,7 @@
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { CallToolResult, Progress } from '@modelcontextprotocol/client'
 import type { TSchema } from 'typebox'
 import type { McpToolExposure } from '../../../../shared/connectors/mcpToolExposure'
+import type { ToolDefinition } from '../../agent/contracts/session'
 import type { BuddyToolDisclosurePolicy } from '../../agent/extensions/discovery/toolDiscoveryContract'
 import type { BuddyToolClassification } from '../../approvals/toolClassification'
 import type { McpServerRecord } from '../../storage/connectorRepository'

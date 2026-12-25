@@ -1,5 +1,5 @@
 import type { AssistantMessage, Model, UserMessage } from '@earendil-works/pi-ai'
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { AgentSession } from '../../contracts/session'
 import { Buffer } from 'node:buffer'
 import { lazyStream, normalizeContext } from '@earendil-works/pi-ai'
 import { describe, expect, it, vi } from 'vitest'

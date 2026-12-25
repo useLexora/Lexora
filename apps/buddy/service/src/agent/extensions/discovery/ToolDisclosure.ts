@@ -1,5 +1,5 @@
-import type { Message } from '@earendil-works/pi-ai'
-import type { ToolInfo } from '@earendil-works/pi-coding-agent'
+import type { Message } from '../../contracts/ai'
+import type { ToolInfo } from '../../contracts/session'
 import type { SessionToolScope } from './SessionToolScope'
 import type { BuddyCatalogTool } from './toolCatalog'
 import type { BuddyToolDisclosurePolicy, BuddyToolExposureContext, BuddyToolExposureResolver, BuddyToolGroupSummary, BuddyToolSearchCandidate, ToolSearchInput, ToolSearchResult } from './toolDiscoveryContract'

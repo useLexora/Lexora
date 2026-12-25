@@ -1,5 +1,5 @@
-import type { ImageContent } from '@earendil-works/pi-ai'
 import type { Buffer } from 'node:buffer'
+import type { ImageContent } from '../agent/contracts/ai'
 import type { AttachmentService } from '../attachments/AttachmentService'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { LinuxSessionWorkspace } from '../spaces/LinuxSessionWorkspace'

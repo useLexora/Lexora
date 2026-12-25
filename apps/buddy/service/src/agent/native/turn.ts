@@ -1,4 +1,4 @@
-import type { AssistantMessage } from '@earendil-works/pi-ai'
+import type { AssistantMessage } from '../contracts/ai'
 import type { Transcript } from './transcript'
 import { DeltaWindow } from './flow'
 

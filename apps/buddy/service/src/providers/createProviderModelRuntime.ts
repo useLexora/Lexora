@@ -1,5 +1,5 @@
-import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { ApplicationDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
+import type { ModelRuntime } from '../agent/contracts/session'
 import type { NativeModelRuntime } from './nativeModelRuntime'
 import type { ProviderRequestHeaders } from './ProviderRequestHeaders'
 import type { ProviderModelRuntime } from './ProviderService'

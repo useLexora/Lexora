@@ -1,4 +1,4 @@
-import type { ToolNamespace } from '@earendil-works/pi-coding-agent'
+import type { ToolNamespace } from '../contracts/session'
 
 export interface BuddyToolGroup {
   readonly name: string

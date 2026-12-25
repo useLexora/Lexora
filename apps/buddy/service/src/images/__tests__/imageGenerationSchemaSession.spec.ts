@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { InMemoryCredentialStore, InMemoryModelsStore } from '@earendil-works/pi-ai'
 import { streamSimple } from '@earendil-works/pi-ai/compat'
-import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
+import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it } from 'vitest'
 import { createToolDiscoveryCapability } from '../../agent/extensions/discovery/toolDiscoveryExtension'
+import { createIsolatedBuddySession } from '../../agent/sessions/__tests__/isolatedBuddySession'
 import { createImageGenerationCapability } from '../imageGenerationExtension'
 import { ImageGenerationService } from '../ImageGenerationService'
 import { RoutedImageGateway } from '../RoutedImageGateway'
@@ -40,13 +41,24 @@ describe('generation tool schema through the public Pi extension lifecycle', () 
     const credentials = new InMemoryCredentialStore()
     await credentials.modify('openai', async () => ({ type: 'api_key', key: 'offline-only' }))
     const runtime = await ModelRuntime.create({ credentials, modelsStore: new InMemoryModelsStore(), modelsPath: null, refreshOnCreate: false })
-    const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } })
     const capability = createImageGenerationCapability({ getRunId: () => 'fixture-run', service })
     const discovery = createToolDiscoveryCapability(capability.disclosure ?? [])
-    const resourceLoader = new DefaultResourceLoader({ cwd: root, agentDir: join(root, 'agent'), settingsManager, noContextFiles: true, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, extensionFactories: [capability.extension, discovery.extension] })
-    await resourceLoader.reload()
-    const { session } = await createAgentSession({ cwd: root, agentDir: join(root, 'agent'), model, modelRuntime: runtime, settingsManager, sessionManager: SessionManager.inMemory(root), resourceLoader })
-    await session.bindExtensions({ mode: 'rpc' })
+    const { session, shutdown } = await createIsolatedBuddySession({
+      cwd: root,
+      canonicalRoot: root,
+      agentDir: join(root, 'agent'),
+      conversationsDirectory: join(root, 'conversations'),
+      conversationId: 'generation',
+      branchId: 'generation',
+      approvalPolicy: 'policy',
+      executionProfile: 'workspace_write',
+      model,
+      modelRuntime: runtime,
+      resources: { skillReadRoots: [], skillReferences: [], approvedSkills: [], context: { agentsFiles: [], diagnostics: [] }, directoryContext: '', revision: 'empty' },
+      inProcessExtensions: [capability.extension, discovery.extension],
+    })
+    session.settingsManager.setRetryEnabled(false)
+    session.settingsManager.setCompactionEnabled(false)
     const payloads: unknown[] = []
     session.agent.streamFunction = (target, context, options) => streamSimple(target, context, {
       ...options,
@@ -84,7 +96,7 @@ describe('generation tool schema through the public Pi extension lifecycle', () 
       expect(tools[3]!.parameters.properties.images).toBeUndefined()
     }
     finally {
-      session.dispose()
+      await shutdown('quit')
       await service.dispose()
       await rm(root, { recursive: true, force: true })
     }

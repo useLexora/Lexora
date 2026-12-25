@@ -1,5 +1,6 @@
 import type { ToolResultMessage } from '@earendil-works/pi-ai'
-import type { ExtensionToolContext, ReadToolInput, ReadToolOptions } from '@earendil-works/pi-coding-agent'
+import type { ReadToolInput, ReadToolOptions } from '@earendil-works/pi-coding-agent'
+import type { ExtensionToolContext } from '../../contracts/session'
 import { Buffer } from 'node:buffer'
 import { mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -42,6 +43,18 @@ const formats: [string, Buffer][] = [
 ]
 
 describe('buddy read adapter contract', () => {
+  it('isolates mutable input and output schemas across tool registrations', async () => {
+    const first = createBuddyReadTool(root)
+    const output = first.outputSchema as { anyOf: object[] }
+    Object.assign(first.parameters.properties.limit, { minimum: 0 })
+    Object.assign(output.anyOf[0]!, { type: 'number' })
+
+    const second = createBuddyReadTool(root)
+    expect(second.parameters.properties.limit).toMatchObject({ minimum: 1 })
+    expect(second.outputSchema).toMatchObject({ anyOf: [{ type: 'string' }, { type: 'object' }] })
+    await expect(second.execute('read', { path: 'missing', limit: 0 }, undefined, undefined, { cwd: root } as ExtensionToolContext)).rejects.toThrow('VALIDATION_FAILED')
+  })
+
   it('inspects a sparse large file without loading its body and rejects directories', async () => {
     const path = join(root, 'large.bin')
     await writeFile(path, 'header')

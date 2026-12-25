@@ -1,17 +1,20 @@
-import type { NestedToolCallRecord, ToolCall } from '@earendil-works/pi-ai'
+import type { NestedToolCallRecord, ToolCall } from '../contracts/ai'
 import type {
   AgentSession,
   ExtensionContext,
   ExtensionToolContext,
   LoadExtensionsResult,
+  ToolBatchFailure,
   ToolCallEvent,
   ToolCallEventResult,
   ToolDefinition,
   ToolInfo,
-} from '@earendil-works/pi-coding-agent'
+} from '../contracts/session'
 import { Buffer } from 'node:buffer'
 import { createBuiltinTools } from '../extensions/builtinTools'
+import { ToolBatchError } from '../extensions/toolBatchError'
 import { loadBinding } from './binding'
+import { observesInputOnly } from './contextHandlers'
 
 type Executable = AgentSession['agent']['state']['tools'][number]
 type Message = AgentSession['messages'][number]
@@ -23,6 +26,7 @@ type Registry = LoadExtensionsResult['extensions'][number]['tools']
 // limits concurrent calls but permits long sequential scripts.
 class NestedCalls {
   readonly records: NestedToolCallRecord[] = []
+  failure?: ToolBatchFailure
   count = 0
   bytes = 0
 
@@ -125,6 +129,11 @@ export class ExtensionHost {
 
   hasHandlers(type: string) {
     return !!this.#handlers.get(type)?.length
+  }
+
+  canBatchInput() {
+    return !this.hasHandlers('message_start')
+      && (this.#handlers.get('message_end') ?? []).every(observesInputOnly)
   }
 
   createCommandContext() {
@@ -317,7 +326,7 @@ export class ExtensionHost {
   #executable(definition: ToolDefinition): Executable {
     return {
       ...definition,
-      execute: (id, args, signal, onUpdate) => {
+      execute: async (id, args, signal, onUpdate) => {
         const ctx = this.#context()
         const executeTool: ExtensionToolContext['executeTool'] = (name, input, options) =>
           this.#nested(id, name, input, signal, options)
@@ -325,13 +334,23 @@ export class ExtensionHost {
         // execution independent of the number of tools in the session.
         const catalog = () => this.callable().map(n => this.#executable(this.get(n)!))
         let tools: Executable[] | undefined
-        return definition.execute(id, args, signal, onUpdate, {
-          ...ctx,
-          executeTool,
-          get tools() {
-            return tools ??= catalog()
-          },
-        })
+        try {
+          const result = await definition.execute(id, args, signal, onUpdate, {
+            ...ctx,
+            executeTool,
+            get tools() {
+              return tools ??= catalog()
+            },
+          })
+          const failure = this.#pending.get(id)?.failure
+          return failure ? { ...result, isError: true, batchFailure: failure } : result
+        }
+        catch (error) {
+          const failure = this.#pending.get(id)?.failure ?? (error instanceof ToolBatchError ? error.code : undefined)
+          if (!failure)
+            throw error
+          return { content: [{ type: 'text', text: failure }], details: {}, isError: true, batchFailure: failure }
+        }
       },
     }
   }
@@ -357,6 +376,8 @@ export class ExtensionHost {
     await notify({ type: 'tool_execution_start' })
     const run = async () => {
       signal?.throwIfAborted()
+      if (calls.failure)
+        throw new ToolBatchError(calls.failure)
       const tool = this.get(name)
       if (!tool || !this.callable().includes(name) || tool.reachesTools)
         throw new Error(`Tool not available: ${name}`)
@@ -369,6 +390,9 @@ export class ExtensionHost {
       const args = JSON.parse(validator.validate(name, JSON.stringify(prepared))) as ToolCall['arguments']
       base.args = args
       const decision = await this.before(toolCall, args, signal, parentToolCallId)
+      calls.failure ??= decision?.batchFailure
+      if (calls.failure)
+        throw new ToolBatchError(calls.failure)
       if (decision?.block)
         throw new Error(decision.reason ?? 'Tool execution blocked')
       signal?.throwIfAborted()
@@ -376,6 +400,7 @@ export class ExtensionHost {
       const result = await this.#executable(tool).execute(id, args, signal, (partialResult) => {
         void notify({ type: 'tool_execution_update', partialResult })
       })
+      calls.failure ??= result.batchFailure
       const change = await this.after(toolCall, args, result, !!result.isError, parentToolCallId)
       return {
         toolCall,

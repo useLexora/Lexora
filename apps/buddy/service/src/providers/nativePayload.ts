@@ -1,4 +1,4 @@
-import type { Api, Model, StreamOptions } from '@earendil-works/pi-ai'
+import type { Api, Model, StreamOptions } from '../agent/contracts/ai'
 import { getModelImageLimits, getModelRequestBytesLimit } from './modelInputBudget'
 
 type Hook = NonNullable<StreamOptions['onPayload']>
@@ -17,6 +17,12 @@ export function markBudgetCheck(hook: Hook, previous?: Hook) {
   const guard = previous && standardPayload.get(previous)
   if (guard)
     budgetOnly.set(hook, guard)
+}
+
+// The session wrapper may be used without the document/budget wrapper.
+// Its guard is live: a newly registered extension must still see the body.
+export function isUnchangedPayload(model: Model<Api>, options: StreamOptions): boolean {
+  return !options.fetch && !!options.onPayload && standardPayload.get(options.onPayload)?.(model) === true
 }
 
 export function requestLimits(model: Model<Api>, options: StreamOptions) {

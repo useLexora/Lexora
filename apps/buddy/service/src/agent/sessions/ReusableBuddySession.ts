@@ -1,4 +1,3 @@
-import type { AgentSession, AgentSessionEvent, CompactionResult } from '@earendil-works/pi-coding-agent'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '../../../../shared/conversation/modelSelection'
 import type { ExecutionMailboxMessage, ExecutionMailboxReceipt } from '../../../../shared/executions/executionApi'
 import type { BuddyPermissionSettings } from '../../../../shared/permissions/permissionMode'
@@ -8,6 +7,7 @@ import type { SkillReference } from '../../../../shared/skills/skillApi'
 import type { BuddyExecutionIdentity } from '../../buddies/BuddyExecutionDefinition'
 import type { BuddyInputReferenceV1 } from '../context/BuddyInputReference'
 import type { BuddyContextUsageBreakdown, BuddyEstimatedContextUsage } from '../context/contextUsageBreakdown'
+import type { AgentSession, AgentSessionEvent, CompactionResult } from '../contracts/session'
 
 export interface BuddySessionModelSelection {
   provider: string

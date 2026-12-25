@@ -71,6 +71,92 @@ describe('bufferedRunEventWriter', () => {
     expect(f.database.prepare('SELECT content_json FROM messages WHERE id = \'answer\'').get()).toEqual({ content_json: '{"text":"answer"}' })
   })
 
+  it('publishes the whole completion transaction before notifying its first observer', async () => {
+    const f = fixture()
+    const observed: number[] = []
+    f.log.onDidCommit(() => observed.push(f.read().length))
+    f.writer.append({ type: 'run.progress', payload: { phase: 'generating', toolName: null } })
+    f.writer.append(textDelta('answer'))
+    expect(observed).toEqual([])
+    f.writer.append({ type: 'message.completed', payload: {
+      messageId: 'answer',
+      role: 'assistant',
+      content: { text: 'answer' },
+      stopReason: 'completed',
+    } })
+    expect(observed).toEqual([3, 3, 3])
+    await f.writer.drain()
+    expect(f.read().map(row => row.type)).toEqual(['run.progress', 'message.delta', 'message.completed'])
+  })
+
+  it('rolls back progress and completion without notification when the last insert fails', async () => {
+    const f = fixture()
+    const observed = vi.fn()
+    f.log.onDidCommit(observed)
+    f.database.exec(`CREATE TEMP TRIGGER fail_completion BEFORE INSERT ON run_events
+        WHEN NEW.event_type = 'message.completed' BEGIN SELECT RAISE(ABORT, 'completion failed'); END`)
+    f.writer.append(textDelta('answer'))
+    f.writer.append({ type: 'message.completed', payload: {
+      messageId: 'answer',
+      role: 'assistant',
+      content: { text: 'answer' },
+      stopReason: 'completed',
+    } })
+    await expect(f.writer.drain()).rejects.toThrow('database failed')
+    expect(observed).not.toHaveBeenCalled()
+    expect(f.log.state).toBe('failed')
+  })
+
+  it.each(['tool.started', 'tool.denied'] as const)('keeps %s separate and immediately visible', async (type) => {
+    const batches: string[][] = []
+    const writer = new BufferedRunEventWriter({
+      async appendBatch(rows) {
+        batches.push(rows.map(row => row.type))
+        return []
+      },
+    }, 'run-1', () => now)
+    writer.appendBatch([{ type: 'tool.preparing', payload: {} }, { type: 'run.progress', payload: {} }])
+    writer.append({ type: 'tool.phase', payload: {} })
+    expect(batches).toEqual([])
+    writer.append({ type, payload: {} })
+    expect(batches).toEqual([['tool.preparing', 'run.progress', 'tool.phase'], [type]])
+    writer.append({ type: 'tool.phase', payload: {} })
+    writer.appendBatch([{ type: 'tool.completed', payload: {} }, { type: 'output.produced', payload: {} }])
+    expect(batches.at(-1)).toEqual(['tool.phase', 'tool.completed', 'output.produced'])
+    await writer.drain()
+  })
+
+  it('drains progress by the next tick and respects batch limits without splitting a projection', async () => {
+    vi.useFakeTimers()
+    const batches: number[] = []
+    const writer = new BufferedRunEventWriter({
+      async appendBatch(rows) {
+        batches.push(rows.length)
+        return []
+      },
+    }, 'run-1', () => now)
+    const progress = { type: 'run.progress' as const, payload: {} }
+    for (let i = 0; i < 19; i++)
+      writer.append(progress)
+    writer.appendBatch([progress, progress])
+    expect(batches).toEqual([19])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(batches).toEqual([19, 2])
+    writer.append(progress)
+    await writer.drain()
+    await vi.runAllTimersAsync()
+    expect(batches).toEqual([19, 2, 1])
+  })
+
+  it('keeps a progress flush runnable while a tool waits for unrelated I/O', async () => {
+    const f = fixture()
+    const scheduled = vi.spyOn(globalThis, 'setImmediate')
+    f.writer.append({ type: 'run.progress', payload: { phase: 'generating', toolName: null } })
+    expect(scheduled.mock.results.at(-1)?.value.hasRef()).toBe(true)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(f.read().map(row => row.type)).toEqual(['run.progress'])
+  })
+
   it('rejects drain after storage isolation without publishing buffered content', async () => {
     vi.useFakeTimers()
     const f = fixture()

@@ -11,6 +11,15 @@ import { writeOutput } from '../../shared/cli-output.mjs'
 import { assertNativeExecutable } from './native-host.mjs'
 import { resolveBuildTarget } from './targets.mjs'
 
+export function verifyNodeRuntime(executable) {
+  execFileSync(executable, [
+    '--no-global-search-paths',
+    fileURLToPath(new URL('check-node-runtime.mjs', import.meta.url)),
+    runtime.version,
+    runtime.sqliteVersion,
+  ], { timeout: 10_000, windowsHide: true })
+}
+
 export async function prepareNodeRuntime(target = resolveBuildTarget(), cwd = resolve(import.meta.dirname, '../../..')) {
   const source = runtime.targets[target.id]
   assert(source, `Node runtime is unavailable for ${target.id}`)
@@ -25,7 +34,7 @@ export async function prepareNodeRuntime(target = resolveBuildTarget(), cwd = re
     assertNativeExecutable(bytes, target, source.binary)
     assert(readFileSync(join(directory, 'LICENSE')).length)
     if (target.platform === process.platform && target.architecture === process.arch)
-      assert.equal(execFileSync(join(directory, source.binary), ['--version'], { encoding: 'utf8', timeout: 5000 }).trim(), `v${runtime.version}`)
+      verifyNodeRuntime(join(directory, source.binary))
   }
   if (existsSync(output)) {
     try {

@@ -1,6 +1,6 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
 import type { ServiceModelMetadata } from '../../../shared/providers/providerDiscovery'
 import type { ProviderModelType } from '../../../shared/providers/providerModelType'
+import type { Api, Model } from '../agent/contracts/ai'
 import type { ProviderEndpoint } from '../storage/providerConfigRepository'
 import type { ProviderModelStateRecord } from '../storage/providerModelStateRepository'
 import type { CatalogModel } from './ModelsDevCatalog'

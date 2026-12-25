@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition } from '../../agent/contracts/session'
 import type { SessionReferenceSource } from '../sessionReferenceToolContract'
 import { Buffer } from 'node:buffer'
 import { mkdtemp, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'

@@ -1,4 +1,3 @@
-import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { BuddyToolOption } from '../../../../shared/buddies/buddyApi'
 import type { ExecutionMailboxMessage } from '../../../../shared/executions/executionApi'
 import type { BuddyPermissionSettings } from '../../../../shared/permissions/permissionMode'
@@ -8,6 +7,7 @@ import type { BuddyDefinitionResolver } from '../../buddies/BuddyDefinitionResol
 import type { ConversationMemberRepository } from '../../storage/conversationMemberRepository'
 import type { AdmitChildExecutionInput, ExecutionRepository, ExecutionStateRecord } from '../../storage/executionRepository'
 import type { MailboxRepository } from '../../storage/mailboxRepository'
+import type { SessionEntry } from '../contracts/session'
 import type { BuddyExtensionRunContext } from '../extensions/BuddyExtensionRunContext'
 import type { ExecutionCoordinator } from './ExecutionCoordinator'
 import { createHash, randomUUID } from 'node:crypto'

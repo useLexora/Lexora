@@ -1,5 +1,5 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
 import type { ProviderModelType } from '../../../shared/providers/providerModelType'
+import type { Api, Model } from '../agent/contracts/ai'
 import { BUDDY_THINKING_LEVELS } from '../../../shared/conversation/modelSelection.ts'
 import { freezeEventSnapshot } from '../../../shared/events/eventSnapshot.ts'
 import { modelCatalogFingerprint } from './modelResolution.ts'

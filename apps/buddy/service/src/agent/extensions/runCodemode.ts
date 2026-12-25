@@ -1,12 +1,14 @@
-import type { CodemodeOutputItem, CodemodeResult, CodemodeStoreWrites, CodemodeTool } from '@earendil-works/pi-codemode'
-import type { AgentToolUpdateCallback, ExtensionAPI, ExtensionToolContext } from '@earendil-works/pi-coding-agent'
+import type { CodemodeOutputItem, CodemodeResult, CodemodeStoreWrites, CodemodeTool } from '../codemode/types'
+import type { AgentToolUpdateCallback, ExtensionAPI, ExtensionToolContext } from '../contracts/session'
 import type { CodemodeRuntimeOptions } from './codemodeExtension'
 import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CodemodeSandbox, parseCodemodeSource, renderToolSample } from '@earendil-works/pi-codemode'
-import { discover, DISCOVERY_GLOBALS } from '@earendil-works/pi-codemode/discovery'
+import { renderToolSample } from '../codemode/declarations'
+import { discover, DISCOVERY_GLOBALS } from '../codemode/discovery'
+import { parseCodemodeSource } from '../codemode/source'
+import { executeCodemode } from '../codemode/worker'
 import { codemodeCatalog } from './codemodeCatalog'
 
 const STORE_ENTRY = 'codemode-store'
@@ -148,10 +150,12 @@ export async function runCodemode(
     }
   }
   const drains: Promise<void>[] = []
-  let sandbox: CodemodeSandbox | undefined
   let result: CodemodeResult
   try {
-    sandbox = new CodemodeSandbox({
+    result = await executeCodemode({
+      code,
+      signal,
+      store: branchStore(ctx),
       tools,
       globals: DISCOVERY_GLOBALS.map(name => ({
         name,
@@ -163,16 +167,12 @@ export async function runCodemode(
       computeTimeoutMs: options.computeTimeoutMs,
       maxPendingToolCalls: options.maxPendingToolCalls,
       maxQueuedToolCalls: options.maxQueuedToolCalls,
-      acquireWorker: () => {
-        if (!running)
-          throw new Error('Script already stopped')
+      onWorkerStarted(exit) {
         const reservation = release
         release = undefined
-        return reservation ?? (() => {})
-      },
-      onWorkerStarted(exit) {
         cleanup.worker = 'pending'
         drains.push(exit.then(() => {
+          reservation?.()
           cleanup.worker = 'exited'
         }))
       },
@@ -183,12 +183,10 @@ export async function runCodemode(
         }))
       },
     })
-    result = await sandbox.execute(code, { signal, store: branchStore(ctx) })
   }
   finally {
     running = false
     release?.()
-    await sandbox?.close()
   }
   const drained = Promise.all(drains).then(() => {})
   let timer: NodeJS.Timeout | undefined

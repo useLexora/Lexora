@@ -1,13 +1,13 @@
 import type { Api, AssistantMessage, Model, ToolCall } from '@earendil-works/pi-ai'
-import type { AgentSessionEvent, createCodemodeExtension } from '@earendil-works/pi-coding-agent'
+import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { BuddyExecutionProfile } from '../../../../../shared/permissions/executionProfile'
 import type { CodemodeMode } from '../../../../../shared/runtime/runtimePreferences'
 import type { AuthorizedToolExecution, DeniedToolExecution } from '../../events/projectPiEvent'
+import type { CodemodeRuntimeOptions } from '../../extensions/codemodeExtension'
 import type { BuddySessionExtensionServices } from '../../extensions/createBuddySessionExtensions'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Worker } from 'node:worker_threads'
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, InMemoryCredentialStore } from '@earendil-works/pi-ai'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
@@ -17,6 +17,7 @@ import { ApprovalCancelledError } from '../../../approvals/ApprovalService'
 import { MutationCoordinator } from '../../../changes/MutationCoordinator'
 import { FileResourceCoordinator } from '../../../files/FileResourceCoordinator'
 import { NativeFileEngine } from '../../../files/NativeFileEngine'
+import * as worker from '../../codemode/launch'
 import { compactToolGuidelines } from '../../context/compactToolGuidelines'
 import { createEstimatedContextUsage } from '../../context/contextUsageBreakdown'
 import { CodemodeWorkerPool } from '../../execution/CodemodeWorkerPool'
@@ -49,6 +50,33 @@ describe('codemode runtime preference', () => {
     expect(fixture.lastResult()).toContain('"listed":false')
     await fixture.turn({ name: 'lexora_agents', arguments: { operation: 'status' } })
     expect(fixture.lastResult()).toBe('{"status":"working","updates":[]}')
+  })
+
+  it('rejects direct writes in only mode before authorization while keeping script writes available', async () => {
+    const fixture = await createFixture('workspace_write')
+    const path = join(fixture.cwd, 'allowed.txt')
+    const write = (content: string) => fixture.turn({ name: 'write', arguments: { path: 'allowed.txt', content } })
+    fixture.apply('on')
+    await write('direct')
+    expect(await readFile(path, 'utf8')).toBe('direct')
+
+    fixture.apply('only')
+    await write('forged')
+    expect(fixture.requests.at(-1)?.names).not.toContain('write')
+    expect(await readFile(path, 'utf8')).toBe('direct')
+    expect(fixture.lastResult()).toContain('Tool write not found')
+    expect(fixture.authorized.map(call => call.toolName)).toEqual(['write'])
+
+    await fixture.turn({ name: 'codemode', arguments: { code: 'await tools.write({ path: "allowed.txt", content: "nested" })' } })
+    expect(await readFile(path, 'utf8')).toBe('nested')
+    expect(fixture.authorized.map(call => call.toolName)).toEqual(['write', 'codemode', 'write'])
+
+    for (const mode of ['on', 'off'] as const) {
+      fixture.apply(mode)
+      await write(mode)
+      expect(fixture.requests.at(-1)?.names).toContain('write')
+      expect(await readFile(path, 'utf8')).toBe(mode)
+    }
   })
 
   it('cannot be enabled through discovery or expose host globals', async () => {
@@ -171,22 +199,24 @@ describe('codemode runtime preference', () => {
   })
 
   it('excludes host tool waiting from computation and accumulates computation across awaits', async () => {
-    const fixture = await createFixture('read_only', { computeTimeoutMs: 200 })
+    const fixture = await createFixture('read_only', { computeTimeoutMs: 500 })
     fixture.apply('on')
     const waiting = fixture.turn({ name: 'codemode', arguments: { code: 'await tools.lexora_gate({ value: 0 }); text("wait completed");' } })
     await vi.waitFor(() => expect(fixture.gates).toHaveLength(1))
-    await new Promise(resolve => setTimeout(resolve, 300))
+    await new Promise(resolve => setTimeout(resolve, 600))
     fixture.gates[0]!.release()
     await waiting
     expect(fixture.lastResult()).toContain('wait completed')
 
-    const computing = fixture.turn({ name: 'codemode', arguments: { code: 'for (let i = 1; i <= 4; i++) { const start = Date.now(); while (Date.now() - start < 85) {} await tools.lexora_gate({ value: i }); } text("budget reset incorrectly");' } })
+    // The first two slices leave 200 ms for scheduling on a busy CI host.
+    // Each slice fits individually, but the third crosses the shared limit.
+    const computing = fixture.turn({ name: 'codemode', arguments: { code: 'for (let i = 1; i <= 3; i++) { const start = Date.now(); const duration = i === 3 ? 350 : 150; while (Date.now() - start < duration) {} await tools.lexora_gate({ value: i }); } text("budget reset incorrectly");' } })
     for (let index = 1; index <= 2; index++) {
       await vi.waitFor(() => expect(fixture.gates).toHaveLength(index + 1))
       fixture.gates[index]!.release()
     }
     await computing
-    expect(fixture.lastResult()).toContain('200 ms compute budget')
+    expect(fixture.lastResult()).toContain('500 ms compute budget')
     expect(fixture.lastResult()).not.toContain('budget reset incorrectly')
     expect(fixture.gates).toHaveLength(3)
   })
@@ -549,16 +579,11 @@ describe('codemode runtime preference', () => {
     const [first, second, third] = await Promise.all(Array.from({ length: 3 }, () => createFixture('read_only', { cleanupTimeoutMs: 50 })))
     for (const fixture of [first, second, third])
       fixture.apply('on')
-    const originalTerminate = Worker.prototype.terminate
-    const exits: (() => Promise<number>)[] = []
-    const termination = vi.spyOn(Worker.prototype, 'terminate').mockImplementation(function (this: Worker) {
-      const stopped = Promise.withResolvers<number>()
-      exits.push(async () => {
-        const code = await originalTerminate.call(this)
-        stopped.resolve(code)
-        return code
-      })
-      return stopped.promise
+    const launch = worker.launchCodemode
+    const exit = Promise.withResolvers<void>()
+    const delayed = vi.spyOn(worker, 'launchCodemode').mockImplementation(() => {
+      const { child, closed } = launch()
+      return { child, closed: closed.then(() => exit.promise) }
     })
     try {
       for (const fixture of [first, second]) {
@@ -575,8 +600,8 @@ describe('codemode runtime preference', () => {
       expect(third.lastResult()).not.toContain('must not be admitted')
     }
     finally {
-      termination.mockRestore()
-      await Promise.all(exits.map(exit => exit()))
+      delayed.mockRestore()
+      exit.resolve()
       await Promise.all([first.cleanupPending(), second.cleanupPending()])
     }
     await third.turn({ name: 'codemode', arguments: { code: 'text("capacity released");' } })
@@ -611,7 +636,7 @@ describe('codemode runtime preference', () => {
   })
 })
 
-async function createFixture(executionProfile: BuddyExecutionProfile = 'read_only', runtimeOptions?: NonNullable<Parameters<typeof createCodemodeExtension>[0]>['runtime']) {
+async function createFixture(executionProfile: BuddyExecutionProfile = 'read_only', runtimeOptions?: CodemodeRuntimeOptions) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'buddy-codemode-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const cwd = join(root, 'workspace')

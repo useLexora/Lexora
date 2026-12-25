@@ -42,7 +42,7 @@ export default defineConfig(({ mode }) => ({
       },
       outDir: join(electronOutputRoot, 'main'),
       rollupOptions: {
-        external: ['electron', 'original-fs', '@silvia-odwyer/photon-node', 'fflate/node', /^@earendil-works\/pi-/],
+        external: ['electron', 'original-fs', '@silvia-odwyer/photon-node', 'fflate/node'],
         input: {
           'index': fileURLToPath(new URL('./electron/main/index.ts', import.meta.url)),
           'storage-worker': fileURLToPath(new URL('./service/src/storage/storageWorker.ts', import.meta.url)),

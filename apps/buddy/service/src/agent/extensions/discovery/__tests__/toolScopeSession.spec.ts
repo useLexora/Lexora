@@ -177,6 +177,8 @@ describe('role tool scope in real Pi sessions', () => {
     await f.turn(scriptCall('lexora_tool_search', { toolNames: [allowedMcp] }))
     expect(f.lastResult()).toContain(allowedMcp)
     expect(f.requests.at(-1)!.prompt).toContain('mcp_scope')
+    await f.turn({ name: allowedMcp, arguments: {} })
+    expect(f.lastResult()).toContain(`Tool ${allowedMcp} not found`)
     await f.turn({ name: 'codemode', arguments: { code: `text(await api("mcp_scope")); text(await tools.${allowedMcp}({}));` } })
     expect(f.lastResult()).toContain('Read scope data')
     expect(f.lastResult()).toContain('remote read completed')

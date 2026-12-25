@@ -1,4 +1,4 @@
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { AgentSession } from '../contracts/session'
 import { toBuddySessionStorageError } from './BuddySessionErrors'
 
 export async function withPiSessionStorageBoundary<TResult>(

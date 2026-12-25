@@ -1,4 +1,5 @@
 import type { AssistantMessage, Context, Model } from '@earendil-works/pi-ai'
+import type { AssistantMessageEventStream } from '../../agent/contracts/ai'
 import { normalizeContext } from '@earendil-works/pi-ai'
 import { stream } from '@earendil-works/pi-ai/api/openai-completions'
 import { kimiCodingProvider } from '@earendil-works/pi-ai/providers/kimi-coding'
@@ -31,7 +32,7 @@ function assistant(content: AssistantMessage['content']): AssistantMessage {
   }
 }
 
-async function requestMessages(messages: Context['messages'], reasoning = false, target = model, request: typeof stream = stream) {
+async function requestMessages(messages: Context['messages'], reasoning = false, target = model, request: (...args: Parameters<typeof stream>) => AssistantMessageEventStream = stream) {
   let payload: { messages: Array<Record<string, unknown>> } | undefined
   const result = await request({ ...target, reasoning }, normalizeContext({ messages, tools: [] }), {
     apiKey: 'fixture-key',

@@ -4,21 +4,20 @@ import { createRequire } from 'node:module'
 import { dirname, join, posix, relative, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import nodeRuntime from '../../../apps/buddy/platform/native/nodeRuntime.json' with { type: 'json' }
 import { writeOutput } from '../../shared/cli-output.mjs'
 import { nativeHostResources, prepareNativeHost } from './native-host.mjs'
-import { builtinSkills, excludedDependencyFiles } from './platform-definition.mjs'
+import { builtinSkills } from './platform-definition.mjs'
 import { writeFileInventory } from './product-release-set.mjs'
 import { prepareSearchTools, resolveSearchTools } from './search-tools.mjs'
 import { checkServiceFileModes } from './service-file-modes.mjs'
 import { resolveBuildTarget } from './targets.mjs'
 
-export function servicePackageFile(pkg, path, excluded) {
+export function servicePackageFile(pkg, path) {
   if (posix.basename(path) === 'node_modules' || /\.(?:[cm]?js|d\.[cm]?ts)\.map$/.test(path))
     return false
   if (/^@(?:aws-sdk|smithy)\//.test(pkg.name) && pkg.types?.startsWith('./dist-types/') && path.startsWith('dist-types/') && path.endsWith('.d.ts'))
     return false
-  if (pkg.name === '@earendil-works/pi-tui' && path.endsWith('.node'))
-    return !excluded.some(pattern => posix.matchesGlob(`node_modules/${pkg.name}/${path}`, pattern))
   return true
 }
 
@@ -28,7 +27,6 @@ async function main() {
   const { build } = await import(pathToFileURL(requireBuddy.resolve('vite')).href)
   const output = join(buddy, '.output/build/service')
   const target = resolveBuildTarget(`${process.platform}-${process.arch}`)
-  const excluded = excludedDependencyFiles(target).map(pattern => pattern.slice(1))
   const searchDirectory = await prepareSearchTools()
   prepareNativeHost(target)
   await build({ root: buddy, configFile: join(buddy, 'service.vite.config.ts') })
@@ -69,7 +67,7 @@ async function main() {
   }
 
   async function copyPackage({ pkg, source }, directory) {
-    await cp(source, directory, { recursive: true, verbatimSymlinks: true, filter: path => servicePackageFile(pkg, relative(source, path).split(sep).join('/'), excluded) })
+    await cp(source, directory, { recursive: true, verbatimSymlinks: true, filter: path => servicePackageFile(pkg, relative(source, path).split(sep).join('/')) })
   }
 
   async function linkPackage(link, target) {
@@ -132,6 +130,8 @@ async function main() {
   }
   for (const component of nativeHostResources(target))
     await resource(join(buddy, component.from), component.to)
+  for (const license of ['LICENSE.pi', 'LICENSE.quickjs', 'LICENSE.rquickjs'])
+    await resource(join(buddy, 'native/codemode', license), `licenses/codemode/${license}`)
   for (const tool of resolveSearchTools(target.platform, target.architecture)) {
     await resource(join(searchDirectory, tool.binary), `search-tools/${tool.binary}`)
     for (const license of tool.licenses) {
@@ -142,10 +142,11 @@ async function main() {
   const skills = builtinSkills
   for (const name of skills)
     await cp(join(buddy, 'service/resources/skills', name), join(output, 'resources/skills', name), { recursive: true })
-  await writeFile(join(output, 'package.json'), `${JSON.stringify({ name: 'lexora-service', private: true, type: 'module', engines: { node: '>=26.2.0' } }, null, 2)}\n`)
+  const engines = { node: `>=${nodeRuntime.version}` }
+  await writeFile(join(output, 'package.json'), `${JSON.stringify({ name: 'lexora-service', private: true, type: 'module', engines }, null, 2)}\n`)
   await writeFileInventory(output, join(output, 'inventory.json'), [join(output, 'resources.json')])
   const inventorySha256 = createHash('sha256').update(await readFile(join(output, 'inventory.json'))).digest('hex')
-  await writeFile(join(output, 'resources.json'), `${JSON.stringify({ inventory: { path: 'inventory.json', sha256: inventorySha256 }, target: target.id, node: '>=26.2.0', entry: 'service.mjs', bundled, resources, skills, packages: packageLedger }, null, 2)}\n`)
+  await writeFile(join(output, 'resources.json'), `${JSON.stringify({ inventory: { path: 'inventory.json', sha256: inventorySha256 }, target: target.id, node: engines.node, entry: 'service.mjs', bundled, resources, skills, packages: packageLedger }, null, 2)}\n`)
   if (target.platform !== 'win32')
     checkServiceFileModes(output, { normalize: true })
   writeOutput(`Lexora Server: ${output} (${packageLedger.length} packages, ${resources.length} native/search/license resources)`)

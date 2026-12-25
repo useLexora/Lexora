@@ -61,6 +61,7 @@ export default {
       modelRuntime: 'model 不能运行时依赖 {{dependency}}；Vue 和编辑器类型使用 import type。',
       stateToPresentation: 'state 不能依赖展示层 {{dependency}}；业务状态与公共类型归 state/model，DOM 和编辑器交互归 widget。',
       sharedHost: 'apps/buddy/shared 是无宿主依赖的领域契约，不能依赖 {{dependency}}。',
+      serviceToDev: '生产代码请使用本地 Agent 契约或原生 CodeMode，{{dependency}} 仅供测试与目录更新脚本使用。',
       serviceToHost: 'apps/buddy/service 是独立 Node 运行时，不能依赖 {{dependency}}。',
       platformToHost: 'apps/buddy/platform 是进程共用的底层实现，不能反向依赖 {{dependency}}。',
       workbenchToBusiness: 'workbench 通过注册表接收业务贡献，不能依赖 app 或 modules。',
@@ -87,6 +88,10 @@ export default {
       const targetModule = targetRenderer?.[0] === 'modules' ? targetRenderer[1] : null
       const report = (messageId, data) => context.report({ node: sourceNode, messageId, data })
 
+      if (source[0] === 'service' && source[1] === 'src' && /^(?:@earendil-works\/pi-|quickjs-wasi(?:\/|$))/.test(specifier)) {
+        report('serviceToDev', { dependency: specifier })
+        return
+      }
       if (source[0] === 'shared' && (
         specifier.startsWith('node:')
         || isBuiltin(specifier)

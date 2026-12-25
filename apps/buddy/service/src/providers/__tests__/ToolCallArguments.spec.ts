@@ -3,7 +3,7 @@ import type { BuddyRunProgress } from '../../../../shared/runs/runProgress'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { InMemoryCredentialStore, normalizeContext, validateToolArguments } from '@earendil-works/pi-ai'
+import { InMemoryCredentialStore, lazyStream, normalizeContext, validateToolArguments } from '@earendil-works/pi-ai'
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { beforeAll, describe, expect, it } from 'vitest'
@@ -182,7 +182,7 @@ it('rejects duplicate tool IDs before any tool side effect', async () => {
     } }],
   })
   let requests = 0
-  session.agent.streamFunction = (model, context, options) => provider.stream(model, context, {
+  session.agent.streamFunction = (model, context, options) => lazyStream(model, async () => provider.stream(model, context, {
     ...options,
     apiKey: 'offline-fixture',
     maxRetries: 0,
@@ -191,7 +191,7 @@ it('rejects duplicate tool IDs before any tool side effect', async () => {
         throw new Error('Unexpected repeated model request')
       return new Response(body(api, '{"content":"must not be written"}', ids), { headers: { 'content-type': 'text/event-stream' } })
     },
-  })
+  }), undefined, options?.signal)
   try {
     await session.prompt('Write a file')
     const reply = session.messages.find(message => message.role === 'assistant')!

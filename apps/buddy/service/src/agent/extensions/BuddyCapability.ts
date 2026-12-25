@@ -1,4 +1,3 @@
-import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
 import type { ImagePreferencesSnapshot } from '../../../../shared/images/imagePreferences'
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { NetworkOperation } from '../../../../shared/permissions/networkPermissions'
@@ -11,6 +10,7 @@ import type { ImageGenerationMaterialWriter } from '../../images/ImageGeneration
 import type { ImageReadingExtensionOptions } from '../../images/imageReadingExtension'
 import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
 import type { SessionToolResults } from '../../toolResults/SessionToolResults'
+import type { ToolCallEvent } from '../contracts/session'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import type { BuddyMutationEffect } from './changeCaptureExtension'
 import type { BuddyToolDisclosurePolicy } from './discovery/toolDiscoveryContract'

@@ -2,7 +2,7 @@ use crate::{
     Agent, AgentEvent, EventSink, Message, Role, SharedContext, StopReason, UpdateKind,
     agent::AgentSink,
     deltas::{self, ABORTED, interrupted},
-    tools::execute_batch,
+    tools::{BatchResult, execute_batch},
     transcript::declare,
     types::*,
 };
@@ -380,8 +380,12 @@ async fn drive(
             message.stop_reason(),
             Some(StopReason::Error | StopReason::Aborted)
         );
-        let (results, more) = if stopped {
-            (vec![], false)
+        let BatchResult {
+            messages: results,
+            more,
+            failure,
+        } = if stopped {
+            BatchResult::default()
         } else {
             execute_batch(&context, &message, &config, &signal, emit).await?
         };
@@ -400,7 +404,7 @@ async fn drive(
         let mut polled = None;
         let decision = if let Some(control) = &config.control {
             let completed = (control.finish)(TurnBoundary {
-                stopped,
+                stopped: stopped || failure.is_some(),
                 more_tools: more,
             })
             .await?;
@@ -416,6 +420,11 @@ async fn drive(
             tool_results: &results,
         })
         .await?;
+        // Flush every tool receipt through the normal turn boundary before
+        // reporting a fatal batch error. Never poll queues or retry this turn.
+        if let Some(reason) = failure {
+            return Err(reason);
+        }
         if stopped || decision == Decision::End {
             break;
         }

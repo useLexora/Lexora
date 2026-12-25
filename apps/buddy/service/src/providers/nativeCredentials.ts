@@ -1,5 +1,5 @@
-import type { ApiKeyAuth, ApiKeyCredential, AuthCheck, AuthInteraction, AuthOperationOptions, AuthResult, AuthType, Credential, CredentialStore, LoginOptions, ModelAuth, OAuthAuth, OAuthCredential, Provider, ProviderAuth, ProviderAuthInteraction } from '@earendil-works/pi-ai'
-import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import type { ApiKeyAuth, ApiKeyCredential, AuthCheck, AuthInteraction, AuthOperationOptions, AuthResult, AuthType, Credential, CredentialStore, LoginOptions, ModelAuth, OAuthAuth, OAuthCredential, Provider, ProviderAuth, ProviderAuthInteraction } from '../agent/contracts/ai'
+import type { ModelRuntime } from '../agent/contracts/session'
 import type { Preset } from './nativeCatalog'
 import { loadBinding } from '../agent/native/binding'
 

@@ -1,4 +1,4 @@
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { AgentSession } from '../contracts/session'
 import { getCurrentSystemMessage } from '../native/messages'
 
 export function compactToolGuidelines(messages: AgentSession['messages']): AgentSession['messages'] {

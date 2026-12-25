@@ -1,5 +1,5 @@
-import type { Api, JsonObject, Model, Usage } from '@earendil-works/pi-ai'
 import type { WebErrorCode, WebRequestBudget } from '../../../shared/network/webProtocol'
+import type { Api, JsonObject, Model, Usage } from '../agent/contracts/ai'
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
 import type { NativeSearchModels } from './NativeWebSearch'
 import type { WebCapabilityChange, WebOperationObserver } from './WebCapabilityEvents'

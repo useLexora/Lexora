@@ -1,4 +1,4 @@
-import type { AgentSession, ToolInfo } from '@earendil-works/pi-coding-agent'
+import type { AgentSession, ToolInfo } from '../contracts/session'
 import { ATTACHMENT_GUIDELINES, LINUX_ATTACHMENT_GUIDELINES } from './attachmentGuidelines'
 import { readBuddyInputReference } from './BuddyInputReference'
 

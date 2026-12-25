@@ -1,4 +1,4 @@
-import type { LoginOptions, ModelAuth, OAuthCredential, ProviderAuthInteraction } from '@earendil-works/pi-ai'
+import type { LoginOptions, ModelAuth, OAuthCredential, ProviderAuthInteraction } from '../../agent/contracts/ai'
 import type { BrowserFlow } from './browser'
 import type { Fields, Payload } from './transport'
 import { Buffer } from 'node:buffer'

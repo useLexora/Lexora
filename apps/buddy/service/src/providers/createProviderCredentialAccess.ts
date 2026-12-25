@@ -1,4 +1,4 @@
-import type { CredentialStore } from '@earendil-works/pi-ai'
+import type { CredentialStore } from '../agent/contracts/ai'
 import type { ProviderConfigRepository } from '../storage/providerConfigRepository'
 
 export function createProviderCredentialAccess(credentials: CredentialStore, configs: Pick<ProviderConfigRepository, 'findById'>): CredentialStore {

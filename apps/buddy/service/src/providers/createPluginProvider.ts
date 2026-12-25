@@ -1,5 +1,5 @@
-import type { AssistantMessage, ImageContent, Provider, ProviderStreams, TextContent } from '@earendil-works/pi-ai'
 import type { ExtensionChatCapabilities, ExtensionChatEvent, ExtensionChatFailure, ExtensionChatRequest, ExtensionModel } from '../../../shared/extensions/extensionChat'
+import type { AssistantMessage, ImageContent, Provider, ProviderStreams, TextContent } from '../agent/contracts/ai'
 import type { InputModel } from './modelCapabilities'
 import type { CatalogModelDefaults } from './ProviderCatalogMatcher'
 import { Buffer } from 'node:buffer'

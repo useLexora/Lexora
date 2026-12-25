@@ -1,5 +1,5 @@
-import type { Message } from '@earendil-works/pi-ai'
-import type { ToolInfo } from '@earendil-works/pi-coding-agent'
+import type { Message } from '../../contracts/ai'
+import type { ToolInfo } from '../../contracts/session'
 import type { BuddyCapabilityResourceRevision } from '../BuddyCapability'
 import type { SessionToolScope } from './SessionToolScope'
 import type { ToolDisclosureResolution } from './ToolDisclosure'
@@ -92,7 +92,7 @@ export class SessionToolCapabilities {
     return this.#disclosure.resolve(context)
   }
 
-  apply(resolution: ToolDisclosureResolution, reason: ActiveToolReason, adapter: { getActiveTools: () => string[], setActiveTools: (tools: string[]) => void }): void {
+  apply(resolution: ToolDisclosureResolution, reason: ActiveToolReason, adapter: { getActiveTools: () => string[], setActiveTools: (tools: string[]) => void }, refreshLoadout = false): void {
     this.#assertCurrent()
     const { active: desired, direct, model: nextModel, catalog } = resolution
     try {
@@ -100,7 +100,7 @@ export class SessionToolCapabilities {
       const matchesDesired = (names: readonly string[]) => names.length === desiredNames.size
         && new Set(names).size === desiredNames.size
         && names.every(name => desiredNames.has(name))
-      if (!matchesDesired(adapter.getActiveTools()))
+      if (refreshLoadout || !matchesDesired(adapter.getActiveTools()))
         adapter.setActiveTools(desired)
       const actual = Object.freeze([...adapter.getActiveTools()])
       if (!matchesDesired(actual))

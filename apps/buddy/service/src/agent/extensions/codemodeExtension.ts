@@ -1,11 +1,11 @@
-import type { CodemodeJsonSchema } from '@earendil-works/pi-codemode'
-import type { createCodemodeExtension, ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import type { CodemodeMode } from '../../../../shared/runtime/runtimePreferences'
+import type { CodemodeJsonSchema } from '../codemode/types'
+import type { ExtensionAPI } from '../contracts/session'
 import type { BuddyCapability } from './BuddyCapability'
-import { describeToolOutput, toCodemodeIdentifier } from '@earendil-works/pi-codemode/declarations'
-import { CODEMODE_DESCRIPTION, codemodeSection } from '@earendil-works/pi-codemode/discovery'
-import { CODEMODE_SOURCE_GRAMMAR } from '@earendil-works/pi-codemode/source'
 import { Type } from 'typebox'
+import { describeToolOutput, toCodemodeIdentifier } from '../codemode/declarations'
+import { CODEMODE_DESCRIPTION, codemodeSection } from '../codemode/discovery'
+import { CODEMODE_SOURCE_GRAMMAR } from '../codemode/source'
 import { codemodeCatalog } from './codemodeCatalog'
 
 export const CODEMODE_EXTENSION = 'lexora-codemode'
@@ -32,7 +32,15 @@ export class CodemodeCleanupIncompleteError extends Error {
   }
 }
 
-export type CodemodeRuntimeOptions = NonNullable<NonNullable<Parameters<typeof createCodemodeExtension>[0]>['runtime']>
+export interface CodemodeRuntimeOptions {
+  beginManagedOutput?: () => (text: string) => string
+  acquireWorker?: (toolCallId: string, signal: AbortSignal | undefined) => Promise<() => void>
+  computeTimeoutMs?: number
+  maxPendingToolCalls?: number
+  maxQueuedToolCalls?: number
+  cleanupTimeoutMs?: number
+  onCleanupIncomplete?: (pending: Promise<void>) => void
+}
 
 export function createCodemodeCapability(
   getMode: () => CodemodeMode,
@@ -82,10 +90,10 @@ export function createCodemodeCapability(
           ],
           reachesTools: () => [],
           prepareLoadout({ callable, declared, getExposure }) {
+            if (getMode() === 'only')
+              return { hiddenDeclarations: declared.filter(tool => getExposure(tool.name) !== 'model-only').map(tool => tool.name) }
             const names = new Set(callable.map(tool => tool.name))
             const direct = declared.filter(tool => names.has(tool.name) && getExposure(tool.name) === 'direct')
-            if (getMode() === 'only')
-              return { hiddenDeclarations: direct.map(tool => tool.name) }
             const descriptions: Record<string, string> = {}
             for (const tool of direct) {
               const output = describeToolOutput(tool.name, (tool.outputSchema ?? { type: 'string' }) as CodemodeJsonSchema)

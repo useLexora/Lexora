@@ -220,6 +220,20 @@ pub struct Hook {
     pub is_error: bool,
 }
 
+/// A host that already has the live assistant message and transcript can
+/// authorize calls and patch results without receiving copies of either.
+#[async_trait::async_trait]
+pub trait HostToolHooks: Send + Sync {
+    async fn before(&self, call: &Value, args: &Value) -> Result<Value, String>;
+    async fn after(
+        &self,
+        call: &Value,
+        args: &Value,
+        result: &Value,
+        is_error: bool,
+    ) -> Result<Value, String>;
+}
+
 /// Steering must be appended and emitted before preparing a request. When
 /// the queue is empty the host can prepare in the same call.
 pub enum TurnOpening {
@@ -284,6 +298,8 @@ pub struct Config {
     /// Return {"block": true, "reason": ...} to deny, or {"args": ...} to replace validated arguments.
     pub before_tool_call: Option<Callback<Hook, Value>>,
     pub after_tool_call: Option<Callback<Hook, Value>>,
+    /// Used only for phases without a full before_tool_call or after_tool_call.
+    pub host_tool_hooks: Option<Arc<dyn HostToolHooks>>,
     pub on_provider_stream_event: Option<Callback<(Value, Value), ()>>,
     pub on_payload: Option<Callback<(Value, Value), Value>>,
     pub on_response: Option<Callback<(Value, Value), ()>>,

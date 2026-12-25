@@ -1,4 +1,4 @@
-import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
+import type { ToolCallEvent } from '../agent/contracts/session'
 import type { BuddyExtensionRunContext } from '../agent/extensions/BuddyExtensionRunContext'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { FilePublication, FileResourceCoordinator } from '../files/FileResourceCoordinator'

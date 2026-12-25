@@ -1,6 +1,6 @@
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
 import type { InputModel } from '../../../providers/modelCapabilities'
+import type { AgentSession } from '../../contracts/session'
 import { normalizeContext } from '@earendil-works/pi-ai'
 import { streamSimple } from '@earendil-works/pi-ai/api/google-generative-ai'
 import { streamSimple as streamProvider } from '@earendil-works/pi-ai/compat'
@@ -191,7 +191,7 @@ describe('oversized input recovery', () => {
   it('can send the next text request after a rejected attachment without repeating the oversized payload', async () => {
     const captured: unknown[] = []
     const model: InputModel = { api: 'google-generative-ai', baseUrl: 'https://example.test', provider: 'fixture', id: 'gemini-2.5-pro', name: 'Fixture', contextWindow: 1_000_000, maxTokens: 8192, input: ['text'], reasoning: false, audioInput: true, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
-    const transport: AgentSession['agent']['streamFunction'] = (target, context, options) => streamSimple({ ...target, api: 'google-generative-ai', compat: undefined }, context, {
+    const transport: AgentSession['agent']['streamFunction'] = (target, context, options) => streamSimple({ ...target, api: 'google-generative-ai', compat: undefined }, normalizeContext(context), {
       ...options,
       apiKey: 'offline-fixture',
       onPayload: async (payload, target) => {

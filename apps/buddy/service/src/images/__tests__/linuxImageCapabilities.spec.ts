@@ -1,5 +1,5 @@
-import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { LinuxWorkspace } from '../../../../shared/spaces/linuxWorkspace'
+import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '../../agent/contracts/session'
 import type { BuddyCapabilityContext } from '../../agent/extensions/BuddyCapability'
 import type { LinuxFileTarget, SpaceFileService } from '../../spaces/SpaceFileService'
 import type { ImageGenerationInput } from '../ImageGenerationGateway'

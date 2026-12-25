@@ -1,4 +1,4 @@
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { ToolDefinition } from '../../../agent/contracts/session'
 import type { SessionResourceChange } from '../../../agent/resources/SessionResourceReconciler'
 import type { SkillEvent } from '../../../skills/skillEvents'
 import type { McpToolScope } from '../McpConnectorService'

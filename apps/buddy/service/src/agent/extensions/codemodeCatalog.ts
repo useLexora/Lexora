@@ -1,5 +1,5 @@
-import type { DiscoveryCatalog, DiscoveryTool } from '@earendil-works/pi-codemode/discovery'
-import type { ToolInfo, ToolNamespace } from '@earendil-works/pi-coding-agent'
+import type { DiscoveryCatalog, DiscoveryTool } from '../codemode/discovery'
+import type { ToolInfo, ToolNamespace } from '../contracts/session'
 
 // Discovery and execution must expose the same schema and authorization scope.
 // Buddy has already resolved its providers when a tool snapshot is taken.

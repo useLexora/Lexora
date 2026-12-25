@@ -1,5 +1,5 @@
-import type { Model, Provider, StreamOptions } from '@earendil-works/pi-ai'
 import type { ApplicationDiagnostic } from '../../../../shared/diagnostics/applicationDiagnostic'
+import type { Model, Provider, StreamOptions } from '../../agent/contracts/ai'
 import { InMemoryCredentialStore, InMemoryModelsStore, isRetryableAssistantError, normalizeContext } from '@earendil-works/pi-ai'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'

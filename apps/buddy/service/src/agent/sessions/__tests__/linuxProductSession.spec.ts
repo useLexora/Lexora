@@ -101,7 +101,7 @@ describe('linux product sessions in Pi', () => {
     expect(readonlyTools).toContain('"write":false,"edit":false,"shell":false')
   })
 
-  it('passes MCP result handles through Pi CodeMode and returns image blocks rather than just their labels', async () => {
+  it('passes MCP result handles through native CodeMode and returns image blocks rather than just their labels', async () => {
     const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAOZRu8sAAAAASUVORK5CYII='
     const f = await fixture({ transport: 'ssh', mcpImage: data })
     f.extensions.updatePermissionSettings({ executionProfile: 'full_access', approvalPolicy: 'policy' })
@@ -115,7 +115,7 @@ describe('linux product sessions in Pi', () => {
     `
     const reply = await f.call('codemode', { code })
     expect(reply).toContain('remote-business-value')
-    expect(reply).not.toContain('pi-codemode-')
+    expect(reply).not.toMatch(/(?:pi|buddy)-codemode-/)
     expect(f.lastResult()).toMatchObject({ buddyToolMedia: { version: 1 } })
     expect(f.requests.at(-1)?.images).toContainEqual(expect.objectContaining({ type: 'image', mimeType: 'image/png', data }))
     expect(f.approvals).toEqual([])
@@ -126,7 +126,7 @@ describe('linux product sessions in Pi', () => {
     const reply = await f.call('codemode', { code: 'return "a".repeat(48000) + "middle-🦊" + "b".repeat(48000)' })
     expect(reply).toContain('truncated output')
     expect(reply).not.toContain('middle-🦊')
-    expect(JSON.stringify(f.lastResult())).not.toContain('pi-codemode-')
+    expect(JSON.stringify(f.lastResult())).not.toMatch(/(?:pi|buddy)-codemode-/)
     const resultId = reply.match(/result:[a-f0-9-]{36}/)?.[0]
     assert.isDefined(resultId)
     await f.call('lexora_tool_search', { toolNames: ['lexora_result_read'] })

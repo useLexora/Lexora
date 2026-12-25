@@ -1,6 +1,6 @@
-import type { UserMessage } from '@earendil-works/pi-ai'
 import type { AttachmentDocumentReference } from '../../attachments/AttachmentDocumentReference'
 import type { AttachmentImageReference } from '../../attachments/AttachmentImageReference'
+import type { UserMessage } from '../contracts/ai'
 import { z } from 'zod'
 import { BUDDY_DOCUMENT_MIME_TYPES } from '../../../../shared/conversation/attachmentFormats'
 

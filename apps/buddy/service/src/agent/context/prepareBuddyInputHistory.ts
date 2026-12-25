@@ -1,5 +1,5 @@
-import type { UserMessage } from '@earendil-works/pi-ai'
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { UserMessage } from '../contracts/ai'
+import type { AgentSession } from '../contracts/session'
 import { hasPublicMaterialContent, PUBLIC_CONTEXT_TYPE, publicConversationMaterialSchema } from '../../conversations/publicConversationContext'
 import { readBuddyInputReference } from './BuddyInputReference'
 import { projectReadResult } from './projectReadHistory'

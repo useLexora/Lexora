@@ -1,4 +1,4 @@
-import type { Models } from '@earendil-works/pi-ai'
+import type { Models } from '../agent/contracts/ai'
 
 type CompletionRuntime = Pick<Models, 'completeSimple'> & Partial<Pick<Models, 'streamSimple'>>
 

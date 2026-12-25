@@ -1,6 +1,6 @@
-import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { LinuxWorkspace } from '../../../../shared/spaces/linuxWorkspace'
+import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition } from '../../agent/contracts/session'
 import type { BuddyCapabilityContext } from '../../agent/extensions/BuddyCapability'
 import type { LinuxFileTarget, SpaceFileService } from '../../spaces/SpaceFileService'
 import type { SpaceRecord } from '../../storage/spaceRepository'

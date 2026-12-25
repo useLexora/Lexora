@@ -1,10 +1,10 @@
+import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
 import type {
   AuthOperationOptions,
   Credential,
   CredentialInfo,
   CredentialStore,
-} from '@earendil-works/pi-ai'
-import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
+} from '../agent/contracts/ai'
 import { randomUUID } from 'node:crypto'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'

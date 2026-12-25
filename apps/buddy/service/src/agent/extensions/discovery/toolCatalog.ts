@@ -1,4 +1,4 @@
-import type { ToolInfo } from '@earendil-works/pi-coding-agent'
+import type { ToolInfo } from '../../contracts/session'
 import type { BuddyToolDisclosurePolicy, BuddyToolMetadata, BuddyToolSource } from './toolDiscoveryContract'
 import { copyEventSnapshot } from '../../../../../shared/events/eventSnapshot'
 import { PI_BUILTIN_TOOL_NAME_SET } from '../piBuiltinTools'

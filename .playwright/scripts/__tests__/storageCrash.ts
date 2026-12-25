@@ -177,7 +177,7 @@ export async function verifyStorageCrash(fixture: StorageCrashFixture, point: Cr
       ? { draft_id: null, message_id: 'message-1' }
       : { draft_id: 'draft-1', message_id: null })
     if (committed) {
-      assert.deepEqual(JSON.parse(JSON.stringify(originalReceipt!.target)), { runId: 'run-1', conversationId: 'conversation-1', branchId: 'branch-1' })
+      assert.deepEqual(JSON.parse(JSON.stringify(originalReceipt!.target)), { runId: 'run-1', conversationId: 'conversation-1', branchId: 'branch-1', messageId: 'message-1' })
       assert.equal(originalReceipt!.sourceInstanceId, 'before-restart')
       assert.equal(originalReceipt!.method, 'chat.startTurn')
       assert.deepEqual(JSON.parse(JSON.stringify(originalReceipt!.result)), { draftReceipt: { draftId: 'draft-1', sourceRevision: 0, committedRevision: 1 } })

@@ -1,5 +1,5 @@
-import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { ApplicationDiagnosticReporter } from '../../../../shared/diagnostics/applicationDiagnostic'
+import type { AgentSessionEvent } from '../contracts/session'
 import { createHash } from 'node:crypto'
 import { diagnosticIdentitySchema } from '../../../../shared/diagnostics/applicationDiagnostic'
 import { ApplicationEvents } from '../../../../shared/observability/ApplicationEvents'

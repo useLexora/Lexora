@@ -1,4 +1,5 @@
-import type { Api, AssistantMessage, ImageContent, Message, Model } from '@earendil-works/pi-ai'
+import type { BuddyModelRuntime } from '../../providers/nativeModelRuntime'
+import type { Api, AssistantMessage, ImageContent, Message, Model } from '../contracts/ai'
 import type {
   AgentSession,
   AgentSessionEvent,
@@ -8,16 +9,16 @@ import type {
   ResourceLoader,
   SessionManager,
   SettingsManager,
-} from '@earendil-works/pi-coding-agent'
-import type { BuddyModelRuntime } from '../../providers/nativeModelRuntime'
+} from '../contracts/session'
 import type { NativeJournal } from './binding'
 import type { NativeEntryDraft } from './manager'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { BuddyInputReferenceError } from '../context/BuddyInputReference'
 import { loadBinding } from './binding'
 import { NativeCompaction } from './compaction'
+import { observesInputOnly } from './contextHandlers'
 import { ExtensionHost } from './extensionHost'
-import { ensureNativeManager } from './manager'
+import { ensureNativeManager, NativeSessionManager } from './manager'
 import { clampThinkingLevel, convertToLlm, getSystemMessageText } from './messages'
 import { createPromptOptions, renderSections, updatePrompt } from './prompt'
 import { NativeCacheWarmer } from './warming'
@@ -40,6 +41,10 @@ type Runner = Parameters<Agent['setLoopRunner']>[0]
 type Loop = Parameters<Runner['runAgentLoopContinue']>
 type Entry = AgentSession['messages'][number]
 type Custom = Extract<Entry, { role: 'custom' }>
+interface OpeningInput {
+  system?: Extract<Entry, { role: 'system' }>
+  consumed: boolean
+}
 type Prompt = BeforeAgentStartEvent['systemPromptOptions']
 type Listener = Parameters<AgentSession['subscribe']>[0]
 
@@ -203,8 +208,8 @@ class BuddyHost {
         return { ...prepared, messages: patch ? [patch] : [] }
       },
       prepareRequest: () => this.#prepare(),
-    } satisfies Partial<Agent>
-    this.agent = agent as unknown as Agent
+    } satisfies Agent
+    this.agent = agent
     this.extensionRunner = new ExtensionHost(
       facade,
       resourceLoader.getExtensions(),
@@ -348,9 +353,9 @@ class BuddyHost {
       && this.settingsManager.getRetryEnabled() && loadBinding().retryableError(message.errorMessage)
   }
 
-  async #emit(event: Parameters<Loop[2]>[0]) {
-    if (event.type === 'agent_start' || event.type === 'agent_end')
-      this.#streaming = event.type === 'agent_start'
+  async #emit(event: Parameters<Loop[2]>[0], opening?: OpeningInput) {
+    if (event.type === 'agent_start')
+      this.#streaming = true
     if (event.type === 'agent_start' && this._driver.aborted)
       this.#controller?.abort()
     if (event.type === 'message_start')
@@ -362,6 +367,9 @@ class BuddyHost {
         await this.extensionRunner.emit({ ...event })
     }
     if (event.type === 'agent_end') {
+      // Follow-ups from agent_end hooks belong to this run. Keep the agent
+      // queue open through those hooks, then publish the ended state.
+      this.#streaming = false
       this.#publish({
         ...event,
         willRetry: this.#canRetry(this.#last) && this.retryAttempt < this.settingsManager.getRetrySettings().maxRetries,
@@ -372,7 +380,31 @@ class BuddyHost {
     }
     if (event.type === 'message_end') {
       const message = event.message
-      this.#persist(message)
+      // Persist the prompt patch and its input atomically, after the input
+      // reference hook and before request preparation. A custom observer may
+      // rely on the first row in its next callback, so keep individual commits.
+      if (opening && !opening.consumed) {
+        opening.consumed = true
+        if (message.role === 'system' && this.extensionRunner.canBatchInput()
+          && Array.from(this.#listeners).every(observesInputOnly)) {
+          opening.system = message
+          return
+        }
+      }
+      if (opening?.system && message.role === 'user') {
+        const system = opening.system
+        opening.system = undefined
+        const entries = this.sessionManager.appendBatch([
+          { type: 'message', message: system },
+          { type: 'message', message },
+        ])
+        this.#ids.set(system, entries[0]!.id)
+        this.#ids.set(message, entries[1]!.id)
+        this.messages.push(system)
+      }
+      else {
+        this.#persist(message)
+      }
       this.messages.push(message)
       if (message.role === 'assistant') {
         this.#last = message
@@ -440,6 +472,14 @@ class BuddyHost {
     return this.modelRuntime.streamSimple(model, context, request)
   }
 
+  #modelTools() {
+    // Rust uses this same snapshot to declare tools and dispatch model calls.
+    // Keep the full active set for discovery and authorized nested calls.
+    const tools = this.agent.state.tools
+    const hidden = this.extensionRunner.hidden
+    return hidden.size ? tools.filter(tool => !hidden.has(tool.name)) : tools.slice()
+  }
+
   async #prepare() {
     await this.#compaction.beforeRequest()
     // A request must observe committed entries, including edits made at the
@@ -447,7 +487,7 @@ class BuddyHost {
     // entries can share the native projection and transcript indices.
     const { messages } = this.sessionManager.buildSessionContext()
     return {
-      context: { messages, tools: this.agent.state.tools.slice() },
+      context: { messages, tools: this.#modelTools() },
       model: this.model,
       thinkingLevel: this.thinkingLevel,
     }
@@ -456,6 +496,21 @@ class BuddyHost {
   async #execute(prompts?: Entry[]) {
     const agent = this.agent
     const signal = this.#controller!.signal
+    const steering = () => this.#steering.splice(
+      0,
+      this.settingsManager.getSteeringMode() === 'all' ? this.#steering.length : 1,
+    )
+    const followUp = () => this.#followUp.splice(
+      0,
+      this.settingsManager.getFollowUpMode() === 'all' ? this.#followUp.length : 1,
+    )
+    // A completed assistant message needs fresh input before Rust can resume.
+    // Draining steering here counts as the first poll for one-at-a-time mode.
+    let skipSteering = false
+    if (!prompts && this.messages.at(-1)?.role === 'assistant' && agent.hasQueuedMessages()) {
+      skipSteering = this.#steering.length > 0
+      prompts = skipSteering ? steering() : followUp()
+    }
     const config: Loop[1] = {
       model: this.model,
       reasoning: this.thinkingLevel === 'off' ? undefined : this.thinkingLevel,
@@ -466,24 +521,27 @@ class BuddyHost {
       finishTurn: agent.finishTurn,
       prepareRequest: agent.prepareRequest,
       prepareNextTurn: async turn => agent.prepareNextTurnWithContext?.(turn, signal),
-      getSteeringMessages: async () => this.#steering.splice(
-        0,
-        this.settingsManager.getSteeringMode() === 'all' ? this.#steering.length : 1,
-      ),
-      getFollowUpMessages: async () => this.#followUp.splice(
-        0,
-        this.settingsManager.getFollowUpMode() === 'all' ? this.#followUp.length : 1,
-      ),
+      getSteeringMessages: async () => {
+        if (!skipSteering)
+          return steering()
+        skipSteering = false
+        return []
+      },
+      getFollowUpMessages: async () => followUp(),
       beforeToolCall: agent.beforeToolCall,
       afterToolCall: agent.afterToolCall,
       onPayload: agent.onPayload,
       onResponse: agent.onResponse,
       onProviderStreamEvent: agent.onProviderStreamEvent,
     }
+    const opening: OpeningInput | undefined = prompts?.[0]?.role === 'system'
+      && prompts[1]?.role === 'user' && NativeSessionManager.owner(this.sessionManager)
+      ? { consumed: false }
+      : undefined
     const params: Loop = [
-      { messages: [...this.messages], tools: agent.state.tools },
+      { messages: [...this.messages], tools: this.#modelTools() },
       config,
-      e => this.#emit(e),
+      e => this.#emit(e, opening),
       signal,
       agent.streamFunction,
     ]

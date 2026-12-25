@@ -1,5 +1,5 @@
-import type { AssistantMessage, TranscriptContext } from '@earendil-works/pi-ai'
-import type { AgentSession, AgentSessionEvent } from '@earendil-works/pi-coding-agent'
+import type { AssistantMessage, TranscriptContext } from '../contracts/ai'
+import type { AgentSession, AgentSessionEvent } from '../contracts/session'
 import type { prepareCompaction } from './messages'
 import { randomUUID } from 'node:crypto'
 import { loadBinding } from './binding'

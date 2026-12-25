@@ -1,8 +1,8 @@
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { DatabaseSync } from 'node:sqlite'
 import type { ConnectorChangeNotice } from '../../../../../shared/connectors/connectorApi'
 import type { ConnectorCredential } from '../../../../../shared/connectors/connectorCredentials'
 import type { ApplicationDiagnostic } from '../../../../../shared/diagnostics/applicationDiagnostic'
+import type { ToolDefinition } from '../../../agent/contracts/session'
 import type { McpConnectionEvent, McpConnectorEvent } from '../mcpEvents'
 
 import process from 'node:process'

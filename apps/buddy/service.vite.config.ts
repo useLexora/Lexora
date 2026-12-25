@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import { relayEnvironment } from './relayEnvironment.ts'
 
-const externalPackages = new Set(['@earendil-works/pi-codemode', '@silvia-odwyer/photon-node', 'yauzl'])
+const externalPackages = new Set(['@silvia-odwyer/photon-node', 'yauzl'])
 
 function packageName(id: string) {
   return id.startsWith('@') ? id.split('/').slice(0, 2).join('/') : id.split('/')[0]!
@@ -31,21 +31,19 @@ function serviceResources(): Plugin {
     },
     resolveFileUrl({ relativePath }) { return `new URL(${JSON.stringify(relativePath)}, import.meta.url).href` },
     generateBundle(_options, bundle) {
-      // Type-only imports and the independent CodeMode sandbox are allowed.
       // Check both bundled modules and lazy/external references.
-      const core = /(?:^|[/\\])@earendil-works[/\\]pi-(?:ai|coding-agent|agent-core)(?:[/\\]|$|\?)/
+      const devOnly = /(?:^|[/\\])(?:@earendil-works[/\\]pi-[^/\\?]+|quickjs-wasi)(?:[/\\]|$|\?)/
       for (const id of this.getModuleIds()) {
-        if (core.test(id))
-          this.error(`Buddy runtime imported a Pi SDK module: ${id}`)
+        if (devOnly.test(id))
+          this.error(`Buddy runtime imported a development-only module: ${id}`)
       }
-      // CodeMode resolves its QuickJS worker's WASM resource at runtime.
-      const dependencies = new Set(['quickjs-wasi'])
+      const dependencies = new Set<string>()
       for (const file of Object.values(bundle)) {
         if (file.type !== 'chunk')
           continue
         for (const id of [...file.imports, ...file.dynamicImports]) {
-          if (core.test(id))
-            this.error(`Buddy runtime depends on a Pi SDK package: ${id}`)
+          if (devOnly.test(id))
+            this.error(`Buddy runtime depends on a development-only package: ${id}`)
           if (isBuiltin(id) || id.startsWith('.') || Object.hasOwn(bundle, id))
             continue
           dependencies.add(packageName(id))
@@ -91,7 +89,7 @@ export default defineConfig(({ mode }) => ({
         service: fileURLToPath(new URL('./service/src/entry.ts', import.meta.url)),
         utility: fileURLToPath(new URL('./electron/main/runtime/serviceProcess.ts', import.meta.url)),
       },
-      // Keep worker and WASM loaders next to their package-owned resources.
+      // Keep native and file-backed resources with their packages.
       external: id => isBuiltin(id) || id.startsWith('node:') || externalPackages.has(packageName(id)),
       output: { entryFileNames: '[name].mjs', format: 'es' },
     },

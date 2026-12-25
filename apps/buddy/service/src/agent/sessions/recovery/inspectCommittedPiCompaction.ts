@@ -1,5 +1,5 @@
-import type { Usage } from '@earendil-works/pi-ai'
 import type { SessionTreeRepository } from '../../../storage/sessionTreeRepository'
+import type { Usage } from '../../contracts/ai'
 import { createHash } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, resolve } from 'node:path'

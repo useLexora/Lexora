@@ -1,8 +1,3 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
-import type {
-  AgentSession,
-  SessionEntry,
-} from '@earendil-works/pi-coding-agent'
 import type { ExecutionMailboxMessage } from '../../../../shared/executions/executionApi'
 import type { ImagePreferences } from '../../../../shared/images/imagePreferences'
 import type { BuddyPermissionSettings } from '../../../../shared/permissions/permissionMode'
@@ -12,6 +7,11 @@ import type {
   BuddyInputReferenceStore,
   BuddyInputReferenceV1,
 } from '../context/BuddyInputReference'
+import type { Api, Model } from '../contracts/ai'
+import type {
+  AgentSession,
+  SessionEntry,
+} from '../contracts/session'
 import type { BuddyExtensionRunContextStore } from '../extensions/BuddyExtensionRunContext'
 import type { PiInputMaterialization } from './PiRequestMaterializer'
 import type { BuddySessionModelSelection, BuddySessionShutdownReason, ReusableBuddySession } from './ReusableBuddySession'
@@ -23,6 +23,7 @@ import { BuddyAgentRunError } from '../../runs/runError'
 import { SkillError } from '../../skills/skillFiles'
 import { createBuddyInputReferenceMessage, readBuddyInputReference } from '../context/BuddyInputReference'
 import { createContextUsageBreakdown, createEstimatedContextUsage } from '../context/contextUsageBreakdown'
+import { inputObserver } from '../native/contextHandlers'
 import { appendContextBatch } from '../native/manager'
 import { prepareCompaction } from '../native/messages'
 import { getBuddyCacheWarmingStatus } from './getBuddyCacheWarmingStatus'
@@ -154,7 +155,7 @@ export function createReusableBuddySession(
       })
     }
   }
-  const stopRetryTracking = session.subscribe((event) => {
+  const stopRetryTracking = session.subscribe(inputObserver((event) => {
     if (event.type !== 'turn_end' || event.message.role !== 'assistant' || event.message.stopReason === 'error' || event.message.stopReason === 'aborted')
       return
     if (retryOffset === 0 && pendingRetryOffset === null)
@@ -162,11 +163,11 @@ export function createReusableBuddySession(
     retryOffset = 0
     pendingRetryOffset = null
     applySessionSettings(preferences.cacheWarming)
-  })
+  }))
   const pendingInputs = new Map<string, BuddyInputReferenceV1>()
   const pendingSteering = new Set<string>()
   const idleInputs: { input: BuddyInputReferenceV1, mode: 'steer' | 'followUp' }[] = []
-  const stopInputTracking = session.subscribe((event) => {
+  const stopInputTracking = session.subscribe(inputObserver((event) => {
     if (event.type !== 'message_end')
       return
     const input = readBuddyInputReference(event.message)
@@ -174,7 +175,7 @@ export function createReusableBuddySession(
       pendingInputs.delete(input.messageId)
       pendingSteering.delete(input.messageId)
     }
-  })
+  }))
   function enqueueInput(mode: 'steer' | 'followUp', prepare: () => BuddyInputReferenceV1, skills: readonly SkillReference[] = []) {
     if (!options.runContext.current || options.runContext.current.signal.aborted || finishingTurn)
       return false
@@ -416,7 +417,7 @@ export function createReusableBuddySession(
       options.assertCodemodeReady?.()
       options.tree?.finish()
     }),
-    subscribe: listener => session.subscribe((event) => {
+    subscribe: listener => session.subscribe(inputObserver((event) => {
       if (event.type === 'auto_retry_start') {
         listener({ ...event, attempt: event.attempt + retryOffset, maxAttempts: turnRetryLimit === 'unlimited' ? Number.POSITIVE_INFINITY : turnRetryLimit ?? event.maxAttempts })
       }
@@ -426,7 +427,7 @@ export function createReusableBuddySession(
       else {
         listener(event)
       }
-    }),
+    }, listener)),
     waitForIdle: () => session.waitForIdle(),
   }
 

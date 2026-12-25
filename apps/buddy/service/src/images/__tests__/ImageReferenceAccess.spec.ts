@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition } from '../../agent/contracts/session'
 import type { BuddyRunEvent } from '../../events/BuddyRunEvent'
 import type { ImageReferencePage } from '../ImageReferenceAccess'
 import { afterEach, describe, expect, it } from 'vitest'

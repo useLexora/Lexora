@@ -18,6 +18,9 @@ vi.mock('../../../packaging/buddy/release/targets.mjs', async importOriginal => 
 it.each(Object.keys(targets))('ships a single session addon for the %s agent and journal', (id) => {
   const target = resolveBuildTarget(id)
   const resources = nativeHostResources(target)
+  expect(resources.filter(resource => resource.name === 'codemode')).toEqual([expect.objectContaining({
+    to: `native-host/lexora-buddy-codemode${target.platform === 'win32' ? '.exe' : ''}`,
+  })])
   expect(resources.map(resource => resource.name)).not.toContain('agent')
   expect(resources.filter(resource => resource.library)).toEqual([expect.objectContaining({
     name: 'session',
@@ -67,7 +70,7 @@ it.each(Object.keys(targets))('installs the %s session library as a Node addon a
       '--target-dir',
       targetDirectory,
       '--manifest-path',
-      'native/pi-session/Cargo.toml',
+      'native/Cargo.toml',
       '--package',
       'lexora-buddy-session',
       '--lib',
@@ -83,9 +86,13 @@ it.each(Object.keys(targets))('installs the %s session library as a Node addon a
   }
 })
 
-it.each(['pi-desktop', 'pi-session'])('checks the %s crate in the release preflight', (crate) => {
-  const checks = createBuddyReleasePreflightSteps().filter(step => step.args.includes(`apps/buddy/native/${crate}/Cargo.toml`))
+it('checks the entire native workspace once in the release preflight', () => {
+  const checks = createBuddyReleasePreflightSteps().filter(step => step.command === 'cargo')
   expect(checks.map(step => step.args[0])).toEqual(['fmt', 'clippy', 'test'])
+  for (const { args } of checks) {
+    expect(args).toContain('apps/buddy/native/Cargo.toml')
+    expect(args).toEqual(expect.arrayContaining(args[0] === 'fmt' ? ['--all'] : ['--locked', '--workspace']))
+  }
 })
 
 it('rejects a session addon for the wrong architecture even when the helper binaries match', () => {

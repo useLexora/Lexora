@@ -12,6 +12,7 @@ import { writeOutput } from '../../shared/cli-output.mjs'
 import { readBuddyReleaseMetadata } from './artifacts.mjs'
 import { assertNativeExecutable, nativeHostResources, verifyNativeHostFiles } from './native-host.mjs'
 import { desktopNativeVersions } from './native-version.mjs'
+import { verifyNodeRuntime } from './node-runtime.mjs'
 import { builtinSkills } from './platform-definition.mjs'
 import { readBuddyProductMetadata } from './release-metadata.mjs'
 import { verifySearchToolFiles } from './search-tools.mjs'
@@ -55,6 +56,7 @@ export function verifyDesktopResources(directory, targetId, cwd = repoRoot, veri
   const node = join(resources, 'lexora-runtime', platformId === OPERATING_SYSTEM.Windows ? 'node.exe' : 'node')
   const core = join(resources, 'lexora-service')
   verifyRelease({ manifest: join(resources, 'release-set.json'), targetId: platform.id, version, node, core })
+  verifyNodeRuntime(node)
   const session = nativeHostResources(platform).find(component => component.name === 'session')
   if (!session)
     throw new Error(`Missing native session addon for ${platform.id}`)

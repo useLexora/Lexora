@@ -1,6 +1,6 @@
-import type { FileEntry, SessionEntry, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { RunRecord } from '../../../storage/runRecord'
 import type { ThreadBindingRepository } from '../../../storage/threadBindingRepository'
+import type { FileEntry, SessionEntry, SessionManager } from '../../contracts/session'
 import type { NativeEntryDraft, NativeManager } from '../../native/manager'
 import type { BuddyTreeFact } from './BuddyTreeEvents'
 import { createHash, randomUUID } from 'node:crypto'

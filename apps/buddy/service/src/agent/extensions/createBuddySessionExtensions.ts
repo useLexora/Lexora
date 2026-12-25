@@ -1,4 +1,3 @@
-import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
 import type { BuddySettings } from '../../../../shared/buddies/buddySettings'
 import type { BuddyServiceTier } from '../../../../shared/conversation/modelSelection'
 import type { ApplicationDiagnosticReporter } from '../../../../shared/diagnostics/applicationDiagnostic'
@@ -14,6 +13,7 @@ import type { AttachmentService } from '../../attachments/AttachmentService'
 import type { ImageBlobStore } from '../../attachments/ImageBlobStore'
 import type { ChangeCaptureService } from '../../changes/ChangeCaptureService'
 import type { MutationCoordinator } from '../../changes/MutationCoordinator'
+import type { MutationRecoveryService } from '../../changes/MutationRecoveryService'
 import type { McpToolScope } from '../../connectors/mcp/McpConnectorService'
 import type { ReferenceSnapshotAccessOptions } from '../../conversations/ReferenceSnapshotAccess'
 import type { DirectoryGrantService } from '../../directories/DirectoryGrantService'
@@ -31,6 +31,7 @@ import type { DesktopSkillReference } from '../../skills/desktopSkill'
 import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
 import type { ExtensionReferenceRepository } from '../../storage/extensionReferenceRepository'
 import type { BuddyInputReferenceStore } from '../context/BuddyInputReference'
+import type { ToolCallEvent } from '../contracts/session'
 import type { CodemodeWorkerPool } from '../execution/CodemodeWorkerPool'
 import type { ExecutionDelegationService } from '../execution/ExecutionDelegationService'
 import type { BuddyCapability, BuddyCapabilityFactory, BuddyCapabilityResourceRevision } from './BuddyCapability'
@@ -88,6 +89,7 @@ export interface BuddySessionExtensionServices {
   changeCaptureService: Pick<ChangeCaptureService, 'beginInvocation' | 'finishInvocation' | 'markPartial'>
   fileResources: FileResourceCoordinator
   mutations: MutationCoordinator
+  mutationRecovery?: Pick<MutationRecoveryService, 'recheck'>
   receiptDirectory?: string
   createCapabilities: BuddyCapabilityFactory
   directoryGrants: Pick<DirectoryGrantService, 'grant' | 'assertCurrent'>
@@ -441,6 +443,7 @@ export async function createBuddySessionExtensions(
       authorization,
       changes: services.changeCaptureService,
       mutations: services.mutations,
+      mutationRecovery: services.mutationRecovery,
       getRunContext: () => runContext.current,
       getGrants: (run, toolCallId) => [...grants.snapshot, ...executionPermissions.get(run, toolCallId)],
       getWorkspaceGrants: run => [...grants.snapshot, ...sandboxDirectories.getWriteGrants(run)],

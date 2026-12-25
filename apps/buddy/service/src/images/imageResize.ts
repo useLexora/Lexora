@@ -1,4 +1,4 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
+import type { Api, Model } from '../agent/contracts/ai'
 import type { ReadFileSnapshot } from '../agent/files/readFileSnapshot'
 import { Buffer } from 'node:buffer'
 import { Worker } from 'node:worker_threads'

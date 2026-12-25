@@ -1,5 +1,5 @@
-import type { Api, AuthResult, Model, Models, Usage } from '@earendil-works/pi-ai'
 import type { ProviderWebFetch } from '../../../shared/network/webTransport'
+import type { Api, AuthResult, Model, Models, Usage } from '../agent/contracts/ai'
 import type { WebSearchResponse, WebSearchSource } from './webSearchBackends'
 import { WebError } from '../../../shared/network/webProtocol'
 import { requireWebSuccess } from '../../../shared/network/webTransport'

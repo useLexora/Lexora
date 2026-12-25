@@ -1,23 +1,23 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
-import { execFile, fork } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import fs from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { createRequire, isBuiltin } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
-import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { expect, test } from '@playwright/test'
+import nodeRuntime from '../../../apps/buddy/platform/native/nodeRuntime.json' with { type: 'json' }
+import { prepareNodeRuntime } from '../../../packaging/buddy/release/node-runtime.mjs'
+import { createStandaloneService, serviceEnvironment } from '../fixtures/standalone-service.mjs'
 
 const execute = promisify(execFile)
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const buddyRoot = path.join(root, 'apps/buddy')
-const requireBuddy = createRequire(path.join(buddyRoot, 'package.json'))
 
 test('standalone Node artifact keeps accepted work across client disconnect and service restart', async () => {
   const testInfo = test.info()
@@ -27,8 +27,9 @@ test('standalone Node artifact keeps accepted work across client disconnect and 
   const work = path.join(directory, 'work')
   const file = path.join(work, 'fixture.txt')
   const report = { requests: [], results: {} }
-  const source = { PATH: process.env.PATH, HOME: directory, TMPDIR: directory, TEMP: directory, SystemRoot: process.env.SystemRoot, COMSPEC: process.env.COMSPEC }
-  const children = []
+  const source = serviceEnvironment(directory)
+  let service
+  let gateway
   let finishStream
   const server = createServer((request, response) => {
     void (async () => {
@@ -78,86 +79,35 @@ test('standalone Node artifact keeps accepted work across client disconnect and 
     const manifest = JSON.parse(await fs.readFile(path.join(candidate, 'resources.json'), 'utf8'))
     for (const resource of [...manifest.bundled, ...manifest.resources])
       expect(await hashFile(path.join(candidate, resource.path)), resource.path).toBe(resource.sha256)
-    const runtime = path.join(directory, process.platform === 'win32' ? 'node.exe' : 'node')
-    await fs.copyFile(process.execPath, runtime)
+    expect(manifest.target).toBe(`${process.platform}-${process.arch}`)
+    expect(manifest.node).toBe(`>=${nodeRuntime.version}`)
+    const { binary } = nodeRuntime.targets[manifest.target]
+    const runtime = path.join(directory, binary)
+    await fs.copyFile(path.join(await prepareNodeRuntime(), binary), runtime)
     await fs.chmod(runtime, 0o700)
     const inventory = await execute(runtime, ['--input-type=module', '-e', `
       import { createRequire } from 'node:module';
       import { DatabaseSync } from 'node:sqlite';
-      const require = createRequire(import.meta.resolve('@earendil-works/pi-coding-agent'));
+      const require = createRequire(import.meta.url);
       const photon = require('@silvia-odwyer/photon-node');
       const image = new photon.PhotonImage(new Uint8Array([255, 0, 0, 255]), 1, 1);
       const db = new DatabaseSync(':memory:');
-      console.log(JSON.stringify({ versions: process.versions, execPath: process.execPath, sqlite: db.prepare('select sqlite_version() as version').get(), wasm: { width: image.get_width(), height: image.get_height() }, modules: [require.resolve('@silvia-odwyer/photon-node'), import.meta.resolve('unpdf')] }));
-      image.free(); db.close(); await import('unpdf');
+      console.log(JSON.stringify({ versions: process.versions, execPath: process.execPath, sqlite: db.prepare('select sqlite_version() as version').get(), wasm: { width: image.get_width(), height: image.get_height() }, modules: [require.resolve('@silvia-odwyer/photon-node'), import.meta.resolve('yauzl')] }));
+      image.free(); db.close(); await import('yauzl');
     `], { cwd: candidate, env: source })
     report.inventory = JSON.parse(inventory.stdout)
     expect(report.inventory.versions.electron).toBeUndefined()
+    expect(report.inventory.versions.node).toBe(nodeRuntime.version)
+    expect(report.inventory.sqlite.version).toBe(nodeRuntime.sqliteVersion)
     expect(report.inventory.execPath).toBe(runtime)
     expect(report.inventory.wasm).toEqual({ width: 1, height: 1 })
     for (const module of report.inventory.modules) {
       const resolved = module.startsWith('file:') ? fileURLToPath(module) : module
       expect(path.relative(candidate, resolved).startsWith('..'), module).toBe(false)
     }
-    const { build } = await import(pathToFileURL(requireBuddy.resolve('vite')).href)
-    await build({ configFile: false, logLevel: 'error', build: {
-      ssr: path.join(root, '.playwright/scripts/fixtures/service-process-harness.ts'),
-      outDir: path.join(directory, 'harness'),
-      target: 'node26',
-      rolldownOptions: { external: isBuiltin, output: { entryFileNames: 'harness.mjs', format: 'es' } },
-    } })
-    const { RuntimeRpcPeer, createBuddyServiceEnvironment, BUDDY_SERVICE_PROTOCOL_VERSION, DEFAULT_RUNTIME_PREFERENCES, registerFixtureHost } = await import(pathToFileURL(path.join(directory, 'harness/harness.mjs')).href)
-    function startCore(resourcesRoot = path.join(candidate, 'resources')) {
-      const child = fork(path.join(candidate, 'service.mjs'), [], { execPath: runtime, execArgv: [], cwd: work, env: createBuddyServiceEnvironment(source, coreHome), stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
-      children.push(child)
-      let stderr = ''
-      child.stderr.on('data', (value) => {
-        stderr = `${stderr}${value}`.slice(-32768)
-      })
-      child.stdout.resume()
-      const messages = []
-      child.on('message', message => messages.push(message))
-      const peers = new Map()
-      function channel(id) {
-        const peer = new RuntimeRpcPeer({ transport: { postMessage: message => child.send({ type: 'rpc', channel: id, message }), subscribe(listener) {
-          const receive = (message) => {
-            if (message.type === 'rpc' && message.channel === id)
-              listener(message.message)
-          }
-          child.on('message', receive)
-          return () => child.off('message', receive)
-        } } })
-        peers.set(id, peer)
-        return peer
-      }
-      registerFixtureHost(channel('host'))
-      const exited = new Promise(resolve => child.once('exit', (code, signal) => {
-        for (const peer of peers.values()) peer.close(new Error('Service exited'))
-        resolve({ code, signal, stderr })
-      }))
-      const connect = (id, role) => {
-        const peer = channel(id)
-        child.send({ type: 'connect', channel: id, role })
-        return peer
-      }
-      child.send({ type: 'connect', channel: 'too-early', role: 'product' })
-      child.send({ type: 'start', protocolVersion: BUDDY_SERVICE_PROTOCOL_VERSION, config: { profile: 'test', buddyHome: coreHome, resourcesRoot, proxy: { httpProxy: '', httpsProxy: '', noProxy: '' }, preferences: { ...DEFAULT_RUNTIME_PREFERENCES, codemode: 'off', modelRetryLimit: 0 }, display: false } })
-      return {
-        child,
-        messages,
-        connect,
-        exited,
-        async ready() {
-          await expect.poll(() => messages.find(message => ['ready', 'failed'].includes(message.type)), { timeout: 30000 }).toBeTruthy()
-          expect(messages.find(message => ['ready', 'failed'].includes(message.type)), stderr).toEqual({ type: 'ready', protocolVersion: BUDDY_SERVICE_PROTOCOL_VERSION })
-        },
-        close(id) {
-          child.send({ type: 'disconnect', channel: id })
-          peers.get(id)?.close(new Error('Client disconnected'))
-        },
-      }
-    }
-    let core = startCore(path.join(candidate, 'missing'))
+    service = await createStandaloneService({ directory, candidate, runtime, source, coreHome, work })
+    const { startCore } = service
+    let core = startCore({ resourcesRoot: path.join(candidate, 'missing') })
     report.results.missingResources = await core.exited
     expect(report.results.missingResources.code).toBe(1)
     await expect(fs.stat(path.join(coreHome, 'buddy.sqlite3'))).rejects.toThrow()
@@ -171,20 +121,14 @@ test('standalone Node artifact keeps accepted work across client disconnect and 
     await expect(product.request('runtime.shutdown', {})).rejects.toMatchObject({ code: -32601 })
     await expect(product.request('extensions.agent.request', {})).rejects.toMatchObject({ code: -32601 })
     await expect(product.request('providers.upsertCustom', {})).rejects.toMatchObject({ code: -32601 })
-    await management.request('providers.upsertCustom', { id: 'process-fixture', displayName: 'Isolated process fixture', api: 'openai-completions', baseUrl: `${baseUrl}/v1`, enabled: true, models: [{ id: 'fixture-model', name: 'Fixture', input: ['text'], reasoning: false, contextWindow: 128000, maxTokens: 1024 }] })
-    const space = await management.request('spaces.create', { name: 'Isolated workspace', memoryScope: 'space_only', primaryDirectory: { id: null, root: work }, primaryDirectorySelectionVerified: true })
+    const space = await service.createSpace(management, baseUrl)
     report.results.search = await product.request('spaces.searchFiles', { spaceId: space.id, query: 'fixture', deepSearch: true })
     expect(report.results.search.some(entry => entry.path === 'fixture.txt' || entry.path === file)).toBe(true)
     report.results.nativeRead = await management.request('spaceFiles.readDocument', { spaceId: space.id, directoryId: space.primaryDirectory.id, revision: space.primaryDirectory.revision, path: 'fixture.txt' })
     expect(report.results.nativeRead.text).toBe('isolated-node-file\n')
+    gateway = service.connectGateway(product, management)
     async function startTask(text) {
-      const draftId = randomUUID()
-      const content = { version: 1, body: [{ type: 'paragraph', content: [{ type: 'text', text }] }], panelResourceIds: [] }
-      const executionConfig = { approvalPolicy: 'policy', executionProfile: 'workspace_write' }
-      const modelSelection = { providerId: 'process-fixture', modelId: 'fixture-model', reasoning: null, serviceTier: null }
-      const opened = await product.request('composerDrafts.open', { draftId, scope: { kind: 'task', draftId, spaceId: space.id }, initialContent: content, initialExecutionConfig: executionConfig, initialModelSelection: modelSelection })
-      const draft = await product.request('composerDrafts.save', { draftId: opened.draftId, expectedRevision: opened.revision, content, executionConfig, modelSelection })
-      return product.request('chat.startTurn', { draftId: draft.draftId, expectedRevision: draft.revision, requestId: randomUUID() })
+      return gateway.request('chat.startTurn', await service.prepareTurn(gateway, text, { spaceId: space.id }))
     }
     async function terminal(runId) {
       let result
@@ -201,6 +145,8 @@ test('standalone Node artifact keeps accepted work across client disconnect and 
     const continued = await startTask('FIXTURE_STREAM')
     await expect.poll(() => Boolean(finishStream)).toBe(true)
     await expect(management.request('runtime.shutdown', { onlyIfIdle: true })).resolves.toEqual({ accepted: false })
+    gateway.dispose()
+    gateway = undefined
     core.close('first')
     product = second
     await expect(second.request('runs.get', { runId: continued.runId })).resolves.toMatchObject({ status: 'running' })
@@ -231,18 +177,14 @@ test('standalone Node artifact keeps accepted work across client disconnect and 
     expect(report.results.ownerDisconnected.code).toBe(1)
     expect(report.serverError).toBeUndefined()
   }
+  catch (error) {
+    report.failure = { code: error.code, data: error.data }
+    throw error
+  }
   finally {
+    gateway?.dispose()
     finishStream?.()
-    for (const child of children) {
-      if (child.exitCode !== null || child.signalCode !== null)
-        continue
-      child.kill('SIGTERM')
-      await Promise.race([once(child, 'exit'), delay(5000)])
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill('SIGKILL')
-        await once(child, 'exit')
-      }
-    }
+    await service?.dispose()
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))
     const reportPath = testInfo.outputPath('service-process.json')
@@ -270,6 +212,9 @@ async function auditCandidate(root) {
     assert(relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative), 'Artifact symlink must stay inside the service package')
   }
   expect(files).toBeGreaterThan(0)
-  expect(symlinks).toBeGreaterThan(0)
+  if (process.platform === 'win32')
+    expect(symlinks).toBe(0)
+  else
+    expect(symlinks).toBeGreaterThan(0)
   return { files, symlinks }
 }

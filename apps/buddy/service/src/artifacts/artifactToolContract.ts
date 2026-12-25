@@ -1,6 +1,6 @@
-import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
 import type { Static } from 'typebox'
 import type { BuddyRunOutputPayload } from '../../../shared/runs/runOutput'
+import type { ToolCallEvent } from '../agent/contracts/session'
 import type { BuddyToolClassificationResult } from '../approvals/toolClassification'
 import type { CreateBuddyToolPresentationInput } from '../events/toolPresentationSupport'
 import { Type } from 'typebox'

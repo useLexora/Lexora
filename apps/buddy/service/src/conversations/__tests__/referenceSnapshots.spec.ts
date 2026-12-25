@@ -1,5 +1,5 @@
-import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { BuddyMessageQuote, BuddyResourceQuote } from '../../../../shared/conversation/buddyUserContent'
+import type { ExtensionAPI, ExtensionToolContext, ToolCallEvent, ToolDefinition } from '../../agent/contracts/session'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

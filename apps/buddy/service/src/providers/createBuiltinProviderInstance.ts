@@ -1,4 +1,4 @@
-import type { AnyModel, Api, AssistantMessageEvent, Model, Provider, StreamOptions, TranscriptContext } from '@earendil-works/pi-ai'
+import type { AnyModel, Api, AssistantMessageEvent, Model, Provider, StreamOptions, TranscriptContext } from '../agent/contracts/ai'
 import { lazyStream } from '../agent/native/stream'
 import { isChatModel } from './nativeCatalog'
 

@@ -1,5 +1,5 @@
 import type { AssistantMessage, ToolCall } from '@earendil-works/pi-ai'
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { ToolDefinition } from '../../contracts/session'
 import type { BuddyExtensionRunContext } from '../../extensions/BuddyExtensionRunContext'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -123,6 +123,34 @@ it.each(['direct', 'codemode'] as const)('keeps an approval denial effective aft
   expect(await readFile(fixture.outputPath, 'utf8')).toBe('unchanged')
 })
 
+it('still executes approved siblings when one parallel call is denied', async () => {
+  let requests = 0
+  const fixture = await createFixture(typeboxSchema, () => ++requests === 1 ? 'denied' : 'approved_once')
+  await fixture.turn(modelArguments(), 'direct', 2)
+  expect(fixture.observations.map(item => item.phase)).toEqual(['policy', 'approval', 'policy', 'approval', 'authorized', 'execute'])
+  expect(fixture.session.messages.filter(message => message.role === 'toolResult').map(message => message.isError)).toEqual([true, false])
+  expect(JSON.parse(await readFile(fixture.outputPath, 'utf8'))).toEqual(normalized)
+})
+
+it.each(['direct', 'codemode'] as const)('fails the turn when an authorization record is lost in %s calls', async (route) => {
+  const fixture = await createFixture(typeboxSchema)
+  const calls: string[] = []
+  fixture.run.onToolExecutionAuthorized = async (event) => {
+    if (event.toolName !== toolName)
+      return
+    calls.push(event.toolCallId)
+    if (route === 'codemode' || calls.length === 2)
+      throw new Error('private storage error')
+  }
+  await expect(fixture.turn(modelArguments(), route, 3)).rejects.toThrow('TOOL_AUTHORIZATION_RECORD_FAILED')
+  expect(calls).toHaveLength(route === 'codemode' ? 1 : 2)
+  expect(fixture.observations.some(item => item.phase === 'execute')).toBe(false)
+  expect(await readFile(fixture.outputPath, 'utf8')).toBe('unchanged')
+  const receipts = fixture.session.messages.filter(message => message.role === 'toolResult')
+  expect(receipts.map(message => message.isError)).toEqual(route === 'codemode' ? [true] : [true, true, true])
+  expect(JSON.stringify(receipts)).not.toContain('private storage error')
+})
+
 function modelArguments() {
   return { count: '2.5', enabled: 'false', labels: 'alpha', note: null, nullableNote: null, nested: { value: '3' } }
 }
@@ -131,7 +159,9 @@ function expectedObservations() {
   return ['policy', 'approval', 'authorized', 'execute'].map(phase => ({ phase, input: normalized }))
 }
 
-async function createFixture(schema: ToolDefinition['parameters'], decision: 'approved_once' | 'denied' = 'approved_once') {
+type Decision = 'approved_once' | 'denied'
+
+async function createFixture(schema: ToolDefinition['parameters'], decision: Decision | (() => Decision) = 'approved_once') {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'buddy-pi-validation-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const outputPath = join(root, 'effect.json')
@@ -158,7 +188,7 @@ async function createFixture(schema: ToolDefinition['parameters'], decision: 'ap
     approvalService: {
       async request(input) {
         record('approval', input.arguments)
-        return { approvalId: 'validation-approval', decision }
+        return { approvalId: 'validation-approval', decision: typeof decision === 'function' ? decision() : decision }
       },
     },
   })
@@ -177,7 +207,7 @@ async function createFixture(schema: ToolDefinition['parameters'], decision: 'ap
   const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false })
   const model = runtime.getModels().find(model => model.provider === 'anthropic')!
   await runtime.setRuntimeApiKey(model.provider, 'offline-fixture')
-  let nextCall: ToolCall | undefined
+  let nextCall: ToolCall[] | undefined
   vi.spyOn(runtime, 'streamSimple').mockImplementation((target) => {
     const call = nextCall
     nextCall = undefined
@@ -187,7 +217,7 @@ async function createFixture(schema: ToolDefinition['parameters'], decision: 'ap
       provider: target.provider,
       model: target.id,
       timestamp: Date.now(),
-      content: call ? [call] : [{ type: 'text', text: 'Done' }],
+      content: call ?? [{ type: 'text', text: 'Done' }],
       stopReason: call ? 'toolUse' : 'stop',
       usage: { input: 0, output: 0, totalTokens: 0, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, total: 0, cacheRead: 0, cacheWrite: 0 } },
     }
@@ -243,23 +273,24 @@ async function createFixture(schema: ToolDefinition['parameters'], decision: 'ap
   let turn = 0
   const lastResult = () => session.messages.filter(message => message.role === 'toolResult').at(-1)
   return {
+    run,
     session,
     observations,
     parents,
     outputPath,
     lastResult,
     lastResultText: () => lastResult()?.content.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? '',
-    async turn(input: ToolCall['arguments'], route: 'direct' | 'codemode' = 'direct') {
+    async turn(input: ToolCall['arguments'], route: 'direct' | 'codemode' = 'direct', count = 1) {
       const call: ToolCall = {
         type: 'toolCall',
         id: `validation-call-${++turn}`,
         name: route === 'codemode' ? 'codemode' : toolName,
         arguments: route === 'codemode'
-          ? { code: `text(await tools.${toolName}(${JSON.stringify(input)}));` }
+          ? { code: `text(await tools.${toolName}(${JSON.stringify(input)}));`.repeat(count) }
           : input,
       }
       const original = structuredClone(call)
-      nextCall = call
+      nextCall = Array.from({ length: route === 'codemode' ? 1 : count }, (_, index) => index ? { ...call, id: `${call.id}-${index}` } : call)
       await session.prompt('Execute the validation fixture')
       return original
     },

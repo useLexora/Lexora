@@ -1,4 +1,4 @@
-import type { SettingsManager } from '@earendil-works/pi-coding-agent'
+import type { SettingsManager } from '../contracts/session'
 import { DEFAULT_MODEL_RETRY_LIMIT } from '../../../../shared/runtime/runtimePreferences'
 
 type Settings = ReturnType<SettingsManager['getSettings']>
@@ -95,6 +95,6 @@ export function createBuddySettingsManager(): SettingsManager {
     getThinkingBudgets: () => settings.thinkingBudgets,
     getHttpIdleTimeoutMs: () => 300_000,
     getWebSocketConnectTimeoutMs: () => undefined,
-  } satisfies Partial<SettingsManager>
-  return state as SettingsManager
+  } satisfies SettingsManager
+  return state
 }

@@ -1,5 +1,5 @@
-import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { ExecutionMailboxMessage } from '../../../../shared/executions/executionApi'
+import type { SessionEntry } from '../contracts/session'
 import { EXECUTION_DELEGATION_TOOL_NAME, EXECUTION_MAILBOX_ENTRY_TYPE, executionMailboxMessageSchema } from '../../../../shared/executions/executionApi'
 import { hashExecutionMailboxMessage } from '../../storage/mailboxRepository'
 import { BuddySessionStorageError } from '../sessions/BuddySessionErrors'

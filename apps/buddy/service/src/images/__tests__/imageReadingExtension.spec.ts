@@ -1,6 +1,6 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
-import type { ExtensionToolContext } from '@earendil-works/pi-coding-agent'
 import type { ToolMediaReferenceMessage } from '../../agent/context/ToolMediaReference'
+import type { ExtensionToolContext } from '../../agent/contracts/session'
 import type { ImageReader, ImageReadingInput } from '../ImageReadingService'
 import { Buffer } from 'node:buffer'
 import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'

@@ -51,7 +51,7 @@ export function prepareNativeHost(target = resolveBuildTarget(), components = na
       '--target-dir',
       targetDirectory,
       '--manifest-path',
-      component.manifest ?? nativeHost.manifest,
+      nativeHost.manifest,
       '--package',
       component.package,
       ...(component.library ? ['--lib'] : ['--bin', component.binary]),

@@ -1,6 +1,6 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
-import type { FileEntry, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { RunRecord } from '../../../storage/runRecord'
+import type { Api, Model } from '../../contracts/ai'
+import type { FileEntry, SessionManager } from '../../contracts/session'
 import type { BuddySessionRecoveryService } from '../recovery/BuddySessionRecoveryService'
 import type { BuddyTreeJournal } from './BuddyTreeStore'
 import { createHash } from 'node:crypto'

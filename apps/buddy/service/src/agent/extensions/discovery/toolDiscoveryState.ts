@@ -1,4 +1,4 @@
-import type { SessionEntry } from '@earendil-works/pi-coding-agent'
+import type { SessionEntry } from '../../contracts/session'
 
 export const TOOL_DISCOVERY_STATE = 'lexora.tool-discovery'
 

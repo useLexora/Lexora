@@ -1,6 +1,6 @@
 // Model-facing declarations and prompt text are compatible with
-// @earendil-works/pi-coding-agent 1.10.0. See native/pi-coding-agent/LICENSE.pi.
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+// Pi Coding Agent 1.10.0. See native/agent-session/LICENSE.pi.
+import type { ToolDefinition } from '../contracts/session'
 import { Type } from 'typebox'
 import { createBashToolDefinition, createPowerShellToolDefinition } from '../../sandbox/shellTool'
 import { editTool, writeTool } from './fileMutationExtension'
@@ -26,7 +26,7 @@ const grep = Type.Object({
 
 // Preserve the public Pi 1.10.0 model declarations for existing conversations.
 // Implementations use only Buddy-owned capabilities and approved search binaries.
-export function createBuiltinTools(cwd: string): ToolDefinition<any, any>[] {
+export function createBuiltinTools(cwd: string): ToolDefinition[] {
   const lsTool: ToolDefinition<typeof list> = {
     name: 'ls',
     label: 'ls',

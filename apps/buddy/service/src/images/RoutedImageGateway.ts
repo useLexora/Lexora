@@ -1,5 +1,5 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
 import type { ImageCandidate, ImageCatalog, ImagePreferences, ImageSupport, ImageTarget } from '../../../shared/images/imagePreferences'
+import type { Api, Model } from '../agent/contracts/ai'
 import type { ProviderService } from '../providers/ProviderService'
 import type { ImageGenerationDescription, ImageGenerationGateway, ImageGenerationInput, ImageGenerationResult, ImageGenerationRoute } from './ImageGenerationGateway'
 import { randomUUID } from 'node:crypto'

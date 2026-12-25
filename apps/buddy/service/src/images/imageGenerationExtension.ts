@@ -1,6 +1,6 @@
-import type { ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { TSchema } from 'typebox'
 import type { ImageGenerationOutcome, ImageGenerationRetainedOutput, ImageRequestRef } from '../../../shared/images/imageGeneration'
+import type { ExtensionContext, ToolDefinition } from '../agent/contracts/session'
 import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { BuddyInProcessExtension } from '../agent/extensions/BuddyInProcessExtension'
 import type { CapturedFileWriterFactory } from '../changes/CapturedFileWriter'

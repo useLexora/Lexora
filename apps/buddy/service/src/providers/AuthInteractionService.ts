@@ -1,5 +1,5 @@
-import type { AuthEvent, AuthInteraction, AuthPrompt } from '@earendil-works/pi-ai'
 import type { EventSnapshot } from '../../../shared/events/eventTypes'
+import type { AuthEvent, AuthInteraction, AuthPrompt } from '../agent/contracts/ai'
 import type { ProviderAuthChallenge } from './providerSchemas'
 import { randomUUID } from 'node:crypto'
 import { Emitter } from '../../../shared/events/Emitter'

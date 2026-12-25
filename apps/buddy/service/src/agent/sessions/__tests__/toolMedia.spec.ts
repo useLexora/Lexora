@@ -5,11 +5,11 @@ import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAssistantMessageEventStream, InMemoryCredentialStore } from '@earendil-works/pi-ai'
-import { createCodemodeExtension, ModelRuntime } from '@earendil-works/pi-coding-agent'
+import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { PhotonImage } from '@silvia-odwyer/photon-node'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { conversationImageDirectory } from '../../../attachments/ImageBlobStore'
-import { CODEMODE_EXTENSION } from '../../extensions/codemodeExtension'
+import { createCodemodeCapability } from '../../extensions/codemodeExtension'
 import { createReusableBuddySession } from '../createReusableBuddySession'
 import { createIsolatedBuddySession } from './isolatedBuddySession'
 
@@ -186,7 +186,7 @@ async function createFixture(readImage?: ImageReader) {
         readImage,
         thinkingLevel: 'off',
         resources: { skillReadRoots: [], skillReferences: [], approvedSkills: [], context: { agentsFiles: [], diagnostics: [] }, directoryContext: '', revision: 'empty' },
-        inProcessExtensions: [{ name: CODEMODE_EXTENSION, factory: createCodemodeExtension({ mode: 'on', models: false }) }],
+        inProcessExtensions: [createCodemodeCapability(() => 'on').extension],
       })
       cleanups.push(() => created.shutdown('quit'))
       created.session.setActiveToolsByName([...created.session.getActiveToolNames(), 'codemode'])

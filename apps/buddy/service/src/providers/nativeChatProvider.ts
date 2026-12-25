@@ -1,5 +1,5 @@
-import type { Api, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream as AssistantStream, Model, Provider, TranscriptContext } from '@earendil-works/pi-ai'
 import type { ReadableStreamDefaultReader } from 'node:stream/web'
+import type { Api, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream as AssistantStream, Model, Provider, TranscriptContext } from '../agent/contracts/ai'
 import type { NativeTurn } from '../agent/native/turn'
 import type { NativeChatOptions } from './nativeProviderRequest'
 import { Buffer } from 'node:buffer'
@@ -8,7 +8,7 @@ import { DeltaWindow } from '../agent/native/flow'
 import { AssistantMessageEventStream } from '../agent/native/stream'
 import { nativeTurn } from '../agent/native/turn'
 import { builtinPresets } from './nativeCatalog'
-import { requestLimits } from './nativePayload'
+import { isUnchangedPayload, requestLimits } from './nativePayload'
 import { NativeProviderEvents } from './nativeProviderEvents'
 import { prepareNativeRequest } from './nativeProviderRequest'
 
@@ -119,7 +119,8 @@ export function streamNative(model: Model<Api>, context: TranscriptContext, opti
       options: request.fields,
       fetch: Boolean(options.fetch),
       sign: Boolean(request.sign),
-      payload: !limits && Boolean(options.onPayload || request.deployment),
+      payload: !limits && (Boolean(request.deployment)
+        || (!!options.onPayload && (!!request.sign || !isUnchangedPayload(target, options)))),
       response: Boolean(options.onResponse),
       observe: options[observeResponse],
       raw: Boolean(options.onProviderStreamEvent),

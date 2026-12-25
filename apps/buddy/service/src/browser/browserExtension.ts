@@ -1,4 +1,3 @@
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { TSchema } from 'typebox'
 import type {
   BrowserActResult,
@@ -11,6 +10,7 @@ import type {
   BrowserWaitOutcome,
 } from '../../../shared/browser'
 import type { BrowserInteractionHandler } from '../../../shared/browser/browserInteraction'
+import type { ToolDefinition } from '../agent/contracts/session'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddyInProcessExtension } from '../agent/extensions/BuddyInProcessExtension'
 import type { BrowserCapabilityService, BrowserCapabilityServiceOptions } from './BrowserCapabilityService'

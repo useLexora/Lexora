@@ -1,6 +1,6 @@
-import type { Api, ImageContent, Model } from '@earendil-works/pi-ai'
 import type { ImageGenerationRetainedOutput } from '../../../shared/images/imageGeneration'
 import type { ImageOutputOptions, ImagePreferencesSnapshot } from '../../../shared/images/imagePreferences'
+import type { Api, ImageContent, Model } from '../agent/contracts/ai'
 import type { CapturedFileWriter } from '../changes/CapturedFileWriter'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { ImageGenerationGateway } from './ImageGenerationGateway'

@@ -1,4 +1,4 @@
-import type { BashOperations, BashToolDetails, BashToolInput } from '@earendil-works/pi-coding-agent'
+import type { BashOperations, BashToolDetails, BashToolInput } from '../agent/contracts/session'
 import type { createBashToolDefinition } from './shellTool'
 import { Buffer } from 'node:buffer'
 import { spawn } from 'node:child_process'

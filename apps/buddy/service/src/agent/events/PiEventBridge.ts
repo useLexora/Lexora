@@ -1,15 +1,16 @@
-import type { AgentSessionEvent, CompactionResult } from '@earendil-works/pi-coding-agent'
 import type { ApplicationDiagnosticReporter } from '../../../../shared/diagnostics/applicationDiagnostic'
 import type { ToolExecutionPhaseChange, ToolExecutionTiming } from '../../../../shared/runs/toolExecutionPhase'
 import type { RunEventWriter } from '../../events/RunEventPorts'
 import type { BuddyUsagePurpose } from '../../usage/recordPiUsage'
 import type { UsageService } from '../../usage/UsageService'
+import type { AgentSessionEvent, CompactionResult } from '../contracts/session'
 import type { BuddySessionEventSource } from '../sessions/ReusableBuddySession'
 import type { PiToolInputObservation } from './piToolInputProgress'
 import type { BuddyProjectedEvent, PiEventProjection } from './projectPiEvent'
 import { safeDiagnosticReporter } from '../../../../shared/diagnostics/applicationDiagnostic'
 import { RunEventLogUnavailableError } from '../../events/RunEventFailure'
 import { isShellToolName } from '../extensions/piBuiltinTools'
+import { inputObserver } from '../native/contextHandlers'
 import { BufferedRunEventWriter } from './BufferedRunEventWriter'
 import { PiApplicationObserver } from './PiApplicationObserver'
 import { observePiToolInput } from './piToolInputProgress'
@@ -226,7 +227,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
   }
 
   subscribe(): () => void {
-    return this.#session.subscribe((event) => {
+    return this.#session.subscribe(inputObserver((event) => {
       this.#observer.handle(event)
       if (isTerminalToolExecutionUpdate(event)) {
         this.#queueTerminalToolUpdate(event)
@@ -241,7 +242,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
         return
       }
       this.#enqueueEvent(event)
-    })
+    }))
   }
 
   #queueWork(work: () => void | Promise<void>): void {

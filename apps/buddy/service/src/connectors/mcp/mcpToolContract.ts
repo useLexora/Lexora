@@ -1,5 +1,5 @@
-import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
 import type { BuddyToolPresentation } from '../../../../shared/runs/runEventPresentation'
+import type { ToolCallEvent } from '../../agent/contracts/session'
 import type { BuddyToolClassification } from '../../approvals/toolClassification'
 import type { CreateBuddyToolPresentationInput } from '../../events/toolPresentationSupport'
 

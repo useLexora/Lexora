@@ -1,6 +1,6 @@
-import type { EditToolDetails, EditToolInput, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { MutationCoordinator } from '../../changes/MutationCoordinator'
 import type { FileResourceCoordinator } from '../../files/FileResourceCoordinator'
+import type { EditToolDetails, EditToolInput, ToolDefinition } from '../contracts/session'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'

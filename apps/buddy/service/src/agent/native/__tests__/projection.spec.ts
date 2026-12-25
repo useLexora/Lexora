@@ -43,6 +43,23 @@ describe('native session projections', () => {
     expect(t.project(history.slice(0, 1))).toEqual({ keep: 0, append: [0] })
   })
 
+  it('reuses only the frozen rows of a committed suffix across branch edits', () => {
+    const first = Object.freeze({ role: 'user', content: 'base' })
+    const second = Object.freeze({ role: 'assistant', content: 'frozen' })
+    const third = Object.freeze({ role: 'user', content: 'on branch A' })
+    const t = Transcript.restored('lease', 1, JSON.stringify([first]), [first])
+    expect(t.project([first, second, third], true, true)).toEqual({ keep: 1, append: [1, 2] })
+    t.additions()
+    expect(t.project([first, second], true, true)).toEqual({ keep: 2, append: [] })
+    expect(t.providerView([first, { ...second, content: 'overlay' }])).toEqual({ length: 2, replace: [[1, 3]] })
+    const edited: { role: string, content: string } = { ...second }
+    expect(t.project([first, edited, third], true)).toEqual({ keep: 2, append: [2] })
+    edited.content = 'change in place'
+    expect(t.project([first, edited, third], true)).toEqual({ keep: 1, append: [4, 2] })
+    expect(t.project([third, second], true, true)).toEqual({ keep: 0, append: [2, 1] })
+    expect(t.read(1)).toEqual(second)
+  })
+
   it('does not re-send the final message if the host accepts it', async () => {
     const t = new Transcript()
     const messages = [{ role: 'user', content: 'hello' }]

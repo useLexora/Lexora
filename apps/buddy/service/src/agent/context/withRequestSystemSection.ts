@@ -1,4 +1,4 @@
-import type { TranscriptContext } from '@earendil-works/pi-ai'
+import type { TranscriptContext } from '../contracts/ai'
 import { getCurrentSystemMessage, normalizeContext } from '../native/messages'
 
 export function withRequestSystemSection(context: TranscriptContext, name: string, content: string): TranscriptContext {

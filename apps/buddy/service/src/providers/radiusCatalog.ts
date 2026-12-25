@@ -1,4 +1,4 @@
-import type { AnyModel } from '@earendil-works/pi-ai'
+import type { AnyModel } from '../agent/contracts/ai'
 import { z } from 'zod'
 
 const base = z.looseObject({

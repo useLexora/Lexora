@@ -1,11 +1,3 @@
-import type {
-  Api,
-  AuthType,
-  LoginOptions,
-  Model,
-  Provider,
-} from '@earendil-works/pi-ai'
-import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { Event } from '../../../shared/events/Emitter'
 import type { ExtensionModel } from '../../../shared/extensions/extensionChat'
 import type { ModelCapabilityOverrides } from '../../../shared/providers/providerCapabilities'
@@ -14,6 +6,14 @@ import type { ModelCatalogReference } from '../../../shared/providers/providerCa
 import type { ProviderRequestHeader } from '../../../shared/providers/providerHeaders'
 import type { BuddyDefaultModel, CustomProviderInput, ProviderModelInput } from '../../../shared/providers/providerInput'
 import type { ProviderModelType } from '../../../shared/providers/providerModelType'
+import type {
+  Api,
+  AuthType,
+  LoginOptions,
+  Model,
+  Provider,
+} from '../agent/contracts/ai'
+import type { ModelRuntime } from '../agent/contracts/session'
 import type { BuiltinProviderConfigRecord, BuiltinProviderConfigRepository } from '../storage/builtinProviderConfigRepository'
 import type { DefaultModelRepository } from '../storage/defaultModelRepository'
 import type {

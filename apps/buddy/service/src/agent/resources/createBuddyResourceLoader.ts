@@ -1,4 +1,3 @@
-import type { LoadExtensionsResult, ResourceLoader, SettingsManager } from '@earendil-works/pi-coding-agent'
 import type { BuddyApprovalPolicy } from '../../../../shared/permissions/approvalPolicy'
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { LocalSkill } from '../../../../shared/skills/skillApi'
@@ -6,6 +5,7 @@ import type { ImageReadingMaterialWriter } from '../../images/ImageReadingMateri
 import type { ImageReader } from '../../images/ImageReadingService'
 import type { ExecutionPermissionSettings } from '../../permissions/permissionContract'
 import type { BuddyInputReferenceV1 } from '../context/BuddyInputReference'
+import type { LoadExtensionsResult, ResourceLoader, SettingsManager } from '../contracts/session'
 import type { BuddyInProcessExtension } from '../extensions/BuddyInProcessExtension'
 import type { BuddySessionResources } from './BuddySessionResources'
 import type { BoundedContextFile } from './loadBoundedContextFiles'

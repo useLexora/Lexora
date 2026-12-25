@@ -1,4 +1,4 @@
-import type { AnyModel, Api, Model, OAuthAuth, Provider, ProviderHeaders } from '@earendil-works/pi-ai'
+import type { AnyModel, Api, Model, OAuthAuth, Provider, ProviderHeaders } from '../agent/contracts/ai'
 import { loadBinding } from '../agent/native/binding'
 
 interface Registry {

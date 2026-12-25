@@ -1,4 +1,4 @@
-import type { Usage } from '@earendil-works/pi-ai'
+import type { Usage } from '../agent/contracts/ai'
 import type { UsageRecord } from '../storage/usageRepository'
 
 export type BuddyUsagePurpose = 'cache_warm' | 'compaction' | 'tool' | 'turn' | 'extension.action'

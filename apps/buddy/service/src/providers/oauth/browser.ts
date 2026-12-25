@@ -1,4 +1,4 @@
-import type { ProviderAuthInteraction } from '@earendil-works/pi-ai'
+import type { ProviderAuthInteraction } from '../../agent/contracts/ai'
 import type { Fields } from './transport'
 import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'

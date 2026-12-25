@@ -1,4 +1,4 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
+import type { Api, Model } from '../agent/contracts/ai'
 import { Buffer } from 'node:buffer'
 
 type BudgetModel = Pick<Model<Api>, 'api' | 'inputLimits'>

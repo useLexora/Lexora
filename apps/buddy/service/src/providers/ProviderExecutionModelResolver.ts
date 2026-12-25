@@ -1,5 +1,5 @@
-import type { Api, Model } from '@earendil-works/pi-ai'
 import type { BuddyServiceTierOption } from '../../../shared/conversation/modelSelection'
+import type { Api, Model } from '../agent/contracts/ai'
 import type { BuiltinProviderConfigRepository } from '../storage/builtinProviderConfigRepository'
 import type { ProviderConfigRepository } from '../storage/providerConfigRepository'
 import type { ProviderStateRepository } from '../storage/providerStateRepository'

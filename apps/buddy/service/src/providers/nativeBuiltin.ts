@@ -1,4 +1,4 @@
-import type { AnyModel, Api, Credential, Model, ModelCost, ModelsStoreEntry, Provider, RefreshModelsContext } from '@earendil-works/pi-ai'
+import type { AnyModel, Api, Credential, Model, ModelCost, ModelsStoreEntry, Provider, RefreshModelsContext } from '../agent/contracts/ai'
 import type { Preset } from './nativeCatalog'
 import { randomUUID } from 'node:crypto'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'

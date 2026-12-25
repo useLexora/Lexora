@@ -1,5 +1,5 @@
-import type { ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { CodemodeMode } from '../../../../../shared/runtime/runtimePreferences'
+import type { ExtensionContext, ToolDefinition } from '../../contracts/session'
 import type { BuddyCapability } from '../BuddyCapability'
 import type { ActiveToolReason } from './SessionToolCapabilities'
 import type { BuddyToolDirectory } from './ToolDisclosure'
@@ -21,6 +21,7 @@ export function createToolDiscoveryCapability(policies: readonly BuddyToolDisclo
         assertRegistered?.()
         const state = ownedState ?? new SessionToolCapabilities()
         let description = ''
+        let loadoutMode = getCodemodeMode?.()
         const searchTool = {
           name: TOOL_SEARCH_NAME,
           label: 'Find available tools',
@@ -61,7 +62,11 @@ export function createToolDiscoveryCapability(policies: readonly BuddyToolDisclo
             description = next
             pi.registerTool({ ...searchTool, description })
           }
-          state.apply(resolution, reason, pi)
+          // Switching between on and only changes model visibility even
+          // when the same tools remain active for scripts.
+          const mode = getCodemodeMode?.()
+          state.apply(resolution, reason, pi, mode !== loadoutMode)
+          loadoutMode = mode
         }
         function restore(context: ExtensionContext, reason: ActiveToolReason) {
           const branch = context.sessionManager.getBranch()

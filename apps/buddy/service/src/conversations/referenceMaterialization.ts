@@ -1,5 +1,5 @@
-import type { ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { Static } from 'typebox'
+import type { ToolCallEvent, ToolDefinition } from '../agent/contracts/session'
 import type { BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddyToolClassification } from '../approvals/toolClassification'
 import type { ReferenceSnapshotAccess } from './ReferenceSnapshotAccess'

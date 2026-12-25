@@ -1,11 +1,10 @@
-import type { AssistantMessage, AssistantMessageEvent, ToolCall } from '@earendil-works/pi-ai'
+import type { Api, AssistantMessage, AssistantMessageEvent, LazyStreamObserver, Model, AssistantMessageEventStream as Output, ToolCall } from '../contracts/ai'
 
 type Step = IteratorResult<AssistantMessageEvent>
-type Output = ReturnType<typeof import('@earendil-works/pi-ai').createAssistantMessageEventStream>
 
 // Consumers can await a terminal message, iterate deltas, or do both. A blocked
 // reader receives the next event directly without enqueueing another promise.
-class ResponseChannel implements AsyncIterable<AssistantMessageEvent> {
+export class AssistantMessageEventStream implements Output {
   readonly #start = performance.now()
   readonly #timestamp = Date.now()
   readonly #result = Promise.withResolvers<AssistantMessage>()
@@ -73,14 +72,16 @@ class ResponseChannel implements AsyncIterable<AssistantMessageEvent> {
   }
 }
 
-// The upstream declarations brand the stream with private fields. Narrow the
-// compatibility cast to this constructor, keeping the implementation checked.
-export const AssistantMessageEventStream = ResponseChannel as unknown as new () => Output
-export function createAssistantMessageEventStream() {
+export function createAssistantMessageEventStream(): Output {
   return new AssistantMessageEventStream()
 }
 
-export const lazyStream: typeof import('@earendil-works/pi-ai').lazyStream = (model, setup, observer, signal) => {
+export function lazyStream(
+  model: Model<Api>,
+  setup: () => Promise<AsyncIterable<AssistantMessageEvent>>,
+  observer?: LazyStreamObserver,
+  signal?: AbortSignal,
+): Output {
   const channel = createAssistantMessageEventStream()
   const timestamp = Date.now()
   async function forward() {
