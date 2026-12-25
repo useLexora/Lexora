@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
@@ -93,9 +94,11 @@ fun MobileShell(
     LaunchedEffect(state.screen, deviceId, state.topic) { sheet = null; state.modelPickerOpen = false; state.executionPickerOpen = false; state.messageMenu = null }
     BackHandler(state.screen != MobileScreen.Workbench && sheet == null && !taskSettings && !appearanceSettings && !state.modelPickerOpen && !fullscreenInput) { act(MobileAction.Back) }
     BackHandler(fullscreenInput && !WindowInsets.isImeVisible) { fullscreenInput = false }
+    val shellInsets = if (LocalWindowInfo.current.isWindowFocused) WindowInsets.safeDrawing
+        else WindowInsets.systemBars.union(WindowInsets.displayCutout)
     BoxWithConstraints(
         Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }
-            .background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding(),
+            .background(MaterialTheme.colorScheme.background).windowInsetsPadding(shellInsets),
     ) {
         val tightInput = conversation && maxHeight < 240.dp
         val inputMaxHeight = if (tightInput) (maxHeight - 100.dp).coerceIn(44.dp, 132.dp) else (maxHeight * 0.24f).coerceIn(48.dp, 132.dp)

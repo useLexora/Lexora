@@ -41,6 +41,10 @@ import app.uselexora.mobile.notifications.NotificationSettings
 import app.uselexora.mobile.preview.PreviewPolicy
 import app.uselexora.mobile.preview.PreviewActivity
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import app.uselexora.mobile.network.ApprovalDocuments
 import app.uselexora.mobile.network.MobileFiles
 import app.uselexora.mobile.storage.TransferStore
@@ -147,6 +151,7 @@ class MainActivity : ComponentActivity() {
     private val readResults = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<Long, Triple<String, String, String>>>()
     private val suppressedReadResults = java.util.concurrent.ConcurrentHashMap.newKeySet<Triple<String, String, String>>()
     private lateinit var session: MobileConnectionSession
+    private var previewHold: Job? = null
     private val client get() = session.client
     private val subscription get() = session.subscription
     private val connectionGeneration get() = session.generation
@@ -2752,17 +2757,30 @@ class MainActivity : ComponentActivity() {
     private fun dp(value: Int) = (resources.displayMetrics.density * value).toInt()
     override fun onStart() {
         super.onStart()
-        session.start(!demo)
+        previewHold?.cancel()
+        previewHold = null
+        if (!session.foreground) session.start(!demo)
     }
     override fun onResume() { super.onResume(); readerResumed = true }
     override fun onPause() { readerResumed = false; super.onPause() }
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); readerFocused = hasFocus }
     override fun onStop() {
         input.flush(); readerBenchmark?.close(); readModel.flush(); rememberNavigation()
+        val preview = (application as MobileApplication).visiblePreviewTask
+        val task = taskId
+        if (!isFinishing && !isChangingConfigurations && preview.value == task) {
+            operations.closeReview()
+            previewHold = lifecycleScope.launch {
+                preview.first { it != task }
+                stopForegroundSession()
+            }
+        } else stopForegroundSession()
+        super.onStop()
+    }
+    private fun stopForegroundSession() {
         if (!demo) WatchRuntime.display.reportForeground(WatchStatus.Offline())
         session.stop()
         ui.connected = false; avatars.bind(partition, null)
-        super.onStop()
     }
     override fun onDestroy() {
         taskFeed?.close(); taskFeed = null
