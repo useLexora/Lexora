@@ -1,4 +1,4 @@
-import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
+import type { ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { TSchema } from 'typebox'
 import type {
   Automation,
@@ -14,7 +14,6 @@ import type {
   AutomationToolDetails,
   AutomationToolOperation,
 } from './automationToolContract'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { z } from 'zod'
@@ -179,9 +178,9 @@ const automationToolInputSchema = z.union([
   automationMutationRequestSchemas.runNow.extend({ operation: z.literal('run_now') }),
 ])
 
-export function createAutomationTool(options: CreateAutomationToolOptions) {
+export function createAutomationTool(options: CreateAutomationToolOptions): ToolDefinition<TSchema, AutomationToolDetails> {
   const parameters = options.linuxWorkspace ? linuxAutomationToolParameters : automationToolParameters
-  return defineTool<TSchema, AutomationToolDetails>({
+  return {
     description: [
       'List, inspect, create, update, pause, resume, delete, or immediately queue Lexora Buddy automations.',
       'Use list/get before mutating an existing automation so expectedRevision is current.',
@@ -215,7 +214,7 @@ export function createAutomationTool(options: CreateAutomationToolOptions) {
     label: 'Manage Lexora Buddy automations',
     ...AUTOMATION_TOOLS.manage,
     parameters,
-  })
+  }
 }
 
 function startsStoredAutomation(input: z.infer<typeof automationToolInputSchema>) {

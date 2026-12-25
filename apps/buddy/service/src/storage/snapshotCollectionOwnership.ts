@@ -41,6 +41,17 @@ function workspaceArtifacts(database: DatabaseSync, root: string): (path: string
   }
 }
 
+// Only files verified and imported by an upgrade can be omitted. Other
+// session artifacts may have no database owner and must stay in the backup.
+export function migratedSessionPaths(database: DatabaseSync): Set<string> {
+  const paths = new Set<string>()
+  if (Number(database.prepare('PRAGMA user_version').get()?.user_version) >= 51) {
+    for (const row of database.prepare('SELECT migrated_from FROM session_trees WHERE migrated_from IS NOT NULL').iterate())
+      paths.add(String(row.migrated_from))
+  }
+  return paths
+}
+
 export async function readSnapshotCollectionOwnership(root: string, scopes: readonly BackupScope[]): Promise<CollectionOwnership> {
   const tasks = scopes.includes('tasks')
   const workspaces = scopes.includes('workspaces')
@@ -73,6 +84,8 @@ export async function readSnapshotCollectionOwnership(root: string, scopes: read
         if (database.prepare('SELECT 1 FROM sqlite_schema WHERE type = \'table\' AND name = \'storage_profile\'').get()) {
           const profile = database.prepare('SELECT authority, migration_state FROM storage_profile WHERE id = 1').get()
           ownership.sqliteAuthority = profile?.authority === 'sqlite' && profile.migration_state === 'ready'
+          if (ownership.sqliteAuthority)
+            ownership.migratedSessionPaths = migratedSessionPaths(database)
         }
       }
       return ownership

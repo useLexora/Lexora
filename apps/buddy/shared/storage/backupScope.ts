@@ -46,6 +46,7 @@ const WORKSPACE_EXCLUDED_SEGMENTS = new Set(['node_modules', '.pnpm-store', '.ve
 
 export interface BackupCollectionPolicy {
   sqliteAuthority?: boolean
+  migratedSessionPaths?: ReadonlySet<string>
   keepWorkspaceArtifact?: (path: string) => boolean
   activePluginRevisions?: ReadonlyMap<string, ReadonlySet<string>>
 }
@@ -65,8 +66,10 @@ export function isBackupWorkspaceExcludedPath(path: string): boolean {
   return false
 }
 
-export function isBackupVolatilePath(path: string, policy?: Pick<BackupCollectionPolicy, 'sqliteAuthority'>): boolean {
+export function isBackupVolatilePath(path: string, policy?: Pick<BackupCollectionPolicy, 'sqliteAuthority' | 'migratedSessionPaths'>): boolean {
   if (/^buddy\/conversations\/[^/]+\/web-cache(?:\/|$)/.test(path))
+    return true
+  if (policy?.migratedSessionPaths?.has(path) && /^buddy\/conversations\/[^/]+\/session\/.+\.jsonl$/.test(path))
     return true
   if (policy?.sqliteAuthority && /^buddy\/conversations\/[^/]+\/events(?:\/|$)/.test(path))
     return true

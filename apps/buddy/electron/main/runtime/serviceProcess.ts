@@ -9,6 +9,7 @@ import { prepareRuntimeEnvironment } from '../../../service/src/platform/prepare
 import { createBuddyService, notifyBuddyServiceFailure, notifyBuddyServiceReady } from '../../../service/src/rpc/BuddyServiceRpcServer'
 import { readBuddyServiceFailureCode, startServiceRuntime } from '../../../service/src/startServiceRuntime'
 import { ApplicationEvents } from '../../../shared/observability/ApplicationEvents'
+import { runEventStorage } from '../../../shared/service/runEventStorage'
 
 captureHostShellDirectories()
 const port = process.parentPort
@@ -48,7 +49,9 @@ else {
       workspaceRuntimeDevelopmentDirectory,
       proxy: readRuntimeProxy(process.env),
       forceEventRecovery: process.env.LEXORA_BUDDY_EVENT_RECOVERY === 'full',
-      storageAuthority: z.enum(['legacy_jsonl', 'sqlite']).optional().parse(process.env.LEXORA_BUDDY_STORAGE_AUTHORITY),
+      legacyEventFixture: runEventStorage(process.env.LEXORA_BUDDY_PROFILE, process.env.LEXORA_BUDDY_STORAGE_AUTHORITY) === 'legacy_jsonl'
+        ? (await import('../../../service/src/events/createRunEventLog')).createRunEventLog
+        : undefined,
       platform: createRpcRuntimePlatform(peer),
       notify: (method, params) => peer.notify(method, params),
       onFatalFailure(error) {

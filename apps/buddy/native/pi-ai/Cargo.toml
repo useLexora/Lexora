@@ -1,0 +1,41 @@
+[package]
+name = "lexora-pi-ai"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+lexora-agent-core = { path = "../agent-core" }
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+crc32fast = "1"
+futures = "0.3"
+memchr = "2"
+percent-encoding = "2"
+url = "2"
+serde = { version = "1", features = [ "derive" ] }
+serde_json = { version = "1", features = [
+  "preserve_order",
+  "raw_value"
+] }
+tokio = { version = "1", features = [
+  "rt",
+  "macros",
+  "time",
+  "sync"
+] }
+tokio-util = "0.7"
+reqwest = { version = "0.12", default-features = false, features = [
+  "stream",
+  "rustls-tls",
+  "json"
+], optional = true }
+
+[features]
+default = [ "http" ]
+http = [ "dep:reqwest" ]
+
+[workspace]
+resolver = "3"

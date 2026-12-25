@@ -144,6 +144,7 @@ describe('buddyServiceEnvironment', () => {
       TEMP: 'C:\\Temp',
       NO_PROXY: 'localhost',
       LEXORA_BUDDY_HOME: 'C:\\Users\\Fixture\\.lexora\\buddy',
+      LEXORA_BUDDY_STORAGE_AUTHORITY: 'sqlite',
       NODE_USE_ENV_PROXY: '1',
       PI_CODING_AGENT_DIR: 'C:\\Users\\Fixture\\.lexora\\buddy\\agent',
     })
@@ -175,6 +176,7 @@ describe('buddyServiceEnvironment', () => {
       KDE_SESSION_VERSION: '6',
       DESKTOP_SESSION: 'plasma',
       LEXORA_BUDDY_HOME: '/data/lexora/buddy',
+      LEXORA_BUDDY_STORAGE_AUTHORITY: 'sqlite',
       NODE_USE_ENV_PROXY: '1',
       PI_CODING_AGENT_DIR: '/data/lexora/buddy/agent',
       PATH: '/usr/bin',
@@ -247,4 +249,20 @@ describe('buddyServiceEnvironment', () => {
       expect(stdout.trim()).toMatch(/^Buddy Fixture <buddy@example\.invalid> \d+ [+-]\d{4}$/)
     }, 15_000)
   })
+})
+
+it.each([
+  [undefined, undefined, 'sqlite'],
+  ['development', 'legacy_jsonl', 'sqlite'],
+  ['stable', 'legacy_jsonl', 'sqlite'],
+  ['test', undefined, 'sqlite'],
+  ['test', 'legacy_jsonl', 'legacy_jsonl'],
+] as const)('chooses run event storage for profile %s requesting %s', (profile, requested, expected) => {
+  const env = createBuddyServiceEnvironment({
+    HOME: '/profile',
+    LEXORA_BUDDY_PROFILE: profile,
+    LEXORA_BUDDY_STORAGE_AUTHORITY: requested,
+  }, '/profile/buddy', 'linux')
+  expect(env.LEXORA_BUDDY_STORAGE_AUTHORITY).toBe(expected)
+  expect(env.LEXORA_BUDDY_PROFILE).toBe(expected === 'legacy_jsonl' ? 'test' : undefined)
 })

@@ -18,8 +18,8 @@ function serviceResources(): Plugin {
     name: 'lexora-service-resources',
     enforce: 'pre',
     buildStart() {
-      // Pi resolves the resize worker relative to the chunk containing resizeImage.
-      const worker = new URL('./utils/image-resize-worker.js', import.meta.resolve('@earendil-works/pi-coding-agent'))
+      // Keep the resize worker at a stable path in the staged service.
+      const worker = new URL('./service/src/images/image-resize-worker.ts', import.meta.url)
       this.emitFile({ type: 'chunk', id: fileURLToPath(worker), fileName: 'assets/image-resize-worker.js' })
     },
     async load(id) {
@@ -31,12 +31,21 @@ function serviceResources(): Plugin {
     },
     resolveFileUrl({ relativePath }) { return `new URL(${JSON.stringify(relativePath)}, import.meta.url).href` },
     generateBundle(_options, bundle) {
-      // The bundled Pi SDK resolves quickjs-wasi/quickjs.wasm via createRequire, not an import.
+      // Type-only imports and the independent CodeMode sandbox are allowed.
+      // Check both bundled modules and lazy/external references.
+      const core = /(?:^|[/\\])@earendil-works[/\\]pi-(?:ai|coding-agent|agent-core)(?:[/\\]|$|\?)/
+      for (const id of this.getModuleIds()) {
+        if (core.test(id))
+          this.error(`Buddy runtime imported a Pi SDK module: ${id}`)
+      }
+      // CodeMode resolves its QuickJS worker's WASM resource at runtime.
       const dependencies = new Set(['quickjs-wasi'])
       for (const file of Object.values(bundle)) {
         if (file.type !== 'chunk')
           continue
         for (const id of [...file.imports, ...file.dynamicImports]) {
+          if (core.test(id))
+            this.error(`Buddy runtime depends on a Pi SDK package: ${id}`)
           if (isBuiltin(id) || id.startsWith('.') || Object.hasOwn(bundle, id))
             continue
           dependencies.add(packageName(id))

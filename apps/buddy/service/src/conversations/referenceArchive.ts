@@ -1,8 +1,8 @@
+import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { Static } from 'typebox'
 import type { AttachmentZip, ZipMember } from './attachmentZip'
 import type { ReferenceSnapshotAccess } from './ReferenceSnapshotAccess'
 import { Buffer } from 'node:buffer'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Check } from 'typebox/value'
 import { isTextMaterialBoundary, readTextMaterialPage, TEXT_MATERIAL_READ_MAX_BYTES } from '../../../shared/conversation/textMaterialRead'
 import { withDesktopFile } from '../attachments/desktopReference'
@@ -56,8 +56,8 @@ async function archivePage(zip: AttachmentZip, input: ArchiveInput) {
   return { member, ...readTextMaterialPage(text, { offset, limit: input.limit, maxJsonBytes: PAGE_BYTES }) }
 }
 
-export function createArchiveTool(access: ReferenceSnapshotAccess) {
-  return defineTool({
+export function createArchiveTool(access: ReferenceSnapshotAccess): ToolDefinition<typeof referenceArchiveParameters> {
+  return {
     ...REFERENCE_TOOLS.archive,
     label: 'Inspect ZIP archive',
     description: 'Inspect a saved ZIP or a version-bound desktop ZIP in Core without extraction or transfer. Pass sourceMessageId and referenceId from snapshotReference, desktopReference or the list tool. List or search, then read a UTF-8 text member by memberId. Follow nextOffset for entries or UTF-16 text. Search scans up to 64 entries and 8 MiB per call. Resume with both offset=nextOffset and textOffset=nextTextOffset, keeping query and scope. Skipped or unscanned members are not evidence of absence. Only Store/Deflate, ASCII or flagged UTF-8 names, no encryption, links, nested archives or ZIP64. Text members: up to 2 MiB compressed and expanded. Snapshots: 2048 entries and a 2 MiB index. Desktop ZIP32: up to 4294967294 bytes, 32768 entries and a 16 MiB index.',
@@ -94,7 +94,7 @@ export function createArchiveTool(access: ReferenceSnapshotAccess) {
       }
       finally { active-- }
     },
-  })
+  }
 }
 
 const MAX_SEARCH_ENTRIES = 64

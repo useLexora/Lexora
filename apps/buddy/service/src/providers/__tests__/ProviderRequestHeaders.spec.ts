@@ -1,4 +1,4 @@
-import { InMemoryCredentialStore, InMemoryModelsStore, PI_ATTRIBUTION } from '@earendil-works/pi-ai'
+import { createAssistantMessageEventStream, InMemoryCredentialStore, InMemoryModelsStore, normalizeContext, PI_ATTRIBUTION } from '@earendil-works/pi-ai'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it } from 'vitest'
@@ -8,8 +8,30 @@ import { createBuiltinProviderInstance } from '../createBuiltinProviderInstance'
 import { createProviderModelRuntime } from '../createProviderModelRuntime'
 import { OpenAiCompatibleModelDiscovery } from '../ProviderModelDiscovery'
 import { ProviderRequestHeaders } from '../ProviderRequestHeaders'
+import { withProviderRequestHeaders } from '../withProviderRequestHeaders'
 
 describe('provider request headers', () => {
+  it('preserves provider streams and turns credential lookup failures into terminal errors', async () => {
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    try {
+      const states = createProviderStateRepository(database)
+      const headers = new ProviderRequestHeaders(states)
+      const source = builtinProviders().find(provider => provider.id === 'openai')!
+      const model = source.getModels()[0]!
+      states.upsert({ providerId: source.id, enabled: true, createdAt: 'now', updatedAt: 'now' })
+      headers.save(source.id, [{ name: 'X-Token', value: `\${apiKey}` }])
+      const stream = createAssistantMessageEventStream()
+      const provider = withProviderRequestHeaders({ ...source, stream: () => stream, streamSimple: () => stream }, headers)
+      const context = normalizeContext({ messages: [] })
+      expect(provider.stream(model, context, { apiKey: 'fixture' })).toBe(stream)
+      expect(provider.streamSimple(model, context, { apiKey: 'fixture' })).toBe(stream)
+      expect(await provider.streamSimple(model, context).result()).toMatchObject({ stopReason: 'error' })
+    }
+    finally {
+      database.close()
+    }
+  })
+
   it('validates input, preserves templates and scopes replacement and deletion by service', () => {
     const database = openBuddyDatabase({ databasePath: ':memory:' })
     try {

@@ -1,5 +1,5 @@
 import type { AgentSession } from '@earendil-works/pi-coding-agent'
-import { getCurrentSystemMessage } from '@earendil-works/pi-ai'
+import { getCurrentSystemMessage } from '../native/messages'
 
 export function compactToolGuidelines(messages: AgentSession['messages']): AgentSession['messages'] {
   const current = getCurrentSystemMessage(messages)

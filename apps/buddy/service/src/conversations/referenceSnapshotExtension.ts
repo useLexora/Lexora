@@ -1,7 +1,6 @@
 import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { ReferenceMaterializationOptions } from './referenceMaterialization'
 import type { ReferenceSnapshotAccessOptions } from './ReferenceSnapshotAccess'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Check } from 'typebox/value'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
 import { authorizeArchive, createArchiveTool } from './referenceArchive'
@@ -71,7 +70,7 @@ export function createReferenceSnapshotCapability(options: ReferenceSnapshotAcce
           pi.on('agent_end', materialization.clear)
           pi.on('session_shutdown', materialization.clear)
         }
-        pi.registerTool(defineTool({
+        pi.registerTool({
           ...REFERENCE_TOOLS.list,
           label: 'List saved references',
           description: `List immutable snapshots and version-bound desktop references from accepted user messages on this task branch. Returns stable referenceId, sourceMessageId and kind, short excerpts, text lengths and pagination. Includes conversation quotes, text selections, web elements, plugin excerpts and saved attachments including ZIP candidates. Only text attachments support text reading. No arbitrary files or live editor contents.`,
@@ -82,8 +81,8 @@ export function createReferenceSnapshotCapability(options: ReferenceSnapshotAcce
               throw new Error('VALIDATION_FAILED')
             return { content: [{ type: 'text', text: JSON.stringify(access.list(input, signal)) }], details: {} }
           },
-        }))
-        pi.registerTool(defineTool({
+        })
+        pi.registerTool({
           ...REFERENCE_TOOLS.read,
           label: 'Read saved reference',
           description: 'Read a bounded page of a saved text snapshot or version-bound desktop text file (kind: attachment). Desktop references fail if changed or removed. Use sourceMessageId and referenceId from desktopReference with kind "attachment", or use the identity and kind from the input or lexora_reference_list. UTF-16 offsets cannot split a surrogate pair. The range is start-inclusive/end-exclusive; complete means end of input. Use nextOffset for the next page.',
@@ -94,7 +93,7 @@ export function createReferenceSnapshotCapability(options: ReferenceSnapshotAcce
               throw new Error('VALIDATION_FAILED')
             return { content: [{ type: 'text', text: JSON.stringify(await access.readMaterial(input, signal)) }], details: {} }
           },
-        }))
+        })
       },
     },
   }

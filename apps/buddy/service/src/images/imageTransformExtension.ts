@@ -6,7 +6,6 @@ import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { ImageTransformService } from './ImageTransformService'
 import type { ImageTransformToolDetails } from './imageTransformToolContract'
 import type { LinuxImageBridge } from './LinuxImageBridge'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { inlineArtifactImageRef } from '../../../shared/artifacts/inlineArtifactImage'
 import { IMAGE_TOOLS } from './imageToolGroup'
 import {
@@ -47,7 +46,7 @@ export function createImageTransformExtension(
   return {
     name: 'lexora-image-transform',
     factory(pi) {
-      pi.registerTool(defineTool<TSchema, ImageTransformToolDetails>({
+      pi.registerTool<TSchema, ImageTransformToolDetails>({
         description: [
           'Deterministically remove a solid chroma background from a PNG conversation artifact.',
           options.linux
@@ -95,7 +94,7 @@ export function createImageTransformExtension(
           'Use the returned `inlineRef` as the Markdown image destination when showing the transformed image inline.',
           'Set outputPath to the intended PNG path in the current workspace; use keyColor, tolerance, softness, and despill only when the defaults do not match the source.',
         ],
-      }))
+      })
       pi.on('tool_result', (event) => {
         if (event.toolName !== IMAGE_TRANSFORM_TOOL_NAME)
           return

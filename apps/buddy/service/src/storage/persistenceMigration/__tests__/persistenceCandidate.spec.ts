@@ -9,6 +9,7 @@ import { createRunEventLog } from '../../../events/createRunEventLog'
 import { RunEventQueries } from '../../../events/RunEventQueries'
 import { SqliteRunEventLog } from '../../../events/SqliteRunEventLog'
 import { openBuddyDatabase, openBuddyMigrationCandidate } from '../../database'
+import { createSessionTreeRepository, isSessionTreeLocator } from '../../sessionTreeRepository'
 import { readStorageMigrationDiagnostic, runStorageMigration } from '../../StorageMigration'
 import { activatePersistenceCandidate } from '../activatePersistenceCandidate'
 import { importPersistenceCandidate } from '../importPersistenceCandidate'
@@ -86,6 +87,14 @@ describe('persistence candidate migration', () => {
       expect(await readFile(join(fixture.sourceRoot, path), 'utf8')).toBe('untouched')
     }
     expect(result).toMatchObject({ runs: 1, files: 1 })
+    const database = openBuddyMigrationCandidate({ databasePath: join(result.profileRoot, 'buddy/buddy.sqlite3') })
+    try {
+      const locator = String(database.prepare('SELECT pi_session_file FROM runs').get()?.pi_session_file)
+      expect(isSessionTreeLocator(locator)).toBe(true)
+      const records = createSessionTreeRepository(database).read('task', undefined, locator)!
+      expect(JSON.parse(records)[1]).toMatchObject({ type: 'message', id: 'entry', message: { content: 'fixture' } })
+    }
+    finally { database.close() }
     await expect(activatePersistenceCandidate(fixture)).rejects.toThrow('MIGRATION_SOURCE_CHANGED')
   })
 

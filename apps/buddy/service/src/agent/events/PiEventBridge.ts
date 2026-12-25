@@ -244,12 +244,19 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
     })
   }
 
+  #queueWork(work: () => void | Promise<void>): void {
+    this.#eventTail = this.#eventTail.then(work)
+    // Native events can arrive in separate event-loop ticks. Observe rejection
+    // immediately and keep the rejected tail for drain() and settle().
+    void this.#eventTail.catch(() => {})
+  }
+
   #finishFailedMessage(retrying: boolean): void {
     const pending = this.#pendingFailedMessage
     if (!pending)
       return
     this.#pendingFailedMessage = undefined
-    this.#eventTail = this.#eventTail.then(() => this.#handleEvent(pending, Date.now(), retrying))
+    this.#queueWork(() => this.#handleEvent(pending, Date.now(), retrying))
   }
 
   #enqueueEvent(event: AgentSessionEvent): void {
@@ -265,7 +272,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
     const contextUsage = estimate && estimate.totalTokens > 0 && message
       ? { ...estimate, model: message.model, provider: message.provider }
       : null
-    this.#eventTail = this.#eventTail.then(async () => {
+    this.#queueWork(async () => {
       await this.#handleEvent(event, observedAt)
       if (contextUsage) {
         await this.#eventWriter.drain()
@@ -279,7 +286,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
   }
 
   #enqueueToolInput(input: PiToolInputObservation, observedAt: number): void {
-    this.#eventTail = this.#eventTail.then(() => {
+    this.#queueWork(() => {
       this.#appendProjectedEvents(projectPiToolInput(input, this.#projectionState, observedAt).events)
     })
   }
@@ -295,7 +302,7 @@ class ActivePiEventChannel implements PiCompactionEventChannel, PiTurnEventChann
     this.#pendingTerminalToolUpdates.clear()
     for (const event of updates)
       this.#enqueueEvent(event)
-    this.#eventTail = this.#eventTail.then(() => this.#eventWriter.drain())
+    this.#queueWork(() => this.#eventWriter.drain())
   }
 
   #queueTerminalToolUpdate(event: PiToolExecutionUpdateEvent): void {

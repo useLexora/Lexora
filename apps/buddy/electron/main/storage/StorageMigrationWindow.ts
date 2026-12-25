@@ -1,3 +1,4 @@
+import type { Worker } from 'node:worker_threads'
 import type { StorageProgress } from '../../../shared/storage/storageApi'
 import type { DesktopDiagnosticEvent, DesktopDiagnosticLogger } from '../desktopDiagnostics'
 import type { DesktopStorage } from './storageBootstrap'
@@ -5,12 +6,12 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
-import { Worker } from 'node:worker_threads'
 import { app, BrowserWindow, session, shell } from 'electron'
 import { BUDDY_DEVELOPMENT_RESTART_EXIT_CODE } from '../../../shared/runtime/profile'
 import { ApplicationLogReader } from '../diagnostics/ApplicationLogReader'
 import { saveApplicationDiagnosticBundle } from '../diagnostics/saveApplicationDiagnosticBundle'
 import { createFeedbackIssueUrl } from '../feedbackIssue'
+import { startStorageWorker } from './runStorageWorker'
 import { storageMigrationErrorCode, storageMigrationIssueBody } from './storageMigrationDiagnostics'
 import { storageMigrationPage, storageMigrationProgressScript } from './storageMigrationPage'
 
@@ -96,7 +97,7 @@ export async function showStorageMigration(storage: DesktopStorage, diagnostics:
     attemptNumber += 1
     record('storage.migration.started')
     await render({ phase: 'preparing', completedBytes: 0, totalBytes: null, files: 0, error: null })
-    worker = new Worker(new URL('./storage-worker.js', import.meta.url), { workerData: { locationPath: storage.store.path, defaultRoot: storage.store.defaultRoot, legacySources: storage.legacySources, leaseDirectory: storage.leaseDirectory, privateDirectoriesExecutable: storage.privateDirectoriesExecutable } })
+    worker = startStorageWorker({ locationPath: storage.store.path, defaultRoot: storage.store.defaultRoot, legacySources: storage.legacySources, leaseDirectory: storage.leaseDirectory, privateDirectoriesExecutable: storage.privateDirectoriesExecutable })
     starting = false
     let settled = false
     worker.on('message', (message: { progress?: StorageProgress, done?: boolean, failure?: Pick<DesktopDiagnosticEvent, 'errorCode' | 'errorType' | 'failure'> }) => {

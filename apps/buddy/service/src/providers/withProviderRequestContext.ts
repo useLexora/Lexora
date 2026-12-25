@@ -1,5 +1,4 @@
 import type { Api, Model, Provider, StreamOptions } from '@earendil-works/pi-ai'
-import { clampOpenAIPromptCacheKey } from '@earendil-works/pi-ai/api/openai-prompt-cache'
 
 type SessionCompat = NonNullable<Model<Api>['compat']> & { supportsPromptCacheKey?: boolean, sendSessionAffinityHeaders?: boolean }
 
@@ -23,7 +22,7 @@ export function withProviderRequestContext(provider: Provider): Provider {
         const body = replacement === undefined ? payload : replacement
         if (!body || typeof body !== 'object' || Array.isArray(body) || ('prompt_cache_key' in body && body.prompt_cache_key !== undefined))
           return replacement
-        return { ...body, prompt_cache_key: clampOpenAIPromptCacheKey(sessionId) }
+        return { ...body, prompt_cache_key: Array.from(sessionId).slice(0, 64).join('') }
       },
     }
   }

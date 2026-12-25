@@ -7,6 +7,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, test, useSyntheticCredentialStorage } from '../fixtures/electron.mjs'
+import { readRunSession } from '../fixtures/session-tree.mjs'
 
 const { PhotonImage } = createRequire(new URL('../../../apps/buddy/package.json', import.meta.url))('@silvia-odwyer/photon-node')
 
@@ -100,7 +101,8 @@ for (const [dimensions, daemon] of [[[2, 1], false], [[2400, 1200], false], [[80
       }
       const originalPath = readDatabase(instance.home, database => database.prepare('SELECT stored_path FROM attachments WHERE message_id IS NOT NULL LIMIT 1').get().stored_path)
       expect((await fs.readFile(originalPath)).toString('base64')).toBe(image)
-      const firstJournal = await sessionJournal(instance.home)
+      const first = readRunSession(instance.home)
+      const firstJournal = JSON.stringify(first.records)
       expect(firstJournal).toContain('"buddyInput"')
       expect(firstJournal).not.toContain(image)
       expect(firstJournal).not.toContain(sentData)
@@ -120,12 +122,15 @@ for (const [dimensions, daemon] of [[[2, 1], false], [[2400, 1200], false], [[80
       expect(requests).toHaveLength(2)
       expect(imageUrls(requests[1])).toEqual(sentImages)
       expect((await fs.readFile(originalPath)).toString('base64')).toBe(image)
-      const journal = await sessionJournal(instance.home)
-      expect(journal.startsWith(firstJournal)).toBe(true)
+      const resumedTree = readRunSession(instance.home)
+      expect(resumedTree.locator).toBe(first.locator)
+      expect(resumedTree.records.slice(0, first.records.length)).toEqual(first.records)
+      expect(resumedTree.records.length).toBeGreaterThan(first.records.length)
+      const journal = JSON.stringify(resumedTree.records)
       expect(journal).not.toContain(image)
       expect(journal).not.toContain(sentData)
       expect(journal).not.toContain('[Image omitted:')
-      const references = journal.trim().split('\n').map(line => JSON.parse(line)).filter(entry => entry.type === 'message' && entry.message.buddyInput)
+      const references = resumedTree.records.filter(entry => entry.type === 'message' && entry.message.buddyInput)
       expect(references).toHaveLength(2)
       expect(new Set(references.map(entry => entry.message.buddyInput.messageId)).size).toBe(2)
       expect(application.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
@@ -198,7 +203,7 @@ test('codemode defaults on, executes native sandbox tools and stays disabled aft
     expect(requests.at(-1).tools.map(tool => tool.function?.name)).toEqual(expect.arrayContaining(['read', 'write', 'edit', 'codemode']))
     const scriptResult = requests.at(-1).messages.findLast(message => message.role === 'tool' && message.content.includes('Script completed'))
     expect(scriptResult?.content).toContain('codemode verified')
-    const journal = await sessionJournal(instance.home)
+    const journal = JSON.stringify(readRunSession(instance.home).records)
     expect(journal).toContain('"nestedCalls"')
     expect(journal).toContain('codemode-result.txt')
     await send('Exercise the deadline.', 2)
@@ -498,11 +503,6 @@ function readDatabase(home, read) {
 
 function completedRuns(home) {
   return readDatabase(home, database => database.prepare('SELECT COUNT(*) AS count FROM runs WHERE status = ?').get('completed').count)
-}
-
-async function sessionJournal(home) {
-  const file = readDatabase(home, database => database.prepare('SELECT pi_session_file FROM runs ORDER BY started_at DESC LIMIT 1').get().pi_session_file)
-  return fs.readFile(file, 'utf8')
 }
 
 function imageUrls(request) {

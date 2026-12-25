@@ -18,6 +18,7 @@ import { activatePersistenceCandidate } from './persistenceMigration/activatePer
 import { PersistenceMigrationError } from './persistenceMigration/legacyRunHistory'
 import { relocateDatabaseReferences, relocateProfileJournals, relocateStructuredPaths, verifyProfileReferences } from './relocateProfileReferences'
 import { prepareBackupRestore } from './restoreBackup'
+import { BUDDY_SCHEMA_VERSION } from './schema'
 import { rewriteIsolatedSnapshotDatabase } from './snapshotDatabase'
 
 export interface LegacyStorageSource {
@@ -213,14 +214,15 @@ async function relocateStorage(operation: StorageOperation, identity: StorageIde
       throw storageError('STORAGE_DATABASE_INVALID')
     await rewriteIsolatedSnapshotDatabase(databasePath, async (database) => {
       relocateDatabaseReferences(database, operation.source, operation.target)
-      await relocateProfileJournals(candidate, operation.source, operation.target, signal)
+      const legacyJournals = Number(database.prepare('PRAGMA user_version').get()?.user_version) <= BUDDY_SCHEMA_VERSION
+      await relocateProfileJournals(candidate, operation.source, operation.target, signal, legacyJournals)
       await checkpoint('verifying')
       report({ phase: 'verifying', completedBytes: 0, totalBytes: null, files: 0, error: null })
       if (Object.values(database.prepare('PRAGMA quick_check').get() ?? {})[0] !== 'ok')
         throw storageError('STORAGE_DATABASE_INVALID')
       await verifyProfileReferences(database, candidate, operation.target)
       database.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    })
+    }, { referenceRoot: operation.source, includeSessions: true })
     await syncStorageFile(databasePath)
   }
   const config = join(candidate, 'config.toml')

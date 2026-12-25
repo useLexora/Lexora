@@ -1,7 +1,6 @@
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { PluginAuthoringService } from './PluginAuthoringService'
 import type { PluginAuthoringHost } from './PluginHost'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { extensionIdentityRequestSchema } from '../../../shared/extensions/extensionAuthoring'
@@ -53,7 +52,7 @@ export function createPluginAuthoringCapability(context: BuddyCapabilityContext,
     extension: {
       name: 'lexora-plugin-authoring',
       factory(pi) {
-        pi.registerTool(defineTool({
+        pi.registerTool({
           ...PLUGIN_TOOLS.identity,
           label: 'Prepare plugin identity',
           parameters: identityParameters,
@@ -69,8 +68,8 @@ export function createPluginAuthoringCapability(context: BuddyCapabilityContext,
             }
             catch { return response({ ok: false, code: 'EXTENSION_IDENTITY_FAILED' }) }
           },
-        }))
-        pi.registerTool(defineTool({
+        })
+        pi.registerTool({
           ...PLUGIN_TOOLS.capabilities,
           label: 'Discover plugin capabilities',
           parameters: capabilitiesParameters,
@@ -85,8 +84,8 @@ export function createPluginAuthoringCapability(context: BuddyCapabilityContext,
             }
             catch { return response({ ok: false, code: 'EXTENSION_CAPABILITIES_FAILED' }) }
           },
-        }))
-        pi.registerTool(defineTool({
+        })
+        pi.registerTool({
           ...PLUGIN_TOOLS.inspect,
           label: 'Inspect plugin',
           parameters: inspectParameters,
@@ -101,9 +100,9 @@ export function createPluginAuthoringCapability(context: BuddyCapabilityContext,
             }
             catch { return response({ ok: false, code: 'EXTENSION_INSPECTION_FAILED' }) }
           },
-        }))
+        })
         if (canBuild) {
-          pi.registerTool(defineTool({
+          pi.registerTool({
             ...PLUGIN_TOOLS.build,
             label: 'Build plugin',
             parameters,
@@ -113,7 +112,7 @@ export function createPluginAuthoringCapability(context: BuddyCapabilityContext,
                 return response({ ok: false, code: 'VALIDATION_FAILED', diagnostics: [] })
               return response(await builder.build(context, toolCallId, input, signal))
             },
-          }))
+          })
         }
         pi.on('tool_result', (event) => {
           if (tools.some(tool => tool.name === event.toolName) && event.details && typeof event.details === 'object' && 'ok' in event.details && event.details.ok === false)

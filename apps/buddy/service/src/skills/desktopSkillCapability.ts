@@ -2,7 +2,6 @@ import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { BuddyExtensionRunContext } from '../agent/extensions/BuddyExtensionRunContext'
 import type { BuddyToolDisclosurePolicy } from '../agent/extensions/discovery/toolDiscoveryContract'
 import type { DesktopSkillReference } from './desktopSkill'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
@@ -49,7 +48,7 @@ export function createDesktopSkillCapability({ desktopSkills, getRunContext }: D
     extension: {
       name: 'lexora-desktop-skill',
       factory(pi) {
-        pi.registerTool(defineTool({
+        pi.registerTool({
           ...tool,
           label: 'Read desktop Skill',
           parameters,
@@ -87,7 +86,7 @@ export function createDesktopSkillCapability({ desktopSkills, getRunContext }: D
               return response({ ok: false, code })
             }
           },
-        }))
+        })
         pi.on('tool_result', (event) => {
           if (event.toolName === tool.name && event.details && typeof event.details === 'object' && 'ok' in event.details && event.details.ok === false)
             return { isError: true }

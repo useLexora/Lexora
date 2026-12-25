@@ -226,6 +226,20 @@ describe('codemode runtime preference', () => {
     expect(fixture.session.messages.filter(message => message.role === 'toolResult').at(-1)).toMatchObject({ nestedCalls: { complete: true, calls: [{ name: 'write', status: 'ok' }, { name: 'edit', status: 'ok' }] } })
   })
 
+  it('executes large nested arguments while storing only their byte count', async () => {
+    const fixture = await createFixture('workspace_write')
+    fixture.apply('on')
+    const args = { path: 'allowed.txt', content: '长'.repeat(3000) }
+    await fixture.turn({ name: 'codemode', arguments: { code: 'await tools.write({ path: "allowed.txt", content: "长".repeat(3000) })' } })
+    expect(await readFile(join(fixture.cwd, args.path), 'utf8')).toBe(args.content)
+    const result = fixture.session.messages.filter(message => message.role === 'toolResult').at(-1)
+    expect(result?.nestedCalls).toMatchObject({
+      complete: false,
+      calls: [{ status: 'ok', name: 'write', argumentsBytes: new TextEncoder().encode(JSON.stringify(args)).length }],
+    })
+    expect(result?.nestedCalls?.calls[0]).not.toHaveProperty('arguments')
+  })
+
   it('waits for nested tool cleanup before releasing a failed script turn', async () => {
     const fixture = await createFixture()
     fixture.apply('on')
@@ -491,6 +505,8 @@ describe('codemode runtime preference', () => {
       await fixture.cleanupPending()
       expect(fixture.gates).toHaveLength(0)
       expect(fixture.lastResult()).toBe(result)
+      const completed = fixture.session.messages.filter(message => message.role === 'toolResult').at(-1)
+      expect(completed?.nestedCalls?.calls[0]?.status).toBe('unfinished')
     }
     finally {
       fixture.cleanup.resolve()

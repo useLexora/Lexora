@@ -1,11 +1,12 @@
 import type { Api, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Model, Provider, StreamOptions } from '@earendil-works/pi-ai'
 import type { ApplicationDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
 import type { ProviderRequestDiagnostic } from '../../../shared/diagnostics/providerRequestDiagnostic'
-import { lazyStream } from '@earendil-works/pi-ai'
 import { safeDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
 import { diagnosticResponseType, diagnosticTransportCode } from '../../../shared/diagnostics/providerRequestDiagnostic'
+import { lazyStream } from '../agent/native/stream'
 import { diagnosticContext } from '../diagnostics/diagnosticContext'
 import { MODEL_REQUEST_FAILURE_DIAGNOSTIC, SOCKET_TERMINATION } from './modelRequestFailure'
+import { nativeChat, nativeDiagnostics, observeResponse } from './nativeChatProvider'
 import { readOpenAiUsage, reconcileOpenAiUsage } from './providerUsage'
 
 export const MODEL_PROGRESS_TIMEOUT_MS = 5 * 60 * 1000
@@ -13,14 +14,15 @@ export const INFERRED_STREAM_COMPLETION = 'model.stream.completion_inferred'
 
 export function withProviderStream(provider: Provider, record?: ApplicationDiagnosticReporter): Provider {
   const report = safeDiagnosticReporter(record)
+  const native = nativeChat in provider
   return {
     ...provider,
-    stream: (model, context, options) => complete(model, options, next => provider.stream(model, context, next), report),
-    streamSimple: (model, context, options) => complete(model, options, next => provider.streamSimple(model, context, next), report),
+    stream: (model, context, options) => complete(model, options, next => provider.stream(model, context, next), report, native),
+    streamSimple: (model, context, options) => complete(model, options, next => provider.streamSimple(model, context, next), report, native),
   }
 }
 
-function complete<T extends StreamOptions>(model: Model<Api>, options: T | undefined, start: (options?: T) => AssistantMessageEventStream, report: ApplicationDiagnosticReporter): AssistantMessageEventStream {
+function complete<T extends StreamOptions>(model: Model<Api>, options: T | undefined, start: (options?: T) => AssistantMessageEventStream, report: ApplicationDiagnosticReporter, native: boolean): AssistantMessageEventStream {
   const context = { ...diagnosticContext.getStore(), providerId: model.provider, requestId: crypto.randomUUID(), component: 'runtime.providers' }
   const api: string = model.api
   const evidence: ProviderRequestDiagnostic = {
@@ -105,6 +107,13 @@ function complete<T extends StreamOptions>(model: Model<Api>, options: T | undef
     if (message.stopReason !== 'error')
       return message
     const status = evidence.status && evidence.status >= 400 ? evidence.status : undefined
+    if (native && !options?.fetch && !status) {
+      const transport = /^Provider (?:network error|connection lost|request timed out|stream was interrupted)(?: \(([A-Z_]+)\))?$/.exec(message.errorMessage ?? '')
+      if (transport) {
+        evidence.failureStage = evidence.responseObserved ? 'stream' : 'request'
+        evidence.transportCode = diagnosticTransportCode({ code: transport[1] })
+      }
+    }
     const socketClosed = SOCKET_TERMINATION.test(message.errorMessage ?? '')
     if (!status && socketClosed && (!evidence.transportCode || evidence.transportCode === 'UNKNOWN'))
       evidence.transportCode = 'UND_ERR_SOCKET'
@@ -152,8 +161,12 @@ function complete<T extends StreamOptions>(model: Model<Api>, options: T | undef
     const progress = () => {
       if (ended)
         return
-      clearTimeout(timer)
       lastProgressAt = performance.now()
+      if (timer?.refresh) {
+        timer.refresh()
+        return
+      }
+      clearTimeout(timer)
       timer = setTimeout(() => {
         const error = new Error('Model stream timeout: no model progress for 300 seconds')
         deadline.abort(error)
@@ -162,16 +175,44 @@ function complete<T extends StreamOptions>(model: Model<Api>, options: T | undef
     }
     let iterator: AsyncIterator<AssistantMessageEvent> | undefined
     try {
-      const source = start({ ...options, fetch: model.api === 'bedrock-converse-stream' ? options?.fetch : fetch, signal, onProviderStreamEvent: async (event, responseModel) => {
+      const nativeHttp = native && !options?.fetch
+      const onProviderStreamEvent: StreamOptions['onProviderStreamEvent'] = async (event, responseModel) => {
         if (model.api === 'openai-completions')
           reportedUsage = readOpenAiUsage(event) ?? reportedUsage
         if (hasProviderProgress(event))
           progress()
         await options?.onProviderStreamEvent?.(event, responseModel)
-      }, onResponse: async (response, responseModel) => {
-        observedResponse(response.status, new Headers(response.headers))
-        await options?.onResponse?.(response, responseModel)
-      } } as T)
+      }
+      const configured = {
+        ...options,
+        fetch: nativeHttp || model.api === 'bedrock-converse-stream' ? options?.fetch : fetch,
+        signal,
+        // Native chat already tracks progress from typed deltas. Request raw
+        // provider frames only for callers such as the web search collector.
+        onProviderStreamEvent: native && !options?.onProviderStreamEvent ? undefined : onProviderStreamEvent,
+        onResponse: async (response, responseModel) => {
+          observedResponse(response.status, new Headers(response.headers))
+          if (nativeHttp) {
+            evidence.responseCount!++
+            if (model.api === 'openai-completions' && evidence.responseType === 'sse')
+              evidence.doneMarker = 'not_observed'
+          }
+          await options?.onResponse?.(response, responseModel)
+        },
+      } as T
+      if (native && !options?.onResponse)
+        Object.assign(configured, { [observeResponse]: true })
+      if (native && model.api === 'openai-completions') {
+        Object.assign(configured, {
+          [nativeDiagnostics]: (event: { done?: boolean, usage?: unknown }) => {
+            if (event.done)
+              evidence.doneMarker = 'observed'
+            if (event.usage)
+              reportedUsage = readOpenAiUsage(event)
+          },
+        })
+      }
+      const source = start(configured)
       iterator = source[Symbol.asyncIterator]()
       progress()
       while (true) {

@@ -108,7 +108,7 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
   async function createRuntime() {
     const { value: { startServiceRuntime, createRpcRuntimePlatform } } = await modules
     assertCurrentHost(readyHost!)
-    const value = await startServiceRuntime({ buddyHome: join(config.profileRoot, 'buddy'), builtinSkillsDirectories, proxy: readyHost!.proxy, platform: createRpcRuntimePlatform(host), events, serviceInstanceId: runtimeGeneration, storageAuthority: config.storageAuthority, forceEventRecovery: process.env.LEXORA_BUDDY_EVENT_RECOVERY === 'full', notify: (method, params) => {
+    const value = await startServiceRuntime({ buddyHome: join(config.profileRoot, 'buddy'), builtinSkillsDirectories, proxy: readyHost!.proxy, platform: createRpcRuntimePlatform(host), events, serviceInstanceId: runtimeGeneration, forceEventRecovery: process.env.LEXORA_BUDDY_EVENT_RECOVERY === 'full', notify: (method, params) => {
       if (host.available)
         host.notify(method, params)
     }, onFatalFailure: (error) => {

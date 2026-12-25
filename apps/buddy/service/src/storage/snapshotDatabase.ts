@@ -1,4 +1,5 @@
 import type { SQLInputValue } from 'node:sqlite'
+import type { SessionSnapshot } from './database'
 import { randomUUID } from 'node:crypto'
 import { closeSync, openSync } from 'node:fs'
 import { rename, rm } from 'node:fs/promises'
@@ -17,15 +18,15 @@ export function snapshotDatabaseVersion(databasePath: string): number {
   finally { database.close() }
 }
 
-export function openSnapshotDatabase(databasePath: string): DatabaseSync {
+export function openSnapshotDatabase(databasePath: string, snapshot?: SessionSnapshot): DatabaseSync {
   const version = snapshotDatabaseVersion(databasePath)
   if (version <= BUDDY_SCHEMA_VERSION)
     return openBuddyDatabase({ databasePath })
-  return openBuddySqliteDatabase({ databasePath, verifyForeignKeys: true })
+  return openBuddySqliteDatabase({ databasePath, verifyForeignKeys: true, snapshot })
 }
 
-export async function rewriteIsolatedSnapshotDatabase<T>(databasePath: string, operation: (database: DatabaseSync) => T | Promise<T>): Promise<T> {
-  const source = openSnapshotDatabase(databasePath)
+export async function rewriteIsolatedSnapshotDatabase<T>(databasePath: string, operation: (database: DatabaseSync) => T | Promise<T>, snapshot?: SessionSnapshot): Promise<T> {
+  const source = openSnapshotDatabase(databasePath, snapshot)
   if (Number(source.prepare('PRAGMA user_version').get()!.user_version) <= BUDDY_SCHEMA_VERSION) {
     try {
       return await operation(source)

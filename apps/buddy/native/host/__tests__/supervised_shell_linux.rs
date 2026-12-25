@@ -16,7 +16,7 @@ fn launch(command: &str) -> Child {
         .unwrap();
     let request = serde_json::json!({
         "shell":"/bin/bash", "args":["--noprofile","--norc","-c"], "command":command,
-        "commandTransport":"argv", "cwd":"/tmp", "environment":{"PATH":"/usr/bin:/bin"}
+        "commandTransport":"argv", "cwd":std::env::temp_dir(), "environment":{"PATH":"/usr/bin:/bin"}
     });
     writeln!(child.stdin.as_mut().unwrap(), "{request}").unwrap();
     child
@@ -111,6 +111,29 @@ fn shell_completion_reaps_a_setsid_descendant_without_inherited_stdio() {
             .unwrap()
             .trim()
             .parse::<u32>()
+            .unwrap(),
+    );
+}
+
+#[test]
+fn supervision_leaves_unrelated_processes_alive_while_reaping_descendants() {
+    let mut sibling = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut child = launch("sleep 60 >/dev/null 2>&1 & echo $!");
+    let _control = child.stdin.take();
+    let output = child.wait_with_output().unwrap();
+    assert!(sibling.try_wait().unwrap().is_none());
+    drop(sibling.stdin.take());
+    assert!(sibling.wait().unwrap().success());
+    assert!(output.status.success());
+    assert_gone(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse()
             .unwrap(),
     );
 }

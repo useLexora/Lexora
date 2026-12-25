@@ -1,7 +1,6 @@
 import type { TSchema } from 'typebox'
 import type { TerminalAgentHost, TerminalAgentRequest, TerminalAgentResult } from '../../../shared/terminal/terminalAgent'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { linuxWorkspaceKey } from '../../../shared/spaces/linuxWorkspace'
@@ -136,7 +135,7 @@ export function createTerminalCapability(context: BuddyCapabilityContext, host: 
       name: 'lexora-terminal',
       factory(pi) {
         for (const definition of definitions) {
-          pi.registerTool(defineTool<TSchema, { action: string, error?: string }>({
+          pi.registerTool<TSchema, { action: string, error?: string }>({
             ...definition,
             promptGuidelines: [guidance],
             async execute(callId, input, signal) {
@@ -148,7 +147,7 @@ export function createTerminalCapability(context: BuddyCapabilityContext, host: 
               const error = 'error' in result ? result.error : undefined
               return { content: [{ type: 'text', text: JSON.stringify(result) }], details: { action: command.action, error }, isError: !!error }
             },
-          }))
+          })
         }
       },
     },

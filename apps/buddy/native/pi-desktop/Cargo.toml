@@ -1,0 +1,33 @@
+[package]
+name = "lexora-buddy-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+lexora-agent-core = { path = "../agent-core" }
+lexora-pi-ai = { path = "../pi-ai" }
+lexora-pi-coding-agent = { path = "../pi-coding-agent" }
+async-trait = "0.1"
+base64 = "0.22"
+futures = "0.3"
+serde = { version = "1", features = [ "derive" ] }
+serde_json = { version = "1", features = [ "preserve_order" ] }
+tokio = { version = "1", features = [
+  "rt-multi-thread",
+  "sync",
+  "time",
+  "macros"
+] }
+tokio-util = "0.7"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+ring = "0.17"
+tempfile = "3"
+
+[workspace]
+resolver = "3"

@@ -21,13 +21,13 @@ import type { ProviderModelDefinition, ProviderModelDiscoveryResult } from './Pr
 import type { ModelReconciliationPolicy, ObservedProviderModel } from './providerModelReconciliation'
 import type { ModelSourceMetadata, ModelSourceReader } from './providerModelSource'
 import type { BuddyModel, ModelParametersOverride } from './providerSchemas'
-import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
 import { pluginChatApi } from '../../../shared/extensions/extensionChat'
 import { supportsPdfInputApi } from '../../../shared/providers/pdfInput'
 import { modelCapabilityOverridesSchema } from '../../../shared/providers/providerCapabilities'
 import { modelDiscoveryBaseUrl, serviceModelMetadataSchema } from '../../../shared/providers/providerDiscovery'
 import { providerModelInputSchema, storedCustomProviderModelSchema } from '../../../shared/providers/providerInput'
 import { providerModelTypeSchema } from '../../../shared/providers/providerModelType'
+import { getSupportedThinkingLevels } from '../agent/native/messages'
 import { createPluginModel } from './createPluginProvider'
 import { applyModelCapabilities, getModelFileInputMimeTypes, readModelCapabilities, supportsModelAudioInput, supportsModelPdfInput, supportsModelVideoInput } from './modelCapabilities'
 import { serializeModelMetadata } from './modelMetadata'
@@ -58,6 +58,7 @@ export interface ProviderRegistration {
 }
 
 export interface ProviderModelCatalogRuntime {
+  getModel?: (providerId: string, id: string) => Model<Api> | undefined
   getModels: (providerId?: string) => readonly Model<Api>[]
   getProviders: () => readonly Provider[]
   registerProvider: (providerId: string, config: ProviderRegistration) => void
@@ -530,8 +531,14 @@ export class ProviderModelCatalog {
     return execution
   }
 
+  #lookup(providerId: string, modelId: string) {
+    if (this.#modelRuntime.getModel)
+      return this.#modelRuntime.getModel(providerId, modelId)
+    return this.#modelRuntime.getModels(providerId).find(candidate => candidate.id === modelId)
+  }
+
   resolve(providerId: string, modelId: string): Model<Api> {
-    const model = this.#modelRuntime.getModels(providerId).find(candidate => candidate.id === modelId)
+    const model = this.#lookup(providerId, modelId)
     if (!model || model.provider !== providerId)
       throw new ProviderUnavailableError()
     const state = this.#models.find(providerId, modelId)
@@ -543,7 +550,7 @@ export class ProviderModelCatalog {
   }
 
   #sourceInputs(model: ProviderModelStateRecord) {
-    const runtimeModel = this.#modelRuntime.getModels(model.providerId).find(candidate => candidate.id === model.modelId)
+    const runtimeModel = this.#lookup(model.providerId, model.modelId)
     return sourceInputs(model, this.#configs.findById(model.providerId), runtimeModel)
   }
 

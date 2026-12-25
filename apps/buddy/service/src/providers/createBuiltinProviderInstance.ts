@@ -1,5 +1,8 @@
 import type { AnyModel, Api, AssistantMessageEvent, Model, Provider, StreamOptions, TranscriptContext } from '@earendil-works/pi-ai'
-import { isModelType, lazyStream } from '@earendil-works/pi-ai'
+import { lazyStream } from '../agent/native/stream'
+import { isChatModel } from './nativeCatalog'
+
+import { nativeChat, withNativeBuiltinChat } from './nativeChatProvider'
 
 interface BuiltinProviderInstanceOptions {
   id: string
@@ -9,7 +12,8 @@ interface BuiltinProviderInstanceOptions {
 }
 
 export function createBuiltinProviderInstance(options: BuiltinProviderInstanceOptions): Provider {
-  const { id, name, source } = options
+  const { id, name } = options
+  const source = withNativeBuiltinChat(options.source)
   const readSourceModels = () => source.getAllModels?.() ?? source.getModels()
   let models = readSourceModels()
   const toSourceModel = <T extends AnyModel>(model: T): T => ({ ...model, provider: source.id })
@@ -35,12 +39,13 @@ export function createBuiltinProviderInstance(options: BuiltinProviderInstanceOp
     async () => mapEvents(stream(), id),
   )
   return {
+    ...(nativeChat in source ? { [nativeChat]: true } : {}),
     id,
     name,
     baseUrl: source.baseUrl,
     headers: source.headers,
     auth: source.auth,
-    getModels: () => getAllModels().filter(model => isModelType(model, 'chat')),
+    getModels: () => getAllModels().filter(isChatModel),
     getAllModels,
     filterModels: source.filterModels
       ? (models, credential) => source.filterModels!(models.map(toSourceModel), credential).map(toInstanceModel)

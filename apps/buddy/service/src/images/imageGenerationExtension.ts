@@ -8,7 +8,6 @@ import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { ImageGenerationDescription, ImageGenerationErrorCode, ImageGenerationErrorDiagnostic } from './ImageGenerationGateway'
 import type { ImageGenerationService } from './ImageGenerationService'
 import type { ImageGenerationToolDetails } from './imageGenerationToolContract'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { inlineArtifactImageRef } from '../../../shared/artifacts/inlineArtifactImage'
 import { readRecord } from '../events/toolPresentationSupport'
 import { readImageGenerationError } from './ImageGenerationGateway'
@@ -60,13 +59,16 @@ export function createImageGenerationExtension(
       const refresh = async (context: ExtensionContext) => {
         if (!context.model)
           return
+        let description: ImageGenerationDescription | undefined
         try {
-          register(await options.service.describe?.(context.model, context.signal))
+          description = await options.service.describe?.(context.model, context.signal)
         }
-        catch (error) {
-          register({ generate: [], edit: [] })
-          throw error
+        catch {
+          // Drop stale routes if the optional image catalog is unavailable.
+          // Registration and execution failures still propagate normally.
+          description = { generate: [], edit: [] }
         }
+        register(description)
       }
       pi.on('before_agent_start', (_event, context) => refresh(context))
       pi.on('model_select', (_event, context) => refresh(context))
@@ -83,7 +85,7 @@ export function createImageGenerationExtension(
 
 function createImageGenerationTool(options: CreateImageGenerationExtensionOptions, description?: ImageGenerationDescription): ToolDefinition {
   const parametersSchema = createImageGenerationParameters(description)
-  return defineTool<TSchema, ImageGenerationToolDetails>({
+  return {
     description: describeImageGeneration(description, options.linux),
     prepareArguments(raw) {
       const input = readRecord(raw)
@@ -145,7 +147,7 @@ function createImageGenerationTool(options: CreateImageGenerationExtensionOption
         ? 'On partial publication, retainedOutputs identify confirmed Linux writes. Check their contents before presenting them; never assume the snapshot was delivered.'
         : 'A partial outcome with retainedOutputs means images were generated and saved, but the requested destination was not fully published: copy the retained files to an authorized destination and present them using existing file tools, keeping the originals. Do not inspect the input images to fix a local save failure.',
     ],
-  })
+  } satisfies ToolDefinition<TSchema, ImageGenerationToolDetails>
 }
 
 function imageToolFailure(

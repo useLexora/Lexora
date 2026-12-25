@@ -41,7 +41,8 @@ export async function prepareBackupRestore(operation: StorageOperation, stage: s
   let candidateReferenceRoot = operation.source
   const incomingVersion = snapshotDatabaseVersion(join(incoming, 'buddy/buddy.sqlite3'))
   const candidateVersion = snapshotDatabaseVersion(join(candidate, 'buddy/buddy.sqlite3'))
-  if (incomingVersion > BUDDY_SCHEMA_VERSION || candidateVersion > BUDDY_SCHEMA_VERSION) {
+  const legacyJournals = incomingVersion <= BUDDY_SCHEMA_VERSION && candidateVersion <= BUDDY_SCHEMA_VERSION
+  if (!legacyJournals) {
     if (incomingVersion <= BUDDY_SCHEMA_VERSION)
       incomingReferenceRoot = await upgradeSnapshotProfile(incoming, incomingReferenceRoot, join(stage, 'convert-incoming'), signal, privateDirectoriesExecutable)
     if (candidateVersion <= BUDDY_SCHEMA_VERSION)
@@ -91,11 +92,11 @@ export async function prepareBackupRestore(operation: StorageOperation, stage: s
         })
       }
       target.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    })
-  })
+    }, { referenceRoot: candidateReferenceRoot, includeSessions: true })
+  }, { referenceRoot: incomingReferenceRoot, includeSessions: scopes.includes('tasks') })
   if (candidateReferenceRoot !== operation.target)
-    await relocateProfileJournals(candidate, candidateReferenceRoot, operation.target, signal)
-  await relocateProfileJournals(incoming, incomingReferenceRoot, operation.target, signal)
+    await relocateProfileJournals(candidate, candidateReferenceRoot, operation.target, signal, legacyJournals)
+  await relocateProfileJournals(incoming, incomingReferenceRoot, operation.target, signal, legacyJournals)
   await copyStorageTree(incoming, candidate, { ...options, overwrite: true, exclude: path => path === 'credentials.enc' || /^buddy\/notification-sounds(?:\/|$)/.test(path) || /^buddy\/buddy\.sqlite3(?:-|$)/.test(path) || path === 'config.toml' || path === 'device/sync.json' || /^buddy\/extensions\/(?:installed|schedules)\.json$/.test(path) })
   if (scopes.includes('settings')) {
     const text = await readFile(join(incoming, 'config.toml'), 'utf8').catch((error) => {

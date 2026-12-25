@@ -59,7 +59,7 @@ async function installedFixture() {
   const profile = join(root, 'profile')
   const core = join(root, 'core')
   const entries = []
-  const files = ['service.mjs', 'deep/dependency.js', 'resources/native-host/lexora-buddy-process-control', 'resources/native-host/lexora-buddy-file-reader', 'resources/native-host/lexora-buddy-terminal', 'resources/native-image/lexora-buddy-image-transform', 'resources/search-tools/fd', 'resources/search-tools/rg']
+  const files = ['service.mjs', 'deep/dependency.js', 'resources/native-host/lexora-buddy-session.node', 'resources/native-host/lexora-buddy-process-control', 'resources/native-host/lexora-buddy-file-reader', 'resources/native-host/lexora-buddy-terminal', 'resources/native-image/lexora-buddy-image-transform', 'resources/search-tools/fd', 'resources/search-tools/rg']
   for (const path of files) {
     const content = path.endsWith('process-control') ? '#!/bin/sh\nexit 0\n' : 'original'
     await mkdir(dirname(join(core, path)), { recursive: true })
@@ -105,6 +105,16 @@ it.skipIf(process.platform !== 'linux')('requires an installed full scan, never 
   }
   await chmod(f.receipt, 0o666)
   await expect(f.activate()).rejects.toThrow('SERVICE_PRIVATE_FILE_INVALID')
+})
+
+it.skipIf(process.platform !== 'linux').each([
+  { component: 'file reader', resource: 'lexora-buddy-file-reader' },
+  { component: 'session addon', resource: 'lexora-buddy-session.node' },
+])('invalidates a cached activation when the native $component changes', async ({ resource }) => {
+  const f = await installedFixture()
+  await expect(f.activate()).resolves.toBe('full_inventory')
+  await writeFile(join(f.core, 'resources/native-host', resource), 'modified')
+  await expect(f.activate()).rejects.toThrow('SERVICE_RELEASE_CONTENT_CHANGED')
 })
 
 it.skipIf(process.platform !== 'linux')('rejects mismatched targets, invalid entry types, and a damaged process helper before executing it', async () => {

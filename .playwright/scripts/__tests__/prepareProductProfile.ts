@@ -6,7 +6,7 @@ export function prepareProductProfile(profileRoot: string) {
 }
 
 export { ProductOutboxStore } from '../../../apps/buddy/electron/main/productProtocol/ProductOutboxStore'
-export { resolveBuddyProcessControl } from '../../../apps/buddy/platform/native/nativeHost'
+export { resolveBuddyProcessControl, resolveBuddySession } from '../../../apps/buddy/platform/native/nativeHost'
 export { SessionServiceRegistration } from '../../../apps/buddy/platform/service/SessionServiceRegistration'
 
 export { openBuddySqliteDatabase } from '../../../apps/buddy/service/src/storage/database'
@@ -14,3 +14,5 @@ export { openBuddySqliteDatabase } from '../../../apps/buddy/service/src/storage
 export { activatePersistenceCandidate } from '../../../apps/buddy/service/src/storage/persistenceMigration/activatePersistenceCandidate'
 
 export { importPersistenceCandidate } from '../../../apps/buddy/service/src/storage/persistenceMigration/importPersistenceCandidate'
+
+export { relocateStructuredPaths } from '../../../apps/buddy/service/src/storage/relocateProfileReferences'

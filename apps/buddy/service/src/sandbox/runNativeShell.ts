@@ -2,11 +2,11 @@ import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import type { OwnedProcessSettlement } from '../../../platform/process/supervisedShellProcess'
 import type { ShellProgram } from '../../../shared/shell/shellProgram'
 import process from 'node:process'
-import { getPowerShellConfig, getShellConfig, SHELL_COMMAND_ENV_VAR } from '@earendil-works/pi-coding-agent'
 import { buildHostShellInvocation, createShellProgramEnvironment } from '../../../platform/process/shellPrograms'
 import { runSupervisedShellProcess } from '../../../platform/process/supervisedShellProcess'
 import { createHostShellEnvironment } from '../../../platform/process/windowsHostShellDirectories'
 import { resolveWindowsConsoleEncoding, wrapShellOutputCallback } from '../../../platform/process/windowsOutputEncoding'
+import { getPowerShellConfig, getShellConfig, SHELL_COMMAND_ENV_VAR } from './hostShell'
 
 export async function runNativeShell(command: string, cwd: string, execOptions: Parameters<BashOperations['exec']>[2], options: {
   defaultDialect: 'bash' | 'powershell'

@@ -11,14 +11,14 @@ import { isMissing, readStorageJson, storageError, syncStorageDirectory, syncSto
 import { copyStorageTree, hashStorageFile, syncStorageDirectories, walkStorage } from '../../../platform/storage/storageTree'
 import { verifySnapshotFiles } from '../../../platform/storage/verifySnapshotFiles'
 import { summarizeStorageBackupCategories } from '../../../shared/diagnostics/storageBackupFailure'
-import { backupCollectionAllowed, backupScopes } from '../../../shared/storage/backupScope'
+import { backupCollectionAllowed, backupScopes, isBackupVolatilePath } from '../../../shared/storage/backupScope'
 import { SNAPSHOT_MAX_ENTRIES, snapshotManifestSchema } from '../../../shared/storage/snapshot'
 import { selectBackupDatabase } from './backupDatabase'
 import { portableSettings } from './backupSettings'
 import { prepareNotificationSoundBackup } from './notificationSoundBackup'
 import { sanitizeRestoredDatabase } from './restorePolicy'
 import { BUDDY_MIGRATION_SCHEMA_VERSION } from './schema'
-import { readSnapshotCollectionOwnership } from './snapshotCollectionOwnership'
+import { migratedSessionPaths, readSnapshotCollectionOwnership } from './snapshotCollectionOwnership'
 import { rewriteIsolatedSnapshotDatabase } from './snapshotDatabase'
 
 const { lstat, readFile, rename, rm, writeFile } = rawFsPromises
@@ -168,14 +168,16 @@ export async function finalizeStorageSnapshot(staged: StagedStorageSnapshot, sig
         throw storageError('STORAGE_COPY_INVALID')
     }
     report({ phase: 'converting', completedBytes: 0, totalBytes: null, files: 0, error: null })
+    const policy: BackupCollectionPolicy = {}
     const databaseVersion = await rewriteIsolatedSnapshotDatabase(join(stage, 'files', 'buddy', 'buddy.sqlite3'), (database) => {
       sanitizeRestoredDatabase(database, hasEncryptedCredentials)
       selectBackupDatabase(database, options.scopes, paths)
+      policy.migratedSessionPaths = migratedSessionPaths(database)
       if (Object.values(database.prepare('PRAGMA quick_check').get() ?? {})[0] !== 'ok' || database.prepare('PRAGMA foreign_key_check').all().length)
         throw storageError('SNAPSHOT_DATABASE_INVALID')
       database.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)')
       return Number(database.prepare('PRAGMA user_version').get()!.user_version)
-    })
+    }, { referenceRoot: root, includeSessions: options.scopes.includes('tasks') })
     await syncStorageFile(join(stage, 'files', 'buddy', 'buddy.sqlite3'))
     if (options.scopes.includes('settings')) {
       const path = join(stage, 'files', 'config.toml')
@@ -190,8 +192,14 @@ export async function finalizeStorageSnapshot(staged: StagedStorageSnapshot, sig
     }
     const stagedEntries: StorageEntry[] = []
     let totalBytes = 0
+    // A WAL or a pre-v51 source can require staging the journals. Once the
+    // isolated database has been upgraded, never pack a second copy.
     for await (const entry of walkStorage(join(stage, 'files'))) {
       signal.throwIfAborted()
+      if (!entry.directory && isBackupVolatilePath(entry.path, policy)) {
+        await rm(join(stage, 'files', entry.path))
+        continue
+      }
       stagedEntries.push(entry)
       if (!entry.directory)
         totalBytes += entry.size

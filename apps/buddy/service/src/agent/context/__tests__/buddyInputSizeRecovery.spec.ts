@@ -1,4 +1,4 @@
-import type { AssistantMessage } from '@earendil-works/pi-ai'
+import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
 import type { AgentSession } from '@earendil-works/pi-coding-agent'
 import type { InputModel } from '../../../providers/modelCapabilities'
 import { normalizeContext } from '@earendil-works/pi-ai'
@@ -6,11 +6,186 @@ import { streamSimple } from '@earendil-works/pi-ai/api/google-generative-ai'
 import { streamSimple as streamProvider } from '@earendil-works/pi-ai/compat'
 import { amazonBedrockProvider } from '@earendil-works/pi-ai/providers/amazon-bedrock'
 import { convertToLlm } from '@earendil-works/pi-coding-agent'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { withProviderStream } from '../../../providers/withProviderStream'
+import { NativeSessionManager } from '../../native/manager'
 import { createReusableBuddySession } from '../../sessions/createReusableBuddySession'
+import { PiRequestMaterializer, withTextConverter } from '../../sessions/PiRequestMaterializer'
 import { createBuddyInputReference, createBuddyInputReferenceMessage, readBuddyInputReference } from '../BuddyInputReference'
 import { prepareBuddyInputHistory } from '../prepareBuddyInputHistory'
+
+describe('text input projection', () => {
+  const model: InputModel = { api: 'openai-completions', baseUrl: 'https://example.test', provider: 'fixture', id: 'vision', name: 'Fixture', contextWindow: 128_000, maxTokens: 1024, input: ['text', 'image'], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+
+  it('indexes only the current native projection, including after a branch switch or edit', () => {
+    const manager = NativeSessionManager.inMemory()
+    const branch = manager.appendMessage({ role: 'user', content: 'old', timestamp: 0 })
+    manager.appendMessage(answer())
+    const input = createBuddyInputReferenceMessage(createBuddyInputReference({ messageId: 'm', prompt: 'read', images: [] }), 1)
+    manager.appendMessage(input)
+    const first = manager.buildSessionContext().messages
+    const selected = NativeSessionManager.textHistory(manager, first.slice())!
+    expect(selected.inputIndices).toEqual([2])
+    selected.inputIndices.length = 0
+    selected.history.length = 0
+    manager.appendMessage(answer())
+    expect(NativeSessionManager.matchesProjection(manager, first)).toBe(false)
+    manager.appendMessage(input)
+    expect(NativeSessionManager.textHistory(manager, manager.buildSessionContext().messages)?.inputIndices).toEqual([2, 4])
+    manager.branch(branch)
+    manager.appendContextEdit(branch, { content: 'edited' })
+    const second = manager.buildSessionContext().messages
+    expect(NativeSessionManager.textHistory(manager, second)).toEqual({ history: [{ role: 'user', content: 'edited', timestamp: 0 }], inputIndices: [] })
+    expect(NativeSessionManager.textHistory(manager, first)).toBeUndefined()
+    expect(NativeSessionManager.textHistory(manager, [Object.freeze({ ...second[0]! })])).toBeUndefined()
+    expect(NativeSessionManager.textHistory(manager, new Proxy(second, {}))).toBeUndefined()
+    expect(NativeSessionManager.textHistory(manager, Object.setPrototypeOf([...second], Object.create(Array.prototype)))).toBeUndefined()
+  })
+
+  it('uses native input positions while refreshing permissions and never reuses a failed conversion', async () => {
+    const sessionManager = NativeSessionManager.inMemory()
+    const input = createBuddyInputReferenceMessage(createBuddyInputReference({ messageId: 'm', prompt: 'read', images: [] }), 1)
+    sessionManager.appendMessage(input)
+    const history = sessionManager.buildSessionContext().messages
+    const full = vi.fn(convertToLlm)
+    const text = vi.fn((messages: Message[]) => messages)
+    const streamFunction = vi.fn(() => {
+      throw new Error('unexpected transport')
+    })
+    let revision = 0
+    const materializer = new PiRequestMaterializer({
+      sessionManager,
+      hasPendingInput: () => false,
+      convertToLlm: withTextConverter(full, text),
+      streamFunction,
+      onRequest: () => {},
+      materializeInput: async (value) => {
+        expect(value.attachmentIds).toEqual([])
+        if (++revision === 2)
+          throw new Error('MODEL_INPUT_UNSUPPORTED')
+        return [{ type: 'text', text: value.prompt + revision }]
+      },
+    })
+    const first = await materializer.convert(history, model)
+    expect(first[0]?.content).toEqual([{ type: 'text', text: 'read1' }])
+    const blocked = await materializer.convert(history, model)
+    expect(blocked).toEqual([])
+    expect((await (await materializer.stream(model, normalizeContext({ messages: blocked }))).result()).errorMessage).toBe('MODEL_INPUT_UNSUPPORTED')
+    expect(streamFunction).not.toHaveBeenCalled()
+    expect((await materializer.convert(history, model))[0]?.content).toEqual([{ type: 'text', text: 'read3' }])
+    expect(text).toHaveBeenCalledTimes(2)
+    expect(full).toHaveBeenCalledExactlyOnceWith([])
+    expect(history).toEqual([input])
+    expect(first[0]?.content).toEqual([{ type: 'text', text: 'read1' }])
+  })
+
+  it('preserves converter wrappers, metadata-only attachments and rejection filtering', async () => {
+    const sessionManager = NativeSessionManager.inMemory()
+    const text = vi.fn((messages: Message[]) => messages)
+    const native = withTextConverter(vi.fn(convertToLlm), text)
+    const wrapped = vi.fn((messages: AgentSession['messages']) => native(messages))
+    const getInputMetadata = vi.fn(() => [])
+    const options = {
+      sessionManager,
+      hasPendingInput: () => false,
+      streamFunction: streamProvider,
+      getInputMetadata,
+      onRequest: () => {},
+      materializeInput: async () => [{ type: 'text' as const, text: 'resolved' }],
+    }
+    sessionManager.appendMessage({ role: 'user', content: 'old', timestamp: 0 })
+    await new PiRequestMaterializer({ ...options, convertToLlm: wrapped }).convert(sessionManager.buildSessionContext().messages, model)
+    expect(wrapped).toHaveBeenCalledOnce()
+    const materializer = new PiRequestMaterializer({ ...options, convertToLlm: native })
+    sessionManager.appendMessage(createBuddyInputReferenceMessage(createBuddyInputReference({ messageId: 'm', prompt: 'read', images: [], attachmentIds: ['zip'] }), 1))
+    await materializer.convert(sessionManager.buildSessionContext().messages, model)
+    expect(getInputMetadata).toHaveBeenCalledWith(['zip'])
+    sessionManager.appendMessage(answer('MODEL_INPUT_TOO_LARGE'))
+    const rejected = await materializer.convert(sessionManager.buildSessionContext().messages, model)
+    expect(rejected.at(-1)?.content).toContain('This input was rejected')
+    expect(getInputMetadata).toHaveBeenCalledOnce()
+    expect(text).not.toHaveBeenCalled()
+  })
+
+  it('rematerializes edited text without serializing history for media budgets', async () => {
+    const original = createBuddyInputReferenceMessage(createBuddyInputReference({ messageId: 'first', images: [], prompt: 'before' }), 1)
+    const toJSON = vi.fn(() => 'history')
+    const context = { role: 'user' as const, timestamp: 0, content: 'history', toJSON }
+    const getInputMetadata = vi.fn(() => [])
+    const allowsNativeImages = vi.fn(async () => true)
+    const materializer = new PiRequestMaterializer({
+      hasPendingInput: () => false,
+      getInputMetadata,
+      allowsNativeImages,
+      convertToLlm,
+      streamFunction: streamProvider,
+      onRequest: () => {},
+      materializeInput: async (input) => {
+        expect(input.attachmentIds).toEqual([])
+        return [{ type: 'text', text: `resolved ${input.prompt}` }]
+      },
+    })
+    const history = [context, original]
+    expect((await materializer.convert(history, model))[1]).toEqual({ role: 'user', timestamp: 1, content: [{ type: 'text', text: 'resolved before' }] })
+    original.buddyInput.prompt = 'after'
+    expect((await materializer.convert(history, model))[1]?.content).toEqual([{ type: 'text', text: 'resolved after' }])
+    expect(original.buddyInput.attachmentIds).toBeUndefined()
+    expect(original.content).toEqual([{ type: 'text', text: 'before' }])
+    expect(toJSON).not.toHaveBeenCalled()
+    expect(allowsNativeImages).not.toHaveBeenCalled()
+    expect(getInputMetadata).not.toHaveBeenCalled()
+  })
+
+  it('keeps attachment metadata even when no image or document is sent', async () => {
+    const input = createBuddyInputReference({
+      messageId: 'second',
+      images: [],
+      prompt: 'Inspect the archive',
+      attachmentIds: ['archive'],
+      resourceLabels: { archive: '[FILE#1]' },
+    })
+    const getInputMetadata = vi.fn(() => [{ id: 'archive', sizeBytes: 12 }])
+    const materializer = new PiRequestMaterializer({
+      hasPendingInput: () => false,
+      getInputMetadata,
+      convertToLlm,
+      streamFunction: streamProvider,
+      onRequest: () => {},
+      materializeInput: async value => [{ type: 'text', text: value.resourceLabels![value.attachmentIds![0]!]! }],
+    })
+    const converted = await materializer.convert([createBuddyInputReferenceMessage(input, 2)], model)
+    expect(getInputMetadata).toHaveBeenCalledWith(['archive'])
+    expect(converted[0]?.content).toEqual([{ type: 'text', text: '[FILE#1]' }])
+  })
+
+  it.each([
+    ['pending', 'RESOURCE_MATERIALIZATION_FAILED'],
+    ['malformed', 'RESOURCE_MATERIALIZATION_FAILED'],
+    ['unsupported', 'MODEL_INPUT_UNSUPPORTED'],
+  ])('blocks the provider for %s text input', async (mode, code) => {
+    const input = createBuddyInputReferenceMessage(createBuddyInputReference({ messageId: 'm', prompt: 'test', images: [] }), 1)
+    if (mode === 'malformed')
+      input.buddyInput.messageId = ''
+    const streamFunction = vi.fn(() => {
+      throw new Error('unexpected transport')
+    })
+    const materializer = new PiRequestMaterializer({
+      hasPendingInput: () => mode === 'pending',
+      convertToLlm,
+      streamFunction,
+      onRequest: () => {},
+      materializeInput: async (value) => {
+        if (mode === 'unsupported')
+          throw new Error('MODEL_INPUT_UNSUPPORTED')
+        return [{ type: 'text', text: value.prompt }]
+      },
+    })
+    const messages = await materializer.convert([input], model)
+    const result = await (await materializer.stream(model, normalizeContext({ messages }))).result()
+    expect(result.errorMessage).toBe(code)
+    expect(streamFunction).not.toHaveBeenCalled()
+  })
+})
 
 describe('oversized input recovery', () => {
   it('can send the next text request after a rejected attachment without repeating the oversized payload', async () => {

@@ -10,7 +10,6 @@ import type { McpCatalogTool } from './mcpEvents'
 import type { McpResultReference, McpResultWriter } from './mcpToolResults'
 import { createHash } from 'node:crypto'
 import process from 'node:process'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { copyEventSnapshot } from '../../../../shared/events/eventSnapshot'
 import { resultReferenceFields } from '../../toolResults/toolResultContract'
@@ -77,7 +76,7 @@ export function createMcpTools(options: CreateMcpToolsOptions): McpToolsResult {
     }
     names.add(name)
     metadata.push({ name, id: remoteTool.name, title: remoteTool.title ?? remoteTool.name, aliases: [createLegacyMcpToolName(options.serverId, remoteTool.name)] })
-    tools.push(defineTool<TSchema, McpToolDetails>({
+    tools.push({
       name,
       label: `${options.serverName} · ${remoteTool.title ?? remoteTool.name}`,
       description: `${location}${options.serverName}: ${remoteTool.description ?? remoteTool.name}`.slice(0, 2048),
@@ -117,7 +116,7 @@ export function createMcpTools(options: CreateMcpToolsOptions): McpToolsResult {
           return { content: [{ type: 'text', text: `MCP tool failed: ${code}` }], details: { ...details, code, isError: true }, isError: true }
         }
       },
-    }))
+    } satisfies ToolDefinition<TSchema, McpToolDetails>)
     classifications.set(name, classifyTool(options, remoteTool))
   }
   return { classifications, diagnostics, tools, disclosure: { ...disclosure, tools: metadata } }

@@ -53,6 +53,7 @@ import { BUDDY_V47_TASK_ACTIVITY_SQL } from './migrations/v47TaskActivity'
 import { BUDDY_V48_AVATAR_IMAGES_SQL } from './migrations/v48BuddyAvatarImages'
 import { BUDDY_V49_EXECUTION_REVISION_SQL } from './migrations/v49BuddyExecutionRevision'
 import { BUDDY_V50_SSH_SPACES_SQL } from './migrations/v50SshSpaces'
+import { BUDDY_V51_SESSION_TREES_SQL } from './migrations/v51SessionTrees'
 
 export interface BuddySchemaMigration {
   foreignKeys?: 'off'
@@ -61,7 +62,7 @@ export interface BuddySchemaMigration {
 }
 
 export const BUDDY_SCHEMA_VERSION = 42 as const
-export const BUDDY_MIGRATION_SCHEMA_VERSION = 50 as const
+export const BUDDY_MIGRATION_SCHEMA_VERSION = 51 as const
 export const BUDDY_STORAGE_WRITER_VERSION = 1 as const
 
 export const BUDDY_SCHEMA_MIGRATIONS: readonly BuddySchemaMigration[] = [
@@ -115,4 +116,5 @@ export const BUDDY_SCHEMA_MIGRATIONS: readonly BuddySchemaMigration[] = [
   { sql: BUDDY_V48_AVATAR_IMAGES_SQL, version: 48 },
   { sql: BUDDY_V49_EXECUTION_REVISION_SQL, version: 49 },
   { sql: BUDDY_V50_SSH_SPACES_SQL, version: 50 },
+  { sql: BUDDY_V51_SESSION_TREES_SQL, version: 51 },
 ]

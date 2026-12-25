@@ -424,7 +424,7 @@ export async function createBuddySessionExtensions(
     const scope = toolScope
     toolCapabilities = new SessionToolCapabilities(resourceRevisions, services.resolveToolExposure, scope)
     stopToolDiagnostics = observeSessionTools(toolCapabilities, options.conversationId, () => runContext.current?.runId, services.recordPermissions)
-    const discovery = createToolDiscoveryCapability(disclosurePolicies, toolCapabilities, () => codemodeMode)
+    const discovery = createToolDiscoveryCapability(disclosurePolicies, toolCapabilities, () => codemodeMode, () => scope.assertRegistered())
     const sessionCapabilities = [...capabilities, discovery]
     const classifyTool = async (event: ToolCallEvent, run: BuddyExtensionRunContext): Promise<BuddyToolClassificationResult> => {
       for (const capability of sessionCapabilities) {
@@ -464,10 +464,7 @@ export async function createBuddySessionExtensions(
         : [],
       ...linux ? [] : [scope.wrap(createFileMutationExtension(options.canonicalRoot, services.fileResources, services.mutations), wrapTool)],
       ...capabilities.map(capability => scope.wrap(capability.extension, wrapTool)),
-      { ...discovery.extension, factory: (pi) => {
-        scope.assertRegistered()
-        return discovery.extension.factory(pi)
-      } },
+      discovery.extension,
       createToolPolicyExtension({
         authorization,
         classifyTool,

@@ -1,7 +1,7 @@
 import type { SessionToolResultWriter } from '../toolResults/SessionToolResults'
 import { Buffer } from 'node:buffer'
-import { truncateTail } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
+import { loadBinding } from '../agent/native/binding'
 import { MAX_TOOL_RESULT_BYTES, toolResultNotice } from '../toolResults/SessionToolResults'
 
 export const shellOutputSchema = Type.Object({
@@ -31,7 +31,7 @@ export class ShellOutput {
   append(data: Uint8Array, update?: (text: string) => void) {
     this.#append(this.#decoder.decode(data, { stream: true }))
     if (update && Date.now() - this.#lastUpdate >= 100) {
-      update(truncateTail(this.#tail, { maxBytes: this.#maxBytes }).content)
+      update(loadBinding().outputTail(this.#tail, this.#maxBytes).content)
       this.#lastUpdate = Date.now()
     }
   }
@@ -48,7 +48,7 @@ export class ShellOutput {
 
   finish(dialect: 'powershell' | 'bash', exitCode: number | null, status: string) {
     this.#append(this.#decoder.decode())
-    const tail = truncateTail(this.#tail, { maxBytes: this.#maxBytes })
+    const tail = loadBinding().outputTail(this.#tail, this.#maxBytes)
     const truncated = this.#clipped || tail.truncated
     const result = truncated && this.#full ? this.#writer?.saveText(this.#full) : null
     const notice = result ? toolResultNotice([result]) : 'No complete result saved. Narrow the output or redirect it to a file in the execution environment.'

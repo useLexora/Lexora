@@ -1,7 +1,7 @@
 import type { AgentSession } from '@earendil-works/pi-coding-agent'
-import { getCurrentSystemMessage } from '@earendil-works/pi-ai'
 import { supportsModelToolCalls } from '../../providers/modelCapabilities'
 import { BUDDY_SYSTEM_SECTION_NAMES, buildBuddySystemSections } from '../context/buddySystemSections'
+import { getCurrentSystemMessage } from '../native/messages'
 
 export function installBuddySystemSections(session: AgentSession, getInputMessages?: () => AgentSession['messages'], getPermissionPrompt?: (activeToolNames: readonly string[]) => string, getActorPrompt?: () => string, linuxWorkspace = false): void {
   function changesFor(context: { messages: AgentSession['messages'] }) {

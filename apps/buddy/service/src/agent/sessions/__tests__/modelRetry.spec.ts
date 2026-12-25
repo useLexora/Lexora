@@ -6,10 +6,11 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAssistantMessageEventStream, InMemoryCredentialStore } from '@earendil-works/pi-ai'
-import { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import { AgentSession, ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_RUNTIME_PREFERENCES } from '../../../../../shared/runtime/runtimePreferences'
 import { createModelSwitchExtension } from '../../extensions/modelSwitchExtension'
+import { getNativeJournal, NativeSessionManager } from '../../native/manager'
 import { createReusableBuddySession } from '../createReusableBuddySession'
 import { createIsolatedBuddySession } from './isolatedBuddySession'
 
@@ -20,6 +21,34 @@ afterEach(async () => {
 })
 
 describe('model retry policy', () => {
+  it('uses the same native controller for persistence, retries and settlement', async () => {
+    let attempts = 0
+    const { session, activate, reusable } = await createFixture(() => ++attempts === 1 ? '503 service unavailable' : undefined)
+    expect(session).not.toBeInstanceOf(AgentSession)
+    expect(session.sessionManager).not.toBeInstanceOf(SessionManager)
+    const driver = getNativeJournal(session.sessionManager)!.driver
+    const states: unknown[] = []
+    const release = await activate(1)
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === 'auto_retry_start' || event.type === 'agent_settled')
+        states.push([event.type, driver.active, driver.attempt, driver.settling])
+    })
+    try {
+      await reusable.prompt('Recover one request')
+      expect(states).toEqual([['auto_retry_start', true, 1, false], ['agent_settled', false, 0, true]])
+      expect(driver.active || driver.settling).toBe(false)
+      const live = session.sessionManager
+      const recovered = NativeSessionManager.snapshot(live.getSessionFile()!)
+      expect(recovered.getEntries()).toEqual(live.getEntries())
+      const replies = recovered.buildSessionContext().messages.filter(message => message.role === 'assistant')
+      expect(replies).toMatchObject([{ stopReason: 'stop' }])
+    }
+    finally {
+      unsubscribe()
+      release()
+    }
+  })
+
   it('prepares the smaller model context and honors another switch during compaction', async () => {
     const compactedModels: string[] = []
     const fixture = await createFixture(() => undefined, [], true, () => {

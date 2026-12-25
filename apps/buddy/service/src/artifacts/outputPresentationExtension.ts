@@ -4,7 +4,6 @@ import type { BuddyInProcessExtension } from '../agent/extensions/BuddyInProcess
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { ArtifactRecord } from '../storage/artifactRepository'
 import type { PresentLinuxOutputsInput } from './ArtifactService'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { inlineArtifactImageRef } from '../../../shared/artifacts/inlineArtifactImage'
 import { classifyOutputPresentTool, isOutputPresentToolInput, linuxOutputPresentParameters, OUTPUT_PRESENT_TOOL_NAME, OUTPUT_TOOLS, outputPresentParameters, readOutputPresentToolDetails } from './artifactToolContract'
 
@@ -40,7 +39,7 @@ export function createOutputPresentationExtension(
   return {
     name: 'lexora-output-presentation',
     factory(pi) {
-      pi.registerTool(defineTool<TSchema, { artifactIds: string[], code?: string }>({
+      pi.registerTool<TSchema, { artifactIds: string[], code?: string }>({
         description: linux
           ? 'Transfer snapshots of completed Linux files to the user as task outputs. Regular files only, 32 MiB total per call. No directories or automatic transfer of related files.'
           : 'Declare existing files or directories as the user-facing outputs of the current task. Each path is an independent deliverable; include a directory only when the directory itself is what the user should receive.',
@@ -98,7 +97,7 @@ export function createOutputPresentationExtension(
                 'Do not call lexora_output_present for outputs already returned by dedicated generation tools such as lexora_image_generate or lexora_image_chroma_key.',
               ],
         ],
-      }))
+      })
       pi.on('tool_result', (event) => {
         if (event.toolName !== OUTPUT_PRESENT_TOOL_NAME)
           return

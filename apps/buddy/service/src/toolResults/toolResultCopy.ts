@@ -1,9 +1,8 @@
-import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
+import type { ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { Static } from 'typebox'
 import type { BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddyToolClassification } from '../approvals/toolClassification'
 import type { SessionToolResults } from './SessionToolResults'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Check } from 'typebox/value'
 import { linuxWorkspaceKey } from '../../../shared/spaces/linuxWorkspace'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
@@ -82,7 +81,7 @@ export function createToolResultCopy(context: BuddyCapabilityContext, results: S
         },
       }
     },
-    tool: defineTool({
+    tool: {
       ...tool,
       label: 'Copy tool result to Linux workspace',
       description: 'Only on explicit user request, copy the original bytes of one temporary tool result to a new file in the authorized Linux workspace. Requires write access. No overwrite, host file paths, or automatic transfer.',
@@ -112,6 +111,6 @@ export function createToolResultCopy(context: BuddyCapabilityContext, results: S
           throw workspaceCopyFailure(error, active)
         }
       },
-    }),
+    } satisfies ToolDefinition<typeof resultCopyParameters>,
   }
 }

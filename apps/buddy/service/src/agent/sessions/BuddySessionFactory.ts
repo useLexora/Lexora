@@ -139,6 +139,7 @@ export class BuddySessionFactory {
         readImage: this.#options.services.imageReading ? input => this.#options.services.imageReading!.read({ ...input, runId: extensions.runContext.current?.runId, preferences: extensions.runContext.current?.imagePreferences }) : undefined,
         getInputMessages: () => reusable?.getInputContext?.().messages ?? [],
         sessionManager: tree.manager,
+        threadId: run.threadId,
         agentDir: this.#options.agentDirectory,
         approvalPolicy: blueprint.approvalPolicy,
         branchId: blueprint.branchId,

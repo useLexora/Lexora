@@ -1,6 +1,5 @@
 import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { ImageReferenceAccess } from './ImageReferenceAccess'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
@@ -32,7 +31,7 @@ export function createImageReferenceCapability(access: Pick<ImageReferenceAccess
     extension: {
       name: 'lexora-image-reference',
       factory(pi) {
-        pi.registerTool(defineTool({
+        pi.registerTool({
           ...IMAGE_TOOLS.list,
           label: 'List visible image references',
           description: [
@@ -49,7 +48,7 @@ export function createImageReferenceCapability(access: Pick<ImageReferenceAccess
               throw new Error('VALIDATION_FAILED')
             return { content: [{ type: 'text', text: JSON.stringify(access.list(input, signal ?? new AbortController().signal)) }], details: {} }
           },
-        }))
+        })
       },
     },
   }

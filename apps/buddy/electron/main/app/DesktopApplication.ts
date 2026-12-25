@@ -14,6 +14,7 @@ import { ServiceHost } from '../../../shared/lifecycle/ServiceHost'
 import { ServiceLifecycleSource } from '../../../shared/lifecycle/ServiceLifecycleSource'
 import { observeLifecycleDiagnostics } from '../../../shared/observability/lifecycleDiagnostics'
 import { runsRpc } from '../../../shared/runs/runApi'
+import { runEventStorage } from '../../../shared/service/runEventStorage'
 import { BrowserIntegration } from '../browser/BrowserIntegration'
 import { connectPlatformHost } from '../runtime/platformHostBootstrap'
 import { RemoteServiceClient } from '../runtime/RemoteServiceClient'
@@ -401,7 +402,7 @@ export async function startDesktopApplication(allowReady?: () => void, failure?:
     if (failure)
       throw failure.cause
     const platformHost = process.argv.includes('--lexora-platform-host') ? await connectPlatformHost() : undefined
-    process.env.LEXORA_BUDDY_STORAGE_AUTHORITY ??= 'sqlite'
+    process.env.LEXORA_BUDDY_STORAGE_AUTHORITY = runEventStorage(process.env.LEXORA_BUDDY_PROFILE, process.env.LEXORA_BUDDY_STORAGE_AUTHORITY)
     environment = await prepareDesktopEnvironment(platformHost)
     allowReady?.()
     if (environment.storage.state.pending) {

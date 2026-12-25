@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { basename, dirname, relative, resolve } from 'node:path'
 import { containsStoragePath } from '../../../platform/storage/storageFiles'
+import { isSessionTreeLocator } from '../storage/sessionTreeRepository'
 import { withTransaction } from '../storage/transaction'
 
 export interface SnapshotRewrite {
@@ -39,7 +40,7 @@ export function createChangeSnapshotRepository(db: DatabaseSync) {
     protectedNames(directory: string) {
       const names = new Set<string>()
       for (const row of resourcePaths.iterate()) {
-        if (typeof row.path !== 'string')
+        if (typeof row.path !== 'string' || isSessionTreeLocator(row.path))
           continue
         const path = resolve(row.path)
         if (row.tree && containsStoragePath(path, directory))

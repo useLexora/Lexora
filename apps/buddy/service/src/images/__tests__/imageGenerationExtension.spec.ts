@@ -34,6 +34,27 @@ const workspaceContext = {
 }
 
 describe('imageGenerationExtension', () => {
+  it('disables image execution without blocking text when the image catalog fails', async () => {
+    const generate = vi.fn()
+    let tool: ToolDefinition | undefined
+    let refresh!: (event: object, ctx: object) => Promise<void>
+    createImageGenerationExtension({
+      getRunId: () => 'test',
+      service: { supports: () => true, generate, describe: vi.fn().mockRejectedValue(new Error('Offline')) },
+    }).factory({
+      registerTool: (definition: ToolDefinition) => tool = definition,
+      on(event: string, handler: typeof refresh) {
+        if (event === 'before_agent_start')
+          refresh = handler
+      },
+    } as never)
+    const context = { model: openAiModel() }
+    await refresh({}, context)
+    const result = await tool!.execute('test', { outputPath: 'test.png', prompt: 'Sky' }, undefined, undefined, context as never)
+    expect(result.details).toMatchObject({ code: 'IMAGE_GENERATION_UNSUPPORTED' })
+    expect(generate).not.toHaveBeenCalled()
+  })
+
   it('generates from explicit references and returns artifact handles', async () => {
     const materializeConversationImages = vi.fn(async () => ({
       images: [{

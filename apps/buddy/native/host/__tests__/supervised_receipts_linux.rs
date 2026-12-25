@@ -45,7 +45,7 @@ impl Execution {
     fn start(&mut self, command: &str) {
         let request = json!({
             "shell": "/bin/bash", "args": ["--noprofile", "--norc", "-c"],
-            "command": command, "commandTransport": "argv", "cwd": "/tmp",
+            "command": command, "commandTransport": "argv", "cwd": std::env::temp_dir(),
             "environment": {"PATH": "/usr/bin:/bin"},
             "executionId": self.launch["executionId"], "dispatchId": self.launch["dispatchId"],
         });

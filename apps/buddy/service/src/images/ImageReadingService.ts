@@ -6,11 +6,12 @@ import type { ProviderService } from '../providers/ProviderService'
 import type { UsageService } from '../usage/UsageService'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { convertToPng, formatDimensionNote, resizeImage } from '@earendil-works/pi-coding-agent'
 import { imagePolicyTargets, imageReadingOperationSchema, isSeparateOcrEnabled, resolveImagePolicy } from '../../../shared/images/imagePreferences'
 import { imageReadingLimits, ocrReadResultSchema, ocrRpc } from '../../../shared/images/ocrService'
+import { completeFromStream } from '../providers/completeFromStream'
 import { assertModelInputBudget, assertModelRequestBytes, getModelImageLimits, getModelImageResize } from '../providers/modelInputBudget'
 import { normalizeModelRequestFailure } from '../providers/modelRequestFailure'
+import { convertToPng, formatDimensionNote, resizeImage } from './imageResize'
 import { runNativeImage } from './runNativeImage'
 
 export interface ImageReadingImage {
@@ -160,7 +161,7 @@ export class ImageReadingService {
           let result: AssistantMessage
           try {
             const context = await prepareReadingContext(input, model)
-            result = await runtime.completeSimple(model, context, {
+            result = await completeFromStream(runtime, model, context, {
               signal: input.signal,
               maxTokens: Math.min(model.maxTokens, 4096),
               cacheRetention: 'none',

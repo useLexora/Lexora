@@ -1,7 +1,7 @@
 import type { LoadedSkill } from './skillFiles'
 import { basename } from 'node:path'
-import { parseFrontmatter } from '@earendil-works/pi-coding-agent'
 import { z } from 'zod'
+import { parseFrontmatter } from './skillMetadata'
 
 const metadataSchema = z.object({
   'name': z.string().min(1).max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
@@ -15,7 +15,7 @@ const metadataSchema = z.object({
 
 export function validateSkillForAuthoring(skill: LoadedSkill): string[] {
   const diagnostics: string[] = []
-  const { frontmatter } = parseFrontmatter<Record<string, unknown>>(skill.content)
+  const { frontmatter } = parseFrontmatter(skill.content)
   const parsed = metadataSchema.safeParse(frontmatter)
   if (!parsed.success)
     diagnostics.push(...parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`))

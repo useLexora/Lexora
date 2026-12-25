@@ -11,6 +11,7 @@ export function createBuddyNativeEnvironment(options: ServiceResourceLocation): 
   const processControl = resolveBuddyProcessControl(options)
   const runtimeGuard = resolveNativeComponent('runtimeGuard', options)
   return {
+    LEXORA_BUDDY_SESSION: resolveBuddySession(options),
     LEXORA_BUDDY_FILE_READER: reader,
     LEXORA_BUDDY_SSH_ASKPASS: resolveBuddyTerminal(options),
     ...(serviceControl ? { LEXORA_BUDDY_SERVICE_CONTROL: serviceControl } : {}),
@@ -18,6 +19,10 @@ export function createBuddyNativeEnvironment(options: ServiceResourceLocation): 
     ...(runtimeGuard ? { LEXORA_BUDDY_RUNTIME_GUARD: runtimeGuard } : {}),
     LEXORA_BUDDY_IMAGE_TRANSFORMER: resolveBuddyImageTransformer(options),
   }
+}
+
+export function resolveBuddySession(options: ServiceResourceLocation): string {
+  return requireNativeComponent('session', options)
 }
 
 export function resolveBuddyFileReader(options: ServiceResourceLocation): string {
@@ -66,6 +71,6 @@ function resolveNativeComponent(name: keyof typeof nativeHost.components, option
   const component = nativeHost.components[name]
   if (!target.nativeComponents.includes(name))
     return undefined
-  const executable = `${component.binary}${isWindows(platform) ? '.exe' : ''}`
+  const executable = `${component.binary}${isWindows(platform) && !('library' in component) ? '.exe' : ''}`
   return resolveServiceResource(options, `${component.directory}/${executable}`, `${nativeHost.directory}/${target.rustTarget}/release/${executable}`)
 }

@@ -4,6 +4,7 @@ import { storageError } from '../../../platform/storage/storageFiles'
 import { linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import { backupCapabilityOwners, backupMergeColumns, backupTables, backupTableScopes, databaseRowScope, persistenceIdentityTables } from './backupDatabasePolicy'
 import { pruneBuddyAvatars } from './buddyAvatarImages'
+import { verifySessionReferences } from './relocateProfileReferences'
 import { reconcileRestoredTaskState } from './restoreTaskState'
 import { readSpaceWorkspace } from './spaceRepository'
 import { resetTaskHistoryOrder } from './taskHistoryOrder'
@@ -146,7 +147,8 @@ export function mergeBackupDatabase(target: DatabaseSync, source: DatabaseSync, 
       if (!keys.length)
         throw storageError('SNAPSHOT_DATABASE_INVALID')
       const where = keys.map(key => `${quote(key)} IS ?`).join(' AND ')
-      const find = target.prepare(`SELECT ${table === 'spaces' ? '*' : '1'} FROM ${quote(table)} WHERE ${where}`)
+      const compareRows = ['spaces', 'session_trees', 'session_entries', 'execution_thread_bindings'].includes(table)
+      const find = target.prepare(`SELECT ${compareRows ? '*' : '1'} FROM ${quote(table)} WHERE ${where}`)
       const insert = target.prepare(`INSERT INTO ${quote(table)} (${names.map(quote).join(',')}) VALUES (${names.map(() => '?').join(',')})`)
       const update = target.prepare(`UPDATE ${quote(table)} SET ${names.map(name => `${quote(name)} = ?`).join(',')} WHERE ${where}`)
       for (const row of source.prepare(`SELECT * FROM ${quote(table)}${order.length ? ` ORDER BY ${order.map(quote).join(',')}` : ''}`).iterate()) {
@@ -170,6 +172,14 @@ export function mergeBackupDatabase(target: DatabaseSync, source: DatabaseSync, 
           if (names.some(name => current[name] !== row[name]))
             throw storageError('SNAPSHOT_DEPENDENCY_CONFLICT')
           continue
+        }
+        if (existing && persistence && (table === 'session_trees' || table === 'session_entries' || table === 'execution_thread_bindings')) {
+          // Sessions are immutable prefixes. A shorter snapshot may supply
+          // missing branches elsewhere but cannot replace this local prefix.
+          if (names.some(name => name !== 'entry_count' && existing[name] !== row[name]))
+            throw storageError('SNAPSHOT_DEPENDENCY_CONFLICT')
+          if (table !== 'session_trees' || Number(existing.entry_count) >= Number(row.entry_count))
+            continue
         }
         if (existing && persistence && table === 'managed_files') {
           const current = target.prepare(`SELECT * FROM managed_files WHERE ${where}`).get(...key)!
@@ -210,6 +220,8 @@ export function mergeBackupDatabase(target: DatabaseSync, source: DatabaseSync, 
     if (persistence) {
       target.exec(`UPDATE runs SET next_event_sequence = MAX(COALESCE(next_event_sequence, 1), COALESCE((SELECT MAX(sequence) + 1 FROM run_events WHERE run_id = runs.id), 1))`)
     }
+    if (targetTables.has('session_trees'))
+      verifySessionReferences(target)
     if (target.prepare('PRAGMA foreign_key_check').all().length)
       throw storageError('SNAPSHOT_DEPENDENCY_CONFLICT')
     target.exec('COMMIT')

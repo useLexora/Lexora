@@ -1,23 +1,18 @@
 import type { AgentSession, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { PublicConversationMaterial } from '../../../conversations/publicConversationContext'
 import type { ConversationTreeRepository } from '../../../storage/conversationTreeRepository'
-import { z } from 'zod'
 import { hasPublicMaterialContent, PUBLIC_CONTEXT_TYPE, publicConversationMaterialSchema } from '../../../conversations/publicConversationContext'
 import { BuddyAgentRunError } from '../../../runs/runError'
 import { readBuddyInputReference } from '../../context/BuddyInputReference'
 import { readExecutionMailboxEntries } from '../../execution/executionMailboxEntries'
+import { NativeSessionManager } from '../../native/manager'
+import { toBuddySessionStorageError } from '../BuddySessionErrors'
+import { PUBLIC_CURSOR_TYPE, publicCursor } from './BuddyPublicCursor'
 import { readCheckpoint } from './BuddyTreeStore'
 import { syncBuddySessionJournal } from './syncBuddySessionJournal'
 
 export { PUBLIC_CONTEXT_TYPE }
-export const PUBLIC_CURSOR_TYPE = 'lexora.conversation.public-cursor.v1'
-const cursorSchema = z.object({
-  version: z.literal(1),
-  conversationId: z.string().min(1),
-  threadId: z.string().min(1),
-  branchId: z.string().min(1),
-  publicSequence: z.number().int().nonnegative(),
-}).strict()
+export { PUBLIC_CURSOR_TYPE }
 
 export interface PublicContextTarget {
   conversationId: string
@@ -64,8 +59,10 @@ export function planPublicContext(manager: SessionManager, materials: readonly P
       || (material.runId && (ownRuns.has(material.runId) || results.get(material.runId)?.has(material.text))))))
 }
 
-export async function synchronizePublicContext(session: AgentSession, repository: ConversationTreeRepository, target: PublicContextTarget): Promise<void> {
+export async function synchronizePublicContext(session: AgentSession, repository: ConversationTreeRepository, target: PublicContextTarget, needsCheckpoint: boolean): Promise<number | undefined> {
   const manager = session.sessionManager
+  if (!(manager instanceof NativeSessionManager) || !manager.isPersisted())
+    throw new BuddyAgentRunError('SESSION_STORAGE_UNAVAILABLE')
   const materials = repository.listPublications(target.conversationId, target.branchId, target.throughSequence)
   for (const material of planPublicContext(manager, materials, target)) {
     await session.sendCustomMessage({ customType: PUBLIC_CONTEXT_TYPE, content: renderPublicMaterial(material), display: false, details: material }, { triggerTurn: false })
@@ -75,28 +72,34 @@ export async function synchronizePublicContext(session: AgentSession, repository
       throw new BuddyAgentRunError('SESSION_STORAGE_UNAVAILABLE')
     }
   }
-  const cursor = appendPublicCursor(manager, target)
-  syncBuddySessionJournal(manager)
-  repository.reconcilePublicCursor(target.threadId, target.branchId, target.throughSequence, cursor)
+  // Defer cursor selection until the journal writes the checkpoint. The
+  // journal derives the entry from its own branch after all async work.
+  if (needsCheckpoint && NativeSessionManager.owner(manager))
+    return target.throughSequence
+  const cursor = publicCursor(manager, target)
+  let id: string
+  if (typeof cursor === 'string') {
+    syncBuddySessionJournal(manager)
+    id = cursor
+  }
+  else {
+    try {
+      id = manager.appendDurableCustomEntry(PUBLIC_CURSOR_TYPE, cursor)
+    }
+    catch (error) {
+      throw toBuddySessionStorageError(error) ?? error
+    }
+  }
+  repository.reconcilePublicCursor(target.threadId, target.branchId, target.throughSequence, id)
+  return undefined
 }
 
 export function appendPublicPreview(manager: SessionManager, materials: readonly PublicConversationMaterial[], target: PublicContextTarget): void {
   for (const material of planPublicContext(manager, materials, target))
     manager.appendCustomMessageEntry(PUBLIC_CONTEXT_TYPE, renderPublicMaterial(material), false, material)
-  appendPublicCursor(manager, target)
-}
-
-function appendPublicCursor(manager: SessionManager, target: PublicContextTarget): string {
-  const cursor = { version: 1 as const, conversationId: target.conversationId, threadId: target.threadId, branchId: target.branchId, publicSequence: target.throughSequence }
-  const existing = manager.getBranch().findLast(entry => entry.type === 'custom' && entry.customType === PUBLIC_CURSOR_TYPE)
-  if (existing?.type === 'custom') {
-    const parsed = cursorSchema.safeParse(existing.data)
-    if (!parsed.success || parsed.data.conversationId !== target.conversationId || parsed.data.threadId !== target.threadId)
-      throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
-    if (JSON.stringify(parsed.data) === JSON.stringify(cursor))
-      return existing.id
-  }
-  return manager.appendCustomEntry(PUBLIC_CURSOR_TYPE, cursor)
+  const cursor = publicCursor(manager, target)
+  if (typeof cursor !== 'string')
+    manager.appendCustomEntry(PUBLIC_CURSOR_TYPE, cursor)
 }
 
 export function renderPublicMaterial(material: PublicConversationMaterial): string {

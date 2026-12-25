@@ -3,7 +3,6 @@ import type { BuddySettings } from '../../../shared/buddies/buddySettings'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddiesService } from './BuddiesService'
 import { extname, posix, resolve } from 'node:path'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { z } from 'zod'
@@ -72,7 +71,7 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
     extension: {
       name: 'lexora-buddy',
       factory(pi) {
-        pi.registerTool(defineTool({
+        pi.registerTool({
           ...BUDDY_TOOLS.list,
           label: 'List companions',
           description: 'List selectable companions, stable IDs, the default companion ID, catalog revision and currentBuddyId for the calling run. Use currentBuddyId when the user asks to edit you or the current companion; it can differ from the default or the next-turn selection. Deleted profiles remain readable by ID. Profiles do not own all tasks or automations.',
@@ -85,8 +84,8 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
               return { ...catalog, currentBuddyId: getCurrentBuddyId(), buddies: catalog.buddies.map(listEntry) }
             })
           },
-        }))
-        pi.registerTool(defineTool({
+        })
+        pi.registerTool({
           ...BUDDY_TOOLS.get,
           label: 'Read companion profile',
           description: 'Read one companion profile and its current revision before making changes. Avatar bytes are omitted.',
@@ -98,8 +97,8 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
               return profile(service.get(input.buddyId))
             })
           },
-        }))
-        pi.registerTool(defineTool({
+        })
+        pi.registerTool({
           ...BUDDY_TOOLS.update,
           label: 'Update companion profile',
           description: 'Update an actor or NPC as requested by the user. Read the current revision first. Only supplied fields change. Instructions, model, tools, skills and NPC bindings apply to new executions. Host permissions remain authoritative.',
@@ -114,8 +113,8 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
               return profile(await service.update({ buddyId: input.buddyId, expectedRevision: input.expectedRevision, ...(input.name === undefined ? {} : { name: input.name }), ...(input.description === undefined ? {} : { description: input.description }), ...(avatar === undefined ? {} : { avatar }), ...(input.settings === undefined ? {} : { settings: input.settings }) }, abort))
             })
           },
-        }))
-        pi.registerTool(defineTool({
+        })
+        pi.registerTool({
           ...BUDDY_TOOLS.create,
           label: 'Create companion',
           description: 'Create a configurable local actor when requested. The default actor is unchanged.',
@@ -129,12 +128,12 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
               return profile(await service.create({ name: input.name, description: input.description, avatar }, abort))
             })
           },
-        }))
+        })
         for (const operation of [
           { tool: BUDDY_TOOLS.delete, method: 'delete', label: 'Delete companion', description: 'Remove a companion from selection when requested. Preserves its profile and avatar. The built-in companion cannot be deleted. Choose another default before deleting the current default.' },
           { tool: BUDDY_TOOLS.reset_profile, method: 'resetProfile', label: 'Restore built-in profile', description: 'Restore the built-in companion (ID default) to its original name, avatar and description when requested. Does not change the default selection. Unavailable for user-created companions.' },
         ] as const) {
-          pi.registerTool(defineTool({
+          pi.registerTool({
             ...operation.tool,
             label: operation.label,
             description: operation.description,
@@ -146,9 +145,9 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
                 return profile(service[operation.method](input, signal ? AbortSignal.any([signal, context.signal]) : context.signal))
               })
             },
-          }))
+          })
         }
-        pi.registerTool(defineTool({
+        pi.registerTool({
           ...BUDDY_TOOLS.set_default,
           label: 'Set default companion',
           description: 'Save the default companion selection when requested. Requires the catalog revision from list; does not reassign existing conversations.',
@@ -161,7 +160,7 @@ export function createBuddiesCapability(context: BuddyCapabilityContext, service
               return { ...catalog, currentBuddyId: getCurrentBuddyId(), buddies: catalog.buddies.map(listEntry) }
             })
           },
-        }))
+        })
       },
     },
   }

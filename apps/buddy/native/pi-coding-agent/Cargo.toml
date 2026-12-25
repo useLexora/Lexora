@@ -1,0 +1,42 @@
+[package]
+name = "lexora-pi-coding-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+lexora-agent-core = { path = "../agent-core" }
+lexora-pi-ai = { path = "../pi-ai" }
+async-trait = "0.1"
+base64 = "0.22"
+futures = "0.3"
+regex = "1"
+serde = { version = "1", features = [ "derive" ] }
+serde_json = { version = "1", features = [ "preserve_order" ] }
+similar = "2"
+thiserror = "2"
+time = { version = "0.3", features = [
+  "formatting",
+  "parsing"
+] }
+tokio = { version = "1", features = [
+  "rt",
+  "macros",
+  "time",
+  "sync"
+] }
+tokio-util = "0.7"
+uuid = { version = "1", features = [
+  "v4",
+  "v7"
+] }
+unicode-normalization = "0.1"
+serde_yaml_ng = "0.10"
+
+[dev-dependencies]
+tokio = { version = "1", features = [ "test-util" ] }
+tempfile = "3"
+
+[workspace]
+resolver = "3"

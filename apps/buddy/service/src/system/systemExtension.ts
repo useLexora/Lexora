@@ -5,7 +5,6 @@ import type { BuddyInProcessExtension } from '../agent/extensions/BuddyInProcess
 import type { SystemActionRequest, SystemHostPort } from './systemCapability'
 import type { SystemToolDetails } from './systemToolContract'
 import type { SystemToolFailureCode } from './systemToolFailure'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Check } from 'typebox/value'
 import { observeSystemDiagnostics } from './observeSystemDiagnostics'
 import { SystemCapabilityError, SystemCapabilityService } from './systemCapability'
@@ -47,7 +46,7 @@ export function createSystemExtension(
   return {
     name: 'lexora-system',
     factory(pi) {
-      pi.registerTool(defineTool<TSchema, SystemToolDetails>({
+      pi.registerTool<TSchema, SystemToolDetails>({
         description: [
           'Request one supported host state change using a structured process or service selector.',
           'Use an exact PID, exact process executable name, or serviceId with its scope. Linux supports user-scope systemd service IDs; Windows supports system-scope SCM service names, not display names. Use the active Pi shell first when diagnosis or target discovery is needed.',
@@ -82,7 +81,7 @@ export function createSystemExtension(
         label: 'Change this computer',
         ...SYSTEM_TOOLS.action,
         parameters: systemActionInputSchema,
-      }))
+      })
     },
   }
 }

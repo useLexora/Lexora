@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { SessionSource } from './persistenceMigration/sessionTrees'
 import type { BuddySchemaMigration } from './schema'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,6 +25,7 @@ import { BUDDY_PERSISTENCE_SCHEMA_LINEAGE } from './migrations/v43Persistence'
 import { TASK_HISTORY_TRIGGERS } from './migrations/v46TaskHistory'
 import { migrateBuddyAvatars } from './migrations/v48BuddyAvatarImages'
 
+import { migrateSessionTrees } from './persistenceMigration/sessionTrees'
 import {
   BUDDY_MIGRATION_SCHEMA_VERSION,
   BUDDY_SCHEMA_MIGRATIONS,
@@ -137,8 +139,13 @@ export function openBuddyMigrationCandidate(options: OpenBuddyDatabaseOptions): 
   return openDatabase(options, BUDDY_MIGRATION_SCHEMA_VERSION, 'FULL')
 }
 
-export function openBuddySqliteDatabase(options: OpenBuddyDatabaseOptions & { verifyForeignKeys?: boolean }): DatabaseSync {
-  return openDatabase(options, BUDDY_MIGRATION_SCHEMA_VERSION, 'FULL', true, options?.verifyForeignKeys === true)
+export interface SessionSnapshot {
+  referenceRoot: string
+  includeSessions: boolean
+}
+
+export function openBuddySqliteDatabase(options: OpenBuddyDatabaseOptions & { verifyForeignKeys?: boolean, snapshot?: SessionSnapshot }): DatabaseSync {
+  return openDatabase(options, BUDDY_MIGRATION_SCHEMA_VERSION, 'FULL', true, options?.verifyForeignKeys === true, options?.snapshot)
 }
 
 function validateDatabaseOptions(options: OpenBuddyDatabaseOptions): string {
@@ -150,7 +157,7 @@ function validateDatabaseOptions(options: OpenBuddyDatabaseOptions): string {
   return databasePath
 }
 
-function openDatabase(options: OpenBuddyDatabaseOptions, targetVersion: number, synchronous: 'NORMAL' | 'FULL', sqliteAuthority = false, verifyExistingForeignKeys = true): DatabaseSync {
+function openDatabase(options: OpenBuddyDatabaseOptions, targetVersion: number, synchronous: 'NORMAL' | 'FULL', sqliteAuthority = false, verifyExistingForeignKeys = true, snapshot?: SessionSnapshot): DatabaseSync {
   const databasePath = validateDatabaseOptions(options)
   if (databasePath !== ':memory:' && existsSync(databasePath)) {
     const existing = new NodeDatabaseSync(databasePath, { readOnly: true })
@@ -190,7 +197,11 @@ function openDatabase(options: OpenBuddyDatabaseOptions, targetVersion: number, 
       finally { database.exec('PRAGMA foreign_keys = ON') }
     }
     else {
-      migrateBuddyDatabase(database, currentVersion, targetVersion, verifyExistingForeignKeys)
+      const dataRoot = dirname(dirname(databasePath))
+      const sessionSource = sqliteAuthority && snapshot?.includeSessions !== false
+        ? { dataRoot, referenceRoot: snapshot?.referenceRoot ?? dataRoot }
+        : undefined
+      migrateBuddyDatabase(database, currentVersion, targetVersion, verifyExistingForeignKeys, sessionSource)
     }
     return database
   }
@@ -242,6 +253,8 @@ function validateDatabaseVersion(database: DatabaseSync, targetVersion: number, 
     assertAvatarSchema(database)
   if (currentVersion >= 49)
     assertBuddyExecutionSchema(database)
+  if (currentVersion >= 51)
+    assertSessionSchema(database)
   if (sqliteAuthority && currentVersion !== 0) {
     if (currentVersion < 43)
       throw new BuddyDatabaseVersionError('explicit persistence migration required')
@@ -250,13 +263,13 @@ function validateDatabaseVersion(database: DatabaseSync, targetVersion: number, 
   return currentVersion
 }
 
-function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, targetVersion: number, verifyExistingForeignKeys = true): void {
+function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, targetVersion: number, verifyExistingForeignKeys = true, sessionSource?: SessionSource): void {
   if (currentVersion === 15)
     completeModelServicesMigration(database)
   for (const migration of BUDDY_SCHEMA_MIGRATIONS) {
     if (migration.version <= currentVersion || migration.version > targetVersion)
       continue
-    applyMigration(database, migration)
+    applyMigration(database, migration, sessionSource)
   }
   completeProviderAuthenticationSchema(database)
   completeMutationCallIdentitySchema(database)
@@ -272,6 +285,8 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
     assertAvatarSchema(database)
   if (targetVersion >= 49)
     assertBuddyExecutionSchema(database)
+  if (targetVersion >= 51)
+    assertSessionSchema(database)
   if (targetVersion >= 43) {
     assertMigrationSchema(database)
     completeCommittedDraftSlots(database)
@@ -443,13 +458,26 @@ function assertCurrentSchema(database: DatabaseSync): void {
     throw new BuddyDatabaseVersionError('incomplete checkpoint invalidation schema')
 }
 
-function applyMigration(database: DatabaseSync, migration: BuddySchemaMigration): void {
+function assertSessionSchema(database: DatabaseSync): void {
+  for (const [table, required] of Object.entries({
+    session_trees: ['session_file', 'conversation_id', 'thread_id', 'migrated_from', 'header_json', 'entry_count'],
+    session_entries: ['session_file', 'seq', 'entry_json'],
+  })) {
+    const columns = database.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name)
+    if (!required.every(name => columns.includes(name)))
+      throw new BuddyDatabaseVersionError('incomplete session tree schema')
+  }
+}
+
+function applyMigration(database: DatabaseSync, migration: BuddySchemaMigration, sessionSource?: SessionSource): void {
   const suspendForeignKeys = migration.foreignKeys === 'off'
   if (suspendForeignKeys)
     database.exec('PRAGMA foreign_keys = OFF')
   try {
     withTransaction(database, () => {
       database.exec(migration.sql)
+      if (migration.version === 51 && sessionSource)
+        migrateSessionTrees(database, sessionSource)
       if (migration.version === 48)
         migrateBuddyAvatars(database)
       if (migration.version === 43) {

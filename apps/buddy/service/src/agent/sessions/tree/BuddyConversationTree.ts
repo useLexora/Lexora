@@ -1,28 +1,24 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { AgentSession, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { ConversationTreeRepository } from '../../../storage/conversationTreeRepository'
 import type { RunRecord } from '../../../storage/runRecord'
 import type { RunRepository } from '../../../storage/runRepository'
-import type { ThreadBindingRepository } from '../../../storage/threadBindingRepository'
 import type { BuddySessionRecoveryService } from '../recovery/BuddySessionRecoveryService'
-import type { BuddyTreeJournal } from './BuddyTreeStore'
-import { SessionManager } from '@earendil-works/pi-coding-agent'
+import type { BuddyTreeJournal, BuddyTreeStoreOptions } from './BuddyTreeStore'
 import { publicConversationMaterialSchema } from '../../../conversations/publicConversationContext'
 import { BuddyAgentRunError } from '../../../runs/runError'
 import { readBuddyInputReference } from '../../context/BuddyInputReference'
+import { NativeSessionManager } from '../../native/manager'
 import { appendPublicPreview, planPublicContext, PUBLIC_CONTEXT_TYPE, renderPublicMaterial, synchronizePublicContext } from './BuddyPublicContext'
 import { BuddyTreeRecovery, findLegacyRunBoundary } from './BuddyTreeRecovery'
 import { BuddyTreeStore, readCheckpoint } from './BuddyTreeStore'
 import { INTERRUPTED_TOOL_CONTEXT, interruptedToolContext } from './interruptedToolContext'
 
-export interface BuddyConversationTreeOptions {
-  conversationsDirectory: string
+export interface BuddyConversationTreeOptions extends BuddyTreeStoreOptions {
   repository: ConversationTreeRepository
-  threads: Pick<ThreadBindingRepository, 'find' | 'findBinding' | 'bind'>
   runs: Pick<RunRepository, 'findById'>
   isRunHistoryAvailable?: (runId: string) => boolean
   recovery: Pick<BuddySessionRecoveryService, 'create'>
-  onObserverError?: (error: unknown) => void
 }
 
 export class BuddyConversationTree {
@@ -80,7 +76,7 @@ export class BuddyConversationTree {
     if (identity && (identity.conversationId !== conversationId || identity.kind !== 'actor'))
       throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
     const journal = identity ? await this.#store.read(conversationId, cwd, targetThread) : null
-    let manager = journal?.manager ?? SessionManager.inMemory(cwd)
+    let manager = journal?.manager ?? NativeSessionManager.inMemory(cwd)
     const throughSequence = publicMessageId ? options.repository.getMessagePublicSequence(conversationId, publicMessageId) - (position === 'before' ? 1 : 0) : source ? options.repository.getRunPublicBoundary(source.id, position) : options.repository.getPublicSequence(conversationId)
     const history = readPublicHistory(options, conversationId, branchId, targetThread, throughSequence)
     const candidates = history.candidates(source, position)
@@ -186,17 +182,17 @@ export class BuddyConversationTreeCursor {
       await session.sendCustomMessage<unknown>(feedback, { triggerTurn: false })
     {
       const work = this.#options.repository.findWork(run.id)
-      await synchronizePublicContext(session, this.#options.repository, {
+      const cursor = await synchronizePublicContext(session, this.#options.repository, {
         conversationId: run.conversationId,
         threadId: run.threadId,
         branchId: run.branchId,
         throughSequence: this.#options.repository.getPublicSnapshot(run.id),
         ...(work?.contextMode === 'isolated' ? { sourceIds: work.contextSourceIds } : {}),
         ...(run.purpose !== 'conversation.compaction' ? { skipMessageId: run.triggeringMessageId } : {}),
-      })
+      }, !this.#journal.findCheckpoint(run.id, 'before'))
+      this.manager.branch(this.#journal.appendTurnStart(run, cursor))
     }
     this.#activeRun = run
-    this.manager.branch(this.#journal.appendCheckpoint(run, 'before'))
   }
 
   finish() {

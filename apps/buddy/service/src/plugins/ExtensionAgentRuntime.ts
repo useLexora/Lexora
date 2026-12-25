@@ -8,7 +8,6 @@ import type { ExtensionAgentChange, ExtensionAgentFact, ExtensionCapabilityProje
 import type { ExtensionAgentHandlers, ExtensionArtifactResult, ExtensionInvocationScope } from './extensionAgentHandlers'
 import type { PluginAgentHost } from './PluginHost'
 import { createHash, randomUUID } from 'node:crypto'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { z } from 'zod'
@@ -229,7 +228,7 @@ export class ExtensionAgentRuntime {
         name: `lexora-${prefix}`,
         factory: (pi) => {
           for (const tool of tools) {
-            pi.registerTool(defineTool({
+            pi.registerTool({
               name: tool.name,
               namespace: { name: prefix, description: descriptor.name },
               label: `${descriptor.name} · ${tool.title}`,
@@ -293,7 +292,7 @@ export class ExtensionAgentRuntime {
                   return { content: [{ type: 'text', text: code ?? 'EXTENSION_AGENT_FAILED' }, ...notice], details: { ok: false, result: null, ...details }, isError: true }
                 }
               },
-            }))
+            })
           }
           pi.on('tool_result', (event) => {
             if (tools.some(tool => tool.name === event.toolName) && event.details && typeof event.details === 'object' && 'ok' in event.details && event.details.ok === false)

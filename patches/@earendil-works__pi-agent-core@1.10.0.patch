@@ -1,0 +1,39 @@
+diff --git a/dist/agent.js b/dist/agent.js
+--- a/dist/agent.js
++++ b/dist/agent.js
+@@ -91,6 +91,9 @@
+  * and exposes queueing APIs for steering and follow-up messages.
+  */
+ export class Agent {
++    setLoopRunner(runner) {
++        this.loopRunner = runner;
++    }
+     _state;
+     listeners = new Set();
+     steeringQueue;
+@@ -289,12 +292,12 @@
+     }
+     async runPromptMessages(messages, options = {}) {
+         await this.runWithLifecycle(async (signal) => {
+-            await runAgentLoop(messages, this.createContextSnapshot(), this.createLoopConfig(options), (event) => this.processEvents(event), signal, this.streamFunction);
++            await (this.loopRunner?.runAgentLoop ?? runAgentLoop)(messages, this.createContextSnapshot(), this.createLoopConfig(options), (event) => this.processEvents(event), signal, this.streamFunction);
+         });
+     }
+     async runContinuation() {
+         await this.runWithLifecycle(async (signal) => {
+-            await runAgentLoopContinue(this.createContextSnapshot(), this.createLoopConfig(), (event) => this.processEvents(event), signal, this.streamFunction);
++            await (this.loopRunner?.runAgentLoopContinue ?? runAgentLoopContinue)(this.createContextSnapshot(), this.createLoopConfig(), (event) => this.processEvents(event), signal, this.streamFunction);
+         });
+     }
+     createContextSnapshot() {
+diff --git a/dist/agent.d.ts b/dist/agent.d.ts
+--- a/dist/agent.d.ts
++++ b/dist/agent.d.ts
+@@ -39,6 +39,7 @@
+  * and exposes queueing APIs for steering and follow-up messages.
+  */
+ export declare class Agent {
++    setLoopRunner(runner: Pick<typeof import("./agent-loop.js"), "runAgentLoop" | "runAgentLoopContinue">): void;
+     private _state;
+     private readonly listeners;
+     private readonly steeringQueue;

@@ -1,6 +1,6 @@
 import type { Api, AssistantMessage, Model } from '@earendil-works/pi-ai'
 import type { ProviderRequestDiagnostic } from '../../../shared/diagnostics/providerRequestDiagnostic'
-import { calculateCost } from '@earendil-works/pi-ai'
+import { calculateCost } from '../agent/native/messages'
 
 type UsageDiagnostic = NonNullable<ProviderRequestDiagnostic['usage']>
 type ReportedUsage = UsageDiagnostic['reported']

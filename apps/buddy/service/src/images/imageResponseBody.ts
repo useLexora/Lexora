@@ -1,10 +1,10 @@
 import { Buffer } from 'node:buffer'
 import process from 'node:process'
-import { convertToPng } from '@earendil-works/pi-coding-agent'
 import { publicWebUrl, readResponseBytes } from '../../../platform/network/publicWebTransport'
 import { detectSupportedImageMime, isPngSignature } from '../../../shared/images/imageSignature'
 import { WebError } from '../../../shared/network/webProtocol'
 import { ImageGenerationError } from './ImageGenerationGateway'
+import { convertToPng } from './imageResize'
 import { ImageTransformError } from './ImageTransformError'
 import { runNativeImage } from './runNativeImage'
 

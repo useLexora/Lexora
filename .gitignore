@@ -165,6 +165,7 @@ todos/
 !/apps/buddy/**/__tests__/**
 !/apps/buddy/native/**
 /apps/buddy/native/target/
+/apps/buddy/native/*/target/
 infrastructure/_scripts
 .local/agent-work/
 !/apps/api/src/**/__tests__/

@@ -3,9 +3,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
+import { BuddyTreeStore } from '../../agent/sessions/tree/BuddyTreeStore'
 import { PreparedRunCommandService } from '../../chat/PreparedRunCommandService'
 import { SqliteRunEventLog } from '../../events/SqliteRunEventLog'
 import { sqliteRunFixtureTime as now, seedSqliteRun } from '../../storage/__tests__/sqliteRunFixture'
@@ -14,6 +14,8 @@ import { createComposerDraftRepository } from '../../storage/composerDraftReposi
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyMigrationCandidate } from '../../storage/database'
 import { createRunRepository } from '../../storage/runRepository'
+import { createSessionTreeRepository } from '../../storage/sessionTreeRepository'
+import { createThreadBindingRepository } from '../../storage/threadBindingRepository'
 import { createUsageRepository } from '../../storage/usageRepository'
 import { recoverSqliteRuns } from '../recoverSqliteRuns'
 
@@ -118,10 +120,13 @@ function accept(database: DatabaseSync) {
   return { receipt, command, input }
 }
 
-function piSession(f: ReturnType<typeof fixture>, runId: string, compact: boolean) {
-  const directory = join(f.conversationsDirectory, 'task-1', 'session', 'branch-task-1')
-  mkdirSync(directory, { recursive: true })
-  const manager = SessionManager.create(f.root, directory)
+async function piSession(f: ReturnType<typeof fixture>, runId: string, compact: boolean) {
+  const threads = createThreadBindingRepository(f.database)
+  const run = createRunRepository(f.database).findById(runId)!
+  const store = new BuddyTreeStore({ conversationsDirectory: f.conversationsDirectory, threads })
+  const tree = await store.open(run.conversationId, f.root, run.threadId)
+  const { manager } = tree
+  manager.branch(tree.appendCheckpoint(run, 'before'))
   const firstKeptEntryId = manager.appendMessage({ role: 'user', content: 'Recent context', timestamp: Date.now() })
   const usage: Usage = { input: 20, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 25, cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 } }
   const assistant: AssistantMessage = { api: 'anthropic-messages', role: 'assistant', content: [{ type: 'text', text: 'Pi-only answer' }], model: 'fixture', provider: 'fixture', stopReason: 'stop', timestamp: Date.now(), usage }
@@ -130,7 +135,11 @@ function piSession(f: ReturnType<typeof fixture>, runId: string, compact: boolea
     manager.appendCompaction('Pi-only private summary', firstKeptEntryId, 1400, undefined, false, usage)
   const file = manager.getSessionFile()!
   f.database.prepare('UPDATE runs SET pi_session_file = ?, purpose = ? WHERE id = ?').run(file, compact ? 'conversation.compaction' : 'chat', runId)
-  return { file, bytes: readFileSync(file), firstKeptEntryId }
+  const read = (db: DatabaseSync) => createSessionTreeRepository(db).read(run.conversationId, run.threadId, file)
+  const records = read(f.database)
+  expect(records).toContain('Pi-only answer')
+  store.dispose()
+  return { file, read, records, firstKeptEntryId }
 }
 
 describe('sqlite run restart recovery', () => {
@@ -159,7 +168,7 @@ describe('sqlite run restart recovery', () => {
     const legacy = join(sourceDirectory, 'run-1.jsonl')
     writeFileSync(legacy, '{"type":"run.completed","runId":"run-1","sequence":999}\n{broken tail')
     const legacyBytes = readFileSync(legacy)
-    const pi = piSession(f, 'run-1', false)
+    const pi = await piSession(f, 'run-1', false)
     const externalResult = join(f.root, 'external-result.txt')
     writeFileSync(externalResult, 'Previously performed effect; outcome unrecorded')
     const originalDraft = createComposerDraftRepository(f.database).findById('draft-1')
@@ -192,7 +201,7 @@ describe('sqlite run restart recovery', () => {
     expect(await recovered.read('run-1')).toEqual(history)
     expect(database.prepare('SELECT count(*) AS count FROM runs').get()?.count).toBe(3)
     expect(readFileSync(legacy)).toEqual(legacyBytes)
-    expect(readFileSync(pi.file)).toEqual(pi.bytes)
+    expect(pi.read(database)).toEqual(pi.records)
     expect(readFileSync(externalResult, 'utf8')).toBe('Previously performed effect; outcome unrecorded')
     expect(JSON.stringify(history)).not.toContain('Pi-only answer')
   })
@@ -277,7 +286,7 @@ describe('sqlite run restart recovery', () => {
     seedSqliteRun(f.database, 'run-1')
     const events = eventLog(f.database)
     await events.append({ runId: 'run-1', type: 'run.started', payload: {}, createdAt: now })
-    const pi = piSession(f, 'run-1', true)
+    const pi = await piSession(f, 'run-1', true)
     if (interrupt) {
       f.database.exec(`CREATE TRIGGER interrupt_compaction BEFORE INSERT ON run_events
         WHEN NEW.event_type = 'run.completed' BEGIN SELECT RAISE(ABORT, 'finalization unavailable'); END;`)
@@ -298,7 +307,7 @@ describe('sqlite run restart recovery', () => {
     expect(history.map(event => event.type)).toEqual(['run.started', 'context.compaction.completed', 'usage.recorded', 'run.completed'])
     expect(createUsageRepository(database).listForRun('run-1')).toMatchObject([{ sourceEntryId: `compaction:${pi.firstKeptEntryId}`, inputTokens: 20, outputTokens: 5, purpose: 'compaction' }])
     expect(JSON.stringify(history)).not.toContain('Pi-only private summary')
-    expect(readFileSync(pi.file)).toEqual(pi.bytes)
+    expect(pi.read(database)).toEqual(pi.records)
     expect(await f.recover(database)).toBe(0)
     expect(await eventLog(database).read('run-1')).toEqual(history)
   })
@@ -306,12 +315,11 @@ describe('sqlite run restart recovery', () => {
   it.each(['missing', 'unavailable'] as const)('does not rerun compaction when its Pi evidence is %s', async (kind) => {
     const f = fixture()
     seedSqliteRun(f.database, 'run-1')
-    const directory = join(f.conversationsDirectory, 'task-1', 'session', 'branch-task-1')
-    mkdirSync(directory, { recursive: true })
-    const file = join(directory, 'session.jsonl')
-    if (kind === 'unavailable')
-      mkdirSync(file)
-    f.database.prepare('UPDATE runs SET purpose = ?, pi_session_file = ?').run('conversation.compaction', file)
+    const { file } = await piSession(f, 'run-1', true)
+    if (kind === 'missing')
+      f.database.prepare('DELETE FROM session_trees WHERE session_file = ?').run(file)
+    else
+      f.database.prepare('DELETE FROM session_entries WHERE session_file = ? AND seq = 2').run(file)
     expect(await f.recover(f.database)).toBe(1)
     expect(createRunRepository(f.database).findById('run-1')).toMatchObject({ status: 'failed', errorCode: kind === 'missing' ? 'RUNTIME_RESTARTED' : 'SESSION_STORAGE_UNAVAILABLE' })
     expect((await eventLog(f.database).read('run-1')).map(event => event.type)).toEqual(['run.failed'])

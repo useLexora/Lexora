@@ -1,4 +1,4 @@
-import type { SettingsManager } from '@earendil-works/pi-coding-agent'
+import type { LoadExtensionsResult, ResourceLoader, SettingsManager } from '@earendil-works/pi-coding-agent'
 import type { BuddyApprovalPolicy } from '../../../../shared/permissions/approvalPolicy'
 import type { BuddyExecutionProfile } from '../../../../shared/permissions/executionProfile'
 import type { LocalSkill } from '../../../../shared/skills/skillApi'
@@ -12,11 +12,6 @@ import type { BoundedContextFile } from './loadBoundedContextFiles'
 import { dirname, posix } from 'node:path'
 import process from 'node:process'
 
-import {
-  DefaultResourceLoader,
-  SettingsManager as PiSettingsManager,
-} from '@earendil-works/pi-coding-agent'
-import { DEFAULT_MODEL_RETRY_LIMIT } from '../../../../shared/runtime/runtimePreferences'
 import { skillInvocationName } from '../../../../shared/skills/skillApi'
 import { SHELL_SANDBOX_EXTENSION } from '../../sandbox/shellCapability'
 import { isLinuxSkillPath } from '../../skills/linuxSkillSource'
@@ -27,6 +22,9 @@ import { getPiShellToolName, PI_BUILTIN_TOOL_NAME_SET } from '../extensions/piBu
 import { createReadFileExtension, READ_FILE_EXTENSION } from '../extensions/readFileExtension'
 import { createSystemSectionsExtension } from '../extensions/systemSectionsExtension'
 import { BUDDY_MANUAL_APPROVAL_PROMPT, createBuddyExecutionPrompt, createBuddySystemPrompt } from './createBuddySystemPrompt'
+import { createInlineExtensions } from './inlineExtensions'
+
+export { createBuddySettingsManager } from './sessionSettings'
 
 export interface CreateBuddyResourceLoaderOptions {
   linux?: BuddySessionResources['linux']
@@ -47,28 +45,9 @@ export interface CreateBuddyResourceLoaderOptions {
   settingsManager?: SettingsManager
 }
 
-export function createBuddySettingsManager(): SettingsManager {
-  return PiSettingsManager.inMemory({
-    cacheWarming: 'off',
-    retry: {
-      enabled: true,
-      maxRetries: DEFAULT_MODEL_RETRY_LIMIT,
-      baseDelayMs: 2_000,
-      maxAgentDelayMs: 60_000,
-      provider: { maxRetries: 0 },
-    },
-    enableAnalytics: false,
-    extensions: [],
-    packages: [],
-    prompts: [],
-    skills: [],
-    themes: [],
-  }, { projectTrusted: false })
-}
-
 export async function createBuddyResourceLoader(
   options: CreateBuddyResourceLoaderOptions,
-): Promise<DefaultResourceLoader> {
+): Promise<ResourceLoader> {
   validateInProcessExtensions(options.inProcessExtensions)
   const linux = !!options.linux
   if (linux !== options.inProcessExtensions.some(extension => extension.name === LINUX_FILE_EXTENSION))
@@ -83,52 +62,73 @@ export async function createBuddyResourceLoader(
     platform: options.platform,
     includePermissions: false,
   })
-  const loader = new DefaultResourceLoader({
-    additionalExtensionPaths: [],
-    additionalPromptTemplatePaths: [],
-    additionalSkillPaths: [],
-    additionalThemePaths: [],
-    agentDir: options.agentDir,
-    agentsFilesOverride: () => ({ agentsFiles: [...options.boundedContextFiles] }),
-    appendSystemPromptOverride: () => [],
-    cwd: options.cwd,
-    extensionFactories: [
-      ...(linux ? [] : [createReadFileExtension(options.cwd, options.readImage, options.writeImageMaterial)]),
-      ...options.inProcessExtensions,
-      createSystemSectionsExtension(
-        options.getPendingInput,
-        toolNames => createPermissionPrompt(options.getPermissionSettings?.() ?? options, options.platform, toolNames, options.linux),
-        () => options.actorPrompt ?? '',
-        options.linux?.cwd,
-      ),
-    ],
-    noContextFiles: true,
-    noExtensions: true,
-    noPromptTemplates: true,
-    noSkills: true,
-    skillsOverride: () => ({
-      skills: options.approvedSkills.map(skill => ({
-        name: skillInvocationName(skill),
-        description: skill.description,
-        filePath: skill.filePath,
-        baseDir: linux ? posix.dirname(skill.filePath) : dirname(skill.filePath),
-        disableModelInvocation: skill.status === 'manual_only',
-        sourceInfo: {
-          path: skill.filePath,
-          source: 'lexora',
-          scope: skill.source === 'directory' ? 'project' : 'user',
-          origin: 'top-level',
-        },
-      })),
-      diagnostics: [],
-    }),
-    noThemes: true,
-    settingsManager: options.settingsManager ?? createBuddySettingsManager(),
-    systemPrompt,
-    systemPromptOverride: () => systemPrompt,
-  })
-  await loader.reload()
-  validateLoadedExtensions(loader, options.linux)
+  // Buddy already resolves skills and bounded context against its permission
+  // policy. Loading inline factories does not require a second package scan.
+  const factories = [
+    ...(linux ? [] : [createReadFileExtension(options.cwd, options.readImage, options.writeImageMaterial)]),
+    ...options.inProcessExtensions,
+    createSystemSectionsExtension(
+      options.getPendingInput,
+      toolNames => createPermissionPrompt(options.getPermissionSettings?.() ?? options, options.platform, toolNames, options.linux),
+      () => options.actorPrompt ?? '',
+      options.linux?.cwd,
+    ),
+  ]
+  const agentsFiles = [...options.boundedContextFiles]
+  const skills: ReturnType<ResourceLoader['getSkills']>['skills'] = options.approvedSkills.map(skill => ({
+    name: skillInvocationName(skill),
+    description: skill.description,
+    filePath: skill.filePath,
+    baseDir: linux ? posix.dirname(skill.filePath) : dirname(skill.filePath),
+    disableModelInvocation: skill.status === 'manual_only',
+    sourceInfo: {
+      path: skill.filePath,
+      source: 'lexora',
+      scope: skill.source === 'directory' ? 'project' : 'user',
+      origin: 'top-level',
+    },
+  }))
+
+  async function loadInline() {
+    const { load, result } = createInlineExtensions()
+    try {
+      for (const factory of factories)
+        await load(factory)
+      validateLoadedExtensions(result, options.linux)
+      return result
+    }
+    catch (error) {
+      result.runtime.invalidate('Buddy extension initialization failed')
+      if (error instanceof BuddyResourceLoadError)
+        throw error
+      throw new BuddyResourceLoadError('BUDDY_EXTENSION_LOAD_FAILED')
+    }
+  }
+
+  let extensions = await loadInline()
+  const loader: ResourceLoader = {
+    getExtensions: () => extensions,
+    getSkills: () => ({ skills, diagnostics: [] }),
+    getAgentsFiles: () => ({ agentsFiles }),
+    getSystemPrompt: () => systemPrompt,
+    getSystemPromptSource: () => undefined,
+    getAppendSystemPrompt: () => [],
+    getAppendSystemPromptSources: () => [],
+    getPrompts: () => ({ prompts: [], diagnostics: [] }),
+    getThemes: () => ({ themes: [], diagnostics: [] }),
+    // Buddy resolves all approved resources before session entry. An inline
+    // extension cannot expand the allowed roots or load desktop CLI themes.
+    extendResources() {},
+    async reload(reloadOptions) {
+      const next = await loadInline()
+      if (reloadOptions?.resolveProjectTrust) {
+        const trusted = await reloadOptions.resolveProjectTrust({ extensionsResult: next })
+        options.settingsManager?.setProjectTrusted(trusted)
+      }
+      extensions.runtime.invalidate()
+      extensions = next
+    },
+  }
   return loader
 }
 
@@ -176,8 +176,20 @@ function validateInProcessExtensions(extensions: readonly BuddyInProcessExtensio
     throw new BuddyResourceLoadError('UNTRUSTED_EXTENSION_LOADED')
 }
 
-function validateLoadedExtensions(loader: DefaultResourceLoader, linux?: BuddySessionResources['linux']): void {
-  const result = loader.getExtensions()
+function validateLoadedExtensions(result: LoadExtensionsResult, linux?: BuddySessionResources['linux']): void {
+  // Tool and flag names have independent namespaces. Pi allows an owner
+  // to update its own registration, but never to shadow another extension.
+  for (const namespace of ['tools', 'flags'] as const) {
+    const owners = new Map<string, string>()
+    for (const extension of result.extensions) {
+      for (const name of extension[namespace].keys()) {
+        const owner = owners.get(name)
+        if (owner !== undefined && owner !== extension.path)
+          throw new BuddyResourceLoadError('BUDDY_EXTENSION_LOAD_FAILED')
+        owners.set(name, extension.path)
+      }
+    }
+  }
   const linuxFilesPath = `<inline:${LINUX_FILE_EXTENSION}>`
   if (linux) {
     const files = result.extensions.filter(extension => extension.path === linuxFilesPath)

@@ -4,6 +4,7 @@ import type { BuddyExtensionRunContext, BuddyExtensionRunContextStore } from '..
 import { EXECUTION_MAILBOX_ENTRY_TYPE, executionMailboxMessageSchema, executionMailboxReceiptSchema } from '../../../../shared/executions/executionApi'
 import { BuddyAgentRunError } from '../../runs/runError'
 import { readExecutionMailboxEntries, renderMailboxMessage } from '../execution/executionMailboxEntries'
+import { appendContextBatch } from '../native/manager'
 import { BuddySessionStorageError } from './BuddySessionErrors'
 import { syncBuddySessionJournal } from './tree/syncBuddySessionJournal'
 import { withPiSessionStorageBoundary } from './withPiSessionStorageBoundary'
@@ -21,10 +22,12 @@ export class PiSessionMailbox {
 
   appendPending(messages: readonly ExecutionMailboxMessage[], run: BuddyExtensionRunContext) {
     return withPiSessionStorageBoundary(this.#session, async () => {
-      for (const value of messages) {
+      const drafts = messages.map((value) => {
         const message = this.#message(value, run)
-        this.#session.sessionManager.appendCustomMessageEntry(EXECUTION_MAILBOX_ENTRY_TYPE, renderMailboxMessage(message), false, message)
-      }
+        return { type: 'custom_message' as const, customType: EXECUTION_MAILBOX_ENTRY_TYPE, content: renderMailboxMessage(message), display: false, details: message }
+      })
+      this.#assertCurrent(run)
+      appendContextBatch(this.#session.sessionManager, drafts)
       syncBuddySessionJournal(this.#session.sessionManager)
       this.#assertCurrent(run)
       return this.#session.sessionManager.buildSessionProjection().messages

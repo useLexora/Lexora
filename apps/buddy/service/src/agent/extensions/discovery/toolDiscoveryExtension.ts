@@ -1,26 +1,27 @@
-import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { CodemodeMode } from '../../../../../shared/runtime/runtimePreferences'
 import type { BuddyCapability } from '../BuddyCapability'
 import type { ActiveToolReason } from './SessionToolCapabilities'
 import type { BuddyToolDirectory } from './ToolDisclosure'
 import type { BuddyToolDisclosurePolicy, ToolSearchInput } from './toolDiscoveryContract'
-import { getCurrentSystemMessage } from '@earendil-works/pi-ai'
-import { buildSessionContext, convertToLlm, defineTool } from '@earendil-works/pi-coding-agent'
 import { Check } from 'typebox/value'
+import { contextReaderFactory } from '../../native/contextHandlers'
+import { convertToLlm, getCurrentSystemMessage } from '../../native/messages'
 import { resolveCodemodeCatalog } from '../codemodeExtension'
 import { SessionToolCapabilities } from './SessionToolCapabilities'
 import { TOOL_SEARCH_NAME, toolSearchParameters } from './toolDiscoveryContract'
 import { readToolDiscoveryState, TOOL_DISCOVERY_STATE } from './toolDiscoveryState'
 
-export function createToolDiscoveryCapability(policies: readonly BuddyToolDisclosurePolicy[], ownedState?: SessionToolCapabilities, getCodemodeMode?: () => CodemodeMode): BuddyCapability {
+export function createToolDiscoveryCapability(policies: readonly BuddyToolDisclosurePolicy[], ownedState?: SessionToolCapabilities, getCodemodeMode?: () => CodemodeMode, assertRegistered?: () => void): BuddyCapability {
   return {
     classify: event => event.toolName === TOOL_SEARCH_NAME ? { access: 'read', paths: [] } : null,
     extension: {
       name: 'lexora-tool-discovery',
-      factory(pi) {
+      factory: contextReaderFactory((pi) => {
+        assertRegistered?.()
         const state = ownedState ?? new SessionToolCapabilities()
         let description = ''
-        const searchTool = defineTool({
+        const searchTool = {
           name: TOOL_SEARCH_NAME,
           label: 'Find available tools',
           description: describeToolSearch({ groups: [], tools: [] }),
@@ -47,7 +48,7 @@ export function createToolDiscoveryCapability(policies: readonly BuddyToolDisclo
             sync(context, 'discovery')
             return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result }
           },
-        })
+        } satisfies ToolDefinition<typeof toolSearchParameters>
         function persist(context: ExtensionContext) {
           if (JSON.stringify(readToolDiscoveryState(context.sessionManager.getBranch())) !== JSON.stringify(state.persistedState))
             pi.appendEntry(TOOL_DISCOVERY_STATE, state.persistedState)
@@ -64,7 +65,7 @@ export function createToolDiscoveryCapability(policies: readonly BuddyToolDisclo
         }
         function restore(context: ExtensionContext, reason: ActiveToolReason) {
           const branch = context.sessionManager.getBranch()
-          state.restore(convertToLlm(buildSessionContext(branch).messages), readToolDiscoveryState(branch))
+          state.restore(convertToLlm(context.sessionManager.buildSessionProjection().messages), readToolDiscoveryState(branch))
           sync(context, reason)
         }
         pi.registerTool(searchTool)
@@ -77,9 +78,16 @@ export function createToolDiscoveryCapability(policies: readonly BuddyToolDisclo
             sync(context, 'initial')
           }
         })
-        pi.on('before_agent_start', (_event, context) => {
+        pi.on('before_agent_start', ({ systemPromptOptions }, context) => {
           persist(context)
           sync(context, 'request')
+          // The run can change modes. Capture only the tools active after
+          // discovery, before the session appends its system prompt delta.
+          const { catalog } = resolveCodemodeCatalog(pi, new Set(pi.getActiveTools()), getCodemodeMode?.() ?? 'off')
+          if (catalog)
+            systemPromptOptions.sections.codemode = catalog
+          else
+            delete systemPromptOptions.sections.codemode
         })
         pi.on('turn_end', (_event, context) => sync(context, 'request'))
         pi.on('context_with_system', (event, context) => {
@@ -96,7 +104,7 @@ export function createToolDiscoveryCapability(policies: readonly BuddyToolDisclo
         pi.on('session_tree', (_event, context) => restore(context, 'tree'))
         pi.on('session_shutdown', () => state.dispose())
         pi.on('session_compact', (_event, context) => restore(context, 'compact'))
-      },
+      }),
     },
   }
 }

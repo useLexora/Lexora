@@ -7,7 +7,13 @@ use std::{
 };
 
 use super::{Request, Transport};
-use rustix::process::{Pid, Signal, WaitOptions, kill_process, set_child_subreaper, wait};
+use rustix::{
+    io::Errno,
+    process::{
+        Pid, PidfdFlags, Signal, WaitOptions, kill_process, pidfd_open, pidfd_send_signal,
+        set_child_subreaper, wait, waitpid,
+    },
+};
 
 pub(super) struct Supervision;
 
@@ -123,31 +129,91 @@ fn cleanup() -> io::Result<bool> {
     let mut reaped = false;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let children =
-            fs::read_to_string(format!("/proc/self/task/{}/children", std::process::id()))?;
-        for child in children.split_whitespace() {
-            let pid = child
-                .parse::<i32>()
-                .ok()
-                .and_then(Pid::from_raw)
-                .ok_or(io::ErrorKind::InvalidData)?;
-            match kill_process(pid, Signal::KILL) {
-                Ok(()) | Err(rustix::io::Errno::SRCH) => {}
-                Err(error) => return Err(error.into()),
+        // ECHILD proves release even on Linux kernels without the optional
+        // /proc/.../children file. Only live children require enumeration.
+        match wait(WaitOptions::NOHANG) {
+            Err(Errno::CHILD) => return Ok(reaped),
+            Ok(Some(_)) => {
+                reaped = true;
+                continue;
             }
+            Ok(None) => {}
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
         }
-        loop {
-            match wait(WaitOptions::NOHANG) {
-                Err(rustix::io::Errno::CHILD) => return Ok(reaped),
-                Ok(Some(_)) => reaped = true,
-                Ok(None) => break,
-                Err(rustix::io::Errno::INTR) => {}
-                Err(error) => return Err(error.into()),
+        let path = format!("/proc/self/task/{}/children", std::process::id());
+        match fs::read_to_string(path) {
+            Ok(children) => {
+                for child in children.split_whitespace() {
+                    let pid = child
+                        .parse::<i32>()
+                        .ok()
+                        .and_then(Pid::from_raw)
+                        .ok_or(io::ErrorKind::InvalidData)?;
+                    match kill_process(pid, Signal::KILL) {
+                        Ok(()) | Err(Errno::SRCH) => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
             }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                cleanup_without_children_file(&mut reaped, deadline)?;
+            }
+            Err(error) => return Err(error),
         }
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// Some Linux kernels omit CONFIG_PROC_CHILDREN. Numeric directory names are
+// candidates only. Never open a handle until the kernel proves ownership, then
+// recheck after pinning the process so PID reuse cannot redirect the signal.
+fn cleanup_without_children_file(reaped: &mut bool, deadline: Instant) -> io::Result<()> {
+    for entry in fs::read_dir("/proc")? {
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let Some(pid) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok())
+            .filter(|pid| *pid > 0)
+            .and_then(Pid::from_raw)
+        else {
+            continue;
+        };
+        if !live_child(pid, reaped)? {
+            continue;
+        }
+        let fd = match pidfd_open(pid, PidfdFlags::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::SRCH) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if live_child(pid, reaped)? {
+            match pidfd_send_signal(fd, Signal::KILL) {
+                Ok(()) | Err(Errno::SRCH) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn live_child(pid: Pid, reaped: &mut bool) -> io::Result<bool> {
+    loop {
+        match waitpid(Some(pid), WaitOptions::NOHANG) {
+            Ok(None) => return Ok(true),
+            Ok(Some(_)) => {
+                *reaped = true;
+                return Ok(false);
+            }
+            Err(Errno::CHILD) => return Ok(false),
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
     }
 }

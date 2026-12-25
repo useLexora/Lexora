@@ -2,6 +2,13 @@
   "directory": ".output/build/native",
   "manifest": "native/Cargo.toml",
   "components": {
+    "session": {
+      "manifest": "native/pi-session/Cargo.toml",
+      "package": "lexora-buddy-session",
+      "binary": "lexora-buddy-session.node",
+      "library": "lexora_buddy_session",
+      "directory": "native-host"
+    },
     "shellSandbox": {
       "package": "lexora-buddy-host",
       "binary": "lexora-buddy-sandbox",

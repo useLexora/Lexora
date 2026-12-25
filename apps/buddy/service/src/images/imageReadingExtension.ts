@@ -1,4 +1,4 @@
-import type { ExtensionToolContext } from '@earendil-works/pi-coding-agent'
+import type { ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddyToolDisclosurePolicy } from '../agent/extensions/discovery/toolDiscoveryContract'
 import type { ImageBlobStore } from '../attachments/ImageBlobStore'
@@ -7,7 +7,6 @@ import type { LinuxSessionWorkspace } from '../spaces/LinuxSessionWorkspace'
 import type { ImageReadingMaterialWriter } from './ImageReadingMaterialStore'
 import type { ImageReader, ImageReadingImage } from './ImageReadingService'
 import { Buffer } from 'node:buffer'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { imageReadingLimits } from '../../../shared/images/ocrService'
@@ -71,8 +70,8 @@ export function createImageReadingCapability(options: ImageReadingExtensionOptio
   }
 }
 
-export function createImageReadingTool(options: ImageReadingExtensionOptions) {
-  return defineTool({
+export function createImageReadingTool(options: ImageReadingExtensionOptions): ToolDefinition<typeof imageReadingParameters> {
+  return {
     ...IMAGE_TOOLS.read,
     label: 'Inspect images',
     description: [
@@ -122,7 +121,7 @@ export function createImageReadingTool(options: ImageReadingExtensionOptions) {
       })
       return imageReadingToolResult(result, input.images, executionSignal, options.writeMaterial)
     },
-  })
+  }
 }
 
 async function readSource(reference: string, toolCallId: string, context: ExtensionToolContext, options: ImageReadingExtensionOptions, signal: AbortSignal, remainingBytes: number, approvedFiles?: Iterator<string>): Promise<ImageReadingImage> {

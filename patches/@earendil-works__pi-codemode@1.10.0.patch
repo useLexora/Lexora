@@ -315,7 +315,7 @@ index f243d2c..5514293 100644
              }
          });
 diff --git a/dist/runtime/vm.js b/dist/runtime/vm.js
-index d188a26..208e4bf 100644
+index d188a26..9f47b0b 100644
 --- a/dist/runtime/vm.js
 +++ b/dist/runtime/vm.js
 @@ -120,7 +120,33 @@ function crashMessage(error) {
@@ -381,7 +381,7 @@ index d188a26..208e4bf 100644
                  return;
              try {
                  if (!clock) {
-@@ -204,11 +230,12 @@ export async function startVm(options) {
+@@ -204,7 +230,7 @@ export async function startVm(options) {
              // A job only fails for uncatchable errors, such as an interrupt.
              if (exports.qjs_execute_pending_job() < 0)
                  throw new Error("Promise job failed");
@@ -390,12 +390,7 @@ index d188a26..208e4bf 100644
                  throw new Error("Execution interrupted");
          }
          vm.callFunction(stalled, api).dispose();
-     };
-+    computeStartedAt = performance.now();
-     try {
-         // Called from the prelude with primitives only.
-         const bridge = vm.newFunction("bridge", (kind, a, b, c) => {
-@@ -264,7 +291,7 @@ export async function startVm(options) {
+@@ -264,26 +290,30 @@ export async function startVm(options) {
              const budget = options.interruptBudget ?? "none";
              post({
                  type: "started",
@@ -403,20 +398,47 @@ index d188a26..208e4bf 100644
 +                fingerprint: `quickjs-wasi ${versions["quickjs-wasi"]}, quickjs ${versions.quickjs}, prelude ${PRELUDE_HASH}, deterministic ${DETERMINISTIC_VERSION}, stack ${maxStackSize}, heap ${data.memoryLimitBytes ?? "none"}, budget ${budget}, compute ${data.computeTimeoutMs ?? "none"}`,
              });
          }
-         // The prefix shares the first line with the script so reported line numbers
-@@ -288,6 +315,11 @@ export async function startVm(options) {
+-        // The prefix shares the first line with the script so reported line numbers
+-        // match the script as written.
+-        let fn;
+-        try {
+-            fn = vm.evalCode(`(async () => {${data.code}\n})`, "codemode.js");
+-        }
+-        catch (error) {
+-            if (!(error instanceof JSException))
+-                throw error;
+-            post({ type: "done", ok: false, error: describeException(error) });
+-            return session;
+-        }
+-        vm.callFunction(run, api, fn).dispose();
+-        fn.dispose();
+-        drain();
+-        if (clock)
+-            post({ type: "idle", seq: 0, issued });
++        // The host deadline covers VM setup. Charge script compilation and
++        // execution to the same budget as every subsequent continuation.
++        compute(() => {
++            // The prefix shares the first line with the script so reported line numbers
++            // match the script as written.
++            let fn;
++            try {
++                fn = vm.evalCode(`(async () => {${data.code}\n})`, "codemode.js");
++            }
++            catch (error) {
++                if (!(error instanceof JSException))
++                    throw error;
++                post({ type: "done", ok: false, error: describeException(error) });
++                return;
++            }
++            vm.callFunction(run, api, fn).dispose();
++            fn.dispose();
++            drain();
++            if (clock)
++                post({ type: "idle", seq: 0, issued });
++        });
+     }
      catch (error) {
          post(crashMessage(error));
-     }
-+    finally {
-+        checkBudget();
-+        remainingComputeMs -= performance.now() - computeStartedAt;
-+        computeStartedAt = undefined;
-+    }
-     return session;
- }
- //# sourceMappingURL=vm.js.map
-\ No newline at end of file
 diff --git a/dist/types.d.ts b/dist/types.d.ts
 index ce3493c..892edb1 100644
 --- a/dist/types.d.ts

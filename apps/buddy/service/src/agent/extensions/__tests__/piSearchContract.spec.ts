@@ -3,9 +3,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
-import { createFindTool, createGrepTool } from '@earendil-works/pi-coding-agent'
+import { createFindTool as sdkFindTool, createGrepTool as sdkGrepTool } from '@earendil-works/pi-coding-agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveBuddySearchToolsDirectory } from '../../../../../electron/main/runtime/buddyServiceEnvironment'
+
+import { findFiles, grepFiles } from '../../files/searchFiles'
 
 let root: string
 beforeEach(async () => {
@@ -20,7 +22,18 @@ function text(result: { content: Array<{ type: string, text?: string }> }) {
   return result.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n')
 }
 
-describe('pi search execution contract', () => {
+describe.each([
+  { name: 'pi', createGrepTool: sdkGrepTool, createFindTool: sdkFindTool },
+  {
+    name: 'Buddy',
+    createGrepTool: (cwd: string) => ({
+      execute: (_id: string, args: Parameters<typeof grepFiles>[1], signal?: AbortSignal) => grepFiles(cwd, args, signal),
+    }),
+    createFindTool: (cwd: string) => ({
+      execute: (_id: string, args: Parameters<typeof findFiles>[1]) => findFiles(cwd, args),
+    }),
+  },
+])('$name search execution contract', ({ createGrepTool, createFindTool }) => {
   it('takes context from the same rg stream without rereading whole files', async () => {
     await writeFile(join(root, '文档.txt'), 'before\r\nneedle\r\nafter\r\n')
     const tool = createGrepTool(root, { operations: {

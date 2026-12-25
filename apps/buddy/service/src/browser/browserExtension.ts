@@ -1,3 +1,4 @@
+import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { TSchema } from 'typebox'
 import type {
   BrowserActResult,
@@ -19,7 +20,6 @@ import type {
   BrowserToolOperation,
 } from './browserToolContract'
 import type { BrowserWorkspaceOptions } from './BrowserWorkspace'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { BROWSER_ERROR_CODES, browserErrorSchema } from '../../../shared/browser'
 import { GrantedPathError } from '../directories/resolveGrantedPath'
 import { withNetworkAuthorization } from '../network/networkAuthorizationContext'
@@ -167,8 +167,8 @@ function browserToolOperation(toolName: string): BrowserToolOperation | null {
   return toolName === BROWSER_OPEN_TOOL_NAME ? 'open' : null
 }
 
-function createBrowserTabsTool(workspace: CreateBrowserExtensionOptions['workspace'], present?: BrowserExtensionOptions['onOpening']) {
-  return defineTool<TSchema, BrowserToolDetails>({
+function createBrowserTabsTool(workspace: CreateBrowserExtensionOptions['workspace'], present?: BrowserExtensionOptions['onOpening']): ToolDefinition<TSchema, BrowserToolDetails> {
+  return {
     label: 'Manage this task’s browser tabs',
     ...BROWSER_TOOLS.task_tabs,
     parameters: browserTabsToolParameters,
@@ -216,11 +216,11 @@ function createBrowserTabsTool(workspace: CreateBrowserExtensionOptions['workspa
         return failure.success ? hostFailureResult('tabs', failure.data) : failureResult('tabs', readFailureCode(error), null)
       }
     },
-  })
+  }
 }
 
-function createBrowserActTool(options: CreateBrowserExtensionOptions) {
-  return defineTool<TSchema, BrowserToolDetails>({
+function createBrowserActTool(options: CreateBrowserExtensionOptions): ToolDefinition<TSchema, BrowserToolDetails> {
+  return {
     description: `Perform one bounded action against the latest semantic browser snapshot. Pass action directly (for example {"action":{"kind":"click","ref":"e1"}}); pageId, observationId, documentRevision and frameId default to the latest observation unless explicitly provided. Supports click, dblclick (also on visible text refs), hover, clickAt (viewport x and y for custom controls, clickCount:2 for double-click), fill, fillPassword (ref only, user enters the password privately), type, press, select, scroll, wait and navigation. For opened-tab take a fresh snapshot on its tabId. A blocked outcome describes the popup, link or download, not the whole action. requiresUser refers only to that blocked step. A successful action returns a fresh snapshot of the original tab; use only refs from that returned snapshot. ${browserUntrustedDataNotice}`,
     async execute(_toolCallId, input, signal) {
       if (!isBrowserActToolInput(input))
@@ -246,13 +246,13 @@ function createBrowserActTool(options: CreateBrowserExtensionOptions) {
     ...BROWSER_TOOLS.act,
     parameters: browserActToolParameters,
     promptGuidelines: [browserUsageGuideline, browserFailureRecoveryGuideline],
-  })
+  }
 }
 
-function createBrowserOpenTool(options: CreateBrowserExtensionOptions) {
+function createBrowserOpenTool(options: CreateBrowserExtensionOptions): ToolDefinition<TSchema, BrowserToolDetails> {
   const { getExecutionGrants, linuxWorkspace, onOpening } = options
   const support = linuxWorkspace ? 'Supports HTTP(S) only, from the Core host. No local files, uploads or downloads.' : 'Supports HTTP(S) and granted local HTML.'
-  return defineTool<TSchema, BrowserToolDetails>({
+  return {
     description: `Create a NEW tab in Lexora’s browser. Pass {"kind":"url","url":"https://example.com"} for a web page. For existing tabs use lexora_browser_task_tabs. To show it to the user, set background:false. Lexora automatically opens the context panel and selects this new tab. Defaults to background browsing. ${support} Web tabs persist across turns in this conversation while available. The normal browser profile shares login state. Returns a fresh observation once the main document is readable. Omit until when that content is sufficient; use text-visible or dom-stable for missing SPA content. page-ready waits for load completion and may be delayed by unrelated resources. ${browserUntrustedDataNotice}`,
     async execute(toolCallId, input, signal) {
       if (!isBrowserOpenToolInput(input))
@@ -300,11 +300,11 @@ function createBrowserOpenTool(options: CreateBrowserExtensionOptions) {
     ...BROWSER_TOOLS.open,
     parameters: linuxWorkspace ? browserOpenUrlToolParameters : browserOpenToolParameters,
     promptGuidelines: [browserUsageGuideline, browserFailureRecoveryGuideline],
-  })
+  }
 }
 
-function createBrowserSnapshotTool(options: CreateBrowserExtensionOptions) {
-  return defineTool<TSchema, BrowserToolDetails>({
+function createBrowserSnapshotTool(options: CreateBrowserExtensionOptions): ToolDefinition<TSchema, BrowserToolDetails> {
+  return {
     description: `Inspect a bounded semantic snapshot of the current browser page to find interactive elements. Filter by query or selector; choose mode screenshot explicitly for visual reasoning or when semantics are unavailable. ${browserUntrustedDataNotice}`,
     async execute(_toolCallId, input, signal) {
       if (!isBrowserSnapshotToolInput(input))
@@ -330,11 +330,11 @@ function createBrowserSnapshotTool(options: CreateBrowserExtensionOptions) {
     ...BROWSER_TOOLS.snapshot,
     parameters: browserSnapshotToolParameters,
     promptGuidelines: [browserUsageGuideline, browserFailureRecoveryGuideline],
-  })
+  }
 }
 
-function createBrowserReadTool(options: CreateBrowserExtensionOptions) {
-  return defineTool<TSchema, BrowserToolDetails>({
+function createBrowserReadTool(options: CreateBrowserExtensionOptions): ToolDefinition<TSchema, BrowserToolDetails> {
+  return {
     description: `Read rendered text, links or table rows from the current browser page or a selected region, including content outside the viewport. Returns bounded structured data with a cursor for continuation. Excludes form values and editable contents. Does not load virtualized or lazy content. Diagnostics: console messages, network metadata (no query, headers or bodies), memory (JS heap bytes and DOM counts), performance (navigation and paint milestones), resources (resource timings and sizes; cross-origin details may be zero). Timings in ms from navigation start, timestamp and recordingSince in epoch ms. Console, network and resources are newest first during agent work or open page DevTools, reset on navigation; earlier or unbuffered activity may be missing. Use dom for an element and direct children with viewport-relative CSS pixel boxes, css for selected computed styles. No arbitrary scripts or commands. ${browserUntrustedDataNotice}`,
     async execute(_toolCallId, input, signal) {
       if (!isBrowserReadToolInput(input))
@@ -358,7 +358,7 @@ function createBrowserReadTool(options: CreateBrowserExtensionOptions) {
     ...BROWSER_TOOLS.read,
     parameters: browserReadToolParameters,
     promptGuidelines: [browserUsageGuideline, browserFailureRecoveryGuideline],
-  })
+  }
 }
 
 function readSuccessResult(content: BrowserReadContent, tabId?: string) {

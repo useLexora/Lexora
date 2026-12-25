@@ -1,8 +1,8 @@
 import type { Api, Model, Usage } from '@earendil-works/pi-ai'
 import type { WebErrorCode } from '../../../shared/network/webProtocol'
 import type { WebSearchResponse, WebSearchSource } from './webSearchBackends'
-import { calculateCost } from '@earendil-works/pi-ai'
 import { WebError } from '../../../shared/network/webProtocol'
+import { calculateCost } from '../agent/native/messages'
 import { readOpenAiUsage } from '../providers/providerUsage'
 import { searchSourceUrl } from './webSearchBackends'
 

@@ -5,8 +5,6 @@ import type { ProviderRepository } from '../storage/providerRepository'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import process from 'node:process'
-import { registerBunOAuthFlows } from '@earendil-works/pi-ai/bun-oauth'
-import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { providerNotifications } from '../../../shared/providers/providerApi'
 import { createProviderRepository } from '../storage/providerRepository'
 import { createProviderResolutionRepository } from '../storage/providerResolutionRepository'
@@ -15,6 +13,8 @@ import { AuthInteractionService } from './AuthInteractionService'
 import { createProviderCredentialAccess } from './createProviderCredentialAccess'
 import { createProviderLoginOptions } from './createProviderLoginOptions'
 import { createProviderModelRuntime } from './createProviderModelRuntime'
+import { createBuiltin } from './nativeBuiltin'
+import { NativeModelRuntime } from './nativeModelRuntime'
 import { createProviderCredentialStatus } from './ProviderCredentialStatus'
 import { clearAmbientProviderCredentials } from './providerEnvironment'
 import { OpenAiCompatibleModelDiscovery } from './ProviderModelDiscovery'
@@ -36,7 +36,6 @@ export async function createProviderService(
   options: CreateProviderServiceOptions,
 ): Promise<ProviderService> {
   clearAmbientProviderCredentials(process.env)
-  registerBunOAuthFlows()
   await mkdir(options.agentDirectory, { mode: 0o700, recursive: true })
   await chmod(options.agentDirectory, 0o700)
   const modelsPath = join(options.agentDirectory, 'models.json')
@@ -47,13 +46,7 @@ export async function createProviderService(
   const credentials = options.platform.createCredentials()
   const providers = options.providers ?? createProviderRepository(options.database)
   const credentialAccess = createProviderCredentialAccess(credentials, providers.configs)
-  const modelRuntime = await ModelRuntime.create({
-    allowModelNetwork: false,
-    refreshOnCreate: false,
-    credentials: credentialAccess,
-    modelsPath,
-    modelsStorePath,
-  })
+  const modelRuntime = new NativeModelRuntime(credentialAccess, modelsStorePath)
   const requestHeaders = new ProviderRequestHeaders(providers.states)
   const providerRuntime = createProviderModelRuntime(modelRuntime, requestHeaders, options.record)
   const authInteractions = new AuthInteractionService({ openExternal: options.platform.openExternal })
@@ -67,6 +60,7 @@ export async function createProviderService(
     getActiveRuns: options.getActiveRuns,
     modelDiscovery: new OpenAiCompatibleModelDiscovery({ credentials: credentialAccess, requestHeaders, record: options.record }),
     modelRuntime: providerRuntime,
+    createBuiltinSource: createBuiltin,
     requestHeaders,
     providers,
     resolutionRepository: createProviderResolutionRepository(options.database),

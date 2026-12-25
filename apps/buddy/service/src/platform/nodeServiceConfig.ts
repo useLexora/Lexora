@@ -19,7 +19,7 @@ export const nodeServiceConfigSchema = z.object({
   proxy: z.object({ httpProxy: z.string(), httpsProxy: z.string(), noProxy: z.string() }).strict(),
   preferences: runtimePreferencesSchema,
   display: z.boolean(),
-  storageAuthority: z.enum(['legacy_jsonl', 'sqlite']).optional(),
+  storageAuthority: z.literal('sqlite').default('sqlite'),
 }).strict()
 export type NodeServiceConfig = z.infer<typeof nodeServiceConfigSchema>
 

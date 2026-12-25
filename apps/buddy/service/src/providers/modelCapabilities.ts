@@ -1,10 +1,10 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
 import type { ModelCapabilities, ModelCapabilityOverrides } from '../../../shared/providers/providerCapabilities'
-import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
 import { BUDDY_DOCUMENT_MIME_TYPES } from '../../../shared/conversation/attachmentFormats'
 import { BUDDY_THINKING_LEVELS } from '../../../shared/conversation/modelSelection'
 import { supportsAudioInputApi, supportsAudioInputMimeType, supportsVideoInputApi } from '../../../shared/providers/mediaInput'
 import { supportsPdfInputApi } from '../../../shared/providers/pdfInput'
+import { getSupportedThinkingLevels } from '../agent/native/messages'
 
 export type InputModel = Model<Api> & { pdfInput?: boolean, audioInput?: boolean, videoInput?: boolean, toolCall?: boolean }
 

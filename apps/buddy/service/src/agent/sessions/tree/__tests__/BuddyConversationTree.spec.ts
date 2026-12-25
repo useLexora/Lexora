@@ -22,7 +22,7 @@ import { createBuddyRepository } from '../../../../storage/buddyRepository'
 import { createConversationMemberRepository } from '../../../../storage/conversationMemberRepository'
 import { createConversationRepository } from '../../../../storage/conversationRepository'
 import { createConversationTreeRepository } from '../../../../storage/conversationTreeRepository'
-import { openBuddyDatabase } from '../../../../storage/database'
+import { openBuddyDatabase, openBuddySqliteDatabase } from '../../../../storage/database'
 import { createExecutionWorkRepository } from '../../../../storage/executionWorkRepository'
 import { createMailboxRepository, hashExecutionMailboxMessage } from '../../../../storage/mailboxRepository'
 import { createRunInputRepository } from '../../../../storage/runInputRepository'
@@ -43,6 +43,86 @@ afterEach(async () => {
 })
 
 describe('native conversation tree', () => {
+  it('resumes a SQLite-backed session and projects the selected branch without creating a session directory', async () => {
+    const f = await createFixture(undefined, undefined, 'sqlite')
+    const first = f.run('first', 'b0', 'question-1')
+    const opened = await f.open(first)
+    const locator = opened.session.piSessionFile
+    expect(locator).toMatch(/^sqlite:session:/)
+    await opened.cursor.begin(opened.session.session, first.id)
+    await opened.session.session.prompt('PERSISTED_INPUT_含中文')
+    f.publish(first, 'answer-1', 'Fixture provider answer')
+    opened.cursor.finish()
+    f.complete(first)
+    await opened.session.shutdown('quit')
+    const second = f.run('second', 'b0', 'question-2')
+    const resumed = await f.open(second)
+    expect(resumed.session.piSessionFile).toBe(locator)
+    await resumed.cursor.begin(resumed.session.session, second.id)
+    await resumed.session.session.prompt('FOLLOW_UP_INPUT')
+    expect(f.requests.at(-1)).toContain('PERSISTED_INPUT_含中文')
+    expect(f.requests.at(-1)).toContain('FOLLOW_UP_INPUT')
+    resumed.cursor.finish()
+    await resumed.session.shutdown('quit')
+    await expect(readFile(join(f.root, 'conversations', 'conversation', 'session'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(createBuddySession({ ...f.sessionOptions('b0'), sessionManager: resumed.cursor.manager, threadId: 'foreign' }))
+      .rejects
+      .toMatchObject({ code: 'SESSION_BINDING_INVALID' })
+  })
+
+  it.each(['bound', 'detached'])('continues a %s v50 branch after its JSONL source has been removed', async (state) => {
+    const f = await createFixture(undefined, undefined, 'v50')
+    const first = f.run('first', 'b0', 'question-1')
+    const opened = await f.open(first)
+    await opened.cursor.begin(opened.session.session, first.id)
+    await opened.session.session.prompt('V50_PRIVATE_CONTEXT')
+    f.publish(first, 'answer-1', 'Fixture provider answer')
+    opened.cursor.finish()
+    f.complete(first)
+    await opened.session.shutdown('quit')
+    f.database.prepare('UPDATE runs SET pi_session_file = ? WHERE id = ?').run(opened.session.piSessionFile, first.id)
+    const run = f.run('second', 'b0', 'question-2')
+    const entries = opened.cursor.manager.getEntries()
+    if (state === 'detached')
+      f.database.prepare('DELETE FROM execution_thread_bindings WHERE thread_id = ?').run(first.threadId)
+    await f.tree.dispose()
+    f.database.close()
+
+    const database = openBuddySqliteDatabase({ databasePath: f.databasePath })
+    cleanups.push(async () => database.close())
+    await rm(opened.session.piSessionFile)
+    const threads = createThreadBindingRepository(database)
+    const runs = createRunRepository(database)
+    const tree = new BuddyConversationTree({
+      threads,
+      runs,
+      conversationsDirectory: join(f.root, 'conversations'),
+      repository: createConversationTreeRepository(database),
+      recovery: { create: async () => Promise.reject(new Error('Unexpected history reconstruction')) },
+    })
+    cleanups.push(() => tree.dispose())
+    const options = f.sessionOptions('b0')
+    const cursor = await tree.open(run, f.root, options.model)
+    const original = runs.findById(first.id)!.piSessionFile!
+    expect(JSON.parse(threads.sessionTrees!.read(run.conversationId, run.threadId, original)!)).toEqual([opened.cursor.manager.getHeader(), ...entries])
+    if (state === 'bound') {
+      expect(cursor.manager.getEntries()).toEqual(entries)
+      expect(cursor.manager.getSessionFile()).toBe(original)
+    }
+    else {
+      expect(cursor.manager.getSessionFile()).not.toBe(original)
+      expect(cursor.manager.getEntryCount()).toBeGreaterThan(entries.length)
+    }
+    const session = await createBuddySession({ ...options, sessionManager: cursor.manager, threadId: run.threadId })
+    await cursor.begin(session.session, run.id)
+    await session.session.prompt('V51_FOLLOW_UP')
+    expect(f.requests.at(-1)).toContain('V50_PRIVATE_CONTEXT')
+    expect(f.requests.at(-1)).toContain('V51_FOLLOW_UP')
+    cursor.finish()
+    await session.shutdown('quit')
+    await expect(readFile(opened.session.piSessionFile)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('runs branch sessions on separate journals and recovers public ancestry without touching the legacy journal', async () => {
     const f = await createFixture()
     const legacy = f.run('legacy-root', 'b0', 'legacy-question')
@@ -831,12 +911,17 @@ describe('native conversation tree', () => {
   })
 })
 
-async function createFixture(recovery?: BuddySessionRecoveryService['create'], isRunHistoryAvailable?: (runId: string) => boolean) {
-  const root = await mkdtemp(join(tmpdir(), 'buddy-native-tree-'))
-  const database = openBuddyDatabase({ databasePath: ':memory:' })
+async function createFixture(recovery?: BuddySessionRecoveryService['create'], isRunHistoryAvailable?: (runId: string) => boolean, storage: 'legacy' | 'sqlite' | 'v50' = 'legacy') {
+  const profile = await mkdtemp(join(tmpdir(), 'buddy-native-tree-'))
+  const root = storage === 'legacy' ? profile : join(profile, 'buddy')
+  const databasePath = storage === 'legacy' ? ':memory:' : join(root, 'buddy.sqlite3')
+  const database = storage === 'legacy' ? openBuddyDatabase({ databasePath }) : openBuddySqliteDatabase({ databasePath })
+  if (storage === 'v50')
+    database.exec('DROP TABLE session_entries; DROP TABLE session_trees; PRAGMA user_version = 50')
   cleanups.push(async () => {
-    database.close()
-    await rm(root, { recursive: true, force: true })
+    if (database.isOpen)
+      database.close()
+    await rm(profile, { recursive: true, force: true })
   })
   const conversations = createConversationRepository(database)
   const runs = createRunRepository(database)
@@ -873,6 +958,7 @@ async function createFixture(recovery?: BuddySessionRecoveryService['create'], i
   const sessionOptions = (branchId: string) => ({ agentDir: join(root, 'agent'), branchId, canonicalRoot: root, conversationId: 'conversation', conversationsDirectory: join(root, 'conversations'), cwd: root, approvalPolicy: 'policy' as const, executionProfile: 'workspace_write' as const, inProcessExtensions: [], model, modelRuntime, resources: { skillReadRoots: [], skillReferences: [], approvedSkills: [], context: { agentsFiles: [], diagnostics: [] }, directoryContext: '', revision: 'test' } })
   return {
     root,
+    databasePath,
     database,
     conversations,
     requests,
@@ -923,7 +1009,7 @@ async function createFixture(recovery?: BuddySessionRecoveryService['create'], i
     },
     async open(run: RunRecord) {
       const cursor = await tree.open(run, root, model)
-      const session = await createBuddySession({ ...sessionOptions(run.branchId), sessionManager: cursor.manager })
+      const session = await createBuddySession({ ...sessionOptions(run.branchId), sessionManager: cursor.manager, threadId: run.threadId })
       return { cursor, session }
     },
   }

@@ -1,0 +1,30 @@
+[package]
+name = "lexora-buddy-session"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[lib]
+name = "lexora_buddy_session"
+crate-type = [ "cdylib" ]
+
+[dependencies]
+lexora-buddy-agent = { path = "../pi-desktop" }
+lexora-pi-coding-agent = { path = "../pi-coding-agent" }
+napi = { version = "3", default-features = false, features = [
+  "napi8",
+  "dyn-symbols"
+] }
+napi-derive = { version = "3", default-features = false }
+serde = { version = "1", features = [ "derive" ] }
+serde_json = { version = "1", features = [
+  "preserve_order",
+  "float_roundtrip"
+] }
+
+[build-dependencies]
+napi-build = "2"
+
+[workspace]
+resolver = "3"

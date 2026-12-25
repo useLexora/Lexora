@@ -4,6 +4,7 @@ import { userInfo } from 'node:os'
 import process from 'node:process'
 import { resolveBuddyPlatform } from '../../shared/platform'
 import { isWindows } from '../../shared/platform/identifiers'
+import { runEventStorage } from '../../shared/service/runEventStorage'
 import { filePathAdapters } from '../filesystem/filePaths'
 import searchTools from '../native/searchTools.json'
 import { createChildProcessEnvironment } from '../process/childProcessEnvironment'
@@ -32,6 +33,7 @@ export function createBuddyServiceEnvironment(
   const environmentSource = !isWindows(targetPlatform.id) && !source.HOME
     ? { ...source, HOME: userInfo().homedir }
     : source
+  const storage = runEventStorage(environmentSource.LEXORA_BUDDY_PROFILE, environmentSource.LEXORA_BUDDY_STORAGE_AUTHORITY)
   const recoveryMode = Object.entries(environmentSource).find(([name]) => (
     (targetPlatform.environment.caseSensitive ? name : name.toUpperCase()) === 'LEXORA_BUDDY_EVENT_RECOVERY'
   ))?.[1]
@@ -45,7 +47,8 @@ export function createBuddyServiceEnvironment(
       SSH_AUTH_SOCK: environmentSource.SSH_AUTH_SOCK,
       LEXORA_BUDDY_STORAGE_PROTECTION: storageProtection ? JSON.stringify(storageProtection.sensitiveRoots) : undefined,
       LEXORA_BUDDY_EVENT_RECOVERY: recoveryMode === 'full' ? 'full' : undefined,
-      LEXORA_BUDDY_STORAGE_AUTHORITY: environmentSource.LEXORA_BUDDY_STORAGE_AUTHORITY === 'sqlite' ? 'sqlite' : undefined,
+      LEXORA_BUDDY_STORAGE_AUTHORITY: storage,
+      LEXORA_BUDDY_PROFILE: storage === 'legacy_jsonl' ? 'test' : undefined,
       NODE_USE_ENV_PROXY: '1',
       PI_CODING_AGENT_DIR: filePathAdapters[targetPlatform.id].resolveInput('agent', buddyHome),
     },

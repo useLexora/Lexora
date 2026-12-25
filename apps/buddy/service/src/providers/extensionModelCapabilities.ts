@@ -2,8 +2,9 @@ import type { ExtensionTaskSession } from '../conversations/ExtensionTaskContext
 import type { UsageService } from '../usage/UsageService'
 import type { ProviderExecutionModelResolver } from './ProviderExecutionModelResolver'
 import { createHash } from 'node:crypto'
-import { clampThinkingLevel } from '@earendil-works/pi-ai'
+import { clampThinkingLevel } from '../agent/native/messages'
 import { extensionAgentHandler } from '../plugins/extensionAgentHandlers'
+import { completeFromStream } from './completeFromStream'
 
 export function createExtensionModelCapabilities(models: Pick<ProviderExecutionModelResolver, 'resolveSession'>, usage: Pick<UsageService, 'record' | 'recordInvocation'>, task: Pick<ExtensionTaskSession, 'model' | 'assertCurrent' | 'conversationId' | 'branchId'>) {
   return {
@@ -18,7 +19,8 @@ export function createExtensionModelCapabilities(models: Pick<ProviderExecutionM
       const sessionId = createHash('sha256').update(JSON.stringify([task.conversationId, task.branchId, context.extensionId, context.action?.id ?? context.invocationId])).digest('hex')
       const reasoning = input.reasoning ? clampThinkingLevel(model, input.reasoning) : 'off'
       const maxTokens = Math.min(input.maxTokens, model.maxTokens)
-      const result = await runtime.completeSimple(
+      const result = await completeFromStream(
+        runtime,
         { ...model, maxTokens },
         { systemPrompt: input.system, messages: [{ role: 'user', content: input.prompt, timestamp: Date.now() }] },
         { signal: context.signal, maxTokens, sessionId, cacheRetention: 'none', ...reasoning !== 'off' ? { reasoning } : {} },

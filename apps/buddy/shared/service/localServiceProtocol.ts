@@ -42,7 +42,7 @@ export const serviceLaunchSchema = z.object({
   userId: identity,
   leaseDirectory: bounded.optional(),
   privateDirectoriesExecutable: bounded.optional(),
-  storageAuthority: z.enum(['legacy_jsonl', 'sqlite']),
+  storageAuthority: z.literal('sqlite'),
 }).strict()
 export const serviceDiscoverySchema = serviceIdentitySchema.extend({
   process: serviceProcessIdentitySchema,

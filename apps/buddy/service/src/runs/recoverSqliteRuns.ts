@@ -5,6 +5,7 @@ import { createApprovalRepository } from '../storage/approvalRepository'
 import { createChatQueueRepository } from '../storage/chatQueueRepository'
 import { createConversationRepository } from '../storage/conversationRepository'
 import { createRunRepository } from '../storage/runRepository'
+import { createSessionTreeRepository } from '../storage/sessionTreeRepository'
 import { requireSqliteAuthority } from '../storage/sqliteAuthority'
 import { guardStorageDatabase } from '../storage/StorageIsolation'
 import { withTransaction } from '../storage/transaction'
@@ -24,6 +25,7 @@ export async function recoverSqliteRuns(options: RecoverSqliteRunsOptions): Prom
   guardStorageDatabase(database)
   const eventLog = new SqliteRunEventLog({ database })
   const runs = createRunRepository(database)
+  const sessionTrees = createSessionTreeRepository(database)
   const approvals = createApprovalRepository(database)
   const usage = new UsageService({ eventLog, repository: createUsageRepository(database) })
   const lifecycle = new RunLifecycleService({ eventLog, repository: runs })
@@ -51,6 +53,9 @@ export async function recoverSqliteRuns(options: RecoverSqliteRunsOptions): Prom
         return pending.length
       },
       inspectCommittedCompaction: run => inspectCommittedPiCompaction({
+        sessionTrees,
+        runId: run.id,
+        threadId: run.threadId,
         conversationsDirectory: options.conversationsDirectory,
         conversationId: run.conversationId,
         branchId: run.branchId,

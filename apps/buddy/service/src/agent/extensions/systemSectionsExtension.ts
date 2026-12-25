@@ -1,20 +1,20 @@
 import type { BuddyInputReferenceV1 } from '../context/BuddyInputReference'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
-import { buildSessionContext } from '@earendil-works/pi-coding-agent'
 import { supportsModelToolCalls } from '../../providers/modelCapabilities'
 import { createBuddyInputReferenceMessage } from '../context/BuddyInputReference'
 import { buildBuddySystemSections } from '../context/buddySystemSections'
 import { compactToolGuidelines } from '../context/compactToolGuidelines'
+import { contextReaderFactory } from '../native/contextHandlers'
 
 export function createSystemSectionsExtension(getPendingInput?: () => BuddyInputReferenceV1 | null, getPermissionPrompt?: (activeToolNames: readonly string[]) => string, getActorPrompt?: () => string, workspaceCwd?: string): BuddyInProcessExtension {
   return {
     name: 'lexora-system-sections',
-    factory(pi) {
+    factory: contextReaderFactory((pi) => {
       pi.on('context_with_system', event => ({ messages: compactToolGuidelines(event.messages) }))
       pi.on('before_agent_start', (event, context) => {
         if (workspaceCwd)
           event.systemPromptOptions.cwd = workspaceCwd
-        const messages = buildSessionContext(context.sessionManager.getBranch()).messages
+        const messages = context.sessionManager.buildSessionProjection().messages
         if (event.messageType === 'user') {
           const pending = getPendingInput?.()
           messages.push(pending
@@ -28,6 +28,6 @@ export function createSystemSectionsExtension(getPendingInput?: () => BuddyInput
         if (getPermissionPrompt)
           event.systemPromptOptions.sections.buddy_permissions = getPermissionPrompt(tools.map(tool => tool.name))
       })
-    },
+    }),
   }
 }

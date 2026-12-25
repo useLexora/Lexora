@@ -5,7 +5,7 @@ import type {
   TextContent,
   Tool,
 } from '@earendil-works/pi-ai'
-import { getCurrentSystemMessage, getSystemMessageText, normalizeContext } from '@earendil-works/pi-ai'
+import { getCurrentSystemMessage, getSystemMessageText, normalizeContext } from '../native/messages'
 
 export interface BuddyContextUsageBreakdown {
   mcpTokens: number

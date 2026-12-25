@@ -18,17 +18,17 @@ const buddyRoot = path.join(ROOT, 'apps/buddy')
 const require = createRequire(path.join(buddyRoot, 'package.json'))
 
 const execute = promisify(execFile)
-const cases = [{ storageAuthority: 'legacy_jsonl' }, { storageAuthority: 'sqlite' }]
+const cases = [{ exerciseStorage: false }, { exerciseStorage: true }]
 if (process.env.LEXORA_TEST_SESSION_SERVICE === '1')
-  cases.push({ storageAuthority: 'sqlite', sessionService: true })
+  cases.push({ exerciseStorage: true, sessionService: true })
 
-for (const { storageAuthority, sessionService } of cases) {
-  test(`independent Core maintains ${storageAuthority} storage${sessionService ? ', registered by systemd' : ''}, survives Desktop exit, and fully stops its host`, async ({ buddy }, testInfo) => {
+for (const { exerciseStorage, sessionService } of cases) {
+  test(`independent Core maintains SQLite storage${exerciseStorage ? ' across storage changes' : ''}${sessionService ? ', registered by systemd' : ''}, survives Desktop exit, and fully stops its host`, async ({ buddy }, testInfo) => {
     test.skip(process.platform !== 'linux', 'The POSIX process-group acceptance runs on Linux')
     test.setTimeout(180000)
     const instance = await buddy.createInstance('independent-service')
     let preparationModule
-    if (storageAuthority === 'sqlite') {
+    if (exerciseStorage) {
       const preparation = testInfo.outputPath('profile-preparation')
       const { build } = await import(pathToFileURL(require.resolve('vite')).href)
       await build({ configFile: false, logLevel: 'error', build: {
@@ -59,7 +59,7 @@ for (const { storageAuthority, sessionService } of cases) {
       sessionId: `${boot}:${process.env.XDG_SESSION_ID}`,
       userId: String(process.getuid()),
       leaseDirectory: path.join(path.dirname(instance.home), '.leases'),
-      storageAuthority,
+      storageAuthority: 'sqlite',
     }
     const launchFile = path.join(runtimeDirectory, 'launch.json')
     await fs.writeFile(launchFile, JSON.stringify(config), { mode: 0o600 })
@@ -181,7 +181,7 @@ for (const { storageAuthority, sessionService } of cases) {
         hostPid = nextHosts[0]
       }
       await restart()
-      if (storageAuthority === 'sqlite') {
+      if (exerciseStorage) {
         if (sessionService) {
           await page.evaluate(id => window.lexoraDesktop.storage.restore(id, { scopes: ['tasks', 'settings'], credentials: false }), snapshot.id)
           await restart()
@@ -199,7 +199,7 @@ for (const { storageAuthority, sessionService } of cases) {
       await closed
       expect((await client.request('service.status', {})).process.pid).toBe(corePid)
       expect(await live(hostPid)).toBe(true)
-      if (storageAuthority === 'sqlite') {
+      if (exerciseStorage) {
         product = await management(discovery, credentials.productSecret, 'product')
         const initialized = await product.request('initialize', { protocol: { major: 1, minMinor: 1, maxMinor: 1 }, client: { kind: 'mobile', version: 'test' }, supportedContentKinds: ['buddy-user-content-v1'], supportedReviewKinds: [] })
         const command = { dataGeneration: initialized.dataGeneration, commandId: randomUUID(), expectedServiceInstanceId: initialized.serviceInstanceId, intent: { kind: 'settings' } }
@@ -217,7 +217,7 @@ for (const { storageAuthority, sessionService } of cases) {
       await expect.poll(() => reopened.evaluate(() => window.lexoraDesktop.app.startup.getState())).toMatchObject({ status: 'ready' })
       expect((await reopened.evaluate(() => window.lexoraDesktop.settings.get())).desktop.exitBehavior).toBe('keep_service')
       const exited = core ? once(core, 'exit') : null
-      if (storageAuthority === 'sqlite' && !sessionService) {
+      if (exerciseStorage && !sessionService) {
         await reopened.evaluate(async () => {
           await window.lexoraDesktop.settings.update({ desktop: { exitBehavior: 'stop_service' } })
           void window.lexoraDesktop.commands.execute('app.quit')
@@ -260,7 +260,7 @@ for (const legacy of [false, true]) {
     let original
     let draftId
     if (legacy) {
-      const { page } = await instance.launch()
+      const { page } = await instance.launch({ storageAuthority: 'legacy_jsonl' })
       const editor = page.locator('.desktop-workbench-area__tasks .tiptap:visible').first()
       await editor.fill('启动升级保留草稿 😀')
       await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.localChat.composerDrafts.list()).find(draft => JSON.stringify(draft.content).includes('启动升级保留草稿 😀'))?.draftId)).toBeTruthy()

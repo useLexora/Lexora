@@ -1,11 +1,12 @@
-import type { AssistantMessage, ImageContent, ProviderStreams, TextContent } from '@earendil-works/pi-ai'
+import type { AssistantMessage, ImageContent, Provider, ProviderStreams, TextContent } from '@earendil-works/pi-ai'
 import type { ExtensionChatCapabilities, ExtensionChatEvent, ExtensionChatFailure, ExtensionChatRequest, ExtensionModel } from '../../../shared/extensions/extensionChat'
 import type { InputModel } from './modelCapabilities'
 import type { CatalogModelDefaults } from './ProviderCatalogMatcher'
 import { Buffer } from 'node:buffer'
-import { createAssistantMessageEventStream, createProvider, getCurrentTools, getSystemMessageText, normalizeContext, resolveTranscript } from '@earendil-works/pi-ai'
 import { inferenceDiagnosticCodeSchema } from '../../../shared/diagnostics/inferenceDiagnostic'
 import { extensionChatMaxBytes, extensionChatRequestSchema, pluginChatApi, pluginProviderId } from '../../../shared/extensions/extensionChat'
+import { getCurrentTools, getSystemMessageText, normalizeContext, resolveTranscript } from '../agent/native/messages'
+import { createAssistantMessageEventStream } from '../agent/native/stream'
 import { PLUGIN_LAUNCH_STORAGE_DIAGNOSTIC } from './modelRequestFailure'
 
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
@@ -174,11 +175,18 @@ export function createPluginProvider(models: ExtensionModel[], invoke: (target: 
     })
     return output
   }
-  return createProvider({
+  const catalog = models.map(model => resolveModel(model))
+  return {
     id: providerId,
     name: first.providerName ?? first.extensionName,
     auth: { apiKey: { name: first.providerName ?? first.extensionName, resolve: async () => ({ auth: {}, source: 'plugin runtime' }) } },
-    models: models.map(model => resolveModel(model)),
-    api: { stream, streamSimple: stream },
-  })
+    getModels: () => catalog,
+    getAllModels: () => catalog,
+    stream: (model, context, options) => stream(model, context, {
+      signal: options?.signal,
+      temperature: options?.temperature,
+      maxTokens: options?.maxTokens,
+    }),
+    streamSimple: stream,
+  } satisfies Provider
 }

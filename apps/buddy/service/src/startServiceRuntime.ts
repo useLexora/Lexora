@@ -14,7 +14,6 @@ import { observeLifecycleDiagnostics } from '../../shared/observability/lifecycl
 import { buddyServiceFailureCodeSchema } from '../../shared/runtime/runtimeProtocol'
 import { startBuddyService } from './BuddyService'
 import { DiagnosticForwarder } from './diagnostics/DiagnosticForwarder'
-import { createRunEventLog } from './events/createRunEventLog'
 import { RunEventLogFatalError } from './events/RunEventFailure'
 import { SqliteRunEventLog } from './events/SqliteRunEventLog'
 import { RuntimeNetwork } from './network/runtimeNetwork'
@@ -30,14 +29,15 @@ export interface ServiceRuntimeOptions {
   workspaceRuntimeDevelopmentDirectory?: string
   proxy: RuntimeProxy
   forceEventRecovery?: boolean
-  storageAuthority?: 'legacy_jsonl' | 'sqlite'
+  /** Injected only by the Electron test profile that creates old migration fixtures. */
+  legacyEventFixture?: typeof import('./events/createRunEventLog').createRunEventLog
   platform: RuntimePlatform
   notify: (method: string, params: unknown) => void
   onFatalFailure: (error: unknown) => void
 }
 
 export async function startServiceRuntime(options: ServiceRuntimeOptions) {
-  const { buddyHome } = options
+  const { buddyHome, legacyEventFixture } = options
   const serviceInstanceId = options.serviceInstanceId ?? randomUUID()
   const network = new RuntimeNetwork()
   let database: ReturnType<typeof openBuddyDatabase> | null = null
@@ -83,9 +83,9 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
     })
     const openedDatabase = await host.start('runtime.database', ({ defer }) => {
       const databasePath = resolveBuddyDatabasePath(buddyHome)
-      database = options.storageAuthority === 'sqlite'
-        ? openBuddySqliteDatabase({ databasePath, verifyForeignKeys: options.forceEventRecovery })
-        : openBuddyDatabase({ databasePath })
+      database = legacyEventFixture
+        ? openBuddyDatabase({ databasePath })
+        : openBuddySqliteDatabase({ databasePath, verifyForeignKeys: options.forceEventRecovery })
       defer(closeDatabase)
       const isolation = guardStorageDatabase(database)
       const subscription = isolation.onDidIsolate(error => options.onFatalFailure(error))
@@ -93,12 +93,12 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
       return database
     })
     eventLog = await host.start('runtime.event_log', ({ defer }) => {
-      if (options.storageAuthority === 'sqlite') {
+      if (!legacyEventFixture) {
         const log = new SqliteRunEventLog({ database: openedDatabase, onFatalFailure: options.onFatalFailure, onObserverError: () => record({ event: 'run.observer_failed', level: 'warn' }) })
         defer(() => log.close())
         return log
       }
-      const log = createRunEventLog({
+      const log = legacyEventFixture({
         conversationsDirectory: join(buddyHome, 'conversations'),
         database: openedDatabase,
         onObserverError: error => record({ event: 'run.observer_failed', level: 'warn', errorCode: readDiagnosticErrorCode(error) }),
@@ -135,7 +135,7 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
       serviceHandle = await startBuddyService({
         buddyHome,
         serviceInstanceId,
-        ...(options.storageAuthority === 'sqlite' ? { productIdentity: await readOrCreateProductIdentity(dirname(buddyHome)) } : {}),
+        ...(!legacyEventFixture ? { productIdentity: await readOrCreateProductIdentity(dirname(buddyHome)) } : {}),
         builtinSkillsDirectories: options.builtinSkillsDirectories,
         workspaceRuntimeDevelopmentDirectory: options.workspaceRuntimeDevelopmentDirectory,
         database: openedDatabase,
@@ -145,7 +145,7 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
         lifecycle,
       })
       defer(() => serviceHandle!.dispose())
-      if (options.storageAuthority === 'sqlite')
+      if (!legacyEventFixture)
         defer(startHistoryBackfill(openedDatabase, error => record({ event: 'observer.failed', component: 'runtime.task_history', level: 'warn', errorCode: readDiagnosticErrorCode(error) })))
     })
     return {

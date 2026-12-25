@@ -1,7 +1,6 @@
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddyInProcessExtension } from '../agent/extensions/BuddyInProcessExtension'
 import type { WebCapabilityService } from './WebCapabilityService'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
@@ -54,7 +53,7 @@ export function createWebExtension(options: WebExtensionOptions): BuddyInProcess
     name: 'lexora-web',
     factory(pi) {
       const pages = options.exposeCachePaths === false ? new WebContentPages(options.toolResults) : undefined
-      pi.registerTool(defineTool({
+      pi.registerTool({
         ...WEB_TOOLS.search,
         label: '搜索网页',
         parameters: searchParameters,
@@ -65,8 +64,8 @@ export function createWebExtension(options: WebExtensionOptions): BuddyInProcess
           const { modelUsage, ...result } = await withNetworkAuthorization({ authorizeNetwork: options.authorizeNetwork, toolCallId: _id, toolName: 'lexora_web_search', signal }, () => options.service.search({ ...input, query: input.query.trim(), model: context.model, signal }))
           return { content: [{ type: 'text', text: NOTICE + JSON.stringify(result) }], details: result, ...(modelUsage ? { usage: modelUsage } : {}) }
         },
-      }))
-      pi.registerTool(defineTool({
+      })
+      pi.registerTool({
         ...WEB_TOOLS.fetch,
         label: '读取网页',
         parameters: fetchParameters,
@@ -89,7 +88,7 @@ export function createWebExtension(options: WebExtensionOptions): BuddyInProcess
           const structuredContent = pages ? { ...result, notice: NOTICE.trim() } : undefined
           return { content: [{ type: 'text', text: NOTICE + JSON.stringify(result) }], structuredContent, details }
         },
-      }))
+      })
       pi.on('tool_result', (event) => {
         if (['lexora_web_search', 'lexora_web_fetch'].includes(event.toolName)
           && event.details && typeof event.details === 'object' && 'ok' in event.details && event.details.ok === false) {

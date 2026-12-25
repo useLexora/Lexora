@@ -3,7 +3,7 @@ import type {
   AgentSession,
   CreateAgentSessionOptions,
   LoadExtensionsResult,
-  ModelRuntime,
+  SessionManager,
 } from '@earendil-works/pi-coding-agent'
 import type { BuddyServiceTier } from '../../../../shared/conversation/modelSelection'
 import type { BuddyApprovalPolicy } from '../../../../shared/permissions/approvalPolicy'
@@ -11,6 +11,7 @@ import type { BuddyExecutionProfile } from '../../../../shared/permissions/execu
 import type { ImageReadingMaterialWriter } from '../../images/ImageReadingMaterialStore'
 import type { ImageReader } from '../../images/ImageReadingService'
 import type { ExecutionPermissionSettings } from '../../permissions/permissionContract'
+import type { BuddyModelRuntime } from '../../providers/nativeModelRuntime'
 import type { BuddyInputReferenceV1 } from '../context/BuddyInputReference'
 import type { BuddyInProcessExtension } from '../extensions/BuddyInProcessExtension'
 import type { BuddySessionResources } from '../resources/BuddySessionResources'
@@ -20,15 +21,9 @@ import { realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import process from 'node:process'
-import {
-  calculateContextTokens,
-  convertToLlm,
-  createAgentSession,
-  getLatestCompactionEntry,
-  SessionManager,
-} from '@earendil-works/pi-coding-agent'
 import { containsCanonicalPath } from '../../../../platform/filesystem/filePaths'
 import { conversationImageDirectory, ImageBlobStore } from '../../attachments/ImageBlobStore'
+import { markStandardPayload } from '../../providers/nativePayload'
 import { buildBuddyRequestContext } from '../context/buildBuddyRequestContext'
 import { createEstimatedContextUsage } from '../context/contextUsageBreakdown'
 import { prepareBuddyInputHistory } from '../context/prepareBuddyInputHistory'
@@ -39,6 +34,10 @@ import {
   isPiShellToolName,
 } from '../extensions/piBuiltinTools'
 import { createToolMediaExtension, materializeToolMedia } from '../extensions/toolMediaExtension'
+import { createNativeSession } from '../native/host'
+import { preloadJournal } from '../native/journal'
+import { ensureNativeManager, getNativeJournal, NativeSessionManager, projectNativeSession } from '../native/manager'
+import { convertMessages, installNativeSession, projectBranch, releaseNativeSession, restoreNativeSession } from '../native/session'
 import {
   createBuddyResourceLoader,
   createBuddySettingsManager,
@@ -48,6 +47,7 @@ import {
   BuddySessionCreationError,
 } from './BuddySessionErrors'
 import { installBuddySystemSections } from './installBuddySystemSections'
+import { withTextConverter } from './PiRequestMaterializer'
 
 const sessionIdentityPattern = /^[A-Z0-9][\w-]{0,127}$/i
 
@@ -64,16 +64,19 @@ export interface CreateBuddySessionOptions {
   canonicalRoot: string
   conversationsDirectory: string
   conversationId: string
+  threadId?: string
   cwd: string
   executionProfile: BuddyExecutionProfile
   getServiceTier?: () => BuddyServiceTier | null
   model?: Model<Api>
-  modelRuntime: ModelRuntime
+  modelRuntime: BuddyModelRuntime
   platform?: NodeJS.Platform
   inProcessExtensions: readonly BuddyInProcessExtension[]
   resources: BuddySessionResources
   thinkingLevel?: CreateAgentSessionOptions['thinkingLevel']
 }
+
+export { NativeSessionManager as BuddySessionManager }
 
 export interface CreatedBuddySession {
   extensionsResult: LoadExtensionsResult
@@ -99,23 +102,35 @@ export async function createBuddySession(
     throw new BuddySessionCreationError()
 
   const agentDir = resolve(options.agentDir)
-  const canonicalSessionDir = await realpath(join(resolve(options.conversationsDirectory), options.conversationId, 'session'))
-  const { sessionManager } = options
-  const piSessionFile = sessionManager.getSessionFile()
-  if (!piSessionFile || !containsCanonicalPath(canonicalSessionDir, resolve(piSessionFile)))
+  const piSessionFile = options.sessionManager.getSessionFile()
+  if (!piSessionFile)
     throw new BuddySessionCreationError()
-  const resumed = sessionManager.getEntries().some(entry => entry.type === 'message')
+  const owner = NativeSessionManager.owner(options.sessionManager)
+  let canonicalSessionDir = ''
+  if (owner) {
+    if (owner.conversationId !== options.conversationId || owner.threadId !== options.threadId)
+      throw new BuddySessionCreationError()
+  }
+  else {
+    canonicalSessionDir = await realpath(join(resolve(options.conversationsDirectory), options.conversationId, 'session'))
+    if (!containsCanonicalPath(canonicalSessionDir, resolve(piSessionFile)))
+      throw new BuddySessionCreationError()
+  }
+  const sessionManager = ensureNativeManager(options.sessionManager)
+  const resumed = NativeSessionManager.hasMessages(sessionManager)
 
+  const preload = resumed ? preloadJournal(sessionManager, canonicalSessionDir) : undefined
   const result = await createConfiguredBuddySession(options, {
     agentDir,
     cwd,
     sessionManager,
+    preload,
     sessionStartEvent: {
       type: 'session_start',
       reason: resumed ? 'resume' : 'startup',
       previousSessionFile: resumed ? piSessionFile : undefined,
     },
-  })
+  }).finally(() => preload?.close())
   const shutdown = createSessionShutdown(result.session)
 
   return {
@@ -142,10 +157,14 @@ export async function createBuddyContextSnapshot(
 
   const agentDir = resolve(options.agentDir)
   const persistedSession = options.sessionManager
-  const persistedContextUsageUnknown = hasUnknownPostCompactionUsage(persistedSession)
-  const recoveryMessages = convertToLlm(prepareBuddyInputHistory(persistedSession.buildSessionContext().messages))
-  const sessionManager = SessionManager.inMemory(cwd)
-  const discovery = readToolDiscoveryState(persistedSession.getBranch())
+  const native = projectNativeSession(persistedSession)
+  const branch = native?.branch ?? persistedSession.getBranch()
+  const persisted = native ?? await projectBranch(branch)
+  if (persisted.unknownUsage)
+    return null
+  const recoveryMessages = await convertMessages(prepareBuddyInputHistory(persisted.messages))
+  const sessionManager = NativeSessionManager.inMemory(cwd)
+  const discovery = readToolDiscoveryState(branch)
   if (discovery)
     sessionManager.appendCustomEntry(TOOL_DISCOVERY_STATE, discovery)
   for (const message of recoveryMessages)
@@ -157,14 +176,11 @@ export async function createBuddyContextSnapshot(
     sessionManager,
     sessionStartEvent: {
       type: 'session_start',
-      reason: persistedSession.getEntries().some(entry => entry.type === 'message') ? 'resume' : 'startup',
+      reason: NativeSessionManager.hasMessages(persistedSession) ? 'resume' : 'startup',
       previousSessionFile: persistedSession.getSessionFile(),
     },
   })
   try {
-    if (persistedContextUsageUnknown)
-      return null
-
     const tools = result.session.agent.state.tools.map(tool => ({
       constrainedSampling: tool.constrainedSampling,
       description: tool.description,
@@ -176,7 +192,7 @@ export async function createBuddyContextSnapshot(
       prompt.cwd = options.resources.linux.cwd
     }
     let requestContext = buildBuddyRequestContext({
-      messages: convertToLlm(prepareBuddyInputHistory(result.session.messages)).filter(message => message.role !== 'system'),
+      messages: (await convertMessages(prepareBuddyInputHistory(result.session.messages))).filter(message => message.role !== 'system'),
       systemPrompt: result.session.systemPrompt,
       tools,
     }, result.session.getAllTools(), !!options.resources.linux)
@@ -184,30 +200,13 @@ export async function createBuddyContextSnapshot(
     requestContext = withRequestSystemSection(requestContext, 'buddy_permissions', createPermissionPrompt(options.getPermissionSettings?.() ?? options, options.platform, tools.map(tool => tool.name), options.resources.linux))
     requestContext = {
       ...requestContext,
-      messages: convertToLlm(await result.session.agent.transformContext?.(requestContext.messages, new AbortController().signal) ?? requestContext.messages),
+      messages: await convertMessages(await result.session.agent.transformContext?.(requestContext.messages, new AbortController().signal) ?? requestContext.messages),
     }
     return createEstimatedContextUsage(requestContext)
   }
   finally {
     await createSessionShutdown(result.session)('quit')
   }
-}
-
-function hasUnknownPostCompactionUsage(sessionManager: SessionManager): boolean {
-  const branch = sessionManager.getBranch()
-  const latestCompaction = getLatestCompactionEntry(branch)
-  if (!latestCompaction)
-    return false
-
-  const compactionIndex = branch.lastIndexOf(latestCompaction)
-  return !branch.slice(compactionIndex + 1).some((entry) => {
-    if (entry.type !== 'message' || entry.message.role !== 'assistant')
-      return false
-    const message = entry.message
-    return message.stopReason !== 'aborted'
-      && message.stopReason !== 'error'
-      && calculateContextTokens(message.usage) > 0
-  })
 }
 
 function createSessionShutdown(
@@ -217,12 +216,15 @@ function createSessionShutdown(
   return (reason) => {
     shutdown ??= (async () => {
       try {
+        if (!session.isIdle || session.isCompacting)
+          await session.abort()
         await session.extensionRunner.emit({
           reason: reason === 'resource-change' || reason === 'invalidate' ? 'reload' : 'quit',
           type: 'session_shutdown',
         })
       }
       finally {
+        releaseNativeSession(session)
         session.dispose()
       }
     })()
@@ -231,6 +233,7 @@ function createSessionShutdown(
 }
 
 interface ConfiguredBuddySessionRuntime {
+  preload?: ReturnType<typeof preloadJournal>
   agentDir: string
   cwd: string
   sessionManager: SessionManager
@@ -263,14 +266,12 @@ async function createConfiguredBuddySession(
     settingsManager,
   })
   const linux = options.resources.linux
-  const result = await createAgentSession({
-    ...linux
-      ? {
-          noTools: 'builtin' as const,
-          tools: resourceLoader.getExtensions().extensions.flatMap(extension => [...extension.tools.keys()]),
-        }
-      : {},
-    agentDir: runtime.agentDir,
+  const journal = getNativeJournal(runtime.sessionManager)
+  if (!journal)
+    throw new BuddySessionCreationError()
+  const result = createNativeSession({
+    nativeSession: journal.driver,
+    linux: !!linux,
     cwd: runtime.cwd,
     model: options.model,
     modelRuntime: options.modelRuntime,
@@ -281,8 +282,13 @@ async function createConfiguredBuddySession(
     thinkingLevel: options.thinkingLevel,
   })
   const platform = options.platform ?? process.platform
-  const convertMessages = result.session.agent.convertToLlm
-  result.session.agent.convertToLlm = async messages => convertMessages(await materializeToolMedia(messages, imageStore))
+  const filterImages = result.session.agent.convertToLlm
+  const applyImagePolicy = (messages: Awaited<ReturnType<typeof filterImages>>) =>
+    settingsManager.getBlockImages() ? filterImages(messages) : messages
+  result.session.agent.convertToLlm = withTextConverter(
+    async messages => applyImagePolicy(await convertMessages(await materializeToolMedia(messages, imageStore))),
+    applyImagePolicy,
+  )
   if (!linux) {
     result.session.setActiveToolsByName([...new Set([
       ...result.session.getActiveToolNames().filter(toolName => !isPiShellToolName(toolName)),
@@ -290,7 +296,10 @@ async function createConfiguredBuddySession(
     ])])
   }
   try {
+    if (runtime.sessionStartEvent.reason === 'resume')
+      await restoreNativeSession(result.session, runtime.preload)
     await result.session.bindExtensions({ mode: 'rpc' })
+    installNativeSession(result.session)
   }
   catch (error) {
     await createSessionShutdown(result.session)('quit')
@@ -306,6 +315,10 @@ async function createConfiguredBuddySession(
       options.getServiceTier?.() ?? null,
     ) ?? previousPayload
   }
+  markStandardPayload(result.session.agent.onPayload, model =>
+    !result.session.extensionRunner.hasHandlers('before_provider_request')
+    && model.api !== 'openai-codex-responses'
+    && (model.api !== 'openai-responses' || !options.getServiceTier?.()))
   return result
 }
 

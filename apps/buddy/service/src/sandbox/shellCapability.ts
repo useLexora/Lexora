@@ -11,7 +11,6 @@ import type { ShellExecution } from './shellExecution'
 import type { ShellSandboxClient } from './ShellSandboxClient'
 import type { SelectedShell, ShellSelection } from './ShellSelection'
 import { Buffer } from 'node:buffer'
-import { createBashToolDefinition, createPowerShellToolDefinition, defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { currentPlatform } from '../../../platform/currentPlatform'
@@ -23,6 +22,7 @@ import { ApprovalCancelledError, ApprovalExpiredError } from '../approvals/Appro
 import { runNativeShell } from './runNativeShell'
 import { resolveShellCallExecution, WINDOWS_SANDBOX_FILESYSTEM_LIMITS } from './shellExecution'
 import { SHELL_COMMAND_DISCLOSURE, SHELL_COMMAND_TOOL_NAME, SYSTEM_SHELL_ID } from './ShellSelection'
+import { createBashToolDefinition, createPowerShellToolDefinition } from './shellTool'
 
 export const SHELL_SANDBOX_EXTENSION = 'lexora-shell-sandbox'
 
@@ -275,7 +275,7 @@ export function createShellCapability(options: {
           pi.registerTool(controlled())
           if (shells) {
             const prompt = createShellPrompt(execution, SHELL_COMMAND_TOOL_NAME, networkBoundary)
-            pi.registerTool(defineTool({
+            pi.registerTool({
               name: SHELL_COMMAND_TOOL_NAME,
               label: 'Shell command',
               description: `Execute a command using an enabled detected local Shell. ${prompt.description}${selectionDescription}`,
@@ -290,7 +290,7 @@ export function createShellCapability(options: {
                   throw new Error('VALIDATION_FAILED')
                 return controlled(selected).execute(toolCallId, parameters, signal, onUpdate, context)
               },
-            }))
+            })
           }
           registeredProfile = execution.profile
         }
@@ -317,7 +317,7 @@ export function createShellCapability(options: {
             return withShellMetadata(createNative(selected, () => run.onToolExecutionPhase?.({ toolCallId, toolName: 'lexora_host_shell', phase: 'executing', executionBasis: 'dispatch' })), selected).execute(toolCallId, parameters, executionSignal, onUpdate, context)
           },
         })
-        pi.registerTool(defineTool({
+        pi.registerTool({
           name: 'lexora_authorize_directory',
           label: 'Authorize a directory',
           description: 'Request access to one existing directory for isolated shell commands. Ordinary reads do not require approval. Request write only when the task requires creating, editing or deleting files outside existing writable directories. Explain why access is needed. Write includes read. Additional write authorization expires at run completion, cancellation or restart. Windows may retain read-access preparation and ACL material; the native filesystem limits still apply. This tool does not authorize other tools or change saved conversation/Space permissions. Do not bypass credential restrictions. Read-only mode cannot grant write access.',
@@ -327,7 +327,7 @@ export function createShellCapability(options: {
             const result = { authorizedDirectories: directories, scope: 'run', appliesTo: 'sandbox-shell' }
             return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result }
           },
-        }))
+        })
       },
     },
   }

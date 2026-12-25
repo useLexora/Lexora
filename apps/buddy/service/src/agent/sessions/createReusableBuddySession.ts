@@ -16,7 +16,6 @@ import type { BuddyExtensionRunContextStore } from '../extensions/BuddyExtension
 import type { PiInputMaterialization } from './PiRequestMaterializer'
 import type { BuddySessionModelSelection, BuddySessionShutdownReason, ReusableBuddySession } from './ReusableBuddySession'
 import type { BuddyConversationTreeCursor } from './tree/BuddyConversationTree'
-import { prepareCompaction } from '@earendil-works/pi-coding-agent'
 import { BUDDY_DEFAULT_THINKING_LEVEL } from '../../../../shared/conversation/modelSelection'
 import { copyEventSnapshot } from '../../../../shared/events/eventSnapshot'
 import { DEFAULT_RUNTIME_PREFERENCES } from '../../../../shared/runtime/runtimePreferences'
@@ -24,6 +23,8 @@ import { BuddyAgentRunError } from '../../runs/runError'
 import { SkillError } from '../../skills/skillFiles'
 import { createBuddyInputReferenceMessage, readBuddyInputReference } from '../context/BuddyInputReference'
 import { createContextUsageBreakdown, createEstimatedContextUsage } from '../context/contextUsageBreakdown'
+import { appendContextBatch } from '../native/manager'
+import { prepareCompaction } from '../native/messages'
 import { getBuddyCacheWarmingStatus } from './getBuddyCacheWarmingStatus'
 import { PiRequestMaterializer } from './PiRequestMaterializer'
 import { PiSessionMailbox } from './PiSessionMailbox'
@@ -97,11 +98,12 @@ export function createReusableBuddySession(
       if (completedTurn && previousModel !== session.model) {
         const next = await prepareNextTurn?.({ ...completedTurn, context: request.context }, signal)
         if (next) {
-          for (const message of next.messages ?? []) {
+          const drafts = (next.messages ?? []).map((message) => {
             if (message.role !== 'system')
               throw new Error('Continuation preparation must produce system messages')
-            session.sessionManager.appendMessage(message)
-          }
+            return { type: 'message' as const, message }
+          })
+          appendContextBatch(session.sessionManager, drafts)
           session.refreshContext()
           request = {
             context: { ...(next.context ?? request.context), messages: session.messages },
@@ -215,6 +217,7 @@ export function createReusableBuddySession(
     })
   }
   const materializer = new PiRequestMaterializer({
+    sessionManager: session.sessionManager,
     hasPendingInput: () => options.inputReferences.pending !== null,
     convertToLlm: session.agent.convertToLlm,
     streamFunction: session.agent.streamFunction,

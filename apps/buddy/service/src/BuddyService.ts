@@ -136,7 +136,6 @@ import { createBuddyCapabilityFactory } from './createBuddyCapabilityFactory'
 import { DirectoryGrantService } from './directories/DirectoryGrantService'
 import { observeRunDiagnostics } from './events/observeRunDiagnostics'
 import { RunEventCorruptionError } from './events/RunEventFailure'
-import { RunEventLog } from './events/RunEventLog'
 import { SqliteRunEventLog } from './events/SqliteRunEventLog'
 import { LocalDocumentFileService, registerLocalDocumentRpc } from './files/LocalDocumentFileService'
 import { registerTaskFileRpc } from './files/registerTaskFileRpc'
@@ -373,6 +372,8 @@ export async function startBuddyService(
     const chatQueue = createChatQueueRepository(options.database)
     const executionRecords = createExecutionRepository(options.database)
     const threads = createThreadBindingRepository(options.database)
+    if (commandContext && !threads.sessionTrees)
+      throw new Error('SQLite session tree storage is not initialized')
     const treeRepository = createConversationTreeRepository(options.database)
     await host.start('runtime.run_diagnostics', ({ defer }) => {
       const subscription = observeRunDiagnostics(options.eventLog, runs, record)
@@ -536,6 +537,7 @@ export async function startBuddyService(
       eventLog: options.eventLog,
       lifecycle: runLifecycleService,
       inspectCommittedCompaction: run => inspectCommittedPiCompaction({
+        sessionTrees: threads.sessionTrees,
         runId: run.id,
         threadId: run.threadId,
         branchId: run.branchId,
@@ -1293,7 +1295,7 @@ export async function startBuddyService(
           chatQueue.pause(conversationId)
           await extensionActions.cancelAndWait(conversationId)
         },
-        purge: id => changeCaptureService.withConversationPurge(id, () => attachmentService.withStorageScope(() => options.eventLog instanceof RunEventLog
+        purge: id => changeCaptureService.withConversationPurge(id, () => attachmentService.withStorageScope(() => options.eventLog.withConversationPurge
           ? options.eventLog.withConversationPurge(id, () => conversationPurge.purge(id))
           : conversationPurge.purge(id))),
         onObserverError: () => record({ event: 'task.deletion_observer_failed', level: 'warn' }),

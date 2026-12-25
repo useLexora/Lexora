@@ -2,7 +2,6 @@ import type { JsonObject } from '@earendil-works/pi-ai'
 import type { Static } from 'typebox'
 import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { SessionToolResults } from './SessionToolResults'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Check } from 'typebox/value'
 import { readTextMaterialPage, TEXT_MATERIAL_READ_MAX_BYTES } from '../../../shared/conversation/textMaterialRead'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
@@ -73,7 +72,7 @@ export function createToolResultCapability(context: BuddyCapabilityContext, resu
           pi.on('agent_end', copy.clear)
           pi.on('session_shutdown', copy.clear)
         }
-        pi.registerTool(defineTool<typeof resultReadParameters, unknown>({
+        pi.registerTool<typeof resultReadParameters, unknown>({
           ...read,
           label: 'Read a temporary tool result',
           description: 'Read a bounded text page or inspect an image from this role on the current session branch. Use nextOffset until complete. The reference expires upon session disposal, eviction or timeout. Does not access arbitrary files, copy data into the workspace or rerun the source tool.',
@@ -136,7 +135,7 @@ export function createToolResultCapability(context: BuddyCapabilityContext, resu
               throw new Error(toolResultError(error))
             }
           },
-        }))
+        })
       },
     },
   }

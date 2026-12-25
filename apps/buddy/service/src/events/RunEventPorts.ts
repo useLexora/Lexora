@@ -52,5 +52,6 @@ export interface RunEventAvailability {
 
 export interface RunEventLogPort
   extends RunEventAvailability, RunEventMaintenance, RunEventReader, RunEventWriter, RunEventObservation {
+  withConversationPurge?: <T>(conversationId: string, operation: () => Promise<T>) => Promise<T>
   readonly onDidQuarantine: Event<Readonly<RunEventRecoveryFailure>>
 }

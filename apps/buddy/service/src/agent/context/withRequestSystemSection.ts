@@ -1,5 +1,5 @@
 import type { TranscriptContext } from '@earendil-works/pi-ai'
-import { getCurrentSystemMessage, normalizeContext } from '@earendil-works/pi-ai'
+import { getCurrentSystemMessage, normalizeContext } from '../native/messages'
 
 export function withRequestSystemSection(context: TranscriptContext, name: string, content: string): TranscriptContext {
   const value = content ? `<${name}>\n${content}\n</${name}>` : null

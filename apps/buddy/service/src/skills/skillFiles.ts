@@ -2,8 +2,8 @@ import type { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { lstat, readdir, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
-import { parseFrontmatter } from '@earendil-works/pi-coding-agent'
 import { readBoundedFile } from '../../../platform/filesystem/boundedFile'
+import { parseFrontmatter } from './skillMetadata'
 
 export const MAX_SKILL_BYTES = 256 * 1024
 export const MAX_SKILL_PACKAGE_BYTES = 64 * 1024 * 1024
@@ -159,7 +159,7 @@ export function parseSkillDocument(path: string, content: Buffer, paths = { base
   const text = content.toString('utf8')
   let parsed: { frontmatter: Record<string, unknown>, body: string }
   try {
-    parsed = parseFrontmatter<Record<string, unknown>>(text)
+    parsed = parseFrontmatter(text)
   }
   catch { parsed = { frontmatter: {}, body: text } }
   const { frontmatter, body } = parsed

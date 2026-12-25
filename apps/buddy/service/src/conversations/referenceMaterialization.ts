@@ -1,9 +1,8 @@
-import type { ToolCallEvent } from '@earendil-works/pi-coding-agent'
+import type { ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { Static } from 'typebox'
 import type { BuddyCapabilityContext } from '../agent/extensions/BuddyCapability'
 import type { BuddyToolClassification } from '../approvals/toolClassification'
 import type { ReferenceSnapshotAccess } from './ReferenceSnapshotAccess'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Check } from 'typebox/value'
 import { linuxWorkspaceKey } from '../../../shared/spaces/linuxWorkspace'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
@@ -92,7 +91,7 @@ export function createReferenceMaterialization(access: ReferenceSnapshotAccess, 
         },
       }
     },
-    tool: defineTool({
+    tool: {
       ...tool,
       label: 'Copy attached file to Linux workspace',
       description: 'On explicit user request, copy a saved attachment or version-bound desktop file from this branch to a new Linux workspace file. Pass sourceMessageId and referenceId from the input or lexora_reference_list. No overwrite.',
@@ -149,7 +148,7 @@ export function createReferenceMaterialization(access: ReferenceSnapshotAccess, 
           throw workspaceCopyFailure(error, active, 'REFERENCE_MATERIALIZATION_FAILED')
         }
       },
-    }),
+    } satisfies ToolDefinition<typeof referenceMaterializeParameters>,
   }
 }
 

@@ -1,13 +1,11 @@
 import type { Usage } from '@earendil-works/pi-ai'
+import type { SessionTreeRepository } from '../../../storage/sessionTreeRepository'
 import { createHash } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, resolve } from 'node:path'
-import {
-  estimateTokens,
-  getLatestCompactionEntry,
-  SessionManager,
-} from '@earendil-works/pi-coding-agent'
 import { containsCanonicalPath } from '../../../../../platform/filesystem/filePaths'
+import { NativeSessionManager } from '../../native/manager'
+import { estimateTokens } from '../../native/messages'
 import {
   BuddySessionCreationError,
   isMissingBuddySessionFile,
@@ -15,10 +13,12 @@ import {
 } from '../BuddySessionErrors'
 
 import { readCheckpoint } from '../tree/BuddyTreeStore'
+import { readStoredSession } from '../tree/storedSession'
 
 const sessionIdentityPattern = /^[A-Z0-9][\w-]{0,127}$/i
 
 export interface InspectCommittedPiCompactionOptions {
+  sessionTrees?: SessionTreeRepository
   runId?: string
   threadId?: string
   branchId: string
@@ -41,35 +41,26 @@ export async function inspectCommittedPiCompaction(
 ): Promise<CommittedPiCompactionEvidence | null> {
   validateIdentity(options.conversationId)
   validateIdentity(options.branchId)
-  const base = resolve(options.conversationsDirectory, options.conversationId, 'session')
-  const file = resolve(options.piSessionFile)
-  const threadDirectory = options.threadId
-    ? resolve(base, 'threads', createHash('sha256').update(options.threadId).digest('hex'))
-    : null
-  const threaded = containsCanonicalPath(resolve(base, 'threads'), file)
-  const sessionDirectory = threaded ? threadDirectory : base
-  if (!isAbsolute(options.piSessionFile) || !options.piSessionFile.endsWith('.jsonl')
-    || !sessionDirectory || !containsCanonicalPath(sessionDirectory, file)) {
-    throw new BuddySessionCreationError()
-  }
-
   try {
-    const [canonicalSessionDirectory, canonicalSessionFile] = await Promise.all([
-      realpath(sessionDirectory),
-      realpath(options.piSessionFile),
-    ])
-    if (!containsCanonicalPath(canonicalSessionDirectory, canonicalSessionFile))
-      throw new BuddySessionCreationError()
-    const manager = SessionManager.open(canonicalSessionFile, canonicalSessionDirectory)
+    const source = options.sessionTrees
+      ? {
+          manager: readStoredSession({ repository: options.sessionTrees, conversationId: options.conversationId, threadId: options.threadId }, options.piSessionFile),
+          threaded: false,
+          allowRootless: true,
+        }
+      : await fileSource(options)
+    const { manager, threaded, allowRootless } = source
+    if (!manager)
+      return null
     const roots = manager.getEntries().filter(entry => entry.type === 'custom' && entry.customType === 'lexora.conversation.root.v1')
     if (roots.length) {
       if (!roots.some(entry => entry.type === 'custom' && entry.data && typeof entry.data === 'object'
         && 'conversationId' in entry.data && entry.data.conversationId === options.conversationId
-        && (!threaded || ('threadId' in entry.data && entry.data.threadId === options.threadId)))) {
+        && ('threadId' in entry.data ? entry.data.threadId === options.threadId : !threaded))) {
         throw new BuddySessionCreationError()
       }
     }
-    else if (threaded || dirname(canonicalSessionFile) !== resolve(canonicalSessionDirectory, options.branchId)) {
+    else if (!allowRootless) {
       throw new BuddySessionCreationError()
     }
     if (options.runId && roots.length) {
@@ -85,7 +76,7 @@ export async function inspectCommittedPiCompaction(
         return null
     }
     const branch = manager.getBranch()
-    const compaction = getLatestCompactionEntry(branch)
+    const compaction = branch.findLast(entry => entry.type === 'compaction')
     if (options.runId && compaction && roots.length) {
       const before = branch.findIndex((entry) => {
         const checkpoint = readCheckpoint(entry)
@@ -111,7 +102,7 @@ export async function inspectCommittedPiCompaction(
     }
   }
   catch (error) {
-    if (error instanceof BuddySessionCreationError)
+    if (options.sessionTrees || error instanceof BuddySessionCreationError)
       throw error
     if (isMissingBuddySessionFile(error))
       return null
@@ -120,6 +111,29 @@ export async function inspectCommittedPiCompaction(
       throw storageError
     return null
   }
+}
+
+async function fileSource(options: InspectCommittedPiCompactionOptions) {
+  const base = resolve(options.conversationsDirectory, options.conversationId, 'session')
+  const file = resolve(options.piSessionFile)
+  const threadDirectory = options.threadId
+    ? resolve(base, 'threads', createHash('sha256').update(options.threadId).digest('hex'))
+    : null
+  const threaded = containsCanonicalPath(resolve(base, 'threads'), file)
+  const sessionDirectory = threaded ? threadDirectory : base
+  if (!isAbsolute(options.piSessionFile) || !options.piSessionFile.endsWith('.jsonl')
+    || !sessionDirectory || !containsCanonicalPath(sessionDirectory, file)) {
+    throw new BuddySessionCreationError()
+  }
+
+  const [canonicalSessionDirectory, canonicalSessionFile] = await Promise.all([
+    realpath(sessionDirectory),
+    realpath(options.piSessionFile),
+  ])
+  if (!containsCanonicalPath(canonicalSessionDirectory, canonicalSessionFile))
+    throw new BuddySessionCreationError()
+  const manager = NativeSessionManager.snapshot(canonicalSessionFile)
+  return { manager, threaded, allowRootless: !threaded && dirname(canonicalSessionFile) === resolve(canonicalSessionDirectory, options.branchId) }
 }
 
 function validateIdentity(value: string): void {

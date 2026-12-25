@@ -1,21 +1,28 @@
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import type { CodemodeJsonSchema } from '@earendil-works/pi-codemode'
+import type { createCodemodeExtension, ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import type { CodemodeMode } from '../../../../shared/runtime/runtimePreferences'
 import type { BuddyCapability } from './BuddyCapability'
-import { createCodemodeExtension, createCodemodeSection } from '@earendil-works/pi-coding-agent'
+import { describeToolOutput, toCodemodeIdentifier } from '@earendil-works/pi-codemode/declarations'
+import { CODEMODE_DESCRIPTION, codemodeSection } from '@earendil-works/pi-codemode/discovery'
+import { CODEMODE_SOURCE_GRAMMAR } from '@earendil-works/pi-codemode/source'
+import { Type } from 'typebox'
+import { codemodeCatalog } from './codemodeCatalog'
 
 export const CODEMODE_EXTENSION = 'lexora-codemode'
 export const CODEMODE_TOOL_NAME = 'codemode'
 
 export function resolveCodemodeCatalog(pi: ExtensionAPI, active: ReadonlySet<string>, mode: CodemodeMode) {
   if (mode === 'off' || !active.has(CODEMODE_TOOL_NAME))
-    return { declared: active, section: null }
+    return { declared: active, section: null, catalog: undefined }
 
   const tools = pi.getAllTools()
-  const catalog = createCodemodeSection(tools, pi.getPendingNamespaces(), active, mode, pi.getSettings().codemode?.inlineBudget ?? 0)
+  const direct = new Set(tools.filter(tool => mode === 'only' && tool.exposure === 'direct' && active.has(tool.name)).map(tool => tool.name))
+  const scripted = tools.filter(tool => tool.exposure === 'codemode' || tool.exposure === 'deferred' || direct.has(tool.name))
+  const catalog = codemodeSection(codemodeCatalog(scripted), pi.getSettings().codemode?.inlineBudget ?? 0, direct)
   const declared = mode === 'only'
     ? new Set(tools.filter(tool => tool.exposure === 'model-only' && active.has(tool.name)).map(tool => tool.name))
     : active
-  return { declared, section: catalog ? `<codemode>\n${catalog}\n</codemode>` : null }
+  return { declared, catalog, section: catalog ? `<codemode>\n${catalog}\n</codemode>` : null }
 }
 
 export class CodemodeCleanupIncompleteError extends Error {
@@ -25,7 +32,7 @@ export class CodemodeCleanupIncompleteError extends Error {
   }
 }
 
-type CodemodeRuntimeOptions = NonNullable<Parameters<typeof createCodemodeExtension>[0]>['runtime']
+export type CodemodeRuntimeOptions = NonNullable<NonNullable<Parameters<typeof createCodemodeExtension>[0]>['runtime']>
 
 export function createCodemodeCapability(
   getMode: () => CodemodeMode,
@@ -37,24 +44,20 @@ export function createCodemodeCapability(
     if (poisoned)
       throw new CodemodeCleanupIncompleteError()
   }
-  const extension = createCodemodeExtension({
-    get mode() { return getMode() === 'only' ? 'only' : 'on' },
-    models: false,
-    runtime: {
-      computeTimeoutMs: 30_000,
-      maxPendingToolCalls: 16,
-      maxQueuedToolCalls: 128,
-      ...runtime,
-      onCleanupIncomplete(cleanup) {
-        poisoned = true
-        pending++
-        void cleanup.then(() => {
-          pending--
-        })
-        runtime?.onCleanupIncomplete?.(cleanup)
-      },
+  const options: CodemodeRuntimeOptions = {
+    computeTimeoutMs: 30_000,
+    maxPendingToolCalls: 16,
+    maxQueuedToolCalls: 128,
+    ...runtime,
+    onCleanupIncomplete(cleanup) {
+      poisoned = true
+      pending++
+      void cleanup.then(() => {
+        pending--
+      })
+      runtime?.onCleanupIncomplete?.(cleanup)
     },
-  })
+  }
   return {
     assertReady,
     dispose() {
@@ -65,7 +68,38 @@ export function createCodemodeCapability(
       name: CODEMODE_EXTENSION,
       factory(pi) {
         pi.on('tool_call', () => poisoned ? { block: true, reason: new CodemodeCleanupIncompleteError().message } : undefined)
-        return extension(pi)
+        pi.registerTool({
+          name: CODEMODE_TOOL_NAME,
+          label: CODEMODE_TOOL_NAME,
+          defaultActive: false,
+          description: CODEMODE_DESCRIPTION,
+          exposure: 'model-only',
+          parameters: Type.Object({ code: Type.String({ description: 'Raw JavaScript source.' }) }),
+          constrainedSampling: { type: 'grammar', variants: { openai_lark: CODEMODE_SOURCE_GRAMMAR } },
+          promptSnippet: 'Run JavaScript that calls other tools',
+          promptGuidelines: [
+            'Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.',
+          ],
+          reachesTools: () => [],
+          prepareLoadout({ callable, declared, getExposure }) {
+            const names = new Set(callable.map(tool => tool.name))
+            const direct = declared.filter(tool => names.has(tool.name) && getExposure(tool.name) === 'direct')
+            if (getMode() === 'only')
+              return { hiddenDeclarations: direct.map(tool => tool.name) }
+            const descriptions: Record<string, string> = {}
+            for (const tool of direct) {
+              const output = describeToolOutput(tool.name, (tool.outputSchema ?? { type: 'string' }) as CodemodeJsonSchema)
+              if (output !== undefined)
+                descriptions[tool.name] = `${tool.description.trim()}\n\nCodemode: \`tools.${toCodemodeIdentifier(tool.name)}(args)\` resolves to ${output}.`
+            }
+            return { descriptions }
+          },
+          async execute(id, { code }, signal, update, context) {
+            assertReady()
+            const { runCodemode } = await import('./runCodemode')
+            return runCodemode(pi, context, options, id, code, signal, update)
+          },
+        })
       },
     },
     classify: event => event.toolName === CODEMODE_TOOL_NAME ? { access: 'read', paths: [] } : null,

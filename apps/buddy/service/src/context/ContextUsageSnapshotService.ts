@@ -17,10 +17,10 @@ import type { ComposerDraftRepository } from '../storage/composerDraftRepository
 import type { ConversationRepository } from '../storage/conversationRepository'
 import type { RunRepository } from '../storage/runRepository'
 import type { ThreadBindingRepository } from '../storage/threadBindingRepository'
-import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { contextUsageSnapshotSchema } from '../../../shared/conversation/contextApi'
 import { DEFAULT_RUNTIME_PREFERENCES } from '../../../shared/runtime/runtimePreferences'
 import { createBuddySessionExtensions } from '../agent/extensions/createBuddySessionExtensions'
+import { NativeSessionManager } from '../agent/native/manager'
 import { createBuddyContextSnapshot } from '../agent/sessions/createBuddySession'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { actorThreadId } from '../storage/threadBindingRepository'
@@ -201,7 +201,7 @@ export class ContextUsageSnapshotService implements ContextUsageSnapshotReader {
         ? followup
           ? await this.#options.tree.snapshot(conversation.id, branchId, blueprint.canonicalRoot, source!.runId!, 'after', threadId!, source!.id)
           : await this.#options.tree.preview(conversation.id, branchId, blueprint.canonicalRoot, threadId!)
-        : SessionManager.inMemory(blueprint.canonicalRoot)
+        : NativeSessionManager.inMemory(blueprint.canonicalRoot)
       if (!sessionManager)
         return { ...identity, status: 'pending', reason: 'unavailable' }
       const snapshot = await createBuddyContextSnapshot({

@@ -10,13 +10,14 @@ import { acquireStorageRootLease, assertStorageRootLease } from '../../../../pla
 import { hashStorageFile } from '../../../../platform/storage/storageTree'
 import { createAttachmentPersistenceRepository } from '../attachmentPersistenceRepository'
 import { openBuddyMigrationCandidate } from '../database'
-import { relocateDatabaseReferences, relocateProfileJournals, relocateStructuredPaths, verifyProfileReferences } from '../relocateProfileReferences'
+import { relocateDatabaseReferences, relocateJournalRecord, relocateProfileJournals, relocateStructuredPaths, verifyProfileReferences } from '../relocateProfileReferences'
 import { withTransaction } from '../transaction'
 import { checkpointEvidence, legacyEventPath, readLegacyCheckpoints, verifySparseCheckpoints } from './legacyRunCheckpoints'
 import { importLegacyRunHistory, PERSISTENCE_MIGRATION_ID, PersistenceMigrationError } from './legacyRunHistory'
 import { MigrationReferences } from './migrationReferences'
 import { preparePersistenceSources, preparePersistenceWorkingCopy, readPersistenceSource, verifyPersistenceSources } from './persistenceSources'
 
+import { importSessionTree, legacySessionFiles } from './sessionTrees'
 import { countedUpgradeItems, reportUpgradeStep } from './upgradeProgress'
 
 export interface PersistenceCandidateInput {
@@ -126,7 +127,7 @@ async function importCandidate(input: PersistenceCandidateInput): Promise<{ prof
 
 function mapEventContent(content: string, source: string, target: string): string {
   try {
-    return content.split('\n').map(line => line.trim() ? JSON.stringify(relocateStructuredPaths(JSON.parse(line), source, target)) : line).join('\n')
+    return content.split('\n').map(line => relocateJournalRecord(line, source, target)).join('\n')
   }
   catch (cause) {
     throw new PersistenceMigrationError('MIGRATION_EVENT_CORRUPTED', { cause })
@@ -198,44 +199,23 @@ async function importFiles(database: DatabaseSync, references: MigrationReferenc
 
 async function verifyPiReferences(database: DatabaseSync, files: MigrationReferences, sourceRoot: string, signal: AbortSignal, report?: StorageReporter): Promise<void> {
   const root = files.root
-  const references = database.prepare(`SELECT pi_session_file AS path FROM runs WHERE pi_session_file IS NOT NULL
-    UNION SELECT session_file FROM execution_thread_bindings
-    UNION SELECT session_file FROM conversation_pi_trees`).all() as { path: string }[]
-  for (const reference of countedUpgradeItems(references, 'sessions', report)) {
+  for (const [path, owners] of countedUpgradeItems([...legacySessionFiles(database)], 'sessions', report)) {
     signal.throwIfAborted()
-    const path = await requireOwnedFile(root, reference.path)
+    await requireOwnedFile(root, path)
     const sourcePath = relative(root, path).replaceAll('\\', '/')
     const journal = await files.readJournal(sourcePath)
     if (!journal)
       throw new PersistenceMigrationError('MIGRATION_PI_SOURCE_MISSING')
-    const { content } = journal
-    const ids = new Set<string>()
-    try {
-      const entries = content.split('\n').filter(line => line.trim()).map(line => JSON.parse(line) as { id?: unknown, parentId?: unknown, type?: unknown })
-      if (entries[0]?.type !== 'session')
-        throw new Error('Missing Pi session header')
-      for (const entry of entries) {
-        if (typeof entry.id !== 'string' || ids.has(entry.id)
-          || (entry.parentId !== undefined && entry.parentId !== null && (typeof entry.parentId !== 'string' || !ids.has(entry.parentId)))) {
-          throw new Error('Invalid Pi tree')
-        }
-        ids.add(entry.id)
-      }
-    }
-    catch (cause) {
-      throw new PersistenceMigrationError('MIGRATION_PI_CORRUPTED', { cause })
-    }
+    const content = files.inPlace ? journal.content : mapEventContent(journal.content, sourceRoot, root)
     if (!files.inPlace) {
       const current = await readFile(path, 'utf8')
-      const expected = mapEventContent(content, sourceRoot, root)
-      if (current !== content && current !== `${expected.trimEnd()}\n` && current !== expected)
+      if (current !== journal.content && current !== `${content.trimEnd()}\n` && current !== content)
         throw new PersistenceMigrationError('MIGRATION_PI_CHANGED')
     }
-    const bindings = database.prepare(`SELECT root_entry_id AS id FROM execution_thread_bindings WHERE session_file = ?
-      UNION SELECT root_entry_id FROM conversation_pi_trees WHERE session_file = ?`).all(path, path)
-    if (bindings.some(binding => binding.id !== null && !ids.has(String(binding.id))))
-      throw new PersistenceMigrationError('MIGRATION_PI_BINDING_MISSING')
-    withTransaction(database, () => recordEvidence(database, 'pi', sourcePath, journal.digest, { entries: ids.size }))
+    withTransaction(database, () => {
+      const entries = importSessionTree(database, path, owners, sourcePath, content)
+      recordEvidence(database, 'pi', sourcePath, journal.digest, { entries })
+    })
   }
 }
 

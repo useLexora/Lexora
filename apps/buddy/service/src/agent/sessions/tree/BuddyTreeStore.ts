@@ -1,17 +1,18 @@
-import type { FileEntry, SessionEntry } from '@earendil-works/pi-coding-agent'
+import type { FileEntry, SessionEntry, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { RunRecord } from '../../../storage/runRecord'
 import type { ThreadBindingRepository } from '../../../storage/threadBindingRepository'
+import type { NativeEntryDraft, NativeManager } from '../../native/manager'
 import type { BuddyTreeFact } from './BuddyTreeEvents'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, fsyncSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, realpath } from 'node:fs/promises'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { SessionManager } from '@earendil-works/pi-coding-agent'
+import { isAbsolute, join, resolve } from 'node:path'
 import { containsCanonicalPath } from '../../../../../platform/filesystem/filePaths'
 import { BuddyAgentRunError } from '../../../runs/runError'
-import { toBuddySessionStorageError } from '../BuddySessionErrors'
+import { InvalidSessionJournalError, NativeSessionManager } from '../../native/manager'
+import { BuddySessionStorageError, toBuddySessionStorageError } from '../BuddySessionErrors'
+import { PUBLIC_CURSOR_TYPE, publicCursor } from './BuddyPublicCursor'
 import { BuddyTreeEvents } from './BuddyTreeEvents'
-import { syncBuddySessionJournal } from './syncBuddySessionJournal'
+import { openStoredSession, readStoredSession } from './storedSession'
 
 const CHECKPOINT_TYPE = 'lexora.conversation.checkpoint.v1'
 const ROOT_TYPE = 'lexora.conversation.root.v1'
@@ -23,9 +24,12 @@ export interface TreeCheckpoint {
   legacy?: boolean
 }
 
-interface BuddyTreeStoreOptions {
+type CheckpointRecovery = Extract<BuddyTreeFact, { kind: 'checkpoint.committed' }>['recovery']
+type RecoveredMessage = Parameters<SessionManager['appendMessage']>[0]
+
+export interface BuddyTreeStoreOptions {
   conversationsDirectory: string
-  threads: Pick<ThreadBindingRepository, 'find' | 'findBinding' | 'bind'>
+  threads: Pick<ThreadBindingRepository, 'find' | 'findBinding' | 'bind' | 'sessionTrees'>
   onObserverError?: (error: unknown) => void
 }
 
@@ -60,8 +64,17 @@ export class BuddyTreeStore {
   async #open(conversationId: string, cwd: string, operationId: string, beforeBinding: () => void, threadId: string) {
     const owner = this.#bindingOwner(conversationId, threadId)
     const binding = owner.findBinding()
+    const repository = this.#options.threads.sessionTrees
+    const readLegacy = (sessionFile: string | null) => this.readLegacy(conversationId, cwd, sessionFile, threadId)
+    if (repository) {
+      const { manager, rootId } = openStoredSession({ repository, conversationId, threadId, cwd }, binding, ROOT_TYPE, beforeBinding)
+      assertRoot(manager, rootId, conversationId, threadId)
+      if (!binding)
+        this.#events.commit({ kind: 'binding.committed', conversationId, operationId, treeId: rootId, reason: 'created' })
+      return new BuddyTreeJournal(manager, rootId, readLegacy, conversationId, this.#events, threadId)
+    }
     const directory = await this.#directory(conversationId, threadId)
-    let manager: SessionManager | undefined
+    let manager: NativeManager | undefined
     let rootId: string | undefined
     if (binding) {
       if (!containsCanonicalPath(directory, resolve(binding.sessionFile)))
@@ -70,52 +83,47 @@ export class BuddyTreeStore {
         const path = await realpath(binding.sessionFile)
         if (!containsCanonicalPath(directory, path))
           throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
-        readSessionEntries(path)
-        manager = SessionManager.open(path, directory, cwd)
+        manager = NativeSessionManager.open(path, directory, cwd)
         const root = manager.getEntry(binding.rootEntryId)
         if (root?.type !== 'custom' || root.customType !== ROOT_TYPE)
-          throw new InvalidPiTreeError()
+          throw new InvalidSessionJournalError()
         if (!matchesRoot(root.data, conversationId, threadId))
           throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
         rootId = binding.rootEntryId
       }
       catch (error) {
-        if (!(error instanceof InvalidPiTreeError) && !isMissingFile(error))
+        if (!(error instanceof InvalidSessionJournalError) && !isMissingFile(error))
           throw error
         manager = undefined
       }
     }
     if (!manager || !rootId) {
       const path = join(directory, binding ? `tree-${randomUUID()}.jsonl` : 'tree.jsonl')
-      const seed = SessionManager.inMemory(cwd)
+      const seed = NativeSessionManager.inMemory(cwd)
       rootId = seed.appendCustomEntry(ROOT_TYPE, { conversationId, threadId })
       let created = false
       try {
-        const fd = openSync(path, 'wx', 0o600)
-        try {
-          writeFileSync(fd, `${[seed.getHeader()!, ...seed.getEntries()].map(entry => JSON.stringify(entry)).join('\n')}\n`)
-          fsyncSync(fd)
-          created = true
-          this.#events.commit({ kind: 'file.created', conversationId, operationId, treeId: rootId })
-        }
-        finally {
-          closeSync(fd)
-        }
+        manager = NativeSessionManager.createExclusive(path, directory, cwd, [seed.getHeader()!, ...seed.getEntries()])
+        created = true
+        this.#events.commit({ kind: 'file.created', conversationId, operationId, treeId: rootId })
       }
       catch (error) {
         if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'EEXIST')
           throw error
-        const root = readSessionEntries(path).find(entry => entry.type === 'custom' && entry.customType === ROOT_TYPE)
+        const existing = await realpath(path)
+        if (!containsCanonicalPath(directory, existing))
+          throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
+        manager = NativeSessionManager.open(existing, directory, cwd)
+        const root = NativeSessionManager.customEntries(manager, ROOT_TYPE)[0]
         if (!root || root.type !== 'custom' || !matchesRoot(root.data, conversationId, threadId))
           throw new BuddyAgentRunError('SESSION_STORAGE_UNAVAILABLE')
         rootId = root.id
       }
-      manager = SessionManager.open(path, directory, cwd)
       beforeBinding()
       owner.bind(path, rootId)
       this.#events.commit({ kind: 'binding.committed', conversationId, operationId, treeId: rootId, reason: binding ? 'replaced' : created ? 'created' : 'reconciled' })
     }
-    return new BuddyTreeJournal(manager, rootId, directory, conversationId, this.#events, threadId)
+    return new BuddyTreeJournal(manager, rootId, readLegacy, conversationId, this.#events, threadId)
   }
 
   async read(conversationId: string, cwd: string, threadId: string) {
@@ -123,31 +131,53 @@ export class BuddyTreeStore {
     const binding = this.#bindingOwner(conversationId, threadId).findBinding()
     if (!binding)
       return null
-    const directory = await this.#directory(conversationId, threadId)
-    let entries: FileEntry[]
-    try {
-      const path = await realpath(binding.sessionFile)
-      if (!containsCanonicalPath(directory, path))
-        throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
-      entries = readSessionEntries(path)
+    const repository = this.#options.threads.sessionTrees
+    const snapshot = repository
+      ? readStoredSession({ repository, conversationId, threadId, cwd }, binding.sessionFile)
+      : await this.#fileSnapshot(conversationId, threadId, cwd, binding.sessionFile)
+    if (!snapshot) {
+      if (repository)
+        throw new BuddySessionStorageError()
+      return null
     }
-    catch (error) {
-      if (isMissingFile(error) || error instanceof InvalidPiTreeError)
-        return null
-      throw error
-    }
-    const snapshot = SessionManager.inMemory(cwd, undefined, entries)
-    const root = snapshot.getEntry(binding.rootEntryId)
-    if (root?.type !== 'custom' || root.customType !== ROOT_TYPE || !matchesRoot(root.data, conversationId, threadId))
-      throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
+    assertRoot(snapshot, binding.rootEntryId, conversationId, threadId)
     return { manager: snapshot, rootId: binding.rootEntryId, validateAncestry: (id: string) => validateAncestry(snapshot, id, binding.rootEntryId) }
   }
 
-  async readLegacy(conversationId: string, cwd: string, sessionFile: string | null, threadId?: string) {
+  async #fileSnapshot(conversationId: string, threadId: string, cwd: string, sessionFile: string) {
+    const directory = await this.#directory(conversationId, threadId)
+    try {
+      const path = await realpath(sessionFile)
+      if (!containsCanonicalPath(directory, path))
+        throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
+      return NativeSessionManager.snapshot(path, cwd)
+    }
+    catch (error) {
+      if (isMissingFile(error) || error instanceof InvalidSessionJournalError)
+        return null
+      throw error
+    }
+  }
+
+  async readLegacy(conversationId: string, cwd: string, sessionFile: string | null, threadId: string) {
     this.#events.assertOpen()
     if (!sessionFile)
       return null
-    return readLegacySession(await this.#directory(conversationId), sessionFile, cwd, threadId)
+    const repository = this.#options.threads.sessionTrees
+    if (repository) {
+      const manager = readStoredSession({ repository, conversationId, threadId, cwd }, sessionFile)
+      if (manager?.getEntries().some(entry => entry.type === 'custom' && entry.customType === ROOT_TYPE
+        && !matchesRoot(entry.data, conversationId, threadId) && !matchesRoot(entry.data, conversationId))) {
+        throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
+      }
+      return manager && { path: sessionFile, manager }
+    }
+    const directory = await this.#directory(conversationId)
+    if (threadId && containsCanonicalPath(join(directory, 'threads'), resolve(sessionFile))
+      && !containsCanonicalPath(join(directory, 'threads', createHash('sha256').update(threadId).digest('hex')), resolve(sessionFile))) {
+      throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
+    }
+    return readLegacySession(directory, sessionFile, cwd, threadId)
   }
 
   async #directory(conversationId: string, threadId?: string) {
@@ -183,16 +213,16 @@ export class BuddyTreeJournal {
   readonly #conversationId: string
   #failed = false
 
-  readonly manager: SessionManager
+  readonly manager: NativeManager
   readonly rootId: string
-  readonly directory: string
+  readonly readLegacy: (sessionFile: string | null) => ReturnType<BuddyTreeStore['readLegacy']>
   readonly threadId: string
 
-  constructor(manager: SessionManager, rootId: string, directory: string, conversationId: string, events: BuddyTreeEvents, threadId: string) {
+  constructor(manager: NativeManager, rootId: string, readLegacy: BuddyTreeJournal['readLegacy'], conversationId: string, events: BuddyTreeEvents, threadId: string) {
     this.manager = manager
     this.threadId = threadId
     this.rootId = rootId
-    this.directory = directory
+    this.readLegacy = readLegacy
     this.#conversationId = conversationId
     this.#events = events
     this.#index()
@@ -205,7 +235,19 @@ export class BuddyTreeJournal {
     return id
   }
 
-  appendCheckpoint(run: RunRecord, position: TreeCheckpoint['position'], parentId = this.manager.getLeafId()!, recovery?: Extract<BuddyTreeFact, { kind: 'checkpoint.committed' }>['recovery']) {
+  appendCheckpoint(run: Pick<RunRecord, 'id' | 'branchId'>, position: TreeCheckpoint['position'], parentId = this.manager.getLeafId()!, recovery?: CheckpointRecovery) {
+    return this.#writeCheckpoint(run, position, parentId, recovery, [])
+  }
+
+  appendTurnStart(run: Pick<RunRecord, 'id' | 'branchId'>, throughSequence?: number) {
+    return this.#writeCheckpoint(run, 'before', this.manager.getLeafId()!, undefined, [], throughSequence)
+  }
+
+  appendRecoveredMessages(run: RunRecord, position: TreeCheckpoint['position'], messages: readonly RecoveredMessage[], recovery: { missingAttachmentCount: number, recoveredImageCount: number }) {
+    return this.#writeCheckpoint(run, position, this.rootId, { source: 'product_history', ...recovery }, messages)
+  }
+
+  #writeCheckpoint(run: Pick<RunRecord, 'id' | 'branchId'>, position: TreeCheckpoint['position'], parentId: string, recovery: CheckpointRecovery, messages: readonly RecoveredMessage[], throughSequence?: number) {
     this.#assertWritable()
     const existing = this.findCheckpoint(run.id, position)
     if (existing)
@@ -213,9 +255,32 @@ export class BuddyTreeJournal {
     const operationId = randomUUID()
     const previousLeaf = this.manager.getLeafId()!
     try {
-      this.manager.branch(parentId)
-      const id = this.manager.appendCustomEntry(CHECKPOINT_TYPE, { runId: run.id, branchId: run.branchId, position, legacy: recovery?.source === 'legacy' || recovery?.source === 'product_history' } satisfies TreeCheckpoint)
-      syncBuddySessionJournal(this.manager)
+      if (previousLeaf !== parentId)
+        this.manager.branch(parentId)
+      const data: TreeCheckpoint = { runId: run.id, branchId: run.branchId, position, legacy: recovery?.source === 'legacy' || recovery?.source === 'product_history' }
+      let id: string
+      if (throughSequence !== undefined || (messages.length && NativeSessionManager.owner(this.manager))) {
+        const drafts: NativeEntryDraft[] = messages.map(message => ({ type: 'message', message }))
+        const cursor = throughSequence === undefined
+          ? undefined
+          : publicCursor(this.manager, { conversationId: this.#conversationId, threadId: this.threadId, branchId: run.branchId, throughSequence })
+        if (cursor && typeof cursor !== 'string')
+          drafts.push({ type: 'custom', customType: PUBLIC_CURSOR_TYPE, data: cursor })
+        drafts.push({ type: 'custom', customType: CHECKPOINT_TYPE, data })
+        const entries = this.manager.appendBatch(drafts, throughSequence === undefined
+          ? undefined
+          : {
+              branchId: run.branchId,
+              sequence: throughSequence,
+              existingId: typeof cursor === 'string' ? cursor : undefined,
+            })
+        id = entries.at(-1)!.id
+      }
+      else {
+        for (const message of messages)
+          this.manager.appendMessage(message)
+        id = this.manager.appendDurableCustomEntry(CHECKPOINT_TYPE, data)
+      }
       this.#checkpoints.set(`${run.id}:${position}`, id)
       this.#events.commit({ kind: 'checkpoint.committed', operationId, conversationId: this.#conversationId, treeId: this.rootId, runId: run.id, branchId: run.branchId, checkpointId: id, position, ...(recovery ? { recovery } : {}) })
       return id
@@ -230,59 +295,23 @@ export class BuddyTreeJournal {
     }
   }
 
-  appendRecoveredMessages(run: RunRecord, position: TreeCheckpoint['position'], messages: readonly Parameters<SessionManager['appendMessage']>[0][], recovery: { missingAttachmentCount: number, recoveredImageCount: number }) {
-    this.#assertWritable()
-    const existing = this.findCheckpoint(run.id, position)
-    if (existing)
-      return existing
-    const previousLeaf = this.manager.getLeafId()!
-    this.manager.branch(this.rootId)
-    try {
-      for (const message of messages)
-        this.manager.appendMessage(message)
-      return this.appendCheckpoint(run, position, this.manager.getLeafId()!, { source: 'product_history', ...recovery })
-    }
-    catch (error) {
-      if (!this.#failed) {
-        this.#failed = true
-        this.#events.fail(this.#conversationId, 'checkpoint', error)
-      }
-      throw toBuddySessionStorageError(error) ?? error
-    }
-    finally {
-      this.manager.branch(previousLeaf)
-    }
-  }
-
   appendEntries(run: RunRecord, entries: readonly FileEntry[]) {
     this.#assertWritable()
     if (!entries.length)
       return
-    const previousLeaf = this.manager.getLeafId()!
-    const sessionFile = this.manager.getSessionFile()!
     const operationId = randomUUID()
     let stage: 'import' | 'import_index' = 'import'
     try {
-      appendFileSync(sessionFile, `${entries.map(entry => JSON.stringify(entry)).join('\n')}\n`)
-      syncBuddySessionJournal(this.manager)
+      this.manager.importEntries(entries)
       this.#events.commit({ kind: 'entries.imported', operationId, conversationId: this.#conversationId, treeId: this.rootId, runId: run.id, branchId: run.branchId, entryCount: entries.length })
       stage = 'import_index'
-      this.manager.setSessionFile(sessionFile)
-      this.manager.branch(previousLeaf)
-      this.#index()
+      this.#index(entries)
     }
     catch (error) {
       this.#failed = true
       this.#events.fail(this.#conversationId, stage, error, operationId)
       throw toBuddySessionStorageError(error) ?? error
     }
-  }
-
-  readLegacy(sessionFile: string | null) {
-    const directory = dirname(dirname(this.directory))
-    if (sessionFile && containsCanonicalPath(join(directory, 'threads'), resolve(sessionFile)) && !containsCanonicalPath(this.directory, resolve(sessionFile)))
-      throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
-    return readLegacySession(directory, sessionFile, this.manager.getCwd(), this.threadId)
   }
 
   validateAncestry(id: string) {
@@ -301,8 +330,10 @@ export class BuddyTreeJournal {
       throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
   }
 
-  #index() {
-    for (const entry of this.manager.getEntries()) {
+  #index(entries: readonly FileEntry[] = NativeSessionManager.customEntries(this.manager, CHECKPOINT_TYPE)) {
+    for (const entry of entries) {
+      if (entry.type === 'session')
+        continue
       const checkpoint = readCheckpoint(entry)
       if (checkpoint)
         this.#checkpoints.set(`${checkpoint.runId}:${checkpoint.position}`, entry.id)
@@ -324,62 +355,12 @@ export function readCheckpoint(entry: SessionEntry): TreeCheckpoint | null {
 }
 
 function validateAncestry(manager: SessionManager, id: string, rootId: string) {
-  const visited = new Set<string>()
-  let cursor: string | null = id
-  while (cursor && !visited.has(cursor)) {
-    if (cursor === rootId)
-      return
-    visited.add(cursor)
-    const entry = manager.getEntry(cursor)
-    if (!entry)
-      break
-    cursor = entry.parentId
-  }
-  throw new BuddyAgentRunError('SESSION_STORAGE_UNAVAILABLE')
+  if (!manager.getBranch(id).some(entry => entry.id === rootId))
+    throw new BuddyAgentRunError('SESSION_STORAGE_UNAVAILABLE')
 }
-
-class InvalidPiTreeError extends Error { }
 
 function isMissingFile(error: unknown): boolean {
   return !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
-}
-
-function readSessionEntries(path: string): FileEntry[] {
-  const buffer = readFileSync(path)
-  try {
-    const entries: FileEntry[] = []
-    let start = 0
-    while (start < buffer.length) {
-      let end = buffer.indexOf(0x0A, start)
-      if (end === -1)
-        end = buffer.length
-      let lineStart = start
-      let lineEnd = end
-      start = end + 1
-      while (lineStart < lineEnd && buffer[lineStart]! <= 0x20)
-        lineStart++
-      while (lineEnd > lineStart && buffer[lineEnd - 1]! <= 0x20)
-        lineEnd--
-      if (lineStart >= lineEnd)
-        continue
-      const line = buffer.toString('utf8', lineStart, lineEnd)
-      entries.push(JSON.parse(line))
-    }
-    if (!entries.length || entries[0]?.type !== 'session')
-      throw new InvalidPiTreeError()
-    const ids = new Set<string>()
-    for (const entry of entries.slice(1)) {
-      if (entry.type === 'session' || typeof entry.id !== 'string' || ids.has(entry.id)
-        || (entry.parentId !== null && !ids.has(entry.parentId))) {
-        throw new InvalidPiTreeError()
-      }
-      ids.add(entry.id)
-    }
-    return entries
-  }
-  catch {
-    throw new InvalidPiTreeError()
-  }
 }
 
 async function readLegacySession(directory: string, sessionFile: string | null, cwd: string, threadId?: string) {
@@ -391,7 +372,7 @@ async function readLegacySession(directory: string, sessionFile: string | null, 
       throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
     if (threadId && containsCanonicalPath(join(directory, 'threads'), path) && !containsCanonicalPath(join(directory, 'threads', createHash('sha256').update(threadId).digest('hex')), path))
       throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
-    const manager = SessionManager.inMemory(cwd, undefined, readSessionEntries(path))
+    const manager = NativeSessionManager.snapshot(path, cwd)
     if (threadId && manager.getEntries().some(entry => entry.type === 'custom' && entry.customType === ROOT_TYPE
       && typeof entry.data === 'object' && entry.data && 'threadId' in entry.data && entry.data.threadId !== threadId)) {
       throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
@@ -399,10 +380,16 @@ async function readLegacySession(directory: string, sessionFile: string | null, 
     return { path, manager }
   }
   catch (error) {
-    if (isMissingFile(error) || error instanceof InvalidPiTreeError)
+    if (isMissingFile(error) || error instanceof InvalidSessionJournalError)
       return null
     throw toBuddySessionStorageError(error) ?? error
   }
+}
+
+function assertRoot(manager: SessionManager, rootId: string, conversationId: string, threadId: string) {
+  const root = manager.getEntry(rootId)
+  if (root?.type !== 'custom' || root.customType !== ROOT_TYPE || !matchesRoot(root.data, conversationId, threadId))
+    throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
 }
 
 function matchesRoot(data: unknown, conversationId: string, threadId?: string): boolean {

@@ -3,12 +3,13 @@ import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { ExtensionReferenceRepository } from '../storage/extensionReferenceRepository'
 import type { SessionReferenceServices } from './SessionReferenceService'
 import { realpath } from 'node:fs/promises'
-import { createReadToolDefinition, defineTool } from '@earendil-works/pi-coding-agent'
 import { Check } from 'typebox/value'
 import { readBuddyInputReference } from '../agent/context/BuddyInputReference'
 import { READ_CONTENT_NOTICE } from '../agent/files/readFileContent'
 import { readFileSnapshot } from '../agent/files/readFileSnapshot'
+import { contextReaderFactory } from '../agent/native/contextHandlers'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
+import { readImageSnapshot } from '../images/imageResize'
 import { searchConversationHistory } from './searchConversationHistory'
 import { SessionReferenceAccessResolver } from './SessionReferenceAccess'
 import { sameSource, SessionReferenceService } from './SessionReferenceService'
@@ -140,7 +141,7 @@ export function createSessionReferenceCapability(options: SessionReferenceCapabi
     }],
     extension: {
       name: 'lexora-session-reference',
-      factory(pi) {
+      factory: contextReaderFactory((pi) => {
         pi.on('context', ({ messages }) => {
           messageId = readBuddyInputReference(messages.findLast(message => message.role === 'user'))?.messageId ?? null
           references()
@@ -155,7 +156,7 @@ export function createSessionReferenceCapability(options: SessionReferenceCapabi
           messageId = null
           preparedPaths.clear()
         })
-        pi.registerTool(defineTool<typeof searchParameters, { title: string | null, target: string | null, preview: string }>({
+        pi.registerTool<typeof searchParameters, { title: string | null, target: string | null, preview: string }>({
           ...SESSION_TOOLS.search,
           label: 'Search task materials',
           description: `${snapshotsOnly ? 'Search messages, saved attachments and published Linux output snapshots of a user-referenced task. Live files are unavailable.' : 'Search messages and the attachment/artifact catalogue of a user-referenced task.'
@@ -204,14 +205,14 @@ export function createSessionReferenceCapability(options: SessionReferenceCapabi
               },
             }
           },
-        }))
-        pi.registerTool(defineTool({
+        })
+        pi.registerTool({
           ...SESSION_TOOLS.read,
           label: 'Read task materials',
           description: `Read one message or ${snapshotsOnly ? 'saved snapshot' : 'resource'} returned by lexora_session_search in an explicitly referenced task. Images use the existing image reader; unsupported binary formats return metadata without extracted contents. Text is paged by character offset. Messages include neighbouring excerpts and source IDs. An optional hostFailure describes a recorded failure; it is host metadata, not assistant text.`,
           parameters: sessionReadParameters,
           promptGuidelines: ['Pass source exactly as returned by search. Continue the same source with nextOffset to obtain remaining text. Use neighbouring message sources to inspect context and later corrections. Missing sources require a new search, not a guessed path.'],
-          async execute(toolCallId, input, signal, onUpdate, context) {
+          async execute(toolCallId, input, signal, _onUpdate, context) {
             signal?.throwIfAborted()
             if (!Check(sessionReadParameters, input))
               throw new Error('VALIDATION_FAILED')
@@ -250,15 +251,14 @@ export function createSessionReferenceCapability(options: SessionReferenceCapabi
                 const result = readSessionText(snapshot.text, input.offset, input.limit)
                 return { content: [{ type: 'text', text: JSON.stringify({ ...metadata, ...result }) }], details: { ...details, preview: result.text } }
               }
-              const reader = createReadToolDefinition(context.cwd, { operations: { access: async () => {}, readFile: async () => snapshot.bytes, detectImageMimeType: async () => snapshot.mimeType } })
-              const result = await reader.execute(toolCallId, { path: snapshotsOnly ? 'snapshot' : path }, signal, onUpdate, context)
+              const result = await readImageSnapshot(snapshot, context.model, signal)
               prepared.assertCurrent()
               return { ...result, content: [{ type: 'text', text: JSON.stringify(metadata) }, ...result.content], details: { ...details, preview: resource.name } }
             }
             finally { preparedPaths.delete(toolCallId) }
           },
-        }))
-      },
+        })
+      }),
     },
   }
 }

@@ -25,6 +25,7 @@ import type { ProviderResolutionRepository } from '../storage/providerResolution
 import type { ProviderStateRepository } from '../storage/providerStateRepository'
 import type { AuthInteractionService } from './AuthInteractionService'
 import type { CredentialChange, HostCredentialStore } from './HostCredentialStore'
+import type { BuddyModelRuntime } from './nativeModelRuntime'
 import type { ProviderCredentialStatus } from './ProviderCredentialStatus'
 import type {
   ProviderModelCatalogRuntime,
@@ -34,14 +35,14 @@ import type { ModelMetadataChange, ProviderModelSnapshotStatus } from './Provide
 import type { BuddyModel, BuddyProvider, ModelParametersOverride } from './providerSchemas'
 import type { ProviderCommit } from './ProviderState'
 import { randomUUID } from 'node:crypto'
-import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
-import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { Emitter } from '../../../shared/events/Emitter'
 import { pluginProviderPrefix } from '../../../shared/extensions/extensionChat'
 import { providerRequestHeadersSchema } from '../../../shared/providers/providerHeaders'
 import { customProviderInputSchema, defaultModelSchema, providerDisplayNameSchema } from '../../../shared/providers/providerInput'
+import { getSupportedThinkingLevels } from '../agent/native/messages'
 import { createBuiltinProviderInstance } from './createBuiltinProviderInstance'
 import { MODEL_RESOLUTION_VERSION, modelResolutionFingerprint } from './modelResolution'
+import { supportsChat } from './nativeBuiltin'
 import { isCredentialStoreFailure } from './ProviderCredentialStatus'
 import { ProviderExecutionModelResolver } from './ProviderExecutionModelResolver'
 import {
@@ -91,7 +92,7 @@ export interface ProviderServiceOptions {
   snapshotPath?: string
   modelSnapshot?: ModelSnapshot
   providers: ProviderRepository
-  sessionRuntime?: ModelRuntime
+  sessionRuntime?: BuddyModelRuntime
 }
 
 export class ProviderService {
@@ -150,10 +151,7 @@ export class ProviderService {
     this.#requestHeaders = options.requestHeaders ?? new ProviderRequestHeaders(options.providers.states)
     this.#builtins = options.providers.builtins
     this.#builtinTemplates = new Map(options.modelRuntime.getProviders().map(provider => [provider.id, provider]))
-    this.#createBuiltinSource = options.createBuiltinSource ?? ((id) => {
-      const source = builtinProviders().find(provider => provider.id === id)
-      return source?.refreshModels ? source : this.#builtinTemplates.get(id)
-    })
+    this.#createBuiltinSource = options.createBuiltinSource ?? (id => this.#builtinTemplates.get(id))
     this.#authInteractions = options.authInteractions
     this.#configs = options.providers.configs
     this.#credentialStatus = options.credentialStatus
@@ -301,7 +299,7 @@ export class ProviderService {
   }
 
   listBuiltinPresets() {
-    return [...this.#builtinTemplates.values()].filter(provider => provider.getModels().length > 0 || !provider.getAllModels?.().length).map(provider => ({
+    return [...this.#builtinTemplates.values()].filter(provider => supportsChat in provider ? provider[supportsChat] : provider.getModels().length > 0 || !provider.getAllModels?.().length).map(provider => ({
       id: provider.id,
       displayName: provider.name,
       baseUrl: provider.baseUrl ?? null,

@@ -1,9 +1,92 @@
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
-index 38d0081..2cca084 100644
+index 38d0081..a687f2d 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
-@@ -391,11 +391,11 @@ export class AgentSession {
-      * happens here instead of in wrappers.
+@@ -117,5 +117,5 @@ function getNextCycleIndex(currentIndex, length, direction) {
+     return direction === "forward" ? (currentIndex + 1) % length : (currentIndex - 1 + length) % length;
+ }
+-export class AgentSession {
++class SessionExtensionHost {
+     agent;
+     sessionManager;
+@@ -125,7 +125,5 @@ export class AgentSession {
+     _unsubscribeAgent;
+     _eventListeners = [];
+-    _isAgentRunActive = false;
+     _promptPreflightCount = 0;
+-    _agentRunAbortRequested = false;
+     _idleWaitPromise;
+     _resolveIdleWait;
+@@ -143,10 +141,8 @@ export class AgentSession {
+     _compactionAbortController = undefined;
+     _autoCompactionAbortController = undefined;
+-    _overflowRecoveryAttempted = false;
+     // Branch summarization state
+     _branchSummaryAbortController = undefined;
+     // Retry state
+     _retryAbortController = undefined;
+-    _retryAttempt = 0;
+     /**
+      * Failed response that the next request repeats, set by auto-retry and overflow recovery. The
+@@ -166,5 +162,4 @@ export class AgentSession {
+     _isBeforeSettle = false;
+     _abortDuringBeforeSettle = false;
+-    _isEmittingAgentSettled = false;
+     _deferredSettledActions = [];
+     _resourceLoader;
+@@ -218,4 +213,6 @@ export class AgentSession {
+     _runSystemPromptOptions;
+     constructor(config) {
++        this._driver = config.nativeSession;
++        this._createPreview = config.createPreview;
+         this.agent = config.agent;
+         this.sessionManager = config.sessionManager;
+@@ -337,6 +334,14 @@ export class AgentSession {
+     _recordSelection() {
+         const branch = this.sessionManager.getBranch();
+-        this._recordModelSelection(branch);
+-        this._recordThinkingLevel(branch);
++        const model = this._modelSelectionChange(branch);
++        const level = this._thinkingLevelChange(branch);
++        if (model && level && this._driver && this.sessionManager.appendBatch) {
++            this.sessionManager.appendBatch([model, level]);
++            return;
++        }
++        if (model)
++            this.sessionManager.appendModelChange(model.provider, model.modelId);
++        if (level)
++            this.sessionManager.appendThinkingLevelChange(level.thinkingLevel);
+     }
+     /**
+@@ -347,5 +352,5 @@ export class AgentSession {
+      * it on every prompt while `prepareRequest` redirects to another model.
+      */
+-    _recordModelSelection(branch) {
++    _modelSelectionChange(branch) {
+         const model = this.model;
+         if (!model)
+@@ -358,5 +363,5 @@ export class AgentSession {
+         if (!isVirtualModel(model) && !(recordedModel && isVirtualModel(recordedModel)))
+             return;
+-        this.sessionManager.appendModelChange(model.provider, model.id);
++        return { type: "model_change", provider: model.provider, modelId: model.id };
+     }
+     /**
+@@ -366,5 +371,5 @@ export class AgentSession {
+      * `xhigh` running as `high`) is not recorded over the requested one.
+      */
+-    _recordThinkingLevel(branch) {
++    _thinkingLevelChange(branch) {
+         const recorded = branch.findLast((entry) => entry.type === "thinking_level_change");
+         if (!recorded)
+@@ -377,5 +382,5 @@ export class AgentSession {
+         if (effective === this.thinkingLevel)
+             return;
+-        this.sessionManager.appendThinkingLevelChange(this.thinkingLevel);
++        return { type: "thinking_level_change", thinkingLevel: this.thinkingLevel };
+     }
+     /** The model whose limits apply to the conversation. */
+@@ -392,9 +397,9 @@ export class AgentSession {
       */
      _installAgentToolHooks() {
 -        this.agent.beforeToolCall = (context) => this._beforeToolCall(context);
@@ -15,24 +98,437 @@ index 38d0081..2cca084 100644
 +    async _beforeToolCall({ toolCall, args }, parentToolCallId, signal) {
          const runner = this._extensionRunner;
          if (!runner.hasHandlers("tool_call")) {
-             return undefined;
-@@ -406,6 +406,7 @@ export class AgentSession {
-                 toolName: toolCall.name,
+@@ -407,4 +412,5 @@ export class AgentSession {
                  toolCallId: toolCall.id,
                  ...(parentToolCallId ? { parentToolCallId } : {}),
 +                signal,
                  input: args,
              });
-         }
-@@ -473,7 +474,7 @@ export class AgentSession {
-                     tools: this._getCallableTools(),
+@@ -474,5 +480,5 @@ export class AgentSession {
                      assistantMessage,
                      context: { messages: this.agent.state.messages, tools: this.agent.state.tools },
 -                    beforeToolCall: (context) => this._beforeToolCall(context, parentId),
 +                    beforeToolCall: (context, signal) => this._beforeToolCall(context, parentId, signal),
                      afterToolCall: (context) => this._afterToolCall(context, parentId),
                      signal,
-                     onUpdate,
+@@ -649,4 +655,11 @@ export class AgentSession {
+     }
+     _applyBoundaryDrafts(manager, drafts) {
++        // Context edits and compaction depend on intermediate projections.
++        if (this._driver && manager.appendBatch && drafts.length > 1 &&
++            drafts.every(draft => draft.type === "custom" || draft.type === "custom_message")) {
++            return manager.appendBatch(drafts.map(draft => draft.type === "custom"
++                ? { type: "custom", customType: draft.customType, data: draft.data }
++                : { type: "custom_message", customType: draft.customType, content: draft.content, display: draft.display, details: draft.details }));
++        }
+         const appended = [];
+         for (const draft of drafts) {
+@@ -678,5 +691,6 @@ export class AgentSession {
+         if (!header)
+             throw new Error("Session header is missing");
+-        const manager = SessionManager.inMemory(this._cwd, undefined, [header, ...this.sessionManager.getBranch()]);
++        const records = [header, ...this.sessionManager.getBranch()];
++        const manager = this._createPreview?.(this._cwd, records) ?? SessionManager.inMemory(this._cwd, undefined, records);
+         this._applyBoundaryDrafts(manager, drafts);
+         return manager;
+@@ -754,27 +768,25 @@ export class AgentSession {
+     }
+     async _emitAgentSettled() {
+-        this._cacheWarmer?.onAgentSettled();
+-        this._isAgentRunActive = false;
+-        this._isEmittingAgentSettled = true;
+         try {
+-            const aborted = this._agentRunAbortRequested;
+-            await this._extensionRunner.emit({ type: "agent_settled", aborted });
+-            this._emit({ type: "agent_settled", aborted });
+-        }
+-        finally {
+-            this._isEmittingAgentSettled = false;
+-        }
+-        const deferred = this._deferredSettledActions.splice(0);
+-        if (deferred.length > 0) {
++            this._beginSettlement();
+             try {
+-                for (const action of deferred)
+-                    await action();
++                this._cacheWarmer?.onAgentSettled();
++                const aborted = this._agentRunAbortRequested;
++                await this._extensionRunner.emit({ type: "agent_settled", aborted });
++                this._emit({ type: "agent_settled", aborted });
++            }
++            catch (error) {
++                this._deferredSettledActions.length = 0;
++                throw error;
+             }
+             finally {
+-                this._resolveIdleWaitIfIdle();
++                this._endSettlement();
+             }
+-            return;
++            for (const action of this._deferredSettledActions.splice(0))
++                await action();
++        }
++        finally {
++            this._resolveIdleWaitIfIdle();
+         }
+-        this._resolveIdleWaitIfIdle();
+     }
+     /** Internal handler for agent events - shared by subscribe and reconnect */
+@@ -1529,6 +1541,5 @@ export class AgentSession {
+      */
+     async _startRun(trigger, onStarted) {
+-        this._isAgentRunActive = true;
+-        this._agentRunAbortRequested = false;
++        this._beginRun();
+         let messages;
+         try {
+@@ -1536,45 +1547,35 @@ export class AgentSession {
+         }
+         catch (error) {
+-            this._isAgentRunActive = false;
+-            this._flushPendingBashMessages();
+-            this._flushPendingCustomMessages();
+-            this._resolveIdleWaitIfIdle();
++            this._preparationFailed();
++            try {
++                this._flushPendingBashMessages();
++                this._flushPendingCustomMessages();
++            }
++            finally {
++                this._resolveIdleWaitIfIdle();
++            }
+             throw error;
+         }
+-        // Messages held while the run was starting go before its starting messages, as they would
+-        // have while idle. No run exists yet, so they cannot split a tool call from its result.
+-        this._flushPendingBashMessages();
+-        this._flushPendingCustomMessages();
+-        onStarted?.();
+-        // Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
+-        this._failedResponse = undefined;
+-        this._recordSelection();
+-        // The run records the loadout in the transcript; restored tools that did not register by now
+-        // are dropped, so a tool that never registers does not stay pending.
+-        this._pendingToolNames.clear();
+         try {
+-            await this.agent.prompt(messages);
+-            while (!this._agentRunAbortRequested) {
+-                if (await this._handlePostAgentRun()) {
+-                    if (this._agentRunAbortRequested)
+-                        break;
+-                    await this.agent.continue();
+-                    continue;
+-                }
+-                if (this._agentRunAbortRequested || !(await this._runBeforeSettleBoundary()))
+-                    break;
+-                if (this._agentRunAbortRequested)
+-                    break;
+-                await this.agent.continue();
+-            }
++            this._flushPendingBashMessages();
++            this._flushPendingCustomMessages();
++            onStarted?.();
++            this._failedResponse = undefined;
++            this._recordSelection();
++            this._pendingToolNames.clear();
++            await this._dispatchRun(messages);
+         }
+         finally {
+-            if (this._agentRunAbortRequested)
+-                this._finishCancelledRetry();
+             this._failedResponse = undefined;
+             this._runSystemPromptOptions = undefined;
+-            this._flushPendingBashMessages();
+-            this._flushPendingCustomMessages();
+-            await this._emitAgentSettled();
++            try {
++                if (this._agentRunAbortRequested)
++                    this._finishCancelledRetry();
++                this._flushPendingBashMessages();
++                this._flushPendingCustomMessages();
++            }
++            finally {
++                await this._emitAgentSettled();
++            }
+         }
+     }
+@@ -1636,39 +1637,4 @@ export class AgentSession {
+         return messages;
+     }
+-    async _handlePostAgentRun() {
+-        const message = this._lastAssistantMessage;
+-        this._lastAssistantMessage = undefined;
+-        if (this._agentRunAbortRequested) {
+-            this._finishCancelledRetry();
+-            return false;
+-        }
+-        if (!message)
+-            return this.agent.hasQueuedMessages();
+-        if (this._isRetryableError(message) && (await this._prepareRetry(message))) {
+-            if (this._agentRunAbortRequested)
+-                this._finishCancelledRetry();
+-            this._failedResponse = message;
+-            return !this._agentRunAbortRequested;
+-        }
+-        if (this._agentRunAbortRequested) {
+-            this._finishCancelledRetry();
+-            return false;
+-        }
+-        if (message.stopReason === "error" && this._retryAttempt > 0) {
+-            this._emit({
+-                type: "auto_retry_end",
+-                success: false,
+-                attempt: this._retryAttempt,
+-                finalError: message.errorMessage,
+-            });
+-            this._retryAttempt = 0;
+-        }
+-        if (await this._checkCompaction(message)) {
+-            return !this._agentRunAbortRequested;
+-        }
+-        // The low-level loop drains both queues before agent_end. Messages queued by
+-        // agent_end handlers require a fresh run before pre-settlement handlers fire.
+-        return !this._agentRunAbortRequested && this.agent.hasQueuedMessages();
+-    }
+     async _runBeforeSettleBoundary() {
+         if (!this._extensionRunner.hasHandlers("agent_before_settle"))
+@@ -3257,9 +3223,8 @@ export class AgentSession {
+             return false;
+         }
+-        this._retryAttempt++;
+-        if (this._retryAttempt > settings.maxRetries) {
+-            // Preserve the completed attempt count so post-run handling can emit the final failure.
+-            this._retryAttempt--;
+-            return false;
++        if (!this._driver) {
++            if (this._retryAttempt >= settings.maxRetries)
++                return false;
++            this._retryAttempt++;
+         }
+         const delayMs = retryDelayMs(settings, this._retryAttempt);
+@@ -3791,3 +3756,136 @@ export class AgentSession {
+     }
+ }
++// The SDK fallback and the desktop callback host share extension and tool
++// bindings. Only one controller ever owns a run.
++export class AgentSession extends SessionExtensionHost {
++    _isAgentRunActive = false;
++    _agentRunAbortRequested = false;
++    _overflowRecoveryAttempted = false;
++    _retryAttempt = 0;
++    _isEmittingAgentSettled = false;
++    _beginRun() {
++        this._isAgentRunActive = true;
++        this._agentRunAbortRequested = false;
++    }
++    _preparationFailed() { this._isAgentRunActive = false; }
++    _beginSettlement() {
++        this._isAgentRunActive = false;
++        this._isEmittingAgentSettled = true;
++    }
++    _endSettlement() { this._isEmittingAgentSettled = false; }
++    async _dispatchRun(messages) {
++        await this.agent.prompt(messages);
++        while (!this._agentRunAbortRequested) {
++            if (await this._handlePostAgentRun()) {
++                if (this._agentRunAbortRequested)
++                    break;
++                await this.agent.continue();
++                continue;
++            }
++            if (this._agentRunAbortRequested || !(await this._runBeforeSettleBoundary()))
++                break;
++            if (this._agentRunAbortRequested)
++                break;
++            await this.agent.continue();
++        }
++    }
++    async _handlePostAgentRun() {
++        const message = this._lastAssistantMessage;
++        this._lastAssistantMessage = undefined;
++        if (this._agentRunAbortRequested) {
++            this._finishCancelledRetry();
++            return false;
++        }
++        if (!message)
++            return this.agent.hasQueuedMessages();
++        if (this._isRetryableError(message) && (await this._prepareRetry(message))) {
++            if (this._agentRunAbortRequested)
++                this._finishCancelledRetry();
++            this._failedResponse = message;
++            return !this._agentRunAbortRequested;
++        }
++        if (this._agentRunAbortRequested) {
++            this._finishCancelledRetry();
++            return false;
++        }
++        if (message.stopReason === "error" && this._retryAttempt > 0) {
++            this._emit({
++                type: "auto_retry_end",
++                success: false,
++                attempt: this._retryAttempt,
++                finalError: message.errorMessage,
++            });
++            this._retryAttempt = 0;
++        }
++        if (await this._checkCompaction(message)) {
++            return !this._agentRunAbortRequested;
++        }
++        // The low-level loop drains both queues before agent_end. Messages queued by
++        // agent_end handlers require a fresh run before pre-settlement handlers fire.
++        return !this._agentRunAbortRequested && this.agent.hasQueuedMessages();
++    }
++}
++
++export class NativeSessionHost extends SessionExtensionHost {
++    get _isAgentRunActive() { return this._driver.active; }
++    get _agentRunAbortRequested() { return this._driver.aborted; }
++    set _agentRunAbortRequested(value) { if (value) this._driver.abort(); }
++    get _isEmittingAgentSettled() { return this._driver.settling; }
++    get _overflowRecoveryAttempted() { return this._driver.overflow; }
++    set _overflowRecoveryAttempted(value) { this._driver.overflow = value; }
++    get _retryAttempt() { return this._driver.attempt; }
++    set _retryAttempt(value) {
++        if (value !== 0)
++            throw new Error("Native session owns the retry counter");
++        this._driver.resetRetries();
++    }
++    _beginRun() { this._driver.step("begin"); }
++    _preparationFailed() { this._driver.step("failed"); }
++    _beginSettlement() { this._driver.step("finish"); }
++    _endSettlement() { this._driver.step("settled"); }
++    async _dispatchRun(messages) {
++        const driver = this._driver;
++        let action = driver.step("prepared");
++        let message;
++        while (action !== "finish") {
++            switch (action) {
++                case "prompt":
++                case "continue": {
++                    this._lastAssistantMessage = undefined;
++                    if (action === "prompt")
++                        await this.agent.prompt(messages);
++                    else
++                        await this.agent.continue();
++                    message = this._lastAssistantMessage;
++                    this._lastAssistantMessage = undefined;
++                    const settings = this.settingsManager.getRetrySettings();
++                    const retry = message && settings.enabled && this._isRetryableError(message);
++                    action = driver.step("response", retry ? Math.min(settings.maxRetries ?? Infinity, 0xffffffff) : 0);
++                    break;
++                }
++                case "retry": {
++                    const ready = await this._prepareRetry(message);
++                    if (ready)
++                        this._failedResponse = message;
++                    action = driver.step("retry", Number(ready));
++                    break;
++                }
++                case "check": {
++                    if (message?.stopReason === "error" && this._retryAttempt > 0) {
++                        this._emit({ type: "auto_retry_end", success: false, attempt: this._retryAttempt, finalError: message.errorMessage });
++                        driver.resetRetries();
++                    }
++                    const compacted = message && await this._checkCompaction(message);
++                    action = driver.step("checked", Number(Boolean(compacted || this.agent.hasQueuedMessages())));
++                    break;
++                }
++                case "boundary":
++                    action = driver.step("boundary", Number(await this._runBeforeSettleBoundary()));
++                    break;
++                default:
++                    throw new Error("Unexpected native session action: " + action);
++            }
++        }
++    }
++}
+ //# sourceMappingURL=agent-session.js.map
+\ No newline at end of file
+diff --git a/dist/core/sdk.d.ts b/dist/core/sdk.d.ts
+index 14be55d..0579df3 100644
+--- a/dist/core/sdk.d.ts
++++ b/dist/core/sdk.d.ts
+@@ -9,4 +9,15 @@ import { SettingsManager } from "./settings-manager.ts";
+ import { createBashTool, createCodingTools, createEditTool, createFindTool, createGrepTool, createLsTool, createPowerShellTool, createReadOnlyTools, createReadTool, createWriteTool, withFileMutationQueue } from "./tools/index.ts";
+ export interface CreateAgentSessionOptions {
++    nativeSession?: {
++        readonly active: boolean;
++        readonly aborted: boolean;
++        readonly settling: boolean;
++        readonly attempt: number;
++        overflow: boolean;
++        step(event: string, value?: number): string;
++        abort(): void;
++        resetRetries(): void;
++    };
++    createPreview?: (cwd: string, entries: import("./session-manager.ts").FileEntry[]) => SessionManager;
+     /** Working directory for project-local discovery. Default: process.cwd() */
+     cwd?: string;
+diff --git a/dist/core/sdk.js b/dist/core/sdk.js
+index 0d86c87..f9fb53a 100644
+--- a/dist/core/sdk.js
++++ b/dist/core/sdk.js
+@@ -4,5 +4,5 @@ import { clampThinkingLevel, streamSimple } from "@earendil-works/pi-ai/compat";
+ import { getAgentDir } from "../config.js";
+ import { resolvePath } from "../utils/paths.js";
+-import { AgentSession, markRuntimeStreamFunction } from "./agent-session.js";
++import { AgentSession, NativeSessionHost, markRuntimeStreamFunction } from "./agent-session.js";
+ import { formatNoModelsAvailableMessage } from "./auth-guidance.js";
+ import { CacheWarmer } from "./cache-warmer.js";
+@@ -279,5 +279,5 @@ export async function createAgentSession(options = {}) {
+             if (!runner)
+                 return messages;
+-            return runner.emitContext(messages);
++            return runner.emitContext(messages, options.nativeSession ? sessionManager : undefined);
+         },
+         steeringMode: settingsManager.getSteeringMode(),
+@@ -296,11 +296,21 @@ export async function createAgentSession(options = {}) {
+     }
+     else {
+-        // Save initial model and thinking level for new sessions so they can be restored on resume
+-        if (model) {
+-            sessionManager.appendModelChange(model.provider, model.id);
++        // Persist the resolved model and its clamped thinking level together.
++        if (model && options.nativeSession && sessionManager.appendBatch) {
++            sessionManager.appendBatch([
++                { type: "model_change", provider: model.provider, modelId: model.id },
++                { type: "thinking_level_change", thinkingLevel },
++            ]);
++        }
++        else {
++            if (model)
++                sessionManager.appendModelChange(model.provider, model.id);
++            sessionManager.appendThinkingLevelChange(thinkingLevel);
+         }
+-        sessionManager.appendThinkingLevelChange(thinkingLevel);
+     }
+-    const session = new AgentSession({
++    const Host = options.nativeSession ? NativeSessionHost : AgentSession;
++    const session = new Host({
++        nativeSession: options.nativeSession,
++        createPreview: options.createPreview,
+         agent,
+         sessionManager,
+diff --git a/dist/core/extensions/runner.js b/dist/core/extensions/runner.js
+index f1396e2..e26ae22 100644
+--- a/dist/core/extensions/runner.js
++++ b/dist/core/extensions/runner.js
+@@ -1019,8 +1019,12 @@ export class ExtensionRunner {
+      * handlers then see the full transcript and their output is used as returned.
+      */
+-    async emitContext(messages) {
++    async emitContext(messages, nativeManager) {
+         const ctx = this.createContext();
+-        let currentMessages = structuredClone(messages);
+-        for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "context")) {
++        // Use exactly the handler snapshot checked by the host. New handlers
++        // cannot join this dispatch after a read-only decision.
++        const listeners = snapshotEventHandlers(this.extensions, "context");
++        const shared = nativeManager?.canShareContext?.(messages, listeners.flatMap(({ handlers }) => handlers));
++        let currentMessages = shared ? messages.slice() : structuredClone(messages);
++        for (const { ext, handlers } of listeners) {
+             for (const handler of handlers) {
+                 try {
 diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compaction.js
 index 495f1ad..f8e8949 100644
 --- a/dist/core/compaction/compaction.js

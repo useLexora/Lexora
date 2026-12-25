@@ -1,10 +1,10 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
-import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { BuddyServiceTierOption } from '../../../shared/conversation/modelSelection'
 import type { BuiltinProviderConfigRepository } from '../storage/builtinProviderConfigRepository'
 import type { ProviderConfigRepository } from '../storage/providerConfigRepository'
 import type { ProviderStateRepository } from '../storage/providerStateRepository'
 import type { ModelMetadataCatalog } from './ModelsDevCatalog'
+import type { BuddyModelRuntime } from './nativeModelRuntime'
 import type { ProviderCredentialStatus } from './ProviderCredentialStatus'
 import type { ProviderModelCatalog } from './ProviderModelCatalog'
 import { BUDDY_FAST_SERVICE_TIER } from '../../../shared/conversation/modelSelection'
@@ -31,7 +31,7 @@ export interface ProviderExecutionModelInput {
 
 export interface ResolvedProviderSessionModel {
   model: Model<Api>
-  runtime: ModelRuntime
+  runtime: BuddyModelRuntime
 }
 
 export interface ProviderExecutionModelResolverOptions {
@@ -44,7 +44,7 @@ export interface ProviderExecutionModelResolverOptions {
     ProviderModelCatalog,
     'isEnabledAvailable' | 'resolve'
   >
-  sessionRuntime?: ModelRuntime
+  sessionRuntime?: BuddyModelRuntime
   states: Pick<ProviderStateRepository, 'findByProviderId'>
 }
 
@@ -55,7 +55,7 @@ export class ProviderExecutionModelResolver {
   readonly #credentialStatus: ProviderCredentialStatus
   readonly #metadata: ProviderExecutionModelResolverOptions['metadata']
   readonly #modelCatalog: ProviderExecutionModelResolverOptions['modelCatalog']
-  readonly #sessionRuntime?: ModelRuntime
+  readonly #sessionRuntime?: BuddyModelRuntime
   readonly #states: ProviderExecutionModelResolverOptions['states']
 
   constructor(options: ProviderExecutionModelResolverOptions) {
@@ -114,7 +114,7 @@ export class ProviderExecutionModelResolver {
     }
   }
 
-  getRuntime(): ModelRuntime {
+  getRuntime(): BuddyModelRuntime {
     if (!this.#sessionRuntime)
       throw new ProviderUnavailableError()
     return this.#sessionRuntime

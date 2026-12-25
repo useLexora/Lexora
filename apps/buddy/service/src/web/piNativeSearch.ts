@@ -3,6 +3,7 @@ import type { ProviderWebFetch } from '../../../shared/network/webTransport'
 import type { WebSearchResponse } from './webSearchBackends'
 import { WebError } from '../../../shared/network/webProtocol'
 import { requireWebSuccess } from '../../../shared/network/webTransport'
+import { completeFromStream } from '../providers/completeFromStream'
 
 interface SearchCollector {
   accept: (event: unknown) => void
@@ -23,7 +24,7 @@ export async function piNativeSearch(
   let failure: unknown
   let requested = false
   try {
-    const message = await models.completeSimple(model, {
+    const message = await completeFromStream(models, model, {
       systemPrompt: 'Use web search for the supplied query. Cite sources and keep the summary brief.',
       messages: [{ role: 'user', content: query, timestamp: Date.now() }],
     }, {

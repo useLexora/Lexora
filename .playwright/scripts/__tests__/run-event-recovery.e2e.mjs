@@ -38,7 +38,7 @@ test('history survives restart, pending repairs and corruption without blocking 
     events: query('SELECT run_id, sequence, event_type, payload_json FROM run_events WHERE run_id LIKE ? ORDER BY run_id, sequence', 'recovery-%'),
   })
   try {
-    const initial = await instance.launch()
+    const initial = await instance.launch({ storageAuthority: 'legacy_jsonl' })
     await useSyntheticCredentialStorage(initial)
     await initial.page.evaluate(async (baseUrl) => {
       const api = window.lexoraDesktop.localChat
@@ -66,7 +66,7 @@ test('history survives restart, pending repairs and corruption without blocking 
     const files = await seedHistory(instance.home)
     const originalFiles = await fileSnapshot(files)
 
-    await instance.launch()
+    await instance.launch({ storageAuthority: 'legacy_jsonl' })
     await expect.poll(() => query('SELECT run_id FROM run_event_maintenance WHERE recovery_pending = 1 OR compaction_pending = 1').length, { timeout: 60000 }).toBe(0)
     const recovered = projection()
     expect(recovered.messages.filter(row => row.role === 'user')).toHaveLength(runCount)
@@ -83,7 +83,7 @@ test('history survives restart, pending repairs and corruption without blocking 
     await instance.stop()
     expect(await fileSnapshot(files)).toEqual(originalFiles)
 
-    const restarted = await instance.launch()
+    const restarted = await instance.launch({ storageAuthority: 'legacy_jsonl' })
     expect(projection()).toEqual(recovered)
     expect(await fileSnapshot(files)).toEqual(originalFiles)
     await restarted.page.locator(`[data-task-id="${conversationId}"] .desktop-task-sidebar__task`).click()
@@ -95,7 +95,7 @@ test('history survives restart, pending repairs and corruption without blocking 
     withDatabase(databasePath, db => db.prepare('UPDATE run_event_maintenance SET recovery_pending = 1, compaction_pending = 1 WHERE run_id = ?').run(lateMessage.runId), false)
     await fs.appendFile(files[0], `${JSON.stringify(lateMessage)}\n`)
     const changedFiles = await fileSnapshot(files)
-    await instance.launch()
+    await instance.launch({ storageAuthority: 'legacy_jsonl' })
     const afterRepair = projection()
     expect(afterRepair.messages.filter(row => row.id !== lateMessage.payload.messageId)).toEqual(recovered.messages)
     expect(afterRepair.messages.find(row => row.id === lateMessage.payload.messageId)).toMatchObject({ content_json: JSON.stringify(lateMessage.payload.content) })
@@ -112,7 +112,7 @@ test('history survives restart, pending repairs and corruption without blocking 
     const corruptBytes = Buffer.from(originalLines.join('\n'))
     await fs.writeFile(corruptFile, corruptBytes)
     const damagedFiles = await fileSnapshot(files)
-    const damaged = await instance.launch()
+    const damaged = await instance.launch({ storageAuthority: 'legacy_jsonl' })
     expect(projection()).toEqual(afterRepair)
     const nodeError = await damaged.page.evaluate(async ({ conversationId, runId }) => {
       try {

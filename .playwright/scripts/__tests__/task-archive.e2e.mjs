@@ -37,8 +37,8 @@ async function openManager(page) {
   return manager
 }
 
-async function launchArchiveInstance(instance, authority) {
-  const session = await instance.launch({ storageAuthority: authority })
+async function launchArchiveInstance(instance, { profileRoot }) {
+  const session = await instance.launch({ storageAuthority: 'sqlite', profileRoot })
   await expect.poll(() => session.page.evaluate(() => window.lexoraDesktop.localChat.runtime.getStatus())).toMatchObject({ status: 'ready' })
   return session
 }
@@ -51,8 +51,8 @@ async function capture(page, testInfo, name) {
 
 test('deleting a task in a split keeps the other draft and its input', async ({ buddy }, testInfo) => {
   const instance = await buddy.createInstance('split-task-deletion')
-  await prepareTaskArchiveProfile(instance.home, testInfo.outputPath('profile-preparation'), 'sqlite')
-  const { page } = await launchArchiveInstance(instance, 'sqlite')
+  const fixture = await prepareTaskArchiveProfile(instance.home, testInfo.outputPath('profile-preparation'), 'sqlite')
+  const { page } = await launchArchiveInstance(instance, fixture)
   const row = page.locator('[data-task-id="archive-active"]')
   await row.locator('.desktop-task-sidebar__task').click()
   const current = page.locator('.workbench-pane [data-resource-id="archive-active"]')
@@ -70,13 +70,13 @@ test('deleting a task in a split keeps the other draft and its input', async ({ 
   await expect(page.locator('.workbench-pane .tiptap')).toHaveText('保留这段未发送的内容')
 })
 
-for (const authority of ['legacy_jsonl', 'sqlite']) {
-  test.describe(authority, () => {
+for (const origin of ['upgraded', 'sqlite']) {
+  test.describe(origin, () => {
     test('archived history stays read-only until explicit restoration', async ({ buddy }, testInfo) => {
       test.setTimeout(180000)
-      const instance = await buddy.createInstance(`task-archive-legacy-${authority}`)
-      await prepareTaskArchiveProfile(instance.home, testInfo.outputPath('profile-preparation'), authority)
-      const { page } = await launchArchiveInstance(instance, authority)
+      const instance = await buddy.createInstance(`task-archive-legacy-${origin}`)
+      const fixture = await prepareTaskArchiveProfile(instance.home, testInfo.outputPath('profile-preparation'), origin)
+      const { page } = await launchArchiveInstance(instance, fixture)
       const row = page.locator('[data-task-id="archive-active"]')
       await expect(row).toBeVisible()
       await row.locator('.desktop-task-sidebar__task').click()
@@ -102,9 +102,9 @@ for (const authority of ['legacy_jsonl', 'sqlite']) {
 
     test('active task deletion requires confirmation and permanently removes only task-owned data', async ({ buddy }, testInfo) => {
       test.setTimeout(180000)
-      const instance = await buddy.createInstance(`active-task-delete-${authority}`)
-      const fixture = await prepareTaskArchiveProfile(instance.home, testInfo.outputPath('profile-preparation'), authority)
-      const { app, page } = await launchArchiveInstance(instance, authority)
+      const instance = await buddy.createInstance(`active-task-delete-${origin}`)
+      const fixture = await prepareTaskArchiveProfile(instance.home, testInfo.outputPath('profile-preparation'), origin)
+      const { app, page } = await launchArchiveInstance(instance, fixture)
       const row = page.locator('[data-task-id="archive-active"]')
       await expect(row).toBeVisible()
       await row.locator('.desktop-task-sidebar__task').click()
@@ -140,9 +140,9 @@ for (const authority of ['legacy_jsonl', 'sqlite']) {
     test('official legacy cleanup plugin owns confirmation and preserves external files', async ({ buddy }, testInfo) => {
       test.skip(!process.env.LEXORA_TEST_LEGACY_CLEANUP_ARCHIVE, 'Provide the separately built legacy cleanup plugin archive')
       test.setTimeout(180000)
-      const instance = await buddy.createInstance(`legacy-task-cleanup-${authority}`)
-      const fixture = await prepareTaskArchiveProfile(instance.home, testInfo.outputPath('profile-preparation'), authority, { legacyTasks: 32, legacyFiles: 64 })
-      const { app, page } = await launchArchiveInstance(instance, authority)
+      const instance = await buddy.createInstance(`legacy-task-cleanup-${origin}`)
+      const fixture = await prepareTaskArchiveProfile(instance.home, testInfo.outputPath('profile-preparation'), origin, { legacyTasks: 32, legacyFiles: 64 })
+      const { app, page } = await launchArchiveInstance(instance, fixture)
       await page.locator('.desktop-app-sidebar').getByRole('button', { name: '插件', exact: true }).click()
       await app.evaluate(({ dialog }, archive) => {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [archive] })

@@ -3,7 +3,6 @@ import type { BuddyCapability, BuddyCapabilityContext } from '../agent/extension
 import type { ConversationRepository } from '../storage/conversationRepository'
 import type { SkillService } from './SkillService'
 import { resolve } from 'node:path'
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
@@ -38,7 +37,7 @@ export function createSkillAuthoringCapability(context: BuddyCapabilityContext, 
     extension: {
       name: 'lexora-skill-authoring',
       factory(pi) {
-        pi.registerTool(defineTool({
+        pi.registerTool({
           ...SKILL_TOOLS.prepare,
           label: 'Prepare skill',
           parameters,
@@ -87,7 +86,7 @@ export function createSkillAuthoringCapability(context: BuddyCapabilityContext, 
                 await services.skills.discard(preview.id).catch(() => {})
             }
           },
-        }))
+        })
         pi.on('tool_result', (event) => {
           if (event.toolName === name && event.details && typeof event.details === 'object' && 'ok' in event.details && event.details.ok === false)
             return { isError: true }

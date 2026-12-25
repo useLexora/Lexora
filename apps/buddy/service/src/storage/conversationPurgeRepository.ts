@@ -4,6 +4,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { resolveSnapshotFilePath } from '../changes/changeSnapshotPack'
 import { withTransaction } from './database'
 import { ExecutionResourceQueries } from './ExecutionResourceQueries'
+import { isSessionTreeLocator } from './sessionTreeRepository'
 
 export type ConversationStorageAuthority = 'legacy_jsonl' | 'sqlite'
 
@@ -157,7 +158,7 @@ export class ConversationPurgeRepository {
       UNION ALL SELECT canonical_root FROM conversation_directory_grants WHERE conversation_id <> ? AND revoked_at IS NULL
       UNION ALL SELECT canonical_root FROM space_directory_bindings WHERE revoked_at IS NULL`).all(id, draftIds, id, id, id, id, id, id, id)
     if (paths.some((row) => {
-      if (typeof row.path !== 'string')
+      if (typeof row.path !== 'string' || isSessionTreeLocator(row.path))
         return false
       const targetPath = resolveSnapshotFilePath(row.path)
       return directories.some(directory => resolve(targetPath) === directory || isPurgeDescendant(directory, targetPath))

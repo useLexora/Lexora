@@ -10,7 +10,7 @@ import { CPU_ARCHITECTURE, OPERATING_SYSTEM } from '../../../apps/buddy/shared/p
 import { workspaceRuntimeArtifactName, workspaceRuntimeChecksumDirectory, workspaceRuntimeTargets } from '../../../apps/buddy/shared/releases/workspaceRuntime.ts'
 import { writeOutput } from '../../shared/cli-output.mjs'
 import { readBuddyReleaseMetadata } from './artifacts.mjs'
-import { assertNativeExecutable, verifyNativeHostFiles } from './native-host.mjs'
+import { assertNativeExecutable, nativeHostResources, verifyNativeHostFiles } from './native-host.mjs'
 import { desktopNativeVersions } from './native-version.mjs'
 import { builtinSkills } from './platform-definition.mjs'
 import { readBuddyProductMetadata } from './release-metadata.mjs'
@@ -55,6 +55,15 @@ export function verifyDesktopResources(directory, targetId, cwd = repoRoot, veri
   const node = join(resources, 'lexora-runtime', platformId === OPERATING_SYSTEM.Windows ? 'node.exe' : 'node')
   const core = join(resources, 'lexora-service')
   verifyRelease({ manifest: join(resources, 'release-set.json'), targetId: platform.id, version, node, core })
+  const session = nativeHostResources(platform).find(component => component.name === 'session')
+  if (!session)
+    throw new Error(`Missing native session addon for ${platform.id}`)
+  execFileSync(node, ['--no-global-search-paths', '-', resolve(serviceResources, session.to)], {
+    cwd: core,
+    input: readFileSync(new URL('check-session.mjs', import.meta.url)),
+    timeout: 5_000,
+    windowsHide: true,
+  })
   execFileSync(node, [join(core, 'service.mjs'), '--check-runtime'], { cwd: resources, stdio: 'pipe', timeout: 30_000 })
   // Resolve from the shipped service, not the checkout running this verifier.
   for (const check of ['check-codemode.mjs', 'check-image-resize.mjs'])

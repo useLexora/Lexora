@@ -3,7 +3,7 @@ import type { BuddyConfigurationSnapshot } from '../buddies/BuddyExecutionDefini
 import type { ProviderExecutionModelResolver } from '../providers/ProviderExecutionModelResolver'
 import type { ProviderService } from '../providers/ProviderService'
 import type { ResolvedAutomationModel } from './AgentTaskAutomationAction'
-import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
+import { getSupportedThinkingLevels } from '../agent/native/messages'
 
 export interface AutomationModelSelectionDependencies {
   defaults: Pick<ProviderService, 'getDefaultModel'>

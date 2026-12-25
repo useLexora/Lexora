@@ -18,7 +18,14 @@ export function createToolMediaExtension(store: ImageBlobStore): BuddyInProcessE
             content.push(block)
             continue
           }
-          images.push({ ...await store.put(block.data), contentIndex, mimeType: block.mimeType })
+          try {
+            images.push({ ...await store.put(block.data), contentIndex, mimeType: block.mimeType })
+          }
+          catch {
+            // Publish references only after every blob is durable. A partial
+            // failure leaves the original inline message intact for replay.
+            return
+          }
           content.push({ ...block, data: '' })
         }
         if (images.length) {

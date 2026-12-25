@@ -84,7 +84,7 @@ export async function createBuddyTestRun({ appPath = process.env.LEXORA_TEST_APP
     instances.push(instance)
     return instance
 
-    async function launch({ maintenance = false, profileRoot = home, expectedRoot = profileRoot, startupStatus = 'ready', storageAuthority = 'legacy_jsonl', serviceMode = 'utility', beforeDesktopOpen, readinessTimeout = 45000 } = {}) {
+    async function launch({ maintenance = false, profileRoot = home, expectedRoot = profileRoot, startupStatus = 'ready', storageAuthority = 'sqlite', serviceMode = 'utility', beforeDesktopOpen, readinessTimeout = 45000 } = {}) {
       assert(['ready', 'failed'].includes(startupStatus), 'Unsupported startup expectation')
       assert(contains(instancesRoot, await canonicalPath(expectedRoot)), 'Expected root must stay in this isolated test run')
       const { _electron: electron, expect } = await import('@playwright/test')

@@ -2,9 +2,10 @@ import type { EditToolDetails, EditToolInput } from '@earendil-works/pi-coding-a
 import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import { Buffer } from 'node:buffer'
-import { createEditToolDefinition, createWriteToolDefinition, generateDiffString, generateUnifiedPatch } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { readTextMaterialPage } from '../../../../shared/conversation/textMaterialRead'
+import { loadBinding } from '../native/binding'
+import { editTool, writeTool } from './fileMutationExtension'
 
 export const LINUX_FILE_EXTENSION = 'lexora-linux-files'
 export const LINUX_FILE_TOOLS: readonly string[] = ['ls', 'read', 'grep', 'find', 'edit', 'write']
@@ -98,21 +99,21 @@ export function createLinuxFileExtension(workspace: Workspace): BuddyInProcessEx
         },
       })
       pi.registerTool({
-        ...createEditToolDefinition('/'),
+        ...editTool,
         async execute(_id, input, signal) {
           signal?.throwIfAborted()
           let details: EditToolDetails | undefined
           await workspace.edit(input.path, (original) => {
             const updated = applyEdits(original, input.edits)
             if (original.length + updated.length <= 64 * 1024 && original.split('\n').length + updated.split('\n').length <= 4000)
-              details = { ...generateDiffString(original, updated), patch: generateUnifiedPatch(input.path, original, updated) }
+              details = loadBinding().linuxEditDiff(input.path, original, updated) ?? undefined
             return updated
           }, signal)
           return { content: [{ type: 'text', text: `Successfully replaced ${input.edits.length} block(s) in ${input.path}.` }], details }
         },
       })
       pi.registerTool({
-        ...createWriteToolDefinition('/'),
+        ...writeTool,
         async execute(_id, input, signal) {
           signal?.throwIfAborted()
           await workspace.write(input.path, input.content, signal)

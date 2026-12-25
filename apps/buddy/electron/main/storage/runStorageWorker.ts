@@ -2,8 +2,21 @@ import type { StorageErrorDetail } from '../../../platform/storage/storageFiles'
 import type { BackupOptions } from '../../../shared/storage/backupScope'
 import type { SnapshotManifest } from '../../../shared/storage/snapshot'
 import type { StorageProgress } from '../../../shared/storage/storageApi'
+import process from 'node:process'
 import { Worker } from 'node:worker_threads'
+import { app } from 'electron'
+import { resolveBuddySession } from '../../../platform/native/nativeHost'
 import { storageError } from '../../../platform/storage/storageFiles'
+
+// Storage workers can upgrade a pre-v51 profile or backup before the local
+// service starts. Resolve its native session reader from the same app bundle.
+export function startStorageWorker(workerData: unknown): Worker {
+  const binding = resolveBuddySession({ appPath: app.getAppPath(), resourcesPath: process.resourcesPath, isPackaged: app.isPackaged })
+  return new Worker(new URL('./storage-worker.js', import.meta.url), {
+    env: { ...process.env, LEXORA_BUDDY_SESSION: binding },
+    workerData,
+  })
+}
 
 export interface SnapshotWorkerHandle {
   staged: Promise<void>
@@ -17,7 +30,7 @@ export function startSnapshotWorker(root: string, dataId: string, report: (progr
   // Avoid unhandled rejections if completed fails before the caller awaits it.
   completed.promise.catch(() => {})
   staged.promise.catch(() => {})
-  const worker = new Worker(new URL('./storage-worker.js', import.meta.url), { workerData: { kind: 'snapshot', root, dataId, privateDirectoriesExecutable, options, encryptedCredentials } })
+  const worker = startStorageWorker({ kind: 'snapshot', root, dataId, privateDirectoriesExecutable, options, encryptedCredentials })
   const cancel = () => worker.postMessage('cancel')
   signal.addEventListener('abort', cancel, { once: true })
   let stagedSettled = false
