@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -24,6 +25,24 @@ async function fixture() {
   await writeFile(included, 'Include ~/\.ssh/config\nHost dev lab ?wild -oOption=bad user@host\n  HostName example.invalid\n')
   return { home, config, included, store: new SshHostStore(join(home, 'profile'), home) }
 }
+
+it('keeps the journal owner stable per local profile and SSH binding, not in a copied profile', async () => {
+  const { home, store } = await fixture()
+  const profile = randomUUID()
+  const dev = target('dev')
+  await store.update({ action: 'import', workspace: dev })
+  const reopened = new SshHostStore(join(home, 'profile'), home)
+  const [owner, concurrent] = await Promise.all([store.fileOwner(profile, dev), reopened.fileOwner(profile, dev)])
+  expect(concurrent).toBe(owner)
+  expect(await reopened.fileOwner(profile, { ...dev })).toBe(owner)
+  expect(await store.fileOwner(profile, target('lab'))).not.toBe(owner)
+  expect(await store.fileOwner(randomUUID(), dev)).not.toBe(owner)
+  const other = await fixture()
+  await cp(join(home, 'profile'), join(other.home, 'profile'), { recursive: true })
+  await other.store.authorize(dev)
+  expect(await other.store.fileOwner(profile, dev)).not.toBe(owner)
+  expect(await new SshHostStore(join(home, 'relocated'), home).fileOwner(profile, dev)).toBe(owner)
+})
 
 it('discovers concrete aliases across includes without following cycles, expanding patterns or executing directives', async () => {
   const { home, config, included, store } = await fixture()

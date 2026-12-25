@@ -129,6 +129,11 @@ verify_release() (
   done
 )
 
+verify_owner() {
+  case "$1" in ''|*[!0-9a-f-]*) fail WORKSPACE_OWNER_INVALID ;; esac
+  [ "${#1}" = 36 ] || fail WORKSPACE_OWNER_INVALID
+}
+
 probe_release() {
   "$1/lexora-buddy-process-control" --process-recovery-checkpoint </dev/null >/dev/null || program_failed "$?"
   "$1/search-tools/rg" --version >/dev/null || program_failed "$?"
@@ -179,9 +184,15 @@ case "$action" in
         sleep 1
       done
       if [ -e "$release" ] || [ -L "$release" ]; then
+        if verify_release "$release" && (cd -P -- "$release" && sha256sum -c "$stage/runtime/files.sha256" --status); then
+          exit 0
+        fi
         mv -T -- "$release" "$stage/damaged"
       fi
-      mv -T -- "$stage/runtime" "$release"
+      mv -T -- "$stage/runtime" "$release" || {
+        if [ -d "$stage/damaged" ]; then mv -T -- "$stage/damaged" "$release"; fi
+        storage_failed
+      }
     ) 9>"$base/versions/.install.lock"
     ;;
   shell|terminal)
@@ -265,10 +276,30 @@ case "$action" in
     verify_release "$release" || fail WORKSPACE_INSTALL_INVALID
     exec "$release/lexora-buddy-file-reader"
     ;;
+  file-owner)
+    profile=$5
+    owner=$6
+    verify_owner "$profile"
+    verify_owner "$owner"
+    legacy="$base/state/$profile"
+    if [ -f "$legacy/files/operations.sqlite" ] && [ ! -d "$base/state/$owner/files" ]; then
+      cd -P -- "$legacy" && [ "$PWD" = "$legacy" ] || storage_failed
+      if [ ! -e ssh-owner ]; then
+        candidate=$(mktemp .owner-XXXXXXXX) || storage_failed
+        trap 'rm -f -- "$candidate"' EXIT
+        printf %s "$owner" > "$candidate" || storage_failed
+        ln -T -- "$candidate" ssh-owner 2>/dev/null || [ -f ssh-owner ] || storage_failed
+      fi
+      [ -f ssh-owner ] && [ ! -L ssh-owner ] || storage_failed
+      claimed=$(head -c 37 ssh-owner) || storage_failed
+      verify_owner "$claimed"
+      if [ "$claimed" = "$owner" ]; then owner=$profile; fi
+    fi
+    printf %s "$owner"
+    ;;
   files|stage)
     owner=$5
-    case "$owner" in ''|*[!0-9a-f-]*) fail WORKSPACE_OWNER_INVALID ;; esac
-    [ "${#owner}" = 36 ] || fail WORKSPACE_OWNER_INVALID
+    verify_owner "$owner"
     verify_release "$release" || fail WORKSPACE_INSTALL_INVALID
     journal="$base/state/$owner/files"
     if [ "$action" = files ]; then

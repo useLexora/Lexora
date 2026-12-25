@@ -9,7 +9,7 @@ import buddyVersion from '../../../buddy.version.json'
 import bootstrap from '../../../platform/linuxWorkspace/workspace-runtime.sh?raw'
 import { isPrivateLinuxPath } from '../../../platform/linuxWorkspace/workspaceDirectories'
 import { workspaceFailure } from '../../../platform/linuxWorkspace/workspaceFailure'
-import { inspectLinuxInstallation, linuxFileUpload, prepareReleasedLinuxRuntime, readLinuxFileBytes, searchLinuxDirectory, searchLinuxFiles, spawnLinuxFileService } from '../../../platform/linuxWorkspace/workspaceRuntime'
+import { inspectLinuxInstallation, linuxFileUpload, prepareReleasedLinuxRuntime, readLinuxFileBytes, resolveSshFileOwner, searchLinuxDirectory, searchLinuxFiles, spawnLinuxFileService } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import { cachedRuntime } from '../../../platform/linuxWorkspace/workspaceRuntimeCache'
 import { SshHostStore } from '../../../platform/ssh/sshHosts'
 import { linuxWorkspaceKey } from '../../../shared/spaces/linuxWorkspace'
@@ -237,10 +237,14 @@ export class LinuxWorkspaceRuntime {
   }
 
   private async open(runtime: PreparedLinuxRuntime, workspace: LinuxWorkspace, lifetime: AbortSignal) {
+    const owner = 'alias' in workspace
+      ? await resolveSshFileOwner(runtime, this.#profileId, await this.#hosts.fileOwner(this.#profileId, workspace), bootstrap, lifetime)
+      : this.#profileId
+    lifetime.throwIfAborted()
     const engine = new NativeFileEngine(join(this.#buddyHome, 'file-operations'), undefined, {
       readyTimeoutMs: 120_000,
-      spawn: () => spawnLinuxFileService(runtime, this.#profileId, bootstrap, lifetime),
-      upload: linuxFileUpload(runtime, workspace, this.#profileId, bootstrap, lifetime),
+      spawn: () => spawnLinuxFileService(runtime, owner, bootstrap, lifetime),
+      upload: linuxFileUpload(runtime, workspace, owner, bootstrap, lifetime),
       readBytes: (root, path, maxBytes, signal, metadata) => readLinuxFileBytes(runtime, bootstrap, root, path, maxBytes, signal ? AbortSignal.any([signal, lifetime]) : lifetime, metadata),
     })
     try {

@@ -2,7 +2,7 @@ import type { SshHost, SshHostOption, SshHostUpdate, SshWorkspace } from '../../
 import type { ManualSshHost, SshHostKey } from '../../shared/spaces/sshPassword.ts'
 import type { SshLogin } from './sshPassword.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { glob, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { glob, link, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
@@ -201,6 +201,35 @@ export class SshHostStore {
     this.#passwords = passwords
     this.#path = join(buddyHome, 'ssh-imports.json')
     this.#home = home
+  }
+
+  async fileOwner(profileId: string, workspace: SshWorkspace) {
+    const directory = join(this.#home, '.lexora-locations', 'ssh-owners', z.uuid().parse(profileId))
+    const path = join(directory, binding(workspace))
+    const read = async () => z.uuid().parse(await readFile(path, 'utf8'))
+    try {
+      return await read()
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw error
+    }
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const owner = randomUUID()
+    const temporary = join(directory, `.${owner}`)
+    await writeFile(temporary, owner, { flag: 'wx', mode: 0o600, flush: true })
+    try {
+      await link(temporary, path)
+      return owner
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST')
+        throw error
+      return read()
+    }
+    finally {
+      await rm(temporary)
+    }
   }
 
   private async saved() {

@@ -344,8 +344,17 @@ export async function startWslFileService(runtime: PreparedWslRuntime, profileId
   return spawnLinuxFileService({ distribution, release, uid }, owner, bootstrap, signal)
 }
 
-export function spawnLinuxFileService(runtime: PreparedLinuxRuntime, profileId: string, bootstrap: string, signal?: AbortSignal) {
-  return spawnRuntime(runtime, bootstrap, ['files', runtime.release.version, runtime.release.sha256, String(runtime.uid), z.uuid().parse(profileId)], signal)
+export async function resolveSshFileOwner(runtime: PreparedLinuxRuntime, profileId: string, owner: string, bootstrap: string, signal: AbortSignal) {
+  if (!('ssh' in runtime))
+    throw new Error('SSH_IDENTITY_CHANGED')
+  const resolved = await runProbe(runtime, bootstrap, ['file-owner', runtime.release.version, runtime.release.sha256, String(runtime.uid), z.uuid().parse(profileId), z.uuid().parse(owner)], signal)
+  if (resolved !== profileId && resolved !== owner)
+    throw new Error('WORKSPACE_PROTOCOL_INVALID')
+  return resolved
+}
+
+export function spawnLinuxFileService(runtime: PreparedLinuxRuntime, owner: string, bootstrap: string, signal?: AbortSignal) {
+  return spawnRuntime(runtime, bootstrap, ['files', runtime.release.version, runtime.release.sha256, String(runtime.uid), z.uuid().parse(owner)], signal)
 }
 
 function assertLinuxTarget(runtime: PreparedLinuxRuntime, workspace: LinuxWorkspace) {
@@ -354,9 +363,9 @@ function assertLinuxTarget(runtime: PreparedLinuxRuntime, workspace: LinuxWorksp
     throw new Error('alias' in workspace ? 'SSH_IDENTITY_CHANGED' : 'WSL_WORKSPACE_USER_CHANGED')
 }
 
-export function linuxFileUpload(runtime: PreparedLinuxRuntime, workspace: LinuxWorkspace, profileId: string, bootstrap: string, lifetime: AbortSignal) {
+export function linuxFileUpload(runtime: PreparedLinuxRuntime, workspace: LinuxWorkspace, ownerId: string, bootstrap: string, lifetime: AbortSignal) {
   assertLinuxTarget(runtime, workspace)
-  const owner = z.uuid().parse(profileId)
+  const owner = z.uuid().parse(ownerId)
   const directory = posix.join(workspace.home, '.local/share/lexora/workspace-runtime/state', owner, 'files/publication')
   const args = ['stage', runtime.release.version, runtime.release.sha256, String(runtime.uid), owner, workspace.home, workspace.user]
   return createLinuxFileUpload(directory, lifetime, (id, size) => spawnRuntime(runtime, bootstrap, [...args, id, String(size)]))
