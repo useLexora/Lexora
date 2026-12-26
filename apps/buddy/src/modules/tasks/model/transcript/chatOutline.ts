@@ -1,40 +1,25 @@
 import type { LocalOutlineMessage } from '@buddy-shared/conversation/conversationApi'
 
 export interface ChatOutlineItem {
-  attachmentOnly: boolean
-  kind: 'input' | 'output'
   messageId: string
-  text: string
   sender: LocalOutlineMessage['sender']
-  answers: LocalOutlineMessage[]
+  text: string
 }
 
 export function projectChatOutlineItems(messages: readonly LocalOutlineMessage[]): ChatOutlineItem[] {
-  const items: ChatOutlineItem[] = []
-  const questions = new Map<string, ChatOutlineItem>()
-  for (const message of messages) {
-    const user = message.sender.kind === 'user'
-    const question = message.triggeringMessageId && questions.get(message.triggeringMessageId)
-    if (!user && question) {
-      question.answers.push(message)
+  const groups: ChatOutlineItem[][] = []
+  const byQuestion = new Map<string, ChatOutlineItem[]>()
+  for (const { id, sender, text, triggeringMessageId } of messages) {
+    const item = { messageId: id, sender, text }
+    const group = sender.kind === 'assistant' && triggeringMessageId && byQuestion.get(triggeringMessageId)
+    if (group) {
+      group.push(item)
       continue
     }
-    const item: ChatOutlineItem = {
-      attachmentOnly: !message.text,
-      kind: user ? 'input' : 'output',
-      messageId: message.id,
-      sender: message.sender,
-      text: message.text,
-      answers: [],
-    }
-    if (user)
-      questions.set(message.id, item)
-    items.push(item)
+    const entries = [item]
+    groups.push(entries)
+    if (sender.kind === 'user')
+      byQuestion.set(id, entries)
   }
-  for (const item of items) {
-    const answer = item.answers.at(-1)
-    if (item.text && item.text.length <= 12 && answer?.text)
-      item.text += ` · ${answer.text}`
-  }
-  return items
+  return groups.flat()
 }
