@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { projectChatOutlineItems } from '../chatOutline'
 
-it('groups by trigger and retains the sending device and each answering actor', () => {
+it('keeps independent message targets in turn order for late answers from multiple actors', () => {
   const sender = { kind: 'user', deviceId: 'mobile', source: 'mobile' } as const
   const first = { kind: 'assistant', actorId: 'one', name: 'First' } as const
   const second = { kind: 'assistant', actorId: 'two', name: 'Second' } as const
@@ -12,6 +12,11 @@ it('groups by trigger and retains the sending device and each answering actor', 
     { id: 'a2', text: '已验证', triggeringMessageId: 'q1', sender: second },
     { id: 'legacy', text: '旧回答', triggeringMessageId: null, sender: first },
   ])
-  expect(items.map(i => i.messageId)).toEqual(['q1', 'q2', 'legacy'])
-  expect(items[0]).toMatchObject({ sender, text: '继续 · 已验证', answers: [{ id: 'a1', sender: first }, { id: 'a2', sender: second }] })
+  expect(items).toEqual([
+    { messageId: 'q1', sender, text: '继续' },
+    { messageId: 'a1', sender: first, text: '处理完成' },
+    { messageId: 'a2', sender: second, text: '已验证' },
+    { messageId: 'q2', sender, text: '继续' },
+    { messageId: 'legacy', sender: first, text: '旧回答' },
+  ])
 })
