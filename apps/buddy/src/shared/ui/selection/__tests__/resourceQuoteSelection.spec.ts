@@ -45,6 +45,19 @@ describe('markdown selection capture', () => {
     expect(readResourceTextSelection(root, select(root.querySelector('span')!.firstChild!, 0), source)).toBeNull()
   })
 
+  it('restricts CodeMirror code quotes to one code surface and preserves formatting', () => {
+    const root = document.createElement('article')
+    root.innerHTML = '<div class="markdown-reading"><div contenteditable="true" data-markdown-quote-root><div class="milkdown-code-block"><div contenteditable="true" class="cm-content"><span>a</span><span>b</span></div></div><p>next</p><div class="milkdown-code-block"><div contenteditable="true" class="cm-content"><span>c</span></div></div></div></div>'
+    document.body.append(root)
+    const codes = root.querySelectorAll('.cm-content')
+    const reader = () => '  a\n b'
+    const inside = readResourceTextSelection(root, select(codes[0]!.firstChild!.firstChild!, 0, codes[0]!.lastChild!.firstChild!, 1), source, reader)
+    expect(inside?.text).toBe('  a\n b')
+    expect(readResourceTextSelection(root, select(codes[0]!.firstChild!.firstChild!, 0, root.querySelector('p')!.firstChild!, 2), source, reader)).toBeNull()
+    expect(readResourceTextSelection(root, select(codes[0]!.firstChild!.firstChild!, 0, codes[1]!.firstChild!.firstChild!, 1), source, reader)).toBeNull()
+    expect(readResourceTextSelection(root, select(codes[0]!.firstChild!.firstChild!, 0, codes[0]!.firstChild!.firstChild!, 1), source)).toBeNull()
+  })
+
   it('rejects collapsed, outside, cross-view and control selections', () => {
     const root = document.createElement('article')
     const other = document.createElement('article')

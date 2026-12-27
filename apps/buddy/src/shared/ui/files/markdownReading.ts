@@ -1,6 +1,8 @@
 import type { CrepeLocale } from '@milkdown/crepe'
 import type { MarkdownImageResolver } from '@/shared/ui/markdown/markdownImage'
+import { EditorView } from '@codemirror/view'
 import { Crepe, CrepeFeature } from '@milkdown/crepe'
+import { setCodeMirrorTheme } from '@milkdown/crepe/feature/code-mirror'
 import { editorViewCtx } from '@milkdown/kit/core'
 import { Plugin } from '@milkdown/kit/prose/state'
 import { $prose } from '@milkdown/kit/utils'
@@ -63,15 +65,33 @@ const chinese: Partial<CrepeLocale> = {
   'table.alignRight': '右对齐',
 }
 
+// Read document offsets rather than concatenating highlighted spans and line widgets.
+export function readCodeSelection(content: HTMLElement, range: Range): string | null {
+  const view = EditorView.findFromDOM(content)
+  if (!view || view.contentDOM !== content || !content.contains(range.commonAncestorContainer))
+    return null
+  const from = view.posAtDOM(range.startContainer, range.startOffset)
+  const to = view.posAtDOM(range.endContainer, range.endOffset)
+  return view.state.doc.sliceString(from, to)
+}
+
+type CodeMirrorTheme = Parameters<typeof setCodeMirrorTheme>[0]
+
 export function createReadingEditor(root: HTMLElement, options: {
   text: string
   name: string
   language: string
+  isDark?: boolean
   resolveImage?: MarkdownImageResolver
   edit: (text: string) => void
 }) {
   let source = options.text
   let applying = false
+  let dark = options.isDark ?? false
+  let darkCodeTheme: CodeMirrorTheme | undefined
+  // Crepe defaults CodeMirror to `oneDark`. Light mode drops that extension so
+  // `basicSetup`'s `defaultHighlightStyle` and Crepe's light base theme apply.
+  const codeTheme = (): CodeMirrorTheme => (dark && darkCodeTheme ? darkCodeTheme : [])
   const crepe = new Crepe({
     root,
     ariaLabel: options.name,
@@ -86,6 +106,11 @@ export function createReadingEditor(root: HTMLElement, options: {
     featureConfigs: {
       // A virtual caret prepends a DOM node, toggling the first block's :first-child margin on selection.
       [CrepeFeature.Cursor]: { virtual: false },
+      [CrepeFeature.ListItem]: {
+        orderedListMarkers: ['decimal'],
+        checkBoxCheckedIcon: '<svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8 12 3 3 5-6" fill="none" stroke="var(--buddy-surface-base)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        checkBoxUncheckedIcon: '<svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+      },
       [CrepeFeature.Table]: {
         selectCellOnClick: false,
         colDragHandleIcon: tableMenuIcon,
@@ -109,6 +134,14 @@ export function createReadingEditor(root: HTMLElement, options: {
       },
     },
   })
+  // Feature configs run first in registration order, so the default dark theme
+  // is already injected when this runs and can be reused across mode switches.
+  crepe.editor.config((ctx) => {
+    if (!ctx.isInjected('CodeMirrorThemeCtx'))
+      return
+    darkCodeTheme = ctx.get<CodeMirrorTheme, 'CodeMirrorThemeCtx'>('CodeMirrorThemeCtx')
+    setCodeMirrorTheme(codeTheme())(ctx)
+  })
   // The debounced markdownUpdated event can arrive after a save or mode switch.
   // Publish document transactions immediately, ignoring selection and host updates.
   crepe.editor.use($prose(() => new Plugin({
@@ -127,8 +160,18 @@ export function createReadingEditor(root: HTMLElement, options: {
   })))
   return {
     crepe,
+    readCodeSelection,
     setLanguage(language: string) {
       crepe.setLocale(language === 'zh-CN' ? chinese : {})
+    },
+    setTheme(isDark: boolean) {
+      if (dark === isDark)
+        return
+      dark = isDark
+      crepe.editor.action((ctx) => {
+        if (ctx.isInjected('CodeMirrorThemeCtx'))
+          setCodeMirrorTheme(codeTheme())(ctx)
+      })
     },
     setText(text: string) {
       if (text === source)

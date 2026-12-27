@@ -1,4 +1,22 @@
-export const quoteExcludedSelector = '[data-quote-exclude], button, input, textarea, [contenteditable="true"]:not(.markdown-reading [data-markdown-quote-root]), .code-block-header, .line-numbers, .line-number, [aria-hidden="true"], [hidden]'
+export const markdownCodeContentSelector = '.markdown-reading [data-markdown-quote-root] .milkdown-code-block .cm-content'
+
+const codeChromeExcludedSelector = '.code-block-header, .line-numbers, .line-number, .cm-gutters, .cm-lineNumbers, .milkdown-code-block .tools'
+export const markdownCodeExcludedSelector = `[data-quote-exclude], button, input, textarea, ${codeChromeExcludedSelector}, [aria-hidden="true"], [hidden]`
+
+export const quoteExcludedSelector = `[data-quote-exclude], button, input, textarea, [contenteditable="true"]:not(.markdown-reading [data-markdown-quote-root]), ${codeChromeExcludedSelector}, [aria-hidden="true"], [hidden]`
+
+function isExcludedQuoteText(parent: HTMLElement): boolean {
+  if (getComputedStyle(parent).userSelect === 'none')
+    return true
+  const codeContent = parent.closest(markdownCodeContentSelector)
+  if (codeContent) {
+    // CodeMirror's own contenteditable surface belongs to the reading root, while
+    // nested editable widgets, controls, and ARIA-hidden decorations do not.
+    const nestedEditable = parent.closest('[contenteditable="true"]')
+    return !!parent.closest(markdownCodeExcludedSelector) || (!!nestedEditable && nestedEditable !== codeContent)
+  }
+  return !!parent.closest(quoteExcludedSelector)
+}
 
 interface QuoteTextSpan {
   node: Text
@@ -12,7 +30,7 @@ function indexQuoteText(body: HTMLElement) {
   const walker = body.ownerDocument.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
     acceptNode: (node) => {
       const parent = node.parentElement
-      return !parent || parent.closest(quoteExcludedSelector) || getComputedStyle(parent).userSelect === 'none'
+      return !parent || isExcludedQuoteText(parent)
         ? NodeFilter.FILTER_REJECT
         : NodeFilter.FILTER_ACCEPT
     },

@@ -60,7 +60,7 @@ function quoteText(event: MouseEvent) {
   if (!props.quoteSource || !props.prepareQuote || !root)
     return
   const selection = root.ownerDocument.getSelection()
-  const quote = readResourceTextSelection(root, selection, props.quoteSource)
+  const quote = readResourceTextSelection(root, selection, props.quoteSource, reading.value?.readCode)
   if (!quote || !selection?.containsNode(event.target as Node, true))
     return
   const show = props.prepareQuote(quote, event.clientX, event.clientY, 'menu')

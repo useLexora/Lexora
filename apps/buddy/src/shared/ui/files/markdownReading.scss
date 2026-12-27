@@ -1,3 +1,5 @@
+@use './markdownReadingLists' as lists;
+
 .markdown-reading {
   --crepe-color-background: var(--buddy-surface-base);
   --crepe-color-on-background: var(--buddy-text-primary);
@@ -112,7 +114,12 @@
     h6 {
       margin: 0.75rem 0 0.25rem;
       font-size: var(--buddy-chat-final-heading-font-size);
-      line-height: var(--buddy-chat-final-heading-line-height, 1.4);
+      line-height: 1.25;
+    }
+
+    h5,
+    h6 {
+      font-weight: 500;
     }
 
     p {
@@ -122,28 +129,25 @@
       line-height: inherit;
     }
 
-    ul,
-    ol {
-      margin: 0.375rem 0;
-      padding: 0;
-      padding-inline-start: 1.625em;
-    }
-
     a {
       color: var(--buddy-link, var(--buddy-accent-text));
-      text-decoration: underline;
+      text-decoration: none;
       text-underline-offset: 2px;
       overflow-wrap: anywhere;
+
+      &:hover {
+        text-decoration: underline;
+      }
     }
 
     code {
       display: inline;
-      padding: 0.1em 0.3em;
-      border-radius: 4px;
+      padding: 0.15em 0.35em;
+      border-radius: 0.25em;
       color: var(--buddy-inline-code-fg);
       background: var(--buddy-inline-code);
       font-family: var(--buddy-font-mono);
-      font-size: 0.875em;
+      font-size: 0.8125em;
       line-height: inherit;
     }
 
@@ -151,7 +155,7 @@
       box-sizing: border-box;
       margin: 0.5rem 0;
       margin-inline: 0;
-      padding: 0 0 0 0.75rem;
+      padding: 0.375rem 0 0.375rem 0.75rem;
       border-left: 3px solid var(--buddy-quote-border);
       color: var(--buddy-quote);
 
@@ -193,19 +197,34 @@
 
     table {
       width: 100%;
-      margin: 0.625rem 0;
-      border-collapse: collapse;
+      margin: 0;
+      border-spacing: 0;
+      border-collapse: separate;
+      border: 1px solid var(--buddy-table-border);
+      border-radius: 8px;
+      overflow: hidden;
     }
 
     th,
     td {
       padding: 0.375rem 0.5rem;
-      border: 1px solid var(--buddy-table-border);
+      border: 0;
+      border-inline-end: 1px solid var(--buddy-table-border);
+      border-bottom: 1px solid var(--buddy-table-border);
       vertical-align: top;
       text-align: start;
     }
 
+    tr > :last-child {
+      border-inline-end: 0;
+    }
+
+    tr:last-child > td {
+      border-bottom: 0;
+    }
+
     th {
+      border-bottom-width: 2px;
       background-color: var(--buddy-table-header);
       font-weight: 600;
     }
@@ -237,47 +256,12 @@
     }
   }
 
-  .milkdown .milkdown-list-item-block {
-    margin: 0.1875rem 0;
-
-    > .list-item {
-      gap: 0.5em;
-    }
-
-    .children > p {
-      margin: 0;
-    }
-
-    .children > ul,
-    .children > ol {
-      margin-block: 0.1875rem;
-    }
-
-    li .label-wrapper {
-      width: 1.25em;
-      height: calc(var(--buddy-chat-final-font-size) * var(--buddy-chat-final-line-height));
-      color: var(--buddy-text-secondary);
-    }
-
-    li .label-wrapper .label {
-      width: auto;
-      height: auto;
-      padding: 0;
-      font-size: 0.875em;
-      line-height: 1;
-      text-align: right;
-    }
-
-    li .label-wrapper svg {
-      width: 1em;
-      height: 1em;
-      fill: var(--buddy-text-secondary);
-    }
-  }
+  @include lists.reading-lists;
 
   .milkdown .milkdown-table-block {
     max-width: 100%;
-    margin: 0.625rem 0;
+    margin: 1.125rem 0 1.625rem;
+    padding-inline-end: 15px;
 
     .cell-handle,
     .line-handle[data-role] .add-button {
@@ -348,14 +332,14 @@
 
   .milkdown .milkdown-code-block {
     margin: 0.5rem 0;
-    padding: 0.5rem 0.75rem 0.625rem;
+    padding: 0;
     border: 1px solid var(--buddy-code-border);
-    border-radius: 6px;
+    border-radius: var(--buddy-radius-control, 0);
     background: var(--buddy-code);
     color: var(--buddy-code-fg);
     font-family: var(--buddy-font-mono);
-    font-size: 0.875em;
-    line-height: 1.6;
+    font-size: 0.75rem;
+    line-height: 1.5;
 
     code {
       padding: 0;
@@ -365,6 +349,7 @@
     }
 
     .cm-editor {
+      padding: 4px 8px;
       background: transparent;
       color: inherit;
       font-family: var(--buddy-font-mono);
@@ -382,13 +367,30 @@
       color: var(--buddy-code-line-number, var(--buddy-text-secondary));
     }
 
-    .cm-activeLine {
-      background-color: color-mix(in srgb, var(--buddy-text-primary) 5%, transparent);
+    .cm-editor:not(.cm-focused) :is(.cm-activeLine, .cm-activeLineGutter) {
+      background: transparent;
     }
 
-    .language-button,
-    .tools-button-group button {
-      color: var(--buddy-text-secondary);
+    .tools {
+      justify-content: flex-start;
+      gap: 4px;
+      padding-inline: 4px;
+      background: var(--buddy-code-header);
+
+      .language-button,
+      .tools-button-group button {
+        opacity: 1;
+        height: 22px;
+        padding: 0 4px;
+        margin: 0;
+        color: var(--buddy-text-secondary);
+        background: transparent;
+        font: 500 0.75rem/1.5 var(--buddy-font-mono);
+
+        &:hover {
+          background: var(--buddy-state-hover);
+        }
+      }
     }
 
     .list-wrapper {
@@ -514,7 +516,7 @@
   }
 
   .milkdown .milkdown-image-block {
-    margin: 0.5rem 0;
+    margin: 0.5rem 0 0.875rem;
 
     .image-wrapper .operation {
       top: 6px;
@@ -534,6 +536,11 @@
       font-size: 12px;
       color: var(--buddy-accent-text);
       background: var(--buddy-accent-surface);
+    }
+
+    > .image-wrapper {
+      margin-inline: 0;
+      justify-content: flex-start;
     }
 
     > .image-wrapper img {

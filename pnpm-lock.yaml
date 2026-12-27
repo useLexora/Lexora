@@ -308,6 +308,9 @@ importers:
       '@antv/x6':
         specifier: ^3.1.8
         version: 3.1.8
+      '@codemirror/view':
+        specifier: ^6.44.5
+        version: 6.44.5
       '@dnd-kit/abstract':
         specifier: ^0.5.0
         version: 0.5.0

@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import type { createReadingEditor } from './markdownReading'
 import type { MarkdownImageResolver } from '@/shared/ui/markdown/markdownImage'
-import { onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { desktopThemeSnapshot } from '@/theme/desktopThemeState'
 
 const props = defineProps<{ text: string, name: string, language: string, resolveImage?: MarkdownImageResolver }>()
 const emit = defineEmits<{ edit: [text: string], ready: [], openLink: [href: string] }>()
 const root = useTemplateRef<HTMLElement>('root')
+const isDark = computed(() => desktopThemeSnapshot.value.active.descriptor.appearance === 'dark')
 const failed = ref(false)
 const ready = ref(false)
-defineExpose({ ready })
 let editor: ReturnType<typeof createReadingEditor> | undefined
+defineExpose({
+  ready,
+  readCode: (content: HTMLElement, range: Range) => editor?.readCodeSelection(content, range) ?? null,
+})
 let disposed = false
 
 // The stock uploader inserts temporary blob URLs. Only persistent paths belong in a file.
@@ -60,7 +65,8 @@ onMounted(async () => {
       text: props.text,
       name: props.name,
       language: props.language,
-      resolveImage: src => props.resolveImage?.(src) ?? { kind: 'default' },
+      isDark: isDark.value,
+      resolveImage: src => props.resolveImage?.(src) ?? null,
       edit: text => emit('edit', text),
     })
     editor = instance
@@ -69,6 +75,7 @@ onMounted(async () => {
       await instance.crepe.destroy()
       return
     }
+    instance.setTheme(isDark.value)
     syncText(props.text)
   }
   catch {
@@ -82,6 +89,10 @@ watch(() => props.text, (text) => {
     syncText(text)
 })
 watch(() => props.language, language => editor?.setLanguage(language))
+watch(isDark, (dark) => {
+  if (ready.value)
+    editor?.setTheme(dark)
+})
 onBeforeUnmount(() => {
   disposed = true
   if (ready.value)

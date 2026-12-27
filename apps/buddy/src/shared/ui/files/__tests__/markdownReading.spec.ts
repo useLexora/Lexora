@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { EditorView } from '@codemirror/view'
 import { tableBlockConfig } from '@milkdown/kit/component/table-block'
 import { editorViewCtx } from '@milkdown/kit/core'
 import { TextSelection } from '@milkdown/kit/prose/state'
@@ -6,14 +7,31 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref } from 'vue'
 import { findQuoteTextRanges } from '@/shared/ui/selection/quoteText'
 import { readResourceTextSelection } from '@/shared/ui/selection/resourceQuoteSelection'
-import { createReadingEditor } from '../markdownReading'
+import { createReadingEditor, readCodeSelection } from '../markdownReading'
 import MarkdownReading from '../MarkdownReading.vue'
+import sample from './markdownReadingSample.md?raw'
 
 beforeEach(() => {
   class Observer {
-    observe() {}
+    private disconnected = false
+
+    constructor(private readonly callback?: IntersectionObserverCallback) {}
+
+    observe(target: Element) {
+      // CodeMirror code blocks defer mounting until they enter the viewport.
+      if (target.closest?.('.milkdown-code-block')) {
+        queueMicrotask(() => {
+          if (!this.disconnected)
+            this.callback?.([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+        })
+      }
+    }
+
     unobserve() {}
-    disconnect() {}
+
+    disconnect() {
+      this.disconnected = true
+    }
   }
   vi.stubGlobal('IntersectionObserver', Observer)
   vi.stubGlobal('ResizeObserver', Observer)
@@ -37,6 +55,73 @@ async function open(text: string) {
   const view = reader.crepe.editor.action(ctx => ctx.get(editorViewCtx))
   return { reader, view, edit, root }
 }
+
+it('reads partial CodeMirror lines with indentation, blank lines and tabs from the live document', () => {
+  const view = new EditorView({ parent: document.body, doc: 'first\n  const value = 1\n\n\treturn value\nlast' })
+  try {
+    const range = document.createRange()
+    const start = view.domAtPos(view.state.doc.line(2).from)
+    const end = view.domAtPos(view.state.doc.line(4).from + 7)
+    range.setStart(start.node, start.offset)
+    range.setEnd(end.node, end.offset)
+    expect(readCodeSelection(view.contentDOM, range)).toBe('  const value = 1\n\n\treturn')
+    expect(readCodeSelection(view.dom, range)).toBeNull()
+    range.selectNodeContents(document.body)
+    expect(readCodeSelection(view.contentDOM, range)).toBeNull()
+  }
+  finally {
+    view.destroy()
+  }
+})
+
+it('quotes multi-line code from the rendered editor and locates it for highlighting', async () => {
+  const { reader, root, edit } = await open('前段\n\n```js\nfunction run() {\n  return 1\n\n}\n```\n')
+  root.className = 'markdown-reading'
+  try {
+    await vi.waitFor(() => expect(root.querySelector('.cm-content')).toBeTruthy())
+    const code = root.querySelector<HTMLElement>('.cm-content')!
+    const view = EditorView.findFromDOM(code)!
+    // Select from the middle of line 2 through the indented second line.
+    const text = view.state.doc.toString()
+    const range = code.ownerDocument.createRange()
+    const startDom = view.domAtPos(text.indexOf('on run'))
+    const endDom = view.domAtPos(text.indexOf('return 1') + 'return 1'.length)
+    range.setStart(startDom.node, startDom.offset)
+    range.setEnd(endDom.node, endDom.offset)
+    const selection = code.ownerDocument.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    const source = { kind: 'file', title: '代码.md', format: 'markdown', file: { spaceId: 's', directoryId: 'd', revision: 1, path: '代码.md' } } as const
+    const quote = readResourceTextSelection(root, selection, source, readCodeSelection)
+    expect(quote?.text).toBe('on run() {\n  return 1')
+    const highlight = findQuoteTextRanges(root, quote!)
+    expect(highlight).toHaveLength(2)
+    expect(highlight.map(range => range.toString()).join('\n')).toBe(quote!.text)
+    expect(edit).not.toHaveBeenCalled()
+  }
+  finally {
+    await reader.crepe.destroy()
+  }
+})
+
+it('keeps task controls editable in the reading comparison sample', async () => {
+  const { reader, root, edit } = await open(sample)
+  try {
+    expect(root.querySelectorAll('.label.checked')).toHaveLength(2)
+    expect(root.querySelectorAll('.label.unchecked')).toHaveLength(1)
+    expect(root.querySelectorAll('.children > .content-dom > p')).toHaveLength(9)
+    expect(reader.crepe.getMarkdown()).toBe(sample)
+    expect(edit).not.toHaveBeenCalled()
+    root.querySelector('.label.unchecked')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(root.querySelectorAll('.label.checked')).toHaveLength(3)
+    expect(reader.crepe.getMarkdown()).toContain('[x] 未完成丙')
+    expect(reader.crepe.getMarkdown()).toContain('![图片](demo.png)')
+  }
+  finally {
+    await reader.crepe.destroy()
+  }
+})
 
 it('preserves untouched Markdown and synchronously publishes only user edits', async () => {
   const original = '---\ntitle: 案件\n---\n\n# 标题\n\n正文\n\n|a|b|\n|-|-|\n|1|2|\n\n![证据](./a.png)\n\n```mermaid\ngraph LR\n```\n\n说明[^1]\n\n[^1]: 注释\n'
