@@ -204,9 +204,10 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
       }
       if (isCurrent(request)) {
         projection.applySnapshot(page, approvals)
-        settledScopeKey.value = `${request.conversationId}:${request.branchId}`
         flight.snapshot.resolve()
         await loadEventWindows(page, request)
+        if (isCurrent(request))
+          settledScopeKey.value = `${request.conversationId}:${request.branchId}`
       }
     }
     catch (error) {

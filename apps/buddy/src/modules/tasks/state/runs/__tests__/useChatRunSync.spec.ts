@@ -4,7 +4,7 @@ import type { LocalApproval } from '@buddy-shared/permissions/approvalApi'
 import type { LocalRun, LocalRunEvent } from '@buddy-shared/runs/runApi'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, vi } from 'vitest'
-import { effectScope, ref } from 'vue'
+import { effectScope, ref, watch } from 'vue'
 
 import { projectPersistedChatTranscriptRows } from '../../../model/transcript/chatPersistedTranscriptRows'
 import { useChatSession } from '../../conversations/useChatSession'
@@ -749,7 +749,7 @@ describe('useChatRunSync', () => {
     finally { sync.dispose() }
   })
 
-  it('reveals the first page before event replay and isolates late events across quick switches', async () => {
+  it('keeps loading until the active event window replays and isolates late events across quick switches', async () => {
     const activeConversationId = ref('a')
     const activeBranchId = ref('branch-a')
     const gates = { a: deferred<void>(), b: deferred<void>() }
@@ -766,17 +766,17 @@ describe('useChatRunSync', () => {
     try {
       const stale = sync.refreshActiveConversation()
       await vi.waitUntil(() => sync.messages.value[0]?.id === 'answer-a')
-      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.isLoadingConversation.value).toBe(true)
       activeConversationId.value = 'b'
       activeBranchId.value = 'branch-b'
       await sync.refreshActiveConversation({ waitForEvents: false })
       gates.a.resolve()
       await stale
       expect(sync.messages.value[0]?.id).toBe('answer-b')
-      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.isLoadingConversation.value).toBe(true)
       expect(sync.runEventBuckets.value.has('a')).toBe(false)
       gates.b.resolve()
-      await vi.waitUntil(() => sync.runEventBuckets.value.has('b'))
+      await vi.waitUntil(() => !sync.isLoadingConversation.value)
       expect(sync.runEventBuckets.value.get('b')?.events).toEqual([event('b', 1)])
       expect(onError).not.toHaveBeenCalled()
     }
@@ -854,6 +854,53 @@ describe('useChatRunSync', () => {
     }
     finally {
       gate.resolve()
+      sync.dispose()
+    }
+  })
+
+  it('keeps loading covered until running run events load while skipping summarized windows', async () => {
+    const completed = { ...run('run-done', 'conversation-a'), status: 'completed' as const }
+    const running = run('run-active', 'conversation-a')
+    const message = timelineMessage('message-a', running.conversationId, running.branchId, 1, 'assistant')
+    const summaryEvent = { ...event(completed.id, 1), type: 'tool.started' }
+    const toolEvent = { ...event(running.id, 1), type: 'tool.started' }
+    const eventsReady = deferred<void>()
+    const api = createApi({
+      listTimeline: async () => ({
+        ...timelinePage([message], null, [completed, running]),
+        runEvents: [summaryEvent],
+        eventWindows: [
+          { runId: completed.id, throughSequence: 1, count: 1, summarized: true as const },
+          { runId: running.id, throughSequence: 1, count: 1 },
+        ],
+      }),
+    })
+    api.conversations.readEventPage = vi.fn(async () => {
+      await eventsReady.promise
+      return { events: [toolEvent], nextSequence: null }
+    })
+    const sync = useChatRunSync({ activeBranchId: ref(running.branchId), activeConversationId: ref(running.conversationId), api, onError: vi.fn() })
+    const readyWithEvents: boolean[] = []
+    const stop = watch(sync.isLoadingConversation, (loading) => {
+      if (!loading)
+        readyWithEvents.push(sync.runEventBuckets.value.get(running.id)?.events.includes(toolEvent) ?? false)
+    }, { flush: 'sync' })
+    try {
+      await sync.refreshActiveConversation({ waitForEvents: false })
+      expect(sync.isLoadingConversation.value).toBe(true)
+      expect(sync.runEventBuckets.value.get(completed.id)?.events).toEqual([summaryEvent])
+      expect(sync.runEventBuckets.value.get(running.id)?.events ?? []).toEqual([])
+      eventsReady.resolve()
+      await sync.refreshActiveConversation()
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.runEventBuckets.value.get(running.id)?.events).toEqual([toolEvent])
+      expect(readyWithEvents).toEqual([true])
+      expect(api.conversations.readEventPage).toHaveBeenCalledTimes(1)
+      expect(api.conversations.readEventPage).toHaveBeenCalledWith(expect.objectContaining({ runId: running.id }))
+    }
+    finally {
+      eventsReady.resolve()
+      stop()
       sync.dispose()
     }
   })
