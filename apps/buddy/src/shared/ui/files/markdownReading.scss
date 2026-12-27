@@ -129,6 +129,11 @@
       line-height: inherit;
     }
 
+    // CJK fonts rarely ship italic faces; allow synthetic slant inside emphasis only.
+    em {
+      font-synthesis: style;
+    }
+
     a {
       color: var(--buddy-link, var(--buddy-accent-text));
       text-decoration: none;
