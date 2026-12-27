@@ -128,6 +128,9 @@ export function projectChatAgentTurn(
   return reducer.project()
 }
 
+const TERMINAL_TOOL_STATUSES: ReadonlySet<ChatAgentToolNode['status']> = new Set(['cancelled', 'completed', 'denied', 'failed', 'interrupted'])
+const FALLBACK_TOOL_PRESENTATION: BuddyToolPresentation = { card: 'generic', argumentNames: [], description: null, output: null, truncated: false }
+
 export function createChatAgentTurnReducer(
   run: LocalRun,
 ): ChatProjectionReducer<ChatAgentTurn> {
@@ -541,7 +544,17 @@ export function createChatAgentTurnReducer(
         tools.set(toolCallId, { ...current, deferred: [...(current.deferred ?? []), ...deferred] })
         return
       }
+      if (event.type === 'tool.updated' && current && TERMINAL_TOOL_STATUSES.has(current.status)) {
+        const updatedPresentation = readToolPresentationUpdate(payload, current.presentation)
+        tools.set(toolCallId, {
+          ...current,
+          ...(updatedPresentation ? { presentation: updatedPresentation } : {}),
+          ...(deferred ? { deferred: [...(current.deferred ?? []), ...deferred] } : {}),
+        })
+        return
+      }
       const presentation = readToolPresentationUpdate(payload, current?.presentation)
+        ?? (event.type === 'tool.completed' ? current?.presentation ?? FALLBACK_TOOL_PRESENTATION : null)
       if (!presentation)
         return
       const toolLabel = readString(payload.toolLabel) || current?.toolLabel

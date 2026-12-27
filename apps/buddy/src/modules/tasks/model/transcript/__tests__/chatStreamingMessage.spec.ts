@@ -12,7 +12,7 @@ import {
   projectChatRecoveryNotices,
   projectStreamingAssistantMessage,
 } from '../chatStreamingMessage'
-import { canExpandChatTool } from '../chatToolDisplay'
+import { canExpandChatTool, isChatToolActive } from '../chatToolDisplay'
 import {
   projectChatTranscript,
   projectPersistedChatTranscriptRows,
@@ -371,6 +371,56 @@ describe('projectStreamingAssistantMessage', () => {
     }
     const events = [draft(1, 'a', 12), draft(2, 'b', 2), ...lifecycle]
     expect(projectChatAgentTurns(events, [run('completed')])).toEqual(projectChatAgentTurns(lifecycle, [run('completed')]))
+  })
+
+  it('settles tool.completed even when presentation is missing or invalid', () => {
+    const terminal = (output: string | null, exitCode: number | null = null) => ({ card: 'terminal' as const, command: 'pnpm test', cwd: '.', description: null, output, exitCode, signal: null, truncated: false })
+    const reducer = createChatAgentTurnReducer(run('running'))
+    reducer.append([
+      event(1, 'tool.started', { toolCallId: 'bash-1', toolName: 'bash', presentation: terminal(null) }),
+      event(2, 'tool.completed', { toolCallId: 'bash-1', toolName: 'bash', isError: false }),
+      event(3, 'tool.completed', { toolCallId: 'bash-2', toolName: 'bash', isError: true, presentation: { card: 'not-a-card' } }),
+    ])
+    const nodes = reducer.project().nodes.filter(node => node.kind === 'tool')
+    expect(nodes).toHaveLength(2)
+    expect(nodes[0]).toMatchObject({ status: 'completed', presentation: { card: 'terminal', command: 'pnpm test' } })
+    expect(nodes[1]).toMatchObject({ status: 'failed', isError: true, presentation: { card: 'generic' } })
+    expect(nodes.every(node => !isChatToolActive(node))).toBe(true)
+
+    const lateFailure = createChatAgentTurnReducer(run('running'))
+    lateFailure.append([
+      event(1, 'tool.started', { toolCallId: 'bash-3', toolName: 'bash', presentation: terminal(null) }),
+      event(2, 'tool.phase', { toolCallId: 'bash-3', toolName: 'bash', timing: { phase: 'finished', durations: {}, executionBasis: 'backend' } }),
+      event(3, 'tool.completed', { toolCallId: 'bash-3', toolName: 'bash', isError: false, presentation: { card: 'invalid' } }),
+    ])
+    const node = lateFailure.project().nodes.find(item => item.kind === 'tool')!
+    expect(node).toMatchObject({ status: 'completed' })
+    expect(isChatToolActive(node)).toBe(false)
+  })
+
+  it('keeps completed status when a late tool.updated arrives and treats finished executionPhase as inactive', () => {
+    const terminal = (output: string | null) => ({ card: 'terminal' as const, command: 'pnpm test', cwd: '.', description: null, output, exitCode: 0, signal: null, truncated: false })
+    const reducer = createChatAgentTurnReducer(run('running'))
+    reducer.append([
+      event(1, 'tool.started', { toolCallId: 'call-1', toolName: 'bash', presentation: terminal(null) }),
+      event(2, 'tool.completed', { toolCallId: 'call-1', toolName: 'bash', isError: false, presentation: terminal('done') }),
+      event(3, 'tool.updated', { toolCallId: 'call-1', toolName: 'bash', presentation: terminal('done\nextra') }),
+      event(4, 'tool.updated', { toolCallId: 'call-1', toolName: 'bash', presentation: { card: 'broken' } }),
+    ])
+    const tools = reducer.project().nodes.filter(node => node.kind === 'tool')
+    expect(tools).toHaveLength(1)
+    expect(tools[0]).toMatchObject({ status: 'completed', presentation: { card: 'terminal', output: 'done\nextra' } })
+
+    const running = createChatAgentTurnReducer(run('running'))
+    running.append([
+      event(1, 'tool.started', { toolCallId: 'call-2', toolName: 'bash', presentation: terminal(null) }),
+      event(2, 'tool.phase', { toolCallId: 'call-2', toolName: 'bash', timing: { phase: 'finished', durations: {}, executionBasis: 'backend' } }),
+    ])
+    const projected = running.project()
+    const runningTool = projected.nodes.find(node => node.kind === 'tool')!
+    expect(runningTool).toMatchObject({ status: 'running', executionPhase: 'finished' })
+    expect(isChatToolActive(runningTool)).toBe(false)
+    expect(createChatAgentActivityProjector().project(projected.nodes)[0]).toMatchObject({ status: 'completed' })
   })
 
   it.each([

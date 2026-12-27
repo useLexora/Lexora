@@ -32,6 +32,24 @@ describe('activity grouping', () => {
     expect(rows.filter(row => row.kind === 'activity-group').map(row => row.toolCount)).toEqual([1, 0])
   })
 
+  it('marks groups closed after newer content or turn end without changing member status, and ignores finished execution phases', () => {
+    const projector = createChatAgentActivityProjector()
+    const runningTool = tool('run', 'running')
+    const narration: ChatAgentTurnNode = { id: 'narration', kind: 'text', messageId: 'message', phase: 'commentary', text: 'Next stage' }
+    const single = [runningTool]
+    expect(projector.project(single)[0]).toMatchObject({ closed: false, status: 'running' })
+    expect(projector.project(single, true)[0]).toMatchObject({ closed: true })
+    expect(projector.project(single, false)[0]).toMatchObject({ closed: false })
+
+    const rows = projector.project([runningTool, narration])
+    expect(rows[0]).toMatchObject({ kind: 'activity-group', closed: true, status: 'running' })
+    expect(rows[0]).toHaveProperty('nodes.0.status', 'running')
+    expect(rows[1]).toBe(narration)
+
+    const finishedTool = { ...runningTool, executionPhase: 'finished' as const }
+    expect(createChatAgentActivityProjector().project([finishedTool])[0]).toMatchObject({ closed: false, status: 'completed' })
+  })
+
   it('derives local execution, approval and interruption independently from issue counts', () => {
     const projector = createChatAgentActivityProjector()
     expect(projector.project([thought('a', 'running'), tool('bad', 'failed'), tool('pending', 'awaiting_approval')])[0]).toMatchObject({ status: 'running', issueCount: 1, approvalCount: 1, reasoningCount: 1 })

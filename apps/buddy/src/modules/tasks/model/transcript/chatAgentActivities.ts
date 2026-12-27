@@ -6,6 +6,8 @@ import { isChatToolInputPhase } from './chatToolInput'
 import { getChatToolRegistration } from './chatToolRegistry'
 
 export interface ChatAgentActivityGroup {
+  /** Group is followed by newer content or its turn has ended; header suppresses live running state. */
+  closed?: boolean
   id: string
   kind: 'activity-group'
   nodes: ReadonlyArray<ChatAgentReasoningNode | ChatAgentToolNode>
@@ -32,27 +34,29 @@ export type ChatAgentActivityRow = ChatAgentActivityGroup | ChatAgentNarrationNo
 
 export function createChatAgentActivityProjector() {
   let source: ReadonlyArray<ChatAgentTurnNode> | null = null
+  let sourceTurnClosed: boolean | null = null
   let rows: ReadonlyArray<ChatAgentActivityRow> = []
 
   return {
-    project(nodes: ReadonlyArray<ChatAgentTurnNode>): ReadonlyArray<ChatAgentActivityRow> {
-      if (source === nodes)
+    project(nodes: ReadonlyArray<ChatAgentTurnNode>, turnClosed = false): ReadonlyArray<ChatAgentActivityRow> {
+      if (source === nodes && sourceTurnClosed === turnClosed)
         return rows
       const previous = new Map(rows.map(row => [row.id, row]))
       const next: ChatAgentActivityRow[] = []
       let boundary = 'start'
       let members: Array<ChatAgentReasoningNode | ChatAgentToolNode> = []
       let panels: ChatAgentPanelNode[] = []
-      function flush() {
+      function flush(closed: boolean) {
         if (!members.length)
           return
         const id = `activity:${boundary}`
         const cached = previous.get(id)
         next.push(cached?.kind === 'activity-group'
+          && cached.closed === closed
           && cached.nodes.length === members.length
           && cached.nodes.every((node, index) => node === members[index])
           ? cached
-          : summarizeGroup(id, members))
+          : summarizeGroup(id, members, closed))
         members = []
       }
       function flushPanels() {
@@ -74,7 +78,7 @@ export function createChatAgentActivityProjector() {
           members.push(node)
           continue
         }
-        flush()
+        flush(true)
         if (node.kind === 'panel') {
           panels.push(node)
           boundary = node.id
@@ -84,16 +88,17 @@ export function createChatAgentActivityProjector() {
         next.push(node)
         boundary = node.id
       }
-      flush()
+      flush(turnClosed)
       flushPanels()
       source = nodes
+      sourceTurnClosed = turnClosed
       rows = next
       return rows
     },
   }
 }
 
-function summarizeGroup(id: string, nodes: ChatAgentActivityGroup['nodes']): ChatAgentActivityGroup {
+function summarizeGroup(id: string, nodes: ChatAgentActivityGroup['nodes'], closed: boolean): ChatAgentActivityGroup {
   const counts = new Map<ChatToolCategory, number>()
   const files = new Map<ChatToolCategory, Set<string> | null>()
   let issueCount = 0
@@ -115,8 +120,9 @@ function summarizeGroup(id: string, nodes: ChatAgentActivityGroup['nodes']): Cha
     ready ||= node.status === 'tool_input_ready'
     resource ||= waitPhase === 'resource'
     queued ||= waitPhase === 'queued'
-    running ||= node.status === 'running' && !waitPhase
-    preparing ||= node.status === 'preparing' && !waitPhase
+    const executionFinished = node.kind === 'tool' && node.executionPhase === 'finished'
+    running ||= node.status === 'running' && !waitPhase && !executionFinished
+    preparing ||= node.status === 'preparing' && !waitPhase && !executionFinished
     interrupted ||= node.status === 'interrupted' || node.status === 'cancelled'
     if (node.status === 'awaiting_approval')
       approvalCount++
@@ -150,5 +156,5 @@ function summarizeGroup(id: string, nodes: ChatAgentActivityGroup['nodes']): Cha
   if (reasoningCount && (toolCount || pendingToolCount))
     icon = 'activity'
   const status = running ? 'running' : preparing ? 'preparing' : approvalCount ? 'awaiting_approval' : resource ? 'resource' : queued ? 'queued' : generating ? 'tool_input_generating' : ready ? 'tool_input_ready' : interrupted ? 'interrupted' : 'completed'
-  return { id, kind: 'activity-group', nodes, issueCount, toolCount, ...(pendingToolCount ? { pendingToolCount } : {}), reasoningCount, approvalCount, status, icon, counts: [...counts].map(([category, count]) => ({ category, count, files: files.get(category)?.size ?? null })) }
+  return { id, kind: 'activity-group', closed, nodes, issueCount, toolCount, ...(pendingToolCount ? { pendingToolCount } : {}), reasoningCount, approvalCount, status, icon, counts: [...counts].map(([category, count]) => ({ category, count, files: files.get(category)?.size ?? null })) }
 }

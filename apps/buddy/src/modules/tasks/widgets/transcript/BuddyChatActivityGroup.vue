@@ -36,11 +36,11 @@ const highlightedIssue = shallowRef<string | null>(null)
 const content = useTemplateRef<HTMLDivElement>('content')
 const header = useTemplateRef<HTMLButtonElement>('header')
 const bodyId = useId()
-const active = computed(() => !props.hideLiveStatus && (props.group.status === 'running' || props.group.status === 'preparing'))
+const active = computed(() => !props.group.closed && !props.hideLiveStatus && (props.group.status === 'running' || props.group.status === 'preparing'))
 const stateLabel = computed(() => {
   if (props.group.status === 'interrupted')
     return t('desktop.chat.processToolInterrupted')
-  if (props.hideLiveStatus)
+  if (props.hideLiveStatus || props.group.closed)
     return ''
   switch (props.group.status) {
     case 'tool_input_generating': return t('desktop.chat.progressGeneratingInput')

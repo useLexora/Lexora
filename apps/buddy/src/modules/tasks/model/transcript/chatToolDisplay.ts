@@ -18,6 +18,8 @@ const automationLabels = {
 } as const satisfies Record<string, BuddyI18nKey>
 
 export function isChatToolActive(node: ChatAgentToolNode): boolean {
+  if (node.executionPhase === 'finished')
+    return false
   return isChatToolInputPhase(node.status) || node.status === 'preparing' || node.status === 'running' || node.status === 'awaiting_approval'
 }
 
