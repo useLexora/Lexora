@@ -1,88 +1,113 @@
 <script setup lang="ts">
 import type { LocalModelSnapshot } from '@buddy-shared/providers/providerApi'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { ArrowSync20Regular, FolderOpen20Regular } from '@vicons/fluent'
-import { NButton } from 'naive-ui'
-import { computed } from 'vue'
+import { ArrowSync20Regular, FolderOpen20Regular, MoreHorizontal20Regular } from '@vicons/fluent'
+import { NButton, NDropdown, NSwitch, NTooltip } from 'naive-ui'
+import { computed, h, shallowRef, useId } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
 const props = defineProps<{
+  autoSync: boolean | undefined
   language: BuddyLocale
   refreshing: boolean
+  saving: boolean
   snapshot: LocalModelSnapshot | null
 }>()
 const emit = defineEmits<{
-  openDirectory: []
-  refresh: []
+  'openDirectory': []
+  'refresh': []
+  'update:autoSync': [enabled: boolean]
 }>()
 const { t } = useBuddyI18n(() => props.language)
-const updatedAt = computed(() => formatDate(props.snapshot?.updatedAt))
-const checkedAt = computed(() => formatDate(
-  props.snapshot?.lastAttemptAt ?? props.snapshot?.checkedAt,
-))
+const labelId = useId()
+const menuOpen = shallowRef(false)
+const syncing = computed(() => props.refreshing || !!props.snapshot?.refreshing)
+const disabled = computed(() => props.saving || props.autoSync === undefined)
+const actions = computed(() => [
+  { key: 'refresh', label: t('desktop.providers.refreshModelSnapshot'), disabled: syncing.value, icon: () => h(DesktopIcon, { component: ArrowSync20Regular }) },
+  { key: 'directory', label: t('desktop.providers.openModelSnapshotDirectory'), icon: () => h(DesktopIcon, { component: FolderOpen20Regular }) },
+])
+const summary = computed(() => {
+  const format = new Intl.NumberFormat(props.language)
+  return props.snapshot && t('desktop.providers.snapshotSummary', {
+    models: format.format(props.snapshot.modelCount),
+    providers: format.format(props.snapshot.providerCount),
+  })
+})
+const status = computed(() => {
+  const snapshot = props.snapshot
+  if (syncing.value)
+    return t('desktop.providers.snapshotSyncing')
+  if (!snapshot)
+    return t('desktop.providers.snapshotUnavailable')
+  if (snapshot.errorCount)
+    return t('desktop.providers.snapshotRefreshPartial')
+  const builtin = snapshot.source === 'builtin'
+  const updatedAt = snapshot.updatedAt
+    ? new Intl.DateTimeFormat(props.language, { dateStyle: 'medium', timeStyle: builtin ? undefined : 'short' }).format(new Date(snapshot.updatedAt))
+    : t('desktop.providers.snapshotUnknownTime')
+  return t(builtin ? 'desktop.providers.snapshotBuiltin' : 'desktop.providers.snapshotUpdatedAt', { updatedAt })
+})
 
-function formatDate(value: string | null | undefined) {
-  if (!value)
-    return t('desktop.providers.snapshotUnknownTime')
-  return new Intl.DateTimeFormat(props.language, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(value))
+function selectAction(key: string) {
+  if (key === 'refresh' && !syncing.value)
+    emit('refresh')
+  if (key === 'directory')
+    emit('openDirectory')
 }
 </script>
 
 <template>
-  <div class="desktop-model-snapshot-status flex min-h-[4.2rem] items-center gap-4 border border-solid border-border rounded-[0.65rem] bg-surface py-3 px-[0.9rem]">
-    <div class="desktop-model-snapshot-status__copy grid min-w-0 flex-1 gap-[0.24rem]">
-      <span v-if="snapshot">
-        <a class="desktop-model-snapshot-status__source text-inherit underline hover:text-accent-text focus-visible:rounded-micro focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[2px]" href="https://models.dev" target="_blank" rel="noopener noreferrer">Models.dev</a>
-        ·
-        {{ t('desktop.providers.snapshotSummary', {
-          models: snapshot.modelCount,
-          providers: snapshot.providerCount,
-        }) }}
-      </span>
-      <span v-else>{{ t('desktop.providers.snapshotUnavailable') }}</span>
-      <span v-if="snapshot">
-        {{ t('desktop.providers.snapshotUpdatedAt', { updatedAt }) }}
-      </span>
-      <span v-if="snapshot?.checkedAt || snapshot?.lastAttemptAt">
-        {{ t('desktop.providers.snapshotCheckedAt', { checkedAt }) }}
-      </span>
-      <span v-if="snapshot?.errorCount" class="desktop-model-snapshot-status__warning">
-        {{ t('desktop.providers.snapshotRefreshPartial', { count: snapshot.errorCount }) }}
-      </span>
+  <section class="desktop-models-settings__snapshot-section grid min-w-0 gap-[0.8rem] [container-type:inline-size]">
+    <h2 class="m-0 text-[0.92rem]">
+      {{ t('desktop.providers.modelSnapshot') }}
+    </h2>
+    <div class="desktop-model-snapshot-status flex min-h-[4.2rem] items-center gap-4 border border-solid border-border rounded-[0.65rem] bg-surface py-3 px-[0.9rem]">
+      <div class="grid min-w-0 flex-1 gap-[0.24rem] text-muted text-[0.68rem] leading-[1.45]">
+        <span v-if="summary">
+          <a class="text-inherit underline underline-offset-[0.16em] hover:text-accent-text focus-visible:rounded-micro focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[2px]" href="https://models.dev" target="_blank" rel="noopener noreferrer">Models.dev</a>
+          · {{ summary }}
+        </span>
+        <span role="status" :class="{ 'text-warning': !syncing && snapshot?.errorCount }">{{ status }}</span>
+      </div>
+      <div class="flex flex-none items-center gap-3">
+        <NDropdown
+          v-model:show="menuOpen" trigger="click" placement="bottom-end" :options="actions"
+          :menu-props="() => ({ role: 'menu' })"
+          :node-props="option => ({ 'role': 'menuitem', 'aria-disabled': option.disabled ? 'true' : 'false' })"
+          @select="selectAction"
+        >
+          <NTooltip :delay="300">
+            <template #trigger>
+              <NButton size="small" quaternary class="buddy-icon-button" :aria-label="t('desktop.providers.snapshotActions')" aria-haspopup="menu" :aria-expanded="menuOpen">
+                <DesktopIcon :component="MoreHorizontal20Regular" :size="18" />
+              </NButton>
+            </template>
+            {{ t('desktop.providers.snapshotActions') }}
+          </NTooltip>
+        </NDropdown>
+        <span aria-hidden="true" class="h-4 border-l border-l-solid border-l-border" />
+        <span :id="labelId" class="text-[0.78rem]">{{ t('desktop.providers.snapshotAutoSync') }}</span>
+        <NSwitch
+          :aria-labelledby="labelId" :round="false" :value="autoSync" :loading="saving"
+          :disabled="disabled" :aria-disabled="disabled" @update:value="emit('update:autoSync', $event)"
+        />
+      </div>
     </div>
-    <div class="flex flex-none items-center gap-2">
-      <NButton size="small" @click="emit('openDirectory')">
-        <template #icon>
-          <DesktopIcon :component="FolderOpen20Regular" />
-        </template>
-        {{ t('desktop.providers.openModelSnapshotDirectory') }}
-      </NButton>
-      <NButton size="small" :loading="refreshing" @click="emit('refresh')">
-        <template #icon>
-          <DesktopIcon :component="ArrowSync20Regular" />
-        </template>
-        {{ t('desktop.providers.refreshModelSnapshot') }}
-      </NButton>
-    </div>
-  </div>
+  </section>
 </template>
 
 <style scoped lang="scss">
-.desktop-model-snapshot-status__copy > span {
-  color: var(--buddy-text-secondary);
-  font-size: 0.68rem;
-  line-height: 1.45;
-}
+@container (max-width: 34rem) {
+  .desktop-model-snapshot-status {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
 
-.desktop-model-snapshot-status__copy > .desktop-model-snapshot-status__warning {
-  color: var(--buddy-status-warning-text);
-}
-
-.desktop-model-snapshot-status__source {
-  text-underline-offset: 0.16em;
+    > :last-child {
+      justify-content: flex-end;
+    }
+  }
 }
 </style>

@@ -47,6 +47,7 @@ export const modelSnapshotSchema = z.object({
   errorCount: z.number().int().nonnegative(),
   generatedAt: timestampSchema.nullable(),
   lastAttemptAt: timestampSchema.nullable(),
+  refreshing: z.boolean().optional(),
   modelCount: z.number().int().nonnegative(),
   providerCount: z.number().int().nonnegative(),
   source: z.enum(['builtin', 'remote']),

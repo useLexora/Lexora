@@ -39,7 +39,7 @@ import { HostConnectorSecretStore } from './HostConnectorSecretStore'
 
 export function createRpcRuntimePlatform(peer: RuntimeRpcPeerContract, options: {
   display?: boolean
-  preferences?: RuntimePreferenceSource
+  getPreferences?: RuntimePreferenceSource['get']
 } = {}): RuntimePlatform {
   const display = options.display ?? true
   const subscribe = (method: string, changed: () => void) => peer.onNotification((event) => {
@@ -163,8 +163,8 @@ export function createRpcRuntimePlatform(peer: RuntimeRpcPeerContract, options: 
     getDownloadSettings: async () => downloadSettingsSchema.parse(await peer.request(runtimePreferencesRpc.getDownloadSettings, {})),
     getDefaultPermissionMode: async () => z.enum(BUDDY_PERMISSION_MODES).parse(await peer.request(runtimePreferencesRpc.getDefaultPermissionMode, {})),
     getFollowUpBehavior: async () => z.enum(['queue', 'steer']).parse(await peer.request(runtimePreferencesRpc.getFollowUpBehavior, {})),
-    preferences: options.preferences ?? {
-      get: async () => runtimePreferencesSchema.parse(await peer.request(runtimePreferencesRpc.get, {})),
+    preferences: {
+      get: options.getPreferences ?? (async () => runtimePreferencesSchema.parse(await peer.request(runtimePreferencesRpc.get, {}))),
       subscribe: apply => peer.onNotification((method, params) => {
         if (method === runtimePreferencesRpc.changed)
           apply(runtimePreferencesSchema.parse(params))
