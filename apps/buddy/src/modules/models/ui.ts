@@ -3,6 +3,7 @@ export { default as DesktopModelPicker } from './widgets/model-selector/DesktopM
 export { default as DesktopModelSelect } from './widgets/model-selector/DesktopModelSelect.vue'
 export { default as DesktopModelSelector } from './widgets/model-selector/DesktopModelSelector.vue'
 export { default as DesktopReasoningPicker } from './widgets/model-selector/DesktopReasoningPicker.vue'
+export { default as DesktopModelSnapshotStatus } from './widgets/providers/DesktopModelSnapshotStatus.vue'
 export { default as DesktopModelsSettings } from './widgets/providers/DesktopModelsSettings.vue'
 export { default as DesktopProviderAddDialog } from './widgets/providers/DesktopProviderAddDialog.vue'
 export { default as DesktopProviderAuthDialog } from './widgets/providers/DesktopProviderAuthDialog.vue'

@@ -17,6 +17,7 @@ export const runtimePreferencesSchema = z.object({
   codemodeWorkerLimit: codemodeWorkerLimitSchema,
   codemodeOverflow: codemodeOverflowSchema,
   modelRetryLimit: modelRetryLimitSchema,
+  modelSnapshotAutoSync: z.boolean(),
 }).strict()
 
 export type RuntimePreferences = z.infer<typeof runtimePreferencesSchema>
@@ -27,6 +28,7 @@ export const DEFAULT_RUNTIME_PREFERENCES: RuntimePreferences = {
   codemodeWorkerLimit: DEFAULT_CODEMODE_WORKER_LIMIT,
   codemodeOverflow: 'wait',
   modelRetryLimit: DEFAULT_MODEL_RETRY_LIMIT,
+  modelSnapshotAutoSync: true,
 }
 
 export const runtimePreferencesRpc = {

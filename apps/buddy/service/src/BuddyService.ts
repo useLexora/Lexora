@@ -592,8 +592,10 @@ export async function startBuddyService(
         record,
       })
       defer(() => service.dispose())
+      defer(await bindRuntimePreferences(options.platform.preferences, preferences => service.snapshotSync.setEnabled(preferences.modelSnapshotAutoSync)))
       return service
     })
+    const { checkedAt: snapshotCheckedAt } = await providerService.getModelSnapshot()
     const executionModels = providerService.executionModels
     const nativeImageGateway = new OpenAiImageGenerationService({
       modelRuntime: executionModels.getRuntime(),
@@ -2028,11 +2030,13 @@ export async function startBuddyService(
         }
       },
       startMaintenance: () => {
+        providerService.snapshotSync.start(snapshotCheckedAt)
         options.eventLog.startMaintenance({ isBusy })
         changeCaptureService.startMaintenance({ isBusy })
       },
       async dispose() {
         productStopping = true
+        providerService.snapshotSync.stop()
         conversationArchive.stopAccepting()
         for (const [actorId, scope] of actorProductScopes) {
           scope.sync.stopping()
@@ -2056,6 +2060,7 @@ export async function startBuddyService(
         if (isBusy())
           return false
         productStopping = true
+        providerService.snapshotSync.stop()
         conversationArchive.stopAccepting()
         for (const scope of actorCommandScopes.values()) scope.stopAccepting()
         clients.stopAccepting()

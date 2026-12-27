@@ -42,6 +42,7 @@ import { providerRequestHeadersSchema } from '../../../shared/providers/provider
 import { customProviderInputSchema, defaultModelSchema, providerDisplayNameSchema } from '../../../shared/providers/providerInput'
 import { createBuiltinProviderInstance } from './createBuiltinProviderInstance'
 import { MODEL_RESOLUTION_VERSION, modelResolutionFingerprint } from './modelResolution'
+import { ModelSnapshotSync } from './ModelSnapshotSync'
 import { isCredentialStoreFailure } from './ProviderCredentialStatus'
 import { ProviderExecutionModelResolver } from './ProviderExecutionModelResolver'
 import {
@@ -115,6 +116,7 @@ export class ProviderService {
   readonly #modelRuntime: ProviderModelRuntime
   readonly #modelCatalog: ProviderModelCatalog
   readonly #modelSnapshot: ModelSnapshot
+  readonly snapshotSync = new ModelSnapshotSync(() => this.#refreshModelSnapshot())
   readonly #states: ProviderStateRepository
   readonly executionModels: ProviderExecutionModelResolver
   readonly #transaction: ProviderRepository['transaction']
@@ -434,10 +436,18 @@ export class ProviderService {
     return this.#modelSnapshot.getStatus()
   }
 
-  async refreshModelSnapshot(): Promise<ProviderModelSnapshotStatus> {
+  refreshModelSnapshot(): Promise<ProviderModelSnapshotStatus> {
+    return this.snapshotSync.refresh()
+  }
+
+  #refreshModelSnapshot(): Promise<ProviderModelSnapshotStatus> {
     return this.#operate('refreshModelSnapshot', async () => {
-      await this.#modelSnapshot.refresh()
+      const status = await this.#modelSnapshot.refresh()
+      if (status.errorCount)
+        return status
+      this.#shutdown.signal.throwIfAborted()
       await this.#credentialStatus.refresh()
+      this.#shutdown.signal.throwIfAborted()
       for (const instance of this.#builtins.list()) {
         if (this.#modelRuntime.getProvider(instance.id))
           this.#state.commit('metadata', () => this.#modelCatalog.reconcileBuiltinModels(instance.id, instance.builtinProviderId, { metadataOnly: true }))
@@ -1047,6 +1057,7 @@ export class ProviderService {
     if (this.#quiescence)
       return this.#quiescence
     this.#stopping = true
+    this.snapshotSync.stop()
     this.#shutdown.abort()
     this.#authInteractions.dispose()
     this.#quiescence = (async () => {
@@ -1081,7 +1092,7 @@ export class ProviderService {
     if (this.#stopping)
       return Promise.reject(new ProviderUnavailableError())
     const operationId = randomUUID()
-    const generation = ++this.#operationGeneration
+    const generation = operation === 'refreshModelSnapshot' ? this.#operationGeneration : ++this.#operationGeneration
     const result = Promise.resolve().then(() => {
       this.#shutdown.signal.throwIfAborted()
       if (operation === 'initializeProviders')

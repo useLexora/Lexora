@@ -76,7 +76,7 @@ export async function createProviderService(
   service.onDidResolve(event => options.record?.({ event: `provider.resolution.${event.restored ? 'restored' : 'rebuilt'}`, level: 'info', count: 1 }))
   service.onDidCommit(event => options.notify(providerNotifications.changed.method, { source: 'catalog', revision: event.revision }))
   service.onDidChangeMetadata((event) => {
-    if (event.kind === 'refresh-completed' || event.kind === 'refresh-failed' || event.kind === 'accepted')
+    if (event.kind === 'refresh-started' || event.kind === 'refresh-completed' || event.kind === 'refresh-failed' || event.kind === 'accepted')
       options.notify(providerNotifications.changed.method, { source: 'metadata', revision: event.revision })
   })
   service.onDidChangeCredential((event) => {
