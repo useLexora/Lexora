@@ -85,7 +85,7 @@ test('0.22.0 lists only archive and Chinese input triggers with working tour des
 
 test('dismissed reminders and viewed features survive restart while individual guides leave controls usable', async ({ buddy }) => {
   const instance = await buddy.createInstance('feature-guides')
-  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\n[desktop.feature_discovery]\nversion="0.12.0"\npending=[]\nnotified=[]\n')
+  await fs.writeFile(path.join(instance.home, 'config.toml'), '[desktop]\nlanguage="zh-CN"\napp_icon_guide_seen=true\n[desktop.feature_discovery]\nversion="0.12.0"\npending=[]\nnotified=[]\n')
   let { page, app } = await launchRelease(instance)
   const discovery = () => page.evaluate(async () => (await window.lexoraDesktop.settings.get()).desktop.featureDiscovery)
   await expect.poll(discovery).toMatchObject({ version: '0.14.0', pending: ['navigation-layout', 'npc-team'], notified: [] })

@@ -8,7 +8,7 @@ import { useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
-const props = defineProps<{ language: BuddyLocale, snapshot: AppIconSnapshot, busy: boolean }>()
+const props = defineProps<{ language: BuddyLocale, snapshot: AppIconSnapshot, busy: boolean, mode?: 'preferences' | 'upgrade' }>()
 const emit = defineEmits<{ select: [id: AppIconId], remove: [id: CustomAppIconId], upload: [files: FileList] }>()
 const { t } = useBuddyI18n(() => props.language)
 const input = useTemplateRef<HTMLInputElement>('input')
@@ -34,8 +34,8 @@ function remove(id: AppIconId) {
 </script>
 
 <template>
-  <div role="group" class="app-icon-options grid min-w-0 gap-2" :aria-busy="busy">
-    <input ref="input" type="file" multiple class="hidden" accept=".png,.jpg,.jpeg,.webp,.ico" :disabled="busy" @change="chooseFiles">
+  <div role="group" class="app-icon-options grid min-w-0 gap-2" :data-mode="mode" :aria-busy="busy">
+    <input ref="input" type="file" :multiple="!mode" class="hidden" accept=".png,.jpg,.jpeg,.webp,.ico" :disabled="busy" @change="chooseFiles">
     <div v-for="({ id, preview }, index) in snapshot.icons" :key="id" class="relative min-w-0">
       <button
         type="button" :disabled="busy || !preview" :aria-label="label(id, index)" :aria-pressed="id === snapshot.selected"
@@ -49,7 +49,7 @@ function remove(id: AppIconId) {
         </span>
       </button>
       <NPopconfirm
-        v-if="isCustomAppIcon(id)" :positive-text="t('common.delete')" :negative-text="t('common.cancel')"
+        v-if="!mode && isCustomAppIcon(id)" :positive-text="t('common.delete')" :negative-text="t('common.cancel')"
         :positive-button-props="{ type: 'error' }" :show-icon="false" @positive-click="remove(id)"
       >
         <template #trigger>
@@ -70,7 +70,7 @@ function remove(id: AppIconId) {
       <template #trigger>
         <button
           type="button" :disabled="busy" :aria-label="t('desktop.settings.appIcon.add')"
-          class="app-icon-option grid min-w-0 cursor-pointer place-items-center border border-transparent rounded-[21%] bg-transparent p-1.5 text-muted transition-state-colors hover:(bg-hover text-fg)"
+          class="app-icon-option app-icon-add grid min-w-0 cursor-pointer place-items-center border border-transparent rounded-[21%] bg-transparent p-1.5 text-muted transition-state-colors hover:(bg-hover text-fg)"
           @click="input?.click()"
         >
           <span class="app-icon-preview grid place-items-center border-2 border-dashed border-border-strong rounded-[18%]" aria-hidden="true">
@@ -86,6 +86,21 @@ function remove(id: AppIconId) {
 <style scoped lang="scss">
 .app-icon-options {
   grid-template-columns: repeat(auto-fill, min(7rem, (100% - 1rem) / 3));
+
+  &[data-mode='preferences'] {
+    grid-template-columns: repeat(auto-fill, min(5rem, (100% - 1.5rem) / 4));
+  }
+
+  &[data-mode='upgrade'] {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+
+    .app-icon-add {
+      padding-inline: 0.875rem 0;
+      border-inline: 0;
+    }
+  }
 }
 
 .app-icon-preview {

@@ -1,3 +1,5 @@
+export { default as DesktopAppIconPicker } from './widgets/app/DesktopAppIconPicker.vue'
+export { default as DesktopAppIconRestart } from './widgets/app/DesktopAppIconRestart.vue'
 export { default as DesktopPrivateNetworkSettings } from './widgets/devices/DesktopPrivateNetworkSettings.vue'
 export { default as DesktopMcpDialog } from './widgets/mcp/DesktopMcpDialog.vue'
 export { default as DesktopNavigationLayoutPicker } from './widgets/shared/DesktopNavigationLayoutPicker.vue'

@@ -46,7 +46,7 @@ function select(value: string | number | boolean) {
       :aria-disabled="disabled"
     >
       <span class="grid min-w-0 gap-2">
-        <span aria-hidden="true" class="flex h-20 overflow-hidden border border-solid border-border rounded-micro bg-canvas">
+        <span aria-hidden="true" class="flex h-[var(--layout-preview-height,5rem)] overflow-hidden border border-solid border-border rounded-micro bg-canvas">
           <span
             v-if="option.value !== 'immersive'"
             class="grid shrink-0 content-start gap-1 border-r border-r-solid border-r-border bg-app-sidebar p-1.5"

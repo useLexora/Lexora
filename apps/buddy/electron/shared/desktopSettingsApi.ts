@@ -91,6 +91,7 @@ export interface LexoraConfig {
     featureDiscovery: import('../../shared/onboarding/featureDiscovery').FeatureDiscoveryState
     featureAnnouncementsEnabled: boolean
     onboardingCompleted: boolean
+    appIconGuideSeen: boolean
     backgroundCloseNoticeShown: boolean
     chat: DesktopChatPreferences
     contextPanelMode: DesktopContextPanelMode
