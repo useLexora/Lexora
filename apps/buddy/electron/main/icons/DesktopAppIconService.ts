@@ -40,6 +40,7 @@ export class DesktopAppIconService {
   #library: AppIconLibrary = { id: 'default', custom: [] }
   #warning?: AppIconSnapshot['warning']
   #saving = false
+  #configured = false
   #activePreview?: string
   #systemIcon?: string | null
 
@@ -79,6 +80,7 @@ export class DesktopAppIconService {
       const raw = await readStorageJson(this.#preferencePath, 4096)
       if (raw === null)
         return
+      this.#configured = true
       this.#library = savedAppIcons.parse(raw)
     }
     catch (error) {
@@ -134,7 +136,7 @@ export class DesktopAppIconService {
       }
       icons.push({ id, preview: this.#previews.get(id) ?? null })
     }
-    return { active: this.#active, selected, restartRequired: this.#active !== selected, icons, warning: this.#warning }
+    return { configured: this.#configured, active: this.#active, selected, restartRequired: this.#active !== selected, icons, warning: this.#warning }
   }
 
   async update(input: unknown): Promise<AppIconSnapshot> {
@@ -173,6 +175,7 @@ export class DesktopAppIconService {
 
   async #save(next: AppIconLibrary) {
     await writeStorageJson(this.#preferencePath, next)
+    this.#configured = true
     this.#library = next
     if (this.#warning === 'load')
       this.#warning = undefined

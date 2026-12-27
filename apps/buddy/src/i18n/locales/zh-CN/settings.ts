@@ -560,6 +560,7 @@ export default {
   'desktop.settings.appIcon': '应用图标',
   'desktop.settings.appIcon.description': '用于桌面快捷方式、启动器和任务栏等位置。',
   'desktop.settings.appIcon.default': '默认',
+  'desktop.settings.appIcon.classic': '经典',
   'desktop.settings.appIcon.minimal': '极简',
   'desktop.settings.appIcon.add': '添加图标',
   'desktop.settings.appIcon.uploaded': '自定义图标 {index}',

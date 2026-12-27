@@ -106,7 +106,7 @@ module.exports = withDesktopNativeVersion({
     executableName: displayName,
     // WinPackager completes PE resource editing and emits afterSign even without a certificate.
     signAndEditExecutable: true,
-    icon: 'resources/icons/app-icon.png',
+    icon: 'resources/icons/tray-icon.ico',
     target: [{ target: packageFormat === 'windows-zip' ? 'zip' : 'nsis', arch: [target.architecture] }],
   },
   nsis: {

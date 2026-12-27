@@ -5,6 +5,7 @@ import type { DesktopNavigationLayout } from '@buddy-shared/desktopNavigationLay
 import type { Ref } from 'vue'
 import type { BuddyI18nKey } from '@/i18n/buddyI18n'
 import type { ModelProvidersStore } from '@/modules/models'
+import type { AppIconDraft } from '@/modules/settings'
 import type { ApplicationSettings } from '@/modules/settings/contracts'
 import { BUDDY_AVATAR_GALLERY_LIMIT, BUDDY_AVATAR_MAX_BYTES } from '@buddy-shared/buddies/buddyApi'
 import { parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
@@ -26,6 +27,8 @@ export function useDesktopOnboarding(options: {
   const { settings, providers, buddies } = options
   const replaying = shallowRef(false)
   const pending = computed(() => replaying.value || settings.config.value?.desktop.onboardingCompleted === false)
+  const iconGuideOpen = shallowRef(false)
+  const iconRestartPreview = shallowRef<string | null>(null)
   const step = shallowRef(0)
   const original = shallowRef<LocalBuddy | null>(null)
   const name = shallowRef('Lexora')
@@ -60,8 +63,11 @@ export function useDesktopOnboarding(options: {
     preferences.value = { navigationLayout: config.desktop.navigationLayout, updateNotificationsEnabled: config.desktop.updateNotificationsEnabled, autoDownloadUpdates: config.desktop.autoDownloadUpdates }
   }
   watch(settings.config, () => {
-    if (!initializedPreferences)
+    const desktop = settings.config.value?.desktop
+    if (!initializedPreferences && desktop) {
+      iconGuideOpen.value = desktop.onboardingCompleted && desktop.featureAnnouncementsEnabled && !desktop.appIconGuideSeen
       applyPreferences()
+    }
   }, { immediate: true })
 
   async function open() {
@@ -160,16 +166,19 @@ export function useDesktopOnboarding(options: {
     finally { busy.value = false }
   }
 
-  async function complete() {
+  async function complete(icon: AppIconDraft) {
     if (disabled.value)
       return
     busy.value = true
     error.value = null
     try {
-      if (!await settings.updateSettings({ desktop: { ...preferences.value, onboardingCompleted: true } })) {
+      if (!await icon.commit())
+        return
+      if (!await settings.updateSettings({ desktop: { ...preferences.value, onboardingCompleted: true, appIconGuideSeen: true } })) {
         error.value = 'onboarding.saveFailed'
         return
       }
+      iconRestartPreview.value = icon.restartPreview.value
       if (replaying.value)
         replaying.value = false
       else
@@ -179,7 +188,7 @@ export function useDesktopOnboarding(options: {
   }
 
   onScopeDispose(() => disposed = true)
-  return { pending, replaying, step, name, avatar, customAvatar, preferences, busy, reading, disabled, canContinue, error, buddyReady: computed(() => !!original.value), settings, providers, open, close, reloadBuddy, uploadAvatar, continueFromBuddy, updateAppearance, complete }
+  return { pending, replaying, iconGuideOpen, iconRestartPreview, step, name, avatar, customAvatar, preferences, busy, reading, disabled, canContinue, error, buddyReady: computed(() => !!original.value), settings, providers, open, close, reloadBuddy, uploadAvatar, continueFromBuddy, updateAppearance, complete }
 }
 
 export type DesktopOnboarding = ReturnType<typeof useDesktopOnboarding>

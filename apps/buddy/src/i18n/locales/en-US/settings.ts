@@ -562,6 +562,7 @@ export default {
   'desktop.settings.appIcon': 'App icon',
   'desktop.settings.appIcon.description': 'Used for desktop shortcuts, the launcher, the taskbar and more.',
   'desktop.settings.appIcon.default': 'Default',
+  'desktop.settings.appIcon.classic': 'Classic',
   'desktop.settings.appIcon.minimal': 'Minimal',
   'desktop.settings.appIcon.add': 'Add icons',
   'desktop.settings.appIcon.uploaded': 'Custom icon {index}',
