@@ -18,7 +18,7 @@ import WorkbenchMenu from '@/shared/ui/contributions/WorkbenchMenu.vue'
 import DesktopDocumentContent from '@/shared/ui/files/DesktopDocumentContent.vue'
 import DesktopDocumentToolbar from '@/shared/ui/files/DesktopDocumentToolbar.vue'
 import DesktopFileAction from '@/shared/ui/files/DesktopFileAction.vue'
-import { fileDocumentModes, resolveFileDocumentMode } from '@/shared/ui/files/fileDocumentPresentation'
+import { fileDocumentModes, isMarkdownFile, resolveFileDocumentMode } from '@/shared/ui/files/fileDocumentPresentation'
 import { observeDesktopMonacoLayout } from '@/shared/ui/monaco/desktopMonacoLayout'
 import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQuoteMenu.vue'
 import { revealMonacoQuote } from '@/shared/ui/selection/revealMonacoQuote'
@@ -84,9 +84,18 @@ const imageResolver = computed(() => spaceFileImageResolver(target.value))
 const provider = computed(() => (opening?.resolve(props.view.title, 'inline') ?? resolveBuiltinFileOpening(props.view.title, 'inline')).provider)
 const handler = computed(() => fileOpeningHandler(provider.value))
 const previewRenderer = computed(() => filePreviewRenderer({ provider: provider.value, ownerId: props.view.id, target: target.value, source: 'working-copy', resourceReady: !!copy.value?.etag && !copy.value.blocked, text: copy.value?.text ?? '', name: props.view.title, visible: props.visible, language: props.language }))
-const modes = computed(() => fileDocumentModes({ preview: handler.value?.input === 'text' && !!handler.value.preview, source: !!copy.value?.etag, edit: !!copy.value?.etag }))
+const markdownSource = computed(() => !!copy.value?.etag && handler.value?.preview === 'markdown' && isMarkdownFile(target.value.path))
+const editableMarkdown = computed(() => markdownSource.value && !copy.value?.blocked && !copy.value?.conflict)
+function editMarkdown(text: string) {
+  if (editableMarkdown.value)
+    copies.edit(props.view.resource, text)
+}
+const modes = computed(() => fileDocumentModes({ preview: handler.value?.input === 'text' && !!handler.value.preview, source: !markdownSource.value && !!copy.value?.etag, edit: !!copy.value?.etag }))
 const mode = computed({
-  get: () => resolveFileDocumentMode(props.view.state.mode ?? (props.view.state.preview === false ? 'edit' : undefined), modes.value),
+  get: () => {
+    const requested = props.view.state.mode ?? (props.view.state.preview === false ? 'edit' : undefined)
+    return resolveFileDocumentMode(markdownSource.value && requested === 'source' ? 'edit' : requested, modes.value)
+  },
   set: value => controller.updateView(props.view.id, { state: { ...props.view.state, mode: value } }),
 })
 function resourceIdentity(resource: ResourceRef): string {
@@ -111,7 +120,7 @@ function revealSource(quote: BuddyTextQuote) {
 let findPending = false
 function findInFile() {
   if (mode.value === 'preview')
-    mode.value = 'source'
+    mode.value = markdownSource.value ? 'edit' : 'source'
   if (editor)
     editor.trigger('toolbar', 'actions.find', null)
   else
@@ -268,7 +277,7 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
 <template>
   <div class="file-editor flex flex-1 min-h-0 min-w-0 flex-col" :data-dirty="copy?.dirty">
     <Teleport v-if="visible" :to="toolbarHost ?? 'body'" :disabled="!toolbarHost">
-      <DesktopDocumentToolbar v-model="mode" :name="String(view.resource.data.path)" :modes="modes" :language="language" :embedded="!!toolbarHost">
+      <DesktopDocumentToolbar v-model="mode" :name="String(view.resource.data.path)" :modes="modes" :markdown-source="markdownSource" :language="language" :embedded="!!toolbarHost">
         <template #actions>
           <WorkbenchMenu target="resource.actions" :values="{ 'resource.scheme': view.resource.scheme }" :capture="captureResource" />
           <ContentWindowTooltip v-if="autoSave && mode === 'edit'" trigger="hover" :delay="350">
@@ -280,10 +289,10 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
             </template>
             {{ labels.autoSaveHint }}
           </ContentWindowTooltip>
-          <DesktopFileAction v-if="mode === 'edit'" class="file-editor__save relative" :icon="Save20Regular" :size="18" :label="labels.save" :hint="saveDirty ? labels.dirty : labels.saved" :disabled="!canSave" @click="copies.save(view.resource)">
+          <DesktopFileAction v-if="mode === 'edit' || (editableMarkdown && copy?.dirty)" class="file-editor__save relative" :icon="Save20Regular" :size="18" :label="labels.save" :hint="saveDirty ? labels.dirty : labels.saved" :disabled="!canSave" @click="copies.save(view.resource)">
             <span v-if="canSave" class="file-editor__save-dot" aria-hidden="true" />
           </DesktopFileAction>
-          <DesktopFileAction v-if="toolbarHost && modes.includes('source')" data-file-find icon="toolSearch" :label="t('desktop.files.find')" @click="findInFile" />
+          <DesktopFileAction v-if="toolbarHost && (markdownSource || modes.includes('source'))" data-file-find icon="toolSearch" :label="t('desktop.files.find')" @click="findInFile" />
         </template>
       </DesktopDocumentToolbar>
     </Teleport>
@@ -304,9 +313,9 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
     </div>
     <ResourceSelectionQuoteMenu v-if="selection.enabled" :selection="selection" :language="language" />
     <DesktopDocumentContent
-      ref="document" :source-ready="editorReady" :reveal-source="revealSource"
+      ref="document" :key="identity" :editable-markdown="editableMarkdown" :source-ready="editorReady" :reveal-source="revealSource"
       :mode="mode" :name="view.title" :text="copy?.text ?? ''" :resolve-image="imageResolver" :language="language" :write-clipboard-text="writeClipboardText"
-      :quote-source="selection.enabled ? quoteSource('markdown') : undefined" :prepare-quote="selection.prepare" @scroll.capture="selection.close"
+      :quote-source="selection.enabled ? quoteSource('markdown') : undefined" :prepare-quote="selection.prepare" @markdown-edit="editMarkdown" @scroll.capture="selection.close"
       @open-link="emit('openLink', target, $event)"
     >
       <template v-if="previewRenderer" #preview>

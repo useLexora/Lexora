@@ -1,4 +1,4 @@
-export const quoteExcludedSelector = '[data-quote-exclude], button, input, textarea, [contenteditable="true"], .code-block-header, .line-numbers, .line-number, [aria-hidden="true"], [hidden]'
+export const quoteExcludedSelector = '[data-quote-exclude], button, input, textarea, [contenteditable="true"]:not(.markdown-reading [data-markdown-quote-root]), .code-block-header, .line-numbers, .line-number, [aria-hidden="true"], [hidden]'
 
 interface QuoteTextSpan {
   node: Text

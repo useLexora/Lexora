@@ -37,6 +37,14 @@ describe('markdown selection capture', () => {
     expect(readResourceTextSelection(root, select(root.firstChild!.firstChild!, 0, root.lastChild!.firstChild!, 5), source)).toBeNull()
   })
 
+  it('keeps unrelated editors and nested editable controls out of Markdown quotes', () => {
+    const root = document.createElement('article')
+    root.innerHTML = '<div contenteditable="true">before</div><div class="markdown-reading"><div contenteditable="true" data-markdown-quote-root><span contenteditable="true">nested</span></div></div>'
+    document.body.append(root)
+    expect(readResourceTextSelection(root, select(root.firstChild!.firstChild!, 0), source)).toBeNull()
+    expect(readResourceTextSelection(root, select(root.querySelector('span')!.firstChild!, 0), source)).toBeNull()
+  })
+
   it('rejects collapsed, outside, cross-view and control selections', () => {
     const root = document.createElement('article')
     const other = document.createElement('article')

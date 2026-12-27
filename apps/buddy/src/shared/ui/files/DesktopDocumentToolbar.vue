@@ -3,7 +3,7 @@ import type { FileDocumentMode } from './fileDocumentPresentation'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import DesktopDocumentModes from './DesktopDocumentModes.vue'
 
-defineProps<{ name: string, path?: string, detail?: string, modes: readonly FileDocumentMode[], language: BuddyLocale, embedded?: boolean }>()
+defineProps<{ name: string, path?: string, detail?: string, modes: readonly FileDocumentMode[], markdownSource?: boolean, language: BuddyLocale, embedded?: boolean }>()
 defineSlots<{ actions?: () => unknown }>()
 const mode = defineModel<FileDocumentMode | null>({ required: true })
 </script>
@@ -13,7 +13,7 @@ const mode = defineModel<FileDocumentMode | null>({ required: true })
     <div class="desktop-document-toolbar__row">
       <strong v-if="!embedded" class="flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[12px] font-600 text-strong">{{ name }}</strong>
       <div class="desktop-document-toolbar__actions flex items-center justify-end gap-[6px]">
-        <DesktopDocumentModes v-model="mode" :modes="modes" :language="language" />
+        <DesktopDocumentModes v-model="mode" :modes="modes" :markdown-source="markdownSource" :language="language" />
         <span v-if="$slots.actions && !embedded" class="desktop-document-toolbar__split" aria-hidden="true" />
         <slot name="actions" />
       </div>
