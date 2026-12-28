@@ -322,6 +322,81 @@ text = "保留我的内容"
     expect((await restarted.read()).desktop.chat).toMatchObject({ welcomeEnabled: true, welcome: 'none', welcomeItems: [] })
   })
 
+  it('upgrades a stored two-state pulse config to four states and keeps the stored approval and answer choices', async () => {
+    const { store, configPath } = await createConfigStore(`
+[desktop.chat.task_attention.approval]
+enabled = false
+color = "danger"
+
+[desktop.chat.task_attention.answer]
+enabled = true
+color = "accent"
+`)
+    expect((await store.read()).desktop.chat.taskAttention).toEqual({
+      approval: { enabled: false, color: 'danger' },
+      answer: { enabled: true, color: 'warning' },
+      unread_completed: { enabled: true, color: 'success' },
+      unread_failed: { enabled: true, color: 'danger' },
+      spaceMerge: true,
+    })
+    await store.update({ desktop: { chat: { taskAttention: { unread_failed: { color: '#7C5CFF' } } } } } as LexoraConfigPatch)
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({
+      desktop: {
+        chat: {
+          task_attention: {
+            approval: { enabled: false, color: 'danger' },
+            answer: { enabled: true, color: 'warning' },
+            unread_completed: { enabled: true, color: 'success' },
+            unread_failed: { enabled: true, color: '#7c5cff' },
+            space_merge: true,
+          },
+        },
+      },
+    })
+    await store.update({ desktop: { chat: { taskAttention: { answer: { color: 'violet' }, spaceMerge: false } } } })
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat.taskAttention).toEqual({
+      approval: { enabled: false, color: 'danger' },
+      answer: { enabled: true, color: 'violet' },
+      unread_completed: { enabled: true, color: 'success' },
+      unread_failed: { enabled: true, color: '#7c5cff' },
+      spaceMerge: false,
+    })
+  })
+
+  it('folds removed palette tokens into the nearest kept colour while keeping custom hex colours', async () => {
+    const { store } = await createConfigStore(`
+[desktop.chat.task_attention.approval]
+enabled = true
+color = "gold"
+
+[desktop.chat.task_attention.answer]
+enabled = true
+color = "accent"
+
+[desktop.chat.task_attention.unread_completed]
+enabled = true
+color = "blue"
+
+[desktop.chat.task_attention.unread_failed]
+enabled = true
+color = "#FF6B6B"
+`)
+    expect((await store.read()).desktop.chat.taskAttention).toEqual({
+      approval: { enabled: true, color: 'warning' },
+      answer: { enabled: true, color: 'cyan' },
+      unread_completed: { enabled: true, color: 'cyan' },
+      unread_failed: { enabled: true, color: '#ff6b6b' },
+      spaceMerge: true,
+    })
+  })
+
+  it('rejects pulse colours outside the palette and custom hex format', async () => {
+    for (const color of ['pink', '#abc', '#12345g']) {
+      const { store } = await createConfigStore(`\n[desktop.chat.task_attention.approval]\nenabled = true\ncolor = "${color}"\n`)
+      await expect(store.read()).rejects.toMatchObject({ code: 'INVALID_CONFIG' })
+    }
+  })
+
   it('rejects invalid patches and malformed stored configuration without overwriting previous data', async () => {
     const { configPath, store } = await createConfigStore()
     const previous = await store.update({ desktop: { profile: { userName: 'Saved profile' }, chat: { welcomeCompanionImage: 'whale', welcomeCompanionImages: [welcomeGif] } } })

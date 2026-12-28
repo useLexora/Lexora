@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DESKTOP_CHAT_READING_WIDTHS, DESKTOP_NAVIGATION_LAYOUTS, DESKTOP_PROFILE_AVATAR_MAX_DATA_URL_LENGTH } from '../desktopApi'
+import { DEFAULT_TASK_ATTENTION_PREFERENCES, DESKTOP_CHAT_READING_WIDTHS, DESKTOP_NAVIGATION_LAYOUTS, DESKTOP_PROFILE_AVATAR_MAX_DATA_URL_LENGTH } from '../desktopApi'
 import { feedbackIssueInputSchema, lexoraConfigPatchSchema, releasePageInputSchema } from '../desktopApiSchemas'
 
 describe('desktop Preload API contract', () => {
@@ -109,6 +109,32 @@ describe('desktop Preload API contract', () => {
     expect(() => lexoraConfigPatchSchema.parse({
       desktop: { taskSidebar: { collapsed: 'yes' } },
     })).toThrow()
+  })
+
+  it('accepts task attention colors and switch patches and rejects invalid values', () => {
+    const patch = {
+      desktop: {
+        chat: { taskAttention: { approval: { enabled: true, color: 'danger' }, answer: { color: 'violet' }, unread_completed: { color: '#339af0' }, unread_failed: { enabled: false }, spaceMerge: false } },
+      },
+    }
+    expect(lexoraConfigPatchSchema.parse(patch)).toEqual(patch)
+    expect(lexoraConfigPatchSchema.parse({ desktop: { chat: { taskAttention: { approval: { color: '#AABBCC' } } } } }))
+      .toEqual({ desktop: { chat: { taskAttention: { approval: { color: '#aabbcc' } } } } })
+    expect(() => lexoraConfigPatchSchema.parse({ desktop: { chat: { taskAttention: { approval: { color: 'pink' } } } } })).toThrow()
+    expect(() => lexoraConfigPatchSchema.parse({ desktop: { chat: { taskAttention: { approval: { color: '#abc' } } } } })).toThrow()
+    expect(() => lexoraConfigPatchSchema.parse({ desktop: { chat: { taskAttention: { approval: { color: 'accent' } } } } })).toThrow()
+    expect(() => lexoraConfigPatchSchema.parse({ desktop: { chat: { taskAttention: { unread_pending: { color: 'danger' } } } } })).toThrow()
+    expect(() => lexoraConfigPatchSchema.parse({ desktop: { chat: { taskAttention: { spaceMerge: 'yes' } } } })).toThrow()
+  })
+
+  it('defaults the four pulse types to yellow for waiting and green or red for unread results', () => {
+    expect(DEFAULT_TASK_ATTENTION_PREFERENCES).toEqual({
+      approval: { enabled: true, color: 'warning' },
+      answer: { enabled: true, color: 'warning' },
+      unread_completed: { enabled: true, color: 'success' },
+      unread_failed: { enabled: true, color: 'danger' },
+      spaceMerge: true,
+    })
   })
 
   it('rejects unknown, secret-like, and lifecycle-breaking settings', () => {

@@ -115,10 +115,24 @@ useEventListener(window, 'keydown', (event) => {
         <template #trigger>
           <NTooltip class="pointer-events-none" :disabled="openPanel === 'notifications'" :placement="presentation === 'compact' ? 'right' : 'top'">
             <template #trigger>
-              <NBadge :show="bindings.notifications.unseenCount.value > 0" :value="bindings.notifications.unseenCount.value" :max="99" :offset="[-3, 3]" type="info">
+              <NBadge
+                class="desktop-app-sidebar__notification-badge"
+                :class="{ 'is-attention': bindings.notifications.unseenCount.value > 0 && openPanel !== 'notifications' }"
+                :show="bindings.notifications.unseenCount.value > 0"
+                :value="bindings.notifications.unseenCount.value"
+                :max="99"
+                :offset="[-3, 3]"
+                type="info"
+              >
                 <NButton
-                  class="buddy-icon-button desktop-app-sidebar__notification-trigger" :class="{ 'is-open': openPanel === 'notifications' }" quaternary
-                  :aria-label="t('desktop.notifications.open')" :aria-expanded="openPanel === 'notifications'"
+                  class="buddy-icon-button desktop-app-sidebar__notification-trigger"
+                  :class="{
+                    'is-open': openPanel === 'notifications',
+                    'is-attention': bindings.notifications.unseenCount.value > 0 && openPanel !== 'notifications',
+                  }"
+                  quaternary
+                  :aria-label="t('desktop.notifications.open')"
+                  :aria-expanded="openPanel === 'notifications'"
                 >
                   <template #icon>
                     <DesktopIcon :component="Alert20Regular" />
@@ -157,6 +171,14 @@ useEventListener(window, 'keydown', (event) => {
     color: var(--buddy-nav-foreground);
   }
 
+  :deep(.desktop-app-sidebar__notification-trigger.is-attention) {
+    animation: desktop-notification-icon-attention 1.4s ease-in-out infinite;
+  }
+
+  :deep(.desktop-app-sidebar__notification-badge.is-attention .n-badge-sup) {
+    animation: desktop-notification-badge-attention 1.4s ease-in-out infinite;
+  }
+
   &.is-immersive :deep(.desktop-app-sidebar__notification-trigger.n-button) {
     width: 28px;
     min-width: 28px;
@@ -168,6 +190,30 @@ useEventListener(window, 'keydown', (event) => {
     padding: 0 5px;
     font-size: 11px;
     font-weight: 500;
+  }
+}
+
+@keyframes desktop-notification-icon-attention {
+  0%,
+  100% {
+    color: var(--buddy-text-primary);
+  }
+
+  50% {
+    color: var(--buddy-accent);
+  }
+}
+
+@keyframes desktop-notification-badge-attention {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+
+  50% {
+    transform: scale(1.12);
+    opacity: 0.88;
   }
 }
 

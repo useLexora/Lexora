@@ -1,4 +1,5 @@
 import type { LocalExecution } from '../../../shared/executions/executionPresentationApi'
+import type { UserQuestionRequest } from '../../../shared/questions/userQuestionApi'
 import { describe, expect, it, vi } from 'vitest'
 import { DesktopNotificationService } from '../DesktopNotificationService'
 
@@ -52,9 +53,10 @@ function fixture(kind: LocalExecution['kind'] = 'root') {
   const state = {
     supported: true,
     appOpened: false,
-    settings: { notificationsEnabled: true, subtaskNotificationsEnabled: true, notifyWhenFocused: false },
+    settings: { notificationsEnabled: true, subtaskNotificationsEnabled: true, notifyWhenFocused: false, taskbarFlashEnabled: true },
     focused: false,
     soundSelection: 'system',
+    questions: [] as UserQuestionRequest[],
     executions: [execution],
   }
   const notifications: { body: string, title: string }[] = []
@@ -68,6 +70,8 @@ function fixture(kind: LocalExecution['kind'] = 'root') {
       return run
     if (method === 'executions.list')
       return state.executions
+    if (method === 'questions.list')
+      return state.questions
     if (method === 'conversations.get') {
       return {
         buddyId: 'default',
@@ -106,7 +110,27 @@ function fixture(kind: LocalExecution['kind'] = 'root') {
     method: 'run.event',
     params: { createdAt: run.completedAt, payload: { errorCode: null }, runId: run.id, sequence, type },
   })
-  return { service, state, run, execution, request, notifications, clicks, shows, failures, played, openTarget, event }
+  const question = (overrides: Partial<UserQuestionRequest> = {}): UserQuestionRequest => ({
+    id: 'question-1',
+    runId: run.id,
+    rootRunId: kind === 'root' ? run.id : 'root',
+    conversationId: run.conversationId,
+    branchId: run.branchId,
+    toolCallId: 'call-1',
+    mode: 'async',
+    buddyName: '审查者',
+    questions: [{ id: 'q1', question: '选择发布方式？', kind: 'single', options: [{ id: 'now', label: '立即发布' }, { id: 'later', label: '稍后发布' }] }],
+    status: 'pending',
+    response: null,
+    createdAt: '2026-08-19T08:01:00.000Z',
+    resolvedAt: null,
+    ...overrides,
+  })
+  const questionEvent = (waiting = true, requestId = 'question-1') => ({
+    method: 'questions.changed',
+    params: { branchId: run.branchId, conversationId: run.conversationId, requestId, runId: run.id, waiting },
+  })
+  return { service, state, run, execution, request, notifications, clicks, shows, failures, played, openTarget, event, question, questionEvent }
 }
 
 describe('desktopNotificationService', () => {
@@ -114,7 +138,7 @@ describe('desktopNotificationService', () => {
     const f = fixture()
     f.state.soundSelection = selected
     f.state.focused = true
-    f.state.settings = { notificationsEnabled: false, subtaskNotificationsEnabled: false, notifyWhenFocused: false }
+    f.state.settings = { notificationsEnabled: false, subtaskNotificationsEnabled: false, notifyWhenFocused: false, taskbarFlashEnabled: false }
     const before = structuredClone(f.state.settings)
     const result = f.service.test()
     const duplicate = f.service.test()
@@ -281,5 +305,98 @@ describe('desktopNotificationService', () => {
     f.state.executions = [f.execution]
     await f.service.handle(f.event())
     expect(f.notifications).toEqual([{ title: '子任务 #2 · 整理发布说明', body: '审查者 · 子任务已完成\n检查发布产物 与升级路径' }])
+  })
+
+  it('notifies once for a blocking question, rings after display, and opens the waiting run', async () => {
+    const f = fixture('root')
+    f.state.soundSelection = 'bell'
+    f.state.questions = [f.question()]
+    await Promise.all([f.service.handle(f.questionEvent()), f.service.handle(f.questionEvent())])
+    expect(f.notifications).toEqual([{ body: '等待你的回答', silent: true, title: '整理发布说明' }])
+    expect(f.played).toEqual([])
+    f.shows[0]!()
+    f.shows[0]!()
+    expect(f.played).toEqual(['bell'])
+    await f.service.handle(f.questionEvent())
+    expect(f.notifications).toHaveLength(1)
+    f.clicks[0]!()
+    expect(f.openTarget).toHaveBeenCalledWith({ conversationId: f.run.conversationId, runId: f.run.id })
+  })
+
+  it('ignores changes that are not a blocking wait and notifies again for the next question request', async () => {
+    const f = fixture('root')
+    const first = f.question()
+    f.state.questions = [first]
+    await f.service.handle(f.questionEvent(false))
+    await f.service.handle({ method: 'questions.changed', params: { branchId: f.run.branchId, conversationId: f.run.conversationId, runId: f.run.id } })
+    expect(f.notifications).toEqual([])
+    expect(f.request).not.toHaveBeenCalled()
+    await f.service.handle(f.questionEvent())
+    expect(f.notifications).toHaveLength(1)
+    f.state.questions = [{ ...first, status: 'answered', response: { answers: [{ questionId: 'q1', selectedOptionIds: ['now'], text: '' }] }, resolvedAt: '2026-08-19T08:02:00.000Z' }]
+    await f.service.handle(f.questionEvent())
+    expect(f.notifications).toHaveLength(1)
+    f.state.questions = [f.question({ id: 'question-2', createdAt: '2026-08-19T08:03:00.000Z' })]
+    await f.service.handle(f.questionEvent(true, 'question-2'))
+    expect(f.notifications).toEqual([
+      { body: '等待你的回答', title: '整理发布说明' },
+      { body: '等待你的回答', title: '整理发布说明' },
+    ])
+  })
+
+  it('targets the changed request when several questions are pending for the run', async () => {
+    const f = fixture('root')
+    f.state.questions = [f.question(), f.question({ id: 'question-2', createdAt: '2026-08-19T08:03:00.000Z' })]
+    await f.service.handle(f.questionEvent(true, 'question-2'))
+    expect(f.notifications).toHaveLength(1)
+    await f.service.handle(f.questionEvent(true, 'question-1'))
+    expect(f.notifications).toHaveLength(2)
+  })
+
+  it('skips waiting-answer notifications when no pending question or execution belongs to the run', async () => {
+    const missingQuestion = fixture('root')
+    missingQuestion.state.questions = [missingQuestion.question({ status: 'answered', resolvedAt: '2026-08-19T08:02:00.000Z' })]
+    await missingQuestion.service.handle(missingQuestion.questionEvent())
+    expect(missingQuestion.notifications).toEqual([])
+
+    const missingExecution = fixture('root')
+    missingExecution.state.questions = [missingExecution.question()]
+    missingExecution.state.executions = []
+    await missingExecution.service.handle(missingExecution.questionEvent())
+    expect(missingExecution.notifications).toEqual([])
+    await missingExecution.service.handle({ method: 'questions.changed', params: { conversationId: missingExecution.run.conversationId } })
+    expect(missingExecution.notifications).toEqual([])
+  })
+
+  it.each(['npc_child', 'actor_child'] as const)('labels %s awaiting-answer notifications and honours the subtask switch', async (kind) => {
+    const f = fixture(kind)
+    f.state.questions = [f.question()]
+    await f.service.handle(f.questionEvent())
+    expect(f.notifications).toEqual([{ title: '子任务 #2 · 整理发布说明', body: '审查者 · 子任务等待你的回答\n检查发布产物 与升级路径' }])
+    f.clicks[0]!()
+    expect(f.openTarget).toHaveBeenCalledWith({ conversationId: f.run.conversationId, runId: f.run.id })
+    f.state.settings.subtaskNotificationsEnabled = false
+    f.state.questions = [f.question({ id: 'question-2' })]
+    await f.service.handle(f.questionEvent(true, 'question-2'))
+    expect(f.notifications).toHaveLength(1)
+  })
+
+  it('suppresses awaiting-answer notifications when master notifications are off and rechecks focus after loading', async () => {
+    const off = fixture('root')
+    off.state.questions = [off.question()]
+    off.state.settings.notificationsEnabled = false
+    await off.service.handle(off.questionEvent())
+    expect(off.notifications).toEqual([])
+    expect(off.request).not.toHaveBeenCalled()
+
+    const focus = fixture('root')
+    focus.state.questions = [focus.question()]
+    const handling = focus.service.handle(focus.questionEvent())
+    focus.state.focused = true
+    await handling
+    expect(focus.notifications).toEqual([])
+    focus.state.settings.notifyWhenFocused = true
+    await focus.service.handle(focus.questionEvent())
+    expect(focus.notifications).toEqual([{ body: '等待你的回答', title: '整理发布说明' }])
   })
 })

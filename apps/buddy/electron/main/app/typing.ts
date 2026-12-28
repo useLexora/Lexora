@@ -21,6 +21,9 @@ export interface DesktopEnvironment {
   windowStateAvailable: boolean
   setAutostart: (enabled: boolean) => Promise<void>
   trayIconPath: string
+  trayAttentionIconPath: string
+  trayMentionIconPath: string
+  trayBlankIconPath: string
 }
 
 export interface DesktopQuitOptions {

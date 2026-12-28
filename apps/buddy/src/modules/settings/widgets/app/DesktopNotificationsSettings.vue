@@ -8,8 +8,9 @@ import { useSettingMutation } from '../../state/useSettingMutation'
 import DesktopSettingRow from '../shared/DesktopSettingRow.vue'
 import DesktopSettingsGroup from '../shared/DesktopSettingsGroup.vue'
 import DesktopNotificationSoundSettings from './DesktopNotificationSoundSettings.vue'
+import DesktopTaskAttentionSettings from './DesktopTaskAttentionSettings.vue'
 
-type SettingField = 'notifications' | 'subtaskNotifications' | 'notifyWhenFocused'
+type SettingField = 'notifications' | 'subtaskNotifications' | 'notifyWhenFocused' | 'taskbarFlash'
 
 const props = defineProps<ApplicationSettingsProps>()
 const { t } = useBuddyI18n(() => props.language)
@@ -23,6 +24,7 @@ const fields = computed(() => [
     ? [
         { id: 'subtaskNotifications' as const, key: 'subtaskNotificationsEnabled' as const },
         { id: 'notifyWhenFocused' as const, key: 'notifyWhenFocused' as const },
+        { id: 'taskbarFlash' as const, key: 'taskbarFlashEnabled' as const },
       ]
     : []),
 ])
@@ -77,6 +79,7 @@ onScopeDispose(leave)
         <NSpin v-if="pendingFields.has(field.id)" size="small" />
       </DesktopSettingRow>
     </DesktopSettingsGroup>
+    <DesktopTaskAttentionSettings v-bind="props" />
     <DesktopNotificationSoundSettings v-bind="props" :disabled="pendingFields.has('notifications')" />
   </section>
 </template>

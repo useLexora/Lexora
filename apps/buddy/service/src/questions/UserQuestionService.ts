@@ -155,7 +155,7 @@ export class UserQuestionService {
     if (resolved)
       return resolved
     this.#waiting.set(runId, (this.#waiting.get(runId) ?? 0) + 1)
-    this.#changes.fire(request)
+    this.#changes.fire(this.#changed(request))
     try {
       const resolved = await this.#options.coordinator.waitForUser(runId, async (signal) => {
         const result = Promise.withResolvers<UserQuestionRequest>()
@@ -190,7 +190,7 @@ export class UserQuestionService {
         this.#waiting.set(runId, remaining)
       else
         this.#waiting.delete(runId)
-      this.#changes.fire(request)
+      this.#changes.fire(this.#changed(request))
     }
   }
 
@@ -294,9 +294,13 @@ export class UserQuestionService {
 
   #notify(request: UserQuestionRequest): void {
     afterTransactionCommit(this.#options.database, () => {
-      this.#changes.fire(request)
+      this.#changes.fire(this.#changed(request))
       this.#commits.fire({ conversationId: request.conversationId, branchId: request.branchId, requestId: request.id })
     }, () => {})
+  }
+
+  #changed(request: UserQuestionRequest): UserQuestionsChanged {
+    return { branchId: request.branchId, conversationId: request.conversationId, requestId: request.id, runId: request.runId }
   }
 
   async #deliver(request: UserQuestionRequest): Promise<UserQuestionRequest> {

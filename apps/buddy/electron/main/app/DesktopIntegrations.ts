@@ -40,6 +40,7 @@ import { registerBrowserDesktopIpc } from '../browser/registerBrowserDesktopIpc'
 import { registerContextPanelIpc } from '../context-panel/registerContextPanelIpc'
 import { createDesktopCommandExecutor } from '../desktopCommands'
 import { DesktopNotificationService } from '../DesktopNotificationService'
+import { DesktopTaskbarAttention } from '../DesktopTaskbarAttention'
 import { ApplicationLogReader } from '../diagnostics/ApplicationLogReader'
 import { readAuthorizedFileResource, readSpaceFileResource } from '../extensions/readSpaceFileResource'
 import { registerExtensionIpc } from '../extensions/registerExtensionIpc'
@@ -125,12 +126,15 @@ export class DesktopIntegrations {
   attachDesktop(): void {
     if (this.#tray)
       return
-    const { paths, trayIconPath } = this.#environment
+    const { paths, trayIconPath, trayAttentionIconPath, trayMentionIconPath, trayBlankIconPath } = this.#environment
     const runtime = this.#runtime
     const windows = this.#windows
     this.#tray = createDesktopTray({
       appName: paths.appName,
       iconPath: trayIconPath,
+      attentionIconPath: trayAttentionIconPath,
+      mentionIconPath: trayMentionIconPath,
+      blankIconPath: trayBlankIconPath,
       profile: paths.profile,
       language: runtime.language,
       onOpenDesktop: () => windows.show(),
@@ -364,6 +368,12 @@ export class DesktopIntegrations {
         diagnostics.record({ scope: 'desktop', level: 'warn', event: 'notification.audio_stop.failed', error })
       })
     }).dispose)
+    const notificationSettings = () => ({
+      notificationsEnabled: runtime.config?.desktop.notificationsEnabled ?? true,
+      subtaskNotificationsEnabled: runtime.config?.desktop.subtaskNotificationsEnabled ?? true,
+      notifyWhenFocused: runtime.config?.desktop.notifyWhenFocused ?? false,
+      taskbarFlashEnabled: runtime.config?.desktop.taskbarFlashEnabled ?? true,
+    })
     const notifications = new DesktopNotificationService({
       createNotification(input) {
         const notification = new Notification(input)
@@ -376,17 +386,20 @@ export class DesktopIntegrations {
         })
       },
       getLanguage: () => runtime.language,
-      getSettings: () => ({
-        notificationsEnabled: runtime.config?.desktop.notificationsEnabled ?? true,
-        subtaskNotificationsEnabled: runtime.config?.desktop.subtaskNotificationsEnabled ?? true,
-        notifyWhenFocused: runtime.config?.desktop.notifyWhenFocused ?? false,
-      }),
+      getSettings: notificationSettings,
       isSupported: () => Notification.isSupported(),
       isWindowFocused: () => windows.window?.isFocused() ?? false,
       openApp: () => windows.show(),
       openTarget: target => windows.openTarget(target),
       request: service.request.bind(service),
     })
+    const taskbarAttention = new DesktopTaskbarAttention({
+      getSettings: notificationSettings,
+      getWindow: () => windows.window,
+      isWindowFocused: () => windows.window?.isFocused() ?? false,
+      request: service.request.bind(service),
+    })
+    this.#subscriptions.push(() => taskbarAttention.dispose())
     this.#subscriptions.push(registerDesktopNotificationIpc({ notifications, getWindow: () => windows.window }))
     this.#subscriptions.push(service.onNotification((notification) => {
       if (notification.method === providerNotifications.changed.method)
@@ -409,10 +422,15 @@ export class DesktopIntegrations {
           })
         }
       }
-      if (notification.method === 'desktop.open')
+      if (notification.method === 'desktop.open') {
+        taskbarAttention.clear()
         windows.show()
+      }
       void notifications.handle(notification).catch((error) => {
         diagnostics.record({ scope: 'desktop', level: 'warn', event: 'notification.failed', error })
+      })
+      void taskbarAttention.handle(notification).catch((error) => {
+        diagnostics.record({ scope: 'desktop', level: 'warn', event: 'taskbar_attention.failed', error })
       })
     }))
     const updates = registerDesktopUpdates(this.#environment, runtime, windows, this.#requestInstall)
@@ -440,6 +458,7 @@ export class DesktopIntegrations {
       onConfigUpdated: config => this.applyConfig(config),
       openFeedbackIssue: feedback => shell.openExternal(createFeedbackIssueUrl(feedback)),
       openReleasePage: url => shell.openExternal(url),
+      setTrayAttention: (count, mention) => this.#tray?.setAttention(count, mention),
     })
     const configNotifications = runtime.configStore.onDidChange((change) => {
       if (change.kind === 'committed' && windows.window && !windows.window.isDestroyed())

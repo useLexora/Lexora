@@ -29,3 +29,11 @@ export function createDesktopTrayImage(iconPath: string, profile: BuddyRuntimePr
   }
   return image
 }
+
+export function createDesktopBlankTrayImage(blankIconPath: string | undefined): NativeImage {
+  if (process.platform === 'darwin' || !blankIconPath)
+    return nativeImage.createEmpty()
+
+  const image = nativeImage.createFromPath(blankIconPath)
+  return image.isEmpty() ? nativeImage.createEmpty() : image
+}

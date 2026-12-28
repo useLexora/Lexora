@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { LocalTaskMark, LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput, TaskResultReadInput } from '../../../shared/conversation/taskMarkApi'
+import type { LocalTaskMark, LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput, TaskResultReadInput, TaskResultStatus } from '../../../shared/conversation/taskMarkApi'
 import type { RunNotificationChange } from './automationRunNotification'
 import { randomUUID } from 'node:crypto'
 import { SYSTEM_UNREAD_MARK_ID } from '../../../shared/conversation/taskMarkApi'
@@ -23,6 +23,7 @@ interface StateRow {
   conversation_id: string
   mark_id: string | null
   result_run_id: string | null
+  result_status: TaskResultStatus | null
   seen_run_id: string | null
   forced_unread: number
   read_revision: number
@@ -30,14 +31,19 @@ interface StateRow {
 
 const RESULT_RUN = `runs.execution_kind = 'root' AND runs.status IN ('completed', 'failed') AND runs.purpose <> 'conversation.compaction'`
 
+function latestResultRun(column: 'id' | 'status') {
+  return `(SELECT runs.${column} FROM runs
+    WHERE runs.conversation_id = conversations.id
+      AND ${RESULT_RUN}
+    ORDER BY runs.completed_at DESC, runs.rowid DESC LIMIT 1)`
+}
+
 const STATE_QUERY = `
   SELECT conversations.id AS conversation_id, attention.mark_id, attention.seen_run_id,
     COALESCE(attention.forced_unread, 0) AS forced_unread,
     COALESCE(attention.read_revision, 0) AS read_revision,
-    (SELECT runs.id FROM runs
-      WHERE runs.conversation_id = conversations.id
-        AND ${RESULT_RUN}
-      ORDER BY runs.completed_at DESC, runs.rowid DESC LIMIT 1) AS result_run_id
+    ${latestResultRun('id')} AS result_run_id,
+    ${latestResultRun('status')} AS result_status
   FROM conversations
   LEFT JOIN task_attention AS attention ON attention.conversation_id = conversations.id
   WHERE conversations.deleted_at IS NULL
@@ -202,13 +208,15 @@ export function createTaskMarkRepository(database: DatabaseSync, onRunSeen?: (ch
 }
 
 function toState(row: StateRow): LocalTaskMarkState {
+  const resultUnread = row.result_run_id !== null && row.result_run_id !== row.seen_run_id
   return {
     ...(row.assignment_revision !== undefined ? { assignmentRevision: row.assignment_revision } : {}),
     conversationId: row.conversation_id,
     markId: row.mark_id,
     resultRunId: row.result_run_id,
+    resultStatus: resultUnread && (row.result_status === 'completed' || row.result_status === 'failed') ? row.result_status : null,
     readRevision: row.read_revision,
-    unread: row.forced_unread === 1 || (row.result_run_id !== null && row.result_run_id !== row.seen_run_id),
+    unread: row.forced_unread === 1 || resultUnread,
   }
 }
 

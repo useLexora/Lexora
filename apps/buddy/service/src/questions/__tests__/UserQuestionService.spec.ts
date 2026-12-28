@@ -108,4 +108,24 @@ describe('user question lifecycle', () => {
     expect(f.service.list(scope)[0]).toMatchObject({ response, delivery: { state: 'delivered', targetRunId: 'continued' } })
     expect(f.database.prepare('SELECT * FROM composer_drafts').all()).toEqual(drafts)
   })
+
+  it('publishes blocking wait state on question change events', async () => {
+    const f = fixture()
+    const observed: boolean[] = []
+    const subscription = f.service.onDidChange((event) => {
+      observed.push(f.service.isWaiting(event.runId))
+    })
+    try {
+      const request = f.service.ask('root', 'call', input, signal())
+      const waiting = f.service.wait('root', request.id, signal())
+      await f.service.answer({ ...scope, requestId: request.id, ...response })
+      await waiting
+      expect(observed.at(0)).toBe(false)
+      expect(observed).toContain(true)
+      expect(observed.at(-1)).toBe(false)
+    }
+    finally {
+      subscription.dispose()
+    }
+  })
 })

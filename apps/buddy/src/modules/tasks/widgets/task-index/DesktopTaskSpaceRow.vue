@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { TaskAttentionMessageType } from '@buddy-electron/shared/desktopApi'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { DropdownOption } from 'naive-ui'
 
@@ -6,20 +7,24 @@ import type { TaskActivity } from '../../contracts'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopTaskPinnedDropPosition } from '@/modules/tasks/widgets/task-index/taskPinnedItems'
 import type { TaskSpaceMenuAction } from '@/modules/tasks/widgets/task-index/useTaskIndexManagement'
+import { DEFAULT_TASK_ATTENTION_PREFERENCES } from '@buddy-electron/shared/desktopApi'
 import {
   ChevronDown16Regular,
   ChevronRight16Regular,
   FolderOpen20Regular,
   MoreHorizontal20Regular,
 } from '@vicons/fluent'
+import { usePreferredReducedMotion } from '@vueuse/core'
 import { NDropdown } from 'naive-ui'
-import { computed, h, shallowRef, useId, useTemplateRef } from 'vue'
+import { computed, h, onScopeDispose, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopOverflowingLabel from '@/modules/tasks/widgets/task-index/DesktopOverflowingLabel.vue'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
+import { useOptionalDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import SkillIcon from '@/shared/ui/icon/SkillIcon.vue'
+import { taskAttentionColor } from '@/shared/ui/taskAttention'
 import DesktopSpaceIcon from '../space/DesktopSpaceIcon.vue'
 import DesktopTaskActivity from './DesktopTaskActivity.vue'
 import { useTaskHistoryDrag } from './useTaskHistoryDrag'
@@ -35,6 +40,7 @@ const props = defineProps<{
   reorderable?: boolean
   reorderTarget?: boolean
   activity?: TaskActivity
+  attentionKinds?: readonly TaskAttentionMessageType[]
 }>()
 const emit = defineEmits<{
   dragEnd: []
@@ -86,6 +92,34 @@ const pinLabel = computed(() => props.pinMode === 'pin'
   ? t('desktop.tasks.pin')
   : t('desktop.tasks.unpin'))
 
+const ATTENTION_CYCLE_MS = 1600
+const desktopUi = useOptionalDesktopUi()
+const taskPreferences = computed(() => desktopUi?.chat.value.taskAttention ?? DEFAULT_TASK_ATTENTION_PREFERENCES)
+const reducedMotion = usePreferredReducedMotion()
+const attentionColors = computed(() => (props.attentionKinds ?? []).map(kind => taskAttentionColor(taskPreferences.value[kind].color)))
+const attentionCycle = shallowRef(0)
+let attentionTimer: ReturnType<typeof setInterval> | undefined
+function stopAttentionCycle() {
+  if (attentionTimer !== undefined) {
+    clearInterval(attentionTimer)
+    attentionTimer = undefined
+  }
+}
+// Several folded tasks can pulse for different kinds; each breathing cycle then shows the next colour in priority order.
+watch([attentionColors, reducedMotion], ([colors, motion]) => {
+  stopAttentionCycle()
+  attentionCycle.value = 0
+  if (colors.length > 1 && motion !== 'reduce') {
+    attentionTimer = setInterval(() => {
+      attentionCycle.value = (attentionCycle.value + 1) % colors.length
+    }, ATTENTION_CYCLE_MS)
+  }
+}, { immediate: true })
+onScopeDispose(stopAttentionCycle)
+const activeAttentionColor = computed(() => attentionColors.value.length
+  ? attentionColors.value[attentionCycle.value % attentionColors.value.length]
+  : null)
+
 function handleMenuAction(action: string | number): void {
   if (action === 'skills') {
     void router.push(desktopRouteLocations.skills(props.space.id))
@@ -131,13 +165,17 @@ useTaskHistoryDrag({
     ref="row"
     class="desktop-task-space-row relative flex h-[var(--buddy-task-sidebar-row-height)] min-w-0 items-center rounded-[var(--buddy-task-sidebar-state-radius)] hover:bg-nav-hover"
     :class="{
+      'is-attention': attentionColors.length > 0,
       'is-dragging': dragging,
       'is-drop-after': dropPosition === 'after',
       'is-drop-before': dropPosition === 'before',
       'is-reorderable': reorderable,
     }"
+    :style="activeAttentionColor ? { '--task-attention-color': activeAttentionColor } : undefined"
+    :data-attention-kinds="attentionColors.length ? attentionKinds?.join(' ') : undefined"
     @contextmenu.prevent="openContextMenu"
   >
+    <span v-if="attentionColors.length" class="desktop-task-space-row__attention" aria-hidden="true" />
     <NDropdown
       trigger="manual"
       placement="bottom-start"
@@ -208,7 +246,17 @@ useTaskHistoryDrag({
 
 <style scoped lang="scss">
 .desktop-task-space-row {
+  isolation: isolate;
   transition: background-color var(--buddy-motion-state-duration) var(--buddy-motion-state-easing);
+
+  &.is-attention {
+    .desktop-task-space-row__name,
+    .desktop-task-space-row__name small,
+    .desktop-task-space-row__activity,
+    .desktop-task-space-row__action {
+      color: var(--buddy-text-strong);
+    }
+  }
 
   &.is-reorderable {
     cursor: grab;
@@ -236,6 +284,30 @@ useTaskHistoryDrag({
 
   &.is-drop-after::after {
     bottom: 0;
+  }
+}
+
+.desktop-task-space-row__attention {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--task-attention-color, var(--buddy-accent-solid)) 32%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--task-attention-color, var(--buddy-accent-solid)) 65%, var(--buddy-accent-border));
+  opacity: 0.16;
+  pointer-events: none;
+  animation: desktop-task-space-attention 1.6s ease-in-out infinite;
+}
+
+@keyframes desktop-task-space-attention {
+  0%, 100% { opacity: 0.16; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-task-space-row__attention {
+    opacity: 0.7;
+    animation: none;
   }
 }
 

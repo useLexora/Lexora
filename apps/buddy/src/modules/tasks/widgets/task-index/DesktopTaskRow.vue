@@ -6,6 +6,7 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopTaskPinnedDropPosition } from '@/modules/tasks/widgets/task-index/taskPinnedItems'
 
 import type { ContentDragMove, PinnedInsertion } from '@/platform/desktop/contentWindowDrop'
+import { DEFAULT_TASK_ATTENTION_PREFERENCES } from '@buddy-electron/shared/desktopApi'
 import {
   Archive20Regular,
   MoreHorizontal20Regular,
@@ -16,8 +17,10 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useTaskWindowActions } from '@/modules/tasks/taskWindowActions'
 import DesktopOverflowingLabel from '@/modules/tasks/widgets/task-index/DesktopOverflowingLabel.vue'
 import { contentWindows } from '@/platform/desktop/contentWindows'
+import { useOptionalDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { DetachWindowIcon, ReturnToMainWindowIcon } from '@/shared/ui/icon/windowTransferIcons'
+import { resolveTaskAttentionKind, taskAttentionColor } from '@/shared/ui/taskAttention'
 import { useTaskTitleDrag } from '@/workbench/browser/useTaskTitleDrag'
 import BuddyChatActivitySpinner from '../transcript/BuddyChatActivitySpinner.vue'
 import DesktopTaskActivity from './DesktopTaskActivity.vue'
@@ -68,6 +71,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useBuddyI18n(() => props.language)
+const desktopUi = useOptionalDesktopUi()
 const taskWindows = useTaskWindowActions()
 const resource = computed(() => ({ scheme: 'task', id: props.taskId, data: {} }))
 const location = computed(() => taskWindows?.locate(resource.value))
@@ -118,6 +122,16 @@ watch(() => props.loading, (loading, _, cleanup) => {
 const pinLabel = computed(() => props.pinMode === 'pin'
   ? t('desktop.tasks.pin')
   : t('desktop.tasks.unpin'))
+const taskAttention = computed(() => desktopUi?.chat.value.taskAttention ?? DEFAULT_TASK_ATTENTION_PREFERENCES)
+const attentionKind = computed(() => resolveTaskAttentionKind({
+  activity: props.activity,
+  unread: props.markState?.unread,
+  resultStatus: props.markState?.resultStatus,
+}, taskAttention.value))
+const attentionColor = computed(() => attentionKind.value ? taskAttentionColor(taskAttention.value[attentionKind.value].color) : undefined)
+const actionTone = computed(() => props.active
+  ? ['text-inherit', 'hover:bg-nav-selected-hover']
+  : [attentionKind.value ? 'text-inherit' : 'text-muted', 'hover:(bg-nav-hover text-strong)'])
 const marker = computed(() => props.marks.find(mark => mark.id === props.markState?.markId)
   ?? (props.markState?.unread ? { name: t('desktop.marks.unread'), description: t('desktop.marks.unreadDescription'), color: 'var(--buddy-accent-solid)' } : null))
 const { actions: taskActions, select: selectTaskAction } = useTaskMenuActions({
@@ -227,7 +241,9 @@ useTaskHistoryDrag({
     />
     <div
       class="desktop-task-row__surface relative flex h-full min-w-0 items-center pl-[6px] rounded-[var(--buddy-task-sidebar-state-radius,_8px)] transition-state-colors"
-      :class="[active ? 'is-active bg-nav-selected text-nav-foreground hover:bg-nav-selected-hover active:bg-nav-pressed' : 'text-fg hover:bg-hover focus-within:bg-hover active:bg-pressed', { 'is-space': spaceTask }]"
+      :class="[active ? 'is-active bg-nav-selected text-nav-foreground hover:bg-nav-selected-hover active:bg-nav-pressed' : 'text-fg hover:bg-hover focus-within:bg-hover active:bg-pressed', { 'is-attention': attentionKind, 'is-space': spaceTask }]"
+      :style="attentionColor ? { '--task-attention-color': attentionColor } : undefined"
+      :data-attention-kind="attentionKind ?? undefined"
     >
       <span class="grid w-[3px] flex-none place-items-center leading-[0]" :data-mark-id="markState?.markId ?? (markState?.unread ? 'system:unread' : undefined)">
         <NTooltip v-if="marker" placement="right">
@@ -259,13 +275,13 @@ useTaskHistoryDrag({
         <time
           v-if="activity === 'idle'"
           class="desktop-task-row__relative-time max-w-full overflow-hidden text-[0.75rem] leading-[1] pointer-events-none text-ellipsis whitespace-nowrap [grid-area:1/1] justify-self-end"
-          :class="active ? 'text-inherit' : 'text-muted'"
+          :class="active || attentionKind ? 'text-inherit' : 'text-muted'"
           :datetime="occurredAt"
         >{{ relativeTimeLabel }}</time>
         <DesktopTaskActivity
           v-else
           class="desktop-task-row__activity grid w-[var(--buddy-task-sidebar-action-size,_1.75rem)] h-[var(--buddy-task-sidebar-action-size,_1.75rem)] place-items-center [grid-area:1/1] justify-self-end"
-          :class="activity === 'running' ? active ? 'text-inherit' : 'text-muted' : ''"
+          :class="activity === 'running' ? active || attentionKind ? 'text-inherit' : 'text-muted' : ''"
           :activity="activity"
           :language="language"
         />
@@ -273,7 +289,7 @@ useTaskHistoryDrag({
           <NDropdown class="buddy-spaced-submenus" trigger="click" placement="bottom-start" :options="actions" @select="handleAction">
             <button
               class="desktop-task-sidebar__more ui-focus-ring transition-state-colors grid w-[var(--buddy-task-sidebar-action-size,1.75rem)] h-[var(--buddy-task-sidebar-action-size,1.75rem)] flex-none place-items-center p-0 border-0 rounded-icon bg-transparent cursor-pointer leading-[1]"
-              :class="active ? 'text-inherit hover:bg-nav-selected-hover' : 'text-muted hover:(bg-nav-hover text-strong)'"
+              :class="actionTone"
               type="button"
               :aria-label="t('desktop.tasks.moreActions')"
             >
@@ -286,7 +302,7 @@ useTaskHistoryDrag({
             type="button"
             :aria-label="pinLabel"
             :aria-pressed="pinMode === 'unpin'"
-            :class="active ? 'text-inherit hover:bg-nav-selected-hover' : pinMode === 'unpin' ? 'text-accent hover:(bg-nav-hover text-accent)' : 'text-muted hover:(bg-nav-hover text-strong)'"
+            :class="active ? 'text-inherit hover:bg-nav-selected-hover' : pinMode === 'unpin' ? 'text-accent hover:(bg-nav-hover text-accent)' : actionTone"
             @click="emit('pin')"
           >
             <DesktopIcon class="flex" :name="pinMode === 'pin' ? 'windowPin' : 'pinOff'" :size="16" />
@@ -298,6 +314,41 @@ useTaskHistoryDrag({
 </template>
 
 <style scoped lang="scss">
+.desktop-task-row__surface {
+  isolation: isolate;
+}
+
+// The pulse tint sits under the label, so attention rows switch to the strongest theme foreground
+// to stay above AA contrast at peak opacity.
+.desktop-task-row__surface.is-attention {
+  color: var(--buddy-text-strong);
+}
+
+.desktop-task-row__surface.is-attention::after {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--task-attention-color, var(--buddy-accent-solid)) 32%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--task-attention-color, var(--buddy-accent-solid)) 65%, var(--buddy-accent-border));
+  content: '';
+  opacity: 0.16;
+  pointer-events: none;
+  animation: desktop-task-row-attention 1.6s ease-in-out infinite;
+}
+
+@keyframes desktop-task-row-attention {
+  0%, 100% { opacity: 0.16; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-task-row__surface.is-attention::after {
+    opacity: 0.7;
+    animation: none;
+  }
+}
+
 .desktop-task-row {
   &.is-drop-before::before,
   &.is-drop-after::after {

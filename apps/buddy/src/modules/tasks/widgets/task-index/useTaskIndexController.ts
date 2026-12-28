@@ -1,4 +1,4 @@
-import type { DesktopTaskPinnedItem, DesktopTaskSidebarSection } from '@buddy-electron/shared/desktopApi'
+import type { DesktopTaskPinnedItem, DesktopTaskSidebarSection, TaskAttentionMessageType, TaskAttentionPreferences } from '@buddy-electron/shared/desktopApi'
 import type { LocalConversationSummary } from '@buddy-shared/conversation/conversationApi'
 import type { LocalTaskMarkState } from '@buddy-shared/conversation/taskMarkApi'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
@@ -7,6 +7,7 @@ import type { Ref } from 'vue'
 import type { TaskIndex } from '../../contracts'
 import type { TaskIndexManagementOptions } from './useTaskIndexManagement'
 import type { DesktopTaskPinnedDropPosition } from '@/modules/tasks/widgets/task-index/taskPinnedItems'
+import { DEFAULT_TASK_ATTENTION_PREFERENCES } from '@buddy-electron/shared/desktopApi'
 import { useIntervalFn } from '@vueuse/core'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import {
@@ -18,6 +19,7 @@ import {
   resolveTaskHistoryRows,
   resolveTaskIndexProjection,
 } from '@/modules/tasks/widgets/task-index/taskPinnedItems'
+import { collectSpaceAttentionKinds } from '@/shared/ui/taskAttention'
 import { useTaskIndexManagement } from './useTaskIndexManagement'
 
 interface UseTaskIndexControllerOptions extends TaskIndexManagementOptions {
@@ -31,6 +33,7 @@ interface UseTaskIndexControllerOptions extends TaskIndexManagementOptions {
   sidebar: () => TaskIndex['sidebar']
   spaces: Readonly<Ref<ReadonlyArray<LocalSpace>>>
   tasks: Readonly<Ref<ReadonlyArray<LocalConversationSummary>>>
+  taskAttention?: () => TaskAttentionPreferences
 }
 
 interface DesktopTaskPinnedDropTarget {
@@ -72,6 +75,21 @@ export function useTaskIndexController(options: UseTaskIndexControllerOptions) {
   const globalTasks = computed(() => projection.value.globalTasks)
   const taskActivities = computed(options.activities)
   const spaceActivities = computed(() => resolveSpaceActivities(options.tasks.value, taskActivities.value))
+  // Folded space rows still show pulses for hidden tasks; expanded spaces pulse on their own task rows instead.
+  const spaceAttentionKinds = computed<ReadonlyMap<string, readonly TaskAttentionMessageType[]>>(() => {
+    const tasks = options.tasks.value
+    const activities = taskActivities.value
+    const states = options.markStates()
+    const kinds = collectSpaceAttentionKinds(
+      tasks,
+      (taskId) => {
+        const state = states.get(taskId)
+        return { activity: activities.get(taskId) ?? 'idle', unread: state?.unread, resultStatus: state?.resultStatus }
+      },
+      options.taskAttention?.() ?? DEFAULT_TASK_ATTENTION_PREFERENCES,
+    )
+    return new Map([...kinds].filter(([spaceId]) => !expandedSpaceIds.value.has(spaceId)))
+  })
   const historyRows = computed(() => resolveTaskHistoryRows({
     projection: projection.value,
     collapsedSections: options.sidebar().collapsedSections.value,
@@ -275,6 +293,7 @@ export function useTaskIndexController(options: UseTaskIndexControllerOptions) {
     revealTask,
     setSectionExpanded,
     spaceActivities,
+    spaceAttentionKinds,
     taskActivities,
     spaceRows,
     relativeTimeNow,

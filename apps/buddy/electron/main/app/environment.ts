@@ -89,6 +89,9 @@ export async function prepareDesktopEnvironment(platformHost?: DesktopEnvironmen
     windowStateAvailable: true,
     setAutostart: desktopHost.setAutostart,
     trayIconPath: desktopIcons[paths.profile].tray,
+    trayAttentionIconPath: desktopIcons[paths.profile].trayAttention,
+    trayMentionIconPath: desktopIcons[paths.profile].trayMention,
+    trayBlankIconPath: desktopIcons[paths.profile].trayBlank,
   }
 }
 

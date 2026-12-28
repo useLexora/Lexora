@@ -3,7 +3,7 @@ import type { EventSnapshot } from '../../../shared/events/eventTypes'
 import type { ImagePreferences } from '../../../shared/images/imagePreferences'
 import type { NotificationSoundAsset } from '../../../shared/notifications/notificationSound'
 import type { NetworkOperation } from '../../../shared/permissions/networkPermissions'
-import type { LexoraConfig, LexoraConfigPatch } from '../../shared/desktopApi'
+import type { LexoraConfig, LexoraConfigPatch, TaskAttentionColor, TaskAttentionMessageType } from '../../shared/desktopApi'
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -30,8 +30,8 @@ import { speechPreferencesSchema } from '../../../shared/speech/speechApi'
 import { DEFAULT_LOCAL_BACKUP_LIMIT, localBackupLimitSchema } from '../../../shared/storage/backupRetention'
 import { DESKTOP_ACCENT_COLORS, legacyThemePreferenceSchema, migrateThemePreference, themePreferenceSchema } from '../../../shared/theme/themePreferences'
 import { DEFAULT_TYPOGRAPHY, typographyPreferencesSchema } from '../../../shared/typography/typographyPreferences'
-import { DEFAULT_DESKTOP_CHAT_PREFERENCES, DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS, DESKTOP_CHAT_OUTLINE_POSITIONS, DESKTOP_CHAT_READING_WIDTHS, DESKTOP_PROFILE_AVATAR_MAX_DATA_URL_LENGTH, DESKTOP_TASK_SIDEBAR_SECTIONS } from '../../shared/desktopApi'
-import { desktopChatWelcomeItemsSchema } from '../../shared/desktopApiSchemas'
+import { DEFAULT_DESKTOP_CHAT_PREFERENCES, DEFAULT_DESKTOP_CHAT_WELCOME_ITEMS, DEFAULT_TASK_ATTENTION_PREFERENCES, DESKTOP_CHAT_OUTLINE_POSITIONS, DESKTOP_CHAT_READING_WIDTHS, DESKTOP_PROFILE_AVATAR_MAX_DATA_URL_LENGTH, DESKTOP_TASK_SIDEBAR_SECTIONS, TASK_ATTENTION_LEGACY_COLOR_TOKENS } from '../../shared/desktopApi'
+import { desktopChatWelcomeItemsSchema, taskAttentionColorSchema } from '../../shared/desktopApiSchemas'
 
 import { isPresetWelcomeId, normalizeDesktopChatWelcomePreference } from '../../shared/desktopChatWelcome'
 import { desktopUpdateChannelSchema } from '../../shared/desktopUpdates'
@@ -73,6 +73,68 @@ const taskSidebarConfigSchema = z.object({
   collapsed_spaces: [],
 })
 
+const taskAttentionEntryValueSchema = z.object({
+  enabled: z.boolean(),
+  color: taskAttentionColorSchema,
+})
+
+const taskAttentionValueSchema = z.object({
+  approval: taskAttentionEntryValueSchema,
+  answer: taskAttentionEntryValueSchema,
+  unread_completed: taskAttentionEntryValueSchema,
+  unread_failed: taskAttentionEntryValueSchema,
+  spaceMerge: z.boolean(),
+})
+
+function taskAttentionEntryConfigSchema(defaults: { enabled: boolean, color: TaskAttentionColor }) {
+  return z.object({
+    enabled: z.boolean().default(defaults.enabled),
+    color: taskAttentionColorSchema.default(defaults.color),
+  }).passthrough().prefault({})
+}
+
+/**
+ * Stored pulse colours from older builds are folded into the current palette: the two-state layout only knew
+ * `approval` and `answer`, and an `answer` still carrying the old theme-accent default becomes yellow rather
+ * than a chosen colour; remaining `accent`, `blue` and `gold` entries map to the nearest kept token.
+ */
+function migrateLegacyTaskAttentionColors(value: unknown): unknown {
+  const entries = asRecord(value)
+  const legacyLayout = !('unread_completed' in entries || 'unread_failed' in entries)
+  const next: Record<string, unknown> = { ...entries }
+  let changed = false
+  for (const type of ['approval', 'answer', 'unread_completed', 'unread_failed'] as const) {
+    const entry = entries[type]
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry))
+      continue
+    const fields = asRecord(entry)
+    const migrated = migrateTaskAttentionColor(type, fields.color, legacyLayout)
+    if (migrated === fields.color)
+      continue
+    next[type] = { ...fields, color: migrated }
+    changed = true
+  }
+  return changed ? next : value
+}
+
+function migrateTaskAttentionColor(type: TaskAttentionMessageType, color: unknown, legacyLayout: boolean): unknown {
+  if (typeof color !== 'string')
+    return color
+  if (legacyLayout && type === 'answer' && color === 'accent')
+    return DEFAULT_TASK_ATTENTION_PREFERENCES.answer.color
+  return color in TASK_ATTENTION_LEGACY_COLOR_TOKENS
+    ? TASK_ATTENTION_LEGACY_COLOR_TOKENS[color as keyof typeof TASK_ATTENTION_LEGACY_COLOR_TOKENS]
+    : color
+}
+
+const taskAttentionConfigSchema = z.preprocess(migrateLegacyTaskAttentionColors, z.object({
+  approval: taskAttentionEntryConfigSchema(DEFAULT_TASK_ATTENTION_PREFERENCES.approval),
+  answer: taskAttentionEntryConfigSchema(DEFAULT_TASK_ATTENTION_PREFERENCES.answer),
+  unread_completed: taskAttentionEntryConfigSchema(DEFAULT_TASK_ATTENTION_PREFERENCES.unread_completed),
+  unread_failed: taskAttentionEntryConfigSchema(DEFAULT_TASK_ATTENTION_PREFERENCES.unread_failed),
+  space_merge: z.boolean().default(DEFAULT_TASK_ATTENTION_PREFERENCES.spaceMerge),
+}).passthrough().prefault({}))
+
 const desktopConfigSchema = z.object({
   feature_discovery: featureDiscoverySchema.default(EMPTY_FEATURE_DISCOVERY),
   feature_announcements_enabled: z.boolean().default(true),
@@ -103,6 +165,7 @@ const desktopConfigSchema = z.object({
     welcome_companion_enabled: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.welcomeCompanionEnabled),
     welcome_companion_image: welcomeCompanionImageSchema.default(DEFAULT_DESKTOP_CHAT_PREFERENCES.welcomeCompanionImage),
     welcome_companion_images: welcomeCompanionImagesSchema.default([]),
+    task_attention: taskAttentionConfigSchema,
   }).passthrough().prefault({}),
   context_panel_mode: z.enum(['task', 'space', 'independent']).default('task'),
   context_panel_global: z.boolean().default(false),
@@ -135,6 +198,7 @@ const desktopConfigSchema = z.object({
   update_channel: desktopUpdateChannelSchema.default('stable'),
   local_backup_limit: localBackupLimitSchema.default(DEFAULT_LOCAL_BACKUP_LIMIT),
   notify_when_focused: z.boolean().default(false),
+  taskbar_flash_enabled: z.boolean().default(true),
   sidebar_collapsed: z.boolean().default(false),
   navigation_layout: z.enum(DESKTOP_NAVIGATION_LAYOUTS).default('full'),
   file_icon_theme: fileIconPreferenceSchema.default({ id: BUILTIN_FILE_ICON_THEME }),
@@ -162,6 +226,13 @@ const desktopConfigSchema = z.object({
     welcome_companion_enabled: DEFAULT_DESKTOP_CHAT_PREFERENCES.welcomeCompanionEnabled,
     welcome_companion_image: DEFAULT_DESKTOP_CHAT_PREFERENCES.welcomeCompanionImage,
     welcome_companion_images: [],
+    task_attention: {
+      approval: { ...DEFAULT_TASK_ATTENTION_PREFERENCES.approval },
+      answer: { ...DEFAULT_TASK_ATTENTION_PREFERENCES.answer },
+      unread_completed: { ...DEFAULT_TASK_ATTENTION_PREFERENCES.unread_completed },
+      unread_failed: { ...DEFAULT_TASK_ATTENTION_PREFERENCES.unread_failed },
+      space_merge: DEFAULT_TASK_ATTENTION_PREFERENCES.spaceMerge,
+    },
   },
   context_panel_mode: 'task',
   context_panel_global: false,
@@ -183,6 +254,7 @@ const desktopConfigSchema = z.object({
   update_channel: 'stable',
   local_backup_limit: DEFAULT_LOCAL_BACKUP_LIMIT,
   notify_when_focused: false,
+  taskbar_flash_enabled: true,
   sidebar_collapsed: false,
   navigation_layout: 'full',
   file_icon_theme: { id: BUILTIN_FILE_ICON_THEME },
@@ -484,6 +556,13 @@ function decodeConfig(value: unknown): LexoraConfig {
         welcomeCompanionEnabled: config.desktop.chat.welcome_companion_enabled,
         welcomeCompanionImage: config.desktop.chat.welcome_companion_image,
         welcomeCompanionImages: normalizeWelcomeCompanionImages(config.desktop.chat.welcome_companion_images, config.desktop.chat.welcome_companion_image),
+        taskAttention: taskAttentionValueSchema.parse({
+          approval: config.desktop.chat.task_attention.approval,
+          answer: config.desktop.chat.task_attention.answer,
+          unread_completed: config.desktop.chat.task_attention.unread_completed,
+          unread_failed: config.desktop.chat.task_attention.unread_failed,
+          spaceMerge: config.desktop.chat.task_attention.space_merge,
+        }),
       },
       contextPanelMode: config.desktop.context_panel_mode,
       contextPanelGlobal: config.desktop.context_panel_global,
@@ -514,6 +593,7 @@ function decodeConfig(value: unknown): LexoraConfig {
       updateChannel: config.desktop.update_channel,
       localBackupLimit: config.desktop.local_backup_limit,
       notifyWhenFocused: config.desktop.notify_when_focused,
+      taskbarFlashEnabled: config.desktop.taskbar_flash_enabled,
       sidebarCollapsed: config.desktop.sidebar_collapsed,
       navigationLayout: config.desktop.navigation_layout,
       fileIconTheme: config.desktop.file_icon_theme,
@@ -569,6 +649,13 @@ function encodeConfig(config: LexoraConfig) {
         welcome_companion_enabled: config.desktop.chat.welcomeCompanionEnabled,
         welcome_companion_image: config.desktop.chat.welcomeCompanionImage,
         welcome_companion_images: config.desktop.chat.welcomeCompanionImages,
+        task_attention: {
+          approval: { ...config.desktop.chat.taskAttention.approval },
+          answer: { ...config.desktop.chat.taskAttention.answer },
+          unread_completed: { ...config.desktop.chat.taskAttention.unread_completed },
+          unread_failed: { ...config.desktop.chat.taskAttention.unread_failed },
+          space_merge: config.desktop.chat.taskAttention.spaceMerge,
+        },
       },
       context_panel_mode: config.desktop.contextPanelMode,
       context_panel_global: config.desktop.contextPanelGlobal,
@@ -599,6 +686,7 @@ function encodeConfig(config: LexoraConfig) {
       update_channel: config.desktop.updateChannel,
       local_backup_limit: config.desktop.localBackupLimit,
       notify_when_focused: config.desktop.notifyWhenFocused,
+      taskbar_flash_enabled: config.desktop.taskbarFlashEnabled,
       sidebar_collapsed: config.desktop.sidebarCollapsed,
       navigation_layout: config.desktop.navigationLayout,
       file_icon_theme: config.desktop.fileIconTheme,
@@ -657,6 +745,13 @@ function mergeConfig(current: LexoraConfig, patch: LexoraConfigPatch): LexoraCon
         permissionMode: z.enum(BUDDY_PERMISSION_MODES).parse(
           patch.desktop?.chat?.permissionMode ?? current.desktop.chat.permissionMode,
         ),
+        taskAttention: taskAttentionValueSchema.parse({
+          approval: { ...current.desktop.chat.taskAttention.approval, ...patch.desktop?.chat?.taskAttention?.approval },
+          answer: { ...current.desktop.chat.taskAttention.answer, ...patch.desktop?.chat?.taskAttention?.answer },
+          unread_completed: { ...current.desktop.chat.taskAttention.unread_completed, ...patch.desktop?.chat?.taskAttention?.unread_completed },
+          unread_failed: { ...current.desktop.chat.taskAttention.unread_failed, ...patch.desktop?.chat?.taskAttention?.unread_failed },
+          spaceMerge: patch.desktop?.chat?.taskAttention?.spaceMerge ?? current.desktop.chat.taskAttention.spaceMerge,
+        }),
       },
       keybindings: keybindingsSchema.parse(patch.desktop?.keybindings ?? current.desktop.keybindings),
       taskSidebar: {

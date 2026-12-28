@@ -26,11 +26,16 @@ export const taskMarkSchema = taskMarkInputSchema.extend({
   taskCount: z.number().int().nonnegative(),
 }).strict()
 
+export const TASK_RESULT_STATUSES = ['completed', 'failed'] as const
+export type TaskResultStatus = typeof TASK_RESULT_STATUSES[number]
+
 export const taskMarkStateSchema = z.object({
   conversationId: idSchema,
   markId: idSchema.nullable(),
   assignmentRevision: z.number().int().nonnegative().optional(),
   resultRunId: idSchema.nullable(),
+  /** Outcome of the latest root result run while it is still unseen; null once read or when no result exists. */
+  resultStatus: z.enum(TASK_RESULT_STATUSES).nullable().optional(),
   readRevision: z.number().int().nonnegative(),
   unread: z.boolean(),
 }).strict()

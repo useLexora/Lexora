@@ -168,6 +168,7 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
               :language="language"
               :pin-mode="item.pinnedTopLevel ? 'unpin' : 'pin'"
               :activity="controller.spaceActivities.value.get(item.space.id)"
+              :attention-kinds="controller.spaceAttentionKinds.value.get(item.space.id)"
               :space="item.space"
               :location-hint="spaceHints.get(item.space.id)"
               :reorderable="item.pinnedTopLevel"

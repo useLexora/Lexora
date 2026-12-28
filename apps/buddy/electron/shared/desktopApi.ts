@@ -77,6 +77,7 @@ export const DESKTOP_IPC_CHANNELS = {
   appUpdatesAcknowledge: 'lexora:app:updates:acknowledge',
   appUpdatesTakeReminder: 'lexora:app:updates:take-reminder',
   appGetInfo: 'lexora:app:get-info',
+  appTrayAttention: 'lexora:app:tray-attention',
   appGetSandboxStatus: 'lexora:app:get-sandbox-status',
   sshListHosts: 'lexora:app:ssh:list-hosts',
   sshCandidates: 'lexora:app:ssh:candidates',
@@ -246,6 +247,52 @@ export type DesktopChatOutlinePosition = typeof DESKTOP_CHAT_OUTLINE_POSITIONS[n
 export const DESKTOP_CHAT_READING_WIDTHS = ['narrow', 'standard', 'wide'] as const
 export type DesktopChatReadingWidth = typeof DESKTOP_CHAT_READING_WIDTHS[number]
 
+export const TASK_ATTENTION_MESSAGE_TYPES = ['approval', 'answer', 'unread_completed', 'unread_failed'] as const
+export type TaskAttentionMessageType = typeof TASK_ATTENTION_MESSAGE_TYPES[number]
+
+export const TASK_ATTENTION_COLOR_TOKENS = ['success', 'warning', 'danger', 'violet', 'cyan'] as const
+export type TaskAttentionColorToken = typeof TASK_ATTENTION_COLOR_TOKENS[number]
+
+/** Pulse colour: either one of the theme palette tokens or a `#rrggbb` picked from the custom honeycomb palette. */
+export type TaskAttentionColor = TaskAttentionColorToken | `#${string}`
+
+/** Tokens removed from the palette in favour of the honeycomb; stored values migrate to the nearest kept colour. */
+export const TASK_ATTENTION_LEGACY_COLOR_TOKENS = {
+  accent: 'cyan',
+  blue: 'cyan',
+  gold: 'warning',
+} as const satisfies Record<string, TaskAttentionColorToken>
+
+export interface TaskAttentionEntryPreferences {
+  enabled: boolean
+  color: TaskAttentionColor
+}
+
+export interface TaskAttentionPreferences {
+  approval: TaskAttentionEntryPreferences
+  answer: TaskAttentionEntryPreferences
+  unread_completed: TaskAttentionEntryPreferences
+  unread_failed: TaskAttentionEntryPreferences
+  /** Fold the pulse of tasks hidden inside a collapsed space row into that space row. */
+  spaceMerge: boolean
+}
+
+export interface TaskAttentionPreferencesPatch {
+  approval?: Partial<TaskAttentionEntryPreferences>
+  answer?: Partial<TaskAttentionEntryPreferences>
+  unread_completed?: Partial<TaskAttentionEntryPreferences>
+  unread_failed?: Partial<TaskAttentionEntryPreferences>
+  spaceMerge?: boolean
+}
+
+export const DEFAULT_TASK_ATTENTION_PREFERENCES: Readonly<TaskAttentionPreferences> = {
+  approval: { enabled: true, color: 'warning' },
+  answer: { enabled: true, color: 'warning' },
+  unread_completed: { enabled: true, color: 'success' },
+  unread_failed: { enabled: true, color: 'danger' },
+  spaceMerge: true,
+}
+
 export interface DesktopChatPreferences {
   followUpBehavior: 'queue' | 'steer'
   outlinePosition: DesktopChatOutlinePosition
@@ -261,6 +308,7 @@ export interface DesktopChatPreferences {
   welcomeCompanionEnabled: boolean
   welcomeCompanionImage: string
   welcomeCompanionImages: readonly string[]
+  taskAttention: TaskAttentionPreferences
 }
 
 export const DEFAULT_DESKTOP_CHAT_PREFERENCES: Readonly<DesktopChatPreferences> = {
@@ -278,6 +326,7 @@ export const DEFAULT_DESKTOP_CHAT_PREFERENCES: Readonly<DesktopChatPreferences> 
   welcomeCompanionEnabled: true,
   welcomeCompanionImage: 'lexora',
   welcomeCompanionImages: [],
+  taskAttention: DEFAULT_TASK_ATTENTION_PREFERENCES,
 }
 
 export interface LexoraConfig {
@@ -310,6 +359,7 @@ export interface LexoraConfig {
     updateChannel: import('./desktopUpdates').DesktopUpdateChannel
     localBackupLimit: number
     notifyWhenFocused: boolean
+    taskbarFlashEnabled: boolean
     profile: DesktopUserProfileConfig
     images?: import('../../shared/images/imagePreferences').ImagePreferences
     speech?: import('../../shared/speech/speechApi').SpeechPreferences
@@ -331,7 +381,7 @@ export interface LexoraConfigPatch {
   desktop?: Partial<Omit<LexoraConfig['desktop'], 'gitExecutable' | 'chat' | 'taskSidebar' | 'profile' | 'typography' | 'notificationSound'>> & {
     notificationSound?: Partial<Pick<NotificationSoundPreferences, 'selected' | 'volume'>>
     typography?: Partial<LexoraConfig['desktop']['typography']>
-    chat?: Partial<DesktopChatPreferences>
+    chat?: Partial<Omit<DesktopChatPreferences, 'taskAttention'>> & { taskAttention?: TaskAttentionPreferencesPatch }
     taskSidebar?: Partial<DesktopTaskSidebarPreferences>
     profile?: Partial<DesktopUserProfileConfig>
   }
@@ -383,6 +433,7 @@ export interface LexoraDesktopApi {
     updates: DesktopUpdateApi
     checkForUpdates: () => Promise<DesktopUpdateCheckResult>
     getInfo: () => Promise<DesktopAppInfo>
+    setTrayAttention: (count: number, mention?: boolean) => Promise<void>
     ssh: {
       listHosts: () => Promise<import('../../shared/spaces/linuxWorkspace').SshHost[]>
       candidates: () => Promise<import('../../shared/spaces/linuxWorkspace').SshHostOption[]>

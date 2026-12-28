@@ -1,4 +1,4 @@
-import type { LexoraConfigPatch } from './desktopApi'
+import type { LexoraConfigPatch, TaskAttentionColor } from './desktopApi'
 import { z } from 'zod'
 import { browserPreferencesPatchSchema } from '../../shared/browser/browserPreferences'
 import { DESKTOP_NAVIGATION_LAYOUTS } from '../../shared/desktopNavigationLayout'
@@ -22,6 +22,7 @@ import {
   DESKTOP_CHAT_READING_WIDTHS,
   DESKTOP_PROFILE_AVATAR_MAX_DATA_URL_LENGTH,
   DESKTOP_TASK_SIDEBAR_SECTIONS,
+  TASK_ATTENTION_COLOR_TOKENS,
 } from './desktopApi'
 import { DESKTOP_CHAT_WELCOME_MAX_ITEMS, DESKTOP_CHAT_WELCOME_MAX_LENGTH, DESKTOP_CHAT_WELCOME_VARIANT_IDS } from './desktopChatWelcome'
 import { desktopUpdateChannelSchema } from './desktopUpdates'
@@ -52,6 +53,25 @@ const taskSidebarPreferencesSchema = z.object({
   collapsedSections: taskSidebarCollapsedSectionsSchema.optional(),
   collapsedSpaces: taskSidebarCollapsedSpacesSchema.optional(),
   width: taskSidebarWidthSchema.optional(),
+}).strict()
+
+/** Theme palette token or a custom `#rrggbb`; stored and compared in lower case. */
+export const taskAttentionColorSchema = z.union([
+  z.enum(TASK_ATTENTION_COLOR_TOKENS),
+  z.string().regex(/^#[0-9a-f]{6}$/i),
+]).transform((value): TaskAttentionColor => value.toLowerCase() as TaskAttentionColor)
+
+const taskAttentionEntryPatchSchema = z.object({
+  enabled: z.boolean().optional(),
+  color: taskAttentionColorSchema.optional(),
+}).strict()
+
+const taskAttentionPatchSchema = z.object({
+  approval: taskAttentionEntryPatchSchema.optional(),
+  answer: taskAttentionEntryPatchSchema.optional(),
+  unread_completed: taskAttentionEntryPatchSchema.optional(),
+  unread_failed: taskAttentionEntryPatchSchema.optional(),
+  spaceMerge: z.boolean().optional(),
 }).strict()
 
 const desktopUserProfilePatchSchema = z.object({
@@ -110,6 +130,7 @@ export const lexoraConfigPatchSchema: z.ZodType<LexoraConfigPatch> = z.object({
       welcomeCompanionEnabled: z.boolean().optional(),
       welcomeCompanionImage: welcomeCompanionImageSchema.optional(),
       welcomeCompanionImages: welcomeCompanionImagesSchema.optional(),
+      taskAttention: taskAttentionPatchSchema.optional(),
     }).strict().optional(),
     contextPanelMode: z.enum(['task', 'space', 'independent']).optional(),
     contextPanelGlobal: z.boolean().optional(),
@@ -134,6 +155,7 @@ export const lexoraConfigPatchSchema: z.ZodType<LexoraConfigPatch> = z.object({
     updateChannel: desktopUpdateChannelSchema.optional(),
     localBackupLimit: localBackupLimitSchema.optional(),
     notifyWhenFocused: z.boolean().optional(),
+    taskbarFlashEnabled: z.boolean().optional(),
     sidebarCollapsed: z.boolean().optional(),
     navigationLayout: z.enum(DESKTOP_NAVIGATION_LAYOUTS).optional(),
     fileIconTheme: fileIconPreferenceSchema.optional(),

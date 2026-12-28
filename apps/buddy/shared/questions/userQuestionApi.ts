@@ -51,7 +51,8 @@ export const userQuestionRpc = {
   cancel: { method: 'questions.cancel', input: target, response: userQuestionRequestSchema },
   retry: { method: 'questions.retry', input: target, response: userQuestionRequestSchema },
 } as const satisfies Record<string, RuntimeRequestContract>
-export const userQuestionsChanged = { method: 'questions.changed', params: executionScopeSchema.extend({ runId: idSchema }).strict() } as const
+/** `waiting` reports whether the run is blocking on a user answer when the change fires; `requestId` identifies the changed question request. */
+export const userQuestionsChanged = { method: 'questions.changed', params: executionScopeSchema.extend({ runId: idSchema, requestId: z.string().trim().min(1).max(80).optional(), waiting: z.boolean().optional() }).strict() } as const
 export type AskUserInput = z.infer<typeof askUserInputSchema>
 export type UserQuestion = z.infer<typeof userQuestionSchema>
 export type UserQuestionAnswer = z.infer<typeof userQuestionAnswerSchema>

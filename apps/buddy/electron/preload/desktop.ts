@@ -143,6 +143,7 @@ export function createDesktopApi(): Pick<LexoraDesktopApi, 'app' | 'imagePreview
       }),
       checkForUpdates: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appCheckForUpdates),
       getInfo: (): Promise<DesktopAppInfo> => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appGetInfo),
+      setTrayAttention: (count: number, mention = false) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.appTrayAttention, { count, mention }),
       ssh: Object.freeze({
         listHosts: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshListHosts),
         candidates: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshCandidates),

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { DesktopShellBindings } from './desktopShellBindings'
 import { NDrawer, useMessage } from 'naive-ui'
-import { computed, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DesktopStartupScreen from '@/app/bootstrap/DesktopStartupScreen.vue'
 import DesktopAppSidebar from '@/app/shell/DesktopAppSidebar.vue'
@@ -9,6 +9,7 @@ import DesktopImmersiveNavigation from '@/app/shell/DesktopImmersiveNavigation.v
 import DesktopTitleBar from '@/app/shell/window/DesktopTitleBar.vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { DesktopFeatureDiscovery, DesktopOnboardingScreen } from '@/modules/onboarding/ui'
+import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useWorkbenchAnchor } from '@/shared/ui/contributions/workbenchUiContext'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
@@ -17,6 +18,7 @@ import WorkbenchHost from '@/workbench/browser/WorkbenchHost.vue'
 import DesktopTaskHistory from '../workbench/DesktopTaskHistory.vue'
 import DesktopWorkbenchArea from '../workbench/DesktopWorkbenchArea.vue'
 import DesktopWorkbenchView from '../workbench/DesktopWorkbenchView.vue'
+import { resolveTrayAttention } from '../workbench/trayAttention'
 
 const { bindings } = defineProps<{ bindings: DesktopShellBindings }>()
 const route = useRoute()
@@ -41,6 +43,20 @@ const historyDrawerWidth = computed(() => Math.max(232, bindings.taskIndex.sideb
 const message = useMessage()
 const { t } = useBuddyI18n(language)
 watch([activeView, navigationLayout], () => historyDrawerOpen.value = false)
+
+function reportTrayAttention(count: number, mention = false) {
+  try {
+    void requireDesktopApi().app.setTrayAttention?.(Math.min(9999, Math.max(0, count)), mention).catch(() => {})
+  }
+  catch {}
+}
+
+const trayAttention = computed(() => {
+  // Pending tasks blink the @ tray icon; unread root results blink the dot icon. Notification-center unread items are not an input.
+  return resolveTrayAttention(bindings.taskIndex.activities.value, bindings.taskIndex.marks.states.value)
+})
+watch(trayAttention, ({ count, mention }) => reportTrayAttention(count, mention), { immediate: true })
+onScopeDispose(() => reportTrayAttention(0))
 
 async function toggleTaskHistory() {
   if (!await bindings.taskIndex.sidebar.setLayout({ collapsed: !bindings.taskIndex.sidebar.collapsed.value }))

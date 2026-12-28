@@ -1306,7 +1306,7 @@ export async function startBuddyService(
     })
     questions = await host.start('runtime.user_questions', ({ defer }) => {
       const service = new UserQuestionService({ database: options.database, executions: executionRecords, conversations, coordinator: executionCoordinator, deliver: request => questionDelivery.deliver(request) })
-      const subscription = service.onDidChange(event => notify(userQuestionsChanged.method, { conversationId: event.conversationId, branchId: event.branchId, runId: event.runId }))
+      const subscription = service.onDidChange(event => notify(userQuestionsChanged.method, { conversationId: event.conversationId, branchId: event.branchId, runId: event.runId, ...(event.requestId ? { requestId: event.requestId } : {}), waiting: service.isWaiting(event.runId) }))
       defer(async () => {
         subscription.dispose()
         await service.dispose()

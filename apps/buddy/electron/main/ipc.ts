@@ -37,6 +37,7 @@ export interface RegisterDesktopIpcOptions {
   beginConfigUpdate?: (patch: LexoraConfigPatch) => (() => void) | undefined
   openFeedbackIssue: (feedback: string) => Promise<unknown>
   openReleasePage: (url: string) => Promise<unknown>
+  setTrayAttention?: (count: number, mention: boolean) => void
   executeCommand: ExecuteDesktopCommand
 }
 
@@ -44,6 +45,14 @@ export function registerDesktopIpc(options: RegisterDesktopIpcOptions): void {
   ipcMain.handle(DESKTOP_IPC_CHANNELS.appSetupSandbox, async (event) => {
     assertTrustedSender(event, options.getWindow())
     return sandboxSetupResultSchema.parse(await options.setupSandbox())
+  })
+  ipcMain.handle(DESKTOP_IPC_CHANNELS.appTrayAttention, (event, input: unknown) => {
+    assertTrustedSender(event, options.getWindow())
+    const count = input && typeof input === 'object' && 'count' in input ? (input as { count?: unknown }).count : undefined
+    const mention = input && typeof input === 'object' && 'mention' in input ? (input as { mention?: unknown }).mention : undefined
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > 9999 || (mention !== undefined && typeof mention !== 'boolean'))
+      throw new Error('INVALID_TRAY_ATTENTION_COUNT')
+    options.setTrayAttention?.(count, mention === true)
   })
   ipcMain.handle(DESKTOP_IPC_CHANNELS.appGetSandboxStatus, async (event) => {
     assertTrustedSender(event, options.getWindow())

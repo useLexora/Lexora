@@ -64,6 +64,26 @@ describe('task marks and reading state', () => {
     expect(f.marks.getState('a')).toMatchObject({ markId: null, unread: true, resultRunId: 'next-result' })
   })
 
+  it('reports the latest root result outcome so unread completed and failed results stay distinguishable', () => {
+    const f = fixture()
+    expect(f.marks.getState('a')).toMatchObject({ resultRunId: null, resultStatus: null })
+    f.run('done')
+    expect(f.marks.getState('a')).toMatchObject({ resultRunId: 'done', resultStatus: 'completed', unread: true })
+    f.run('broken', 'failed')
+    expect(f.marks.getState('a')).toMatchObject({ resultRunId: 'broken', resultStatus: 'failed', unread: true })
+    f.run('compaction', 'completed', 'conversation.compaction')
+    expect(f.marks.getState('a')).toMatchObject({ resultRunId: 'broken', resultStatus: 'failed' })
+    f.run('queued', 'running')
+    expect(f.marks.getState('a')).toMatchObject({ resultRunId: 'broken', resultStatus: 'failed' })
+    f.marks.setRead({ ...f.marks.getState('a'), read: true })
+    expect(f.marks.getState('a')).toMatchObject({ resultStatus: null, unread: false })
+    f.marks.setRead({ ...f.marks.getState('a'), read: false })
+    expect(f.marks.getState('a')).toMatchObject({ resultRunId: 'broken', resultStatus: null, unread: true })
+    f.run('done-again')
+    expect(f.marks.getState('a')).toMatchObject({ resultStatus: 'completed', unread: true })
+    expect(f.marks.getState('b')).toMatchObject({ resultRunId: null, resultStatus: null })
+  })
+
   it('does not clear later results or later manual unread with a stale clear request', () => {
     const f = fixture()
     const custom = f.marks.create(mark)
