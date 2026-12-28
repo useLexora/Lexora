@@ -92,7 +92,8 @@ export function useTaskActivities(options: {
 
   const activities = computed<ReadonlyMap<string, TaskActivity>>(() => new Map(options.tasks.value.map(task => [
     task.id,
-    task.activity === 'running' && waiting.value.has(task.id) ? 'awaiting_answer' : task.activity,
+    // A pending user question still awaits an answer after its run ends, so it counts as awaiting_answer on its own.
+    task.hasPendingQuestion || (task.activity === 'running' && waiting.value.has(task.id)) ? 'awaiting_answer' : task.activity,
   ])))
   return { activities, dispose }
 }

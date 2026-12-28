@@ -102,6 +102,16 @@ describe('bounded conversation history index', () => {
     expect(f.conversations.getHistoryEntries([])).toEqual([])
   })
 
+  it('marks a conversation with an unanswered user question even after its run completed', () => {
+    const f = fixture()
+    const run = f.run(7, 'question', 'completed')
+    f.database.prepare(`INSERT INTO user_questions (id, run_id, tool_call_id, request_json) VALUES ('question-7', ?, 'call', '{"status":"pending"}')`).run(run.id)
+    expect(f.conversations.getHistoryEntries([taskId(7)])[0]?.conversation.hasPendingQuestion).toBe(true)
+    expect(f.conversations.getHistoryEntries([taskId(6)])[0]?.conversation.hasPendingQuestion).toBeUndefined()
+    f.database.prepare(`UPDATE user_questions SET request_json = '{"status":"answered"}' WHERE id = 'question-7'`).run()
+    expect(f.conversations.getHistoryEntries([taskId(7)])[0]?.conversation.hasPendingQuestion).toBeUndefined()
+  })
+
   it('validates query identity and cursor format without coupling to unrelated writes', () => {
     const f = fixture()
     const query = { kind: 'ordinary', spaceId: null, excludeIds: [taskId(19), taskId(18)], limit: 2 } as const

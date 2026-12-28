@@ -85,6 +85,8 @@ export const conversationSchema = z.object({
 export const conversationSummarySchema = conversationSchema.extend({
   lastActivityAt: timestampSchema,
   activity: z.enum(['idle', 'running', 'awaiting_approval']),
+  /** Set while the conversation has an unanswered user question, even after its run has ended. */
+  hasPendingQuestion: z.boolean().optional(),
   automationOccurrence: z.object({
     automationId: idSchema,
     occurrenceId: idSchema,

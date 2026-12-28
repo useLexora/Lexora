@@ -92,6 +92,16 @@ describe('task sidebar execution activity', () => {
     expect(f.state.activities.value.get('task')).toBe('running')
   })
 
+  it('treats a pending user question as awaiting_answer even after its run ended', async () => {
+    const f = fixture()
+    f.tasks.value = [{ ...task('idle'), hasPendingQuestion: true } as LocalConversationSummary]
+    await nextTick()
+    expect(f.state.activities.value.get('task')).toBe('awaiting_answer')
+    f.tasks.value = [{ ...task('idle'), hasPendingQuestion: false } as LocalConversationSummary]
+    await nextTick()
+    expect(f.state.activities.value.get('task')).toBe('idle')
+  })
+
   it('drops stale waiting state on a failed refresh and recovers on the next event', async () => {
     const f = fixture()
     await f.publish(true)

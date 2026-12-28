@@ -18,6 +18,7 @@ export type ConversationActivity = 'idle' | 'running' | 'awaiting_approval'
 export interface ConversationSummaryRecord extends ConversationRecord {
   lastActivityAt: string
   activity: ConversationActivity
+  hasPendingQuestion?: boolean
   automationOccurrence: {
     automationId: string
     occurrenceId: string
@@ -34,6 +35,7 @@ export interface ConversationIndexRepository {
 interface ConversationSummaryRow extends ConversationRow {
   last_activity_at: string
   activity: ConversationActivity
+  has_pending_question?: number
   automation_id: string | null
   automation_occurrence_id: string | null
   automation_scheduled_for: string | null
@@ -60,7 +62,12 @@ function summarySelect(lastActivity: string) {
       automation_occurrences.id AS automation_occurrence_id,
       automation_occurrences.automation_id AS automation_id,
       automation_occurrences.scheduled_for AS automation_scheduled_for,
-      ${CONVERSATION_ACTIVITY_SQL} AS activity
+      ${CONVERSATION_ACTIVITY_SQL} AS activity,
+      EXISTS (
+        SELECT 1 FROM user_questions
+        WHERE user_questions.run_id IN (SELECT runs.id FROM runs WHERE runs.conversation_id = conversations.id)
+          AND json_extract(user_questions.request_json, '$.status') = 'pending'
+      ) AS has_pending_question
     FROM conversations
     LEFT JOIN automation_occurrences
       ON automation_occurrences.conversation_id = conversations.id
@@ -235,6 +242,7 @@ function toConversationSummary(row: ConversationSummaryRow): ConversationSummary
     ...toConversationRecord(row),
     lastActivityAt: row.last_activity_at,
     activity: row.activity,
+    ...(row.has_pending_question ? { hasPendingQuestion: true } : {}),
     automationOccurrence: row.automation_occurrence_id
       && row.automation_id
       && row.automation_scheduled_for
