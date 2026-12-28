@@ -6,10 +6,11 @@ import {
   beginReturningToChatTail,
   createChatScrollState,
   detachChatScroll,
+  isAtChatTail,
   observeChatScroll,
-
   reconcileChatScrollOwnership,
   recordProgrammaticChatScroll,
+  resetChatScrollToTail,
 } from '@/modules/tasks/widgets/workspace/chatScroll'
 
 interface ValueRef<T> {
@@ -283,21 +284,22 @@ export function useChatViewport(options: UseChatViewportOptions) {
       void options.loadNewerMessages?.()
   }
 
-  function handleReaderScrollIntent() {
+  function handleReaderScrollIntent(towardTail = false) {
     options.resultIntent?.value?.cancel()
     if (disposed)
       return
     const metrics = options.list.value?.readScrollMetrics()
     if (metrics)
       requestNewerNearEnd(metrics)
-    if (!replacementList && !isPositioning.value && !isRestoringPosition.value && !pendingRevealMessageId)
-      return
-    cancelPositioning()
-    const detached = detachChatScroll(scrollState.value)
-    scrollState.value = metrics && !options.hasNewerMessages?.value ? reconcileChatScrollOwnership(detached, metrics) : detached
-    readingAnchor = scrollState.value.ownership === 'detached'
-      ? options.list.value?.captureScrollAnchor() ?? null
-      : null
+    if (replacementList || isPositioning.value || isRestoringPosition.value || pendingRevealMessageId) {
+      cancelPositioning()
+      scrollState.value = detachChatScroll(scrollState.value)
+      readingAnchor = options.list.value?.captureScrollAnchor() ?? null
+    }
+    if (towardTail && metrics && !options.hasNewerMessages?.value && isAtChatTail(metrics)) {
+      scrollState.value = resetChatScrollToTail(metrics)
+      readingAnchor = null
+    }
   }
 
   function handleReaderLayoutIntent() {
@@ -390,6 +392,8 @@ export function useChatViewport(options: UseChatViewportOptions) {
       restoreReadingPosition()
     }
     else if (pendingPosition || scrollState.value.ownership !== 'detached') {
+      if (pendingPosition)
+        scrollState.value = createChatScrollState()
       writeTailPosition()
     }
     finishPositioning()

@@ -166,6 +166,25 @@ describe('chat viewport operations', () => {
     expect(fixture.original.geometry.replacementHeight).toBeNull()
   })
 
+  it('resumes on a downward gesture without movement only after the reader reaches the actual tail', async () => {
+    const { viewport, original, options } = createViewport(async () => false)
+    options.hasOlderMessages.value = false
+    await viewport.returnToLatest()
+    original.metrics.scrollTop -= 56
+    viewport.handleScroll(original.metrics, { userInitiated: true })
+    original.metrics.scrollHeight -= 55
+    viewport.handleContentResize(original.metrics)
+    viewport.handleReaderScrollIntent(true)
+    expect(viewport.showReturnToLatest.value).toBe(true)
+    original.metrics.scrollHeight--
+    viewport.handleContentResize(original.metrics)
+    viewport.handleScroll(original.metrics, { userInitiated: false })
+    viewport.handleReaderScrollIntent(false)
+    expect(viewport.showReturnToLatest.value).toBe(true)
+    viewport.handleReaderScrollIntent(true)
+    expect(viewport.showReturnToLatest.value).toBe(false)
+  })
+
   it('keeps following after replacement shrinkage and releases its layout on completion', async () => {
     const fixture = createViewport(async () => false)
     fixture.options.hasOlderMessages.value = false

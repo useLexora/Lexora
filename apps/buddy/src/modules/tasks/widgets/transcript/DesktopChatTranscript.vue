@@ -55,7 +55,7 @@ const emit = defineEmits<{
   openArtifact: [artifact: LocalArtifact]
   openChanges: [changeSetId: string]
   readerLayoutIntent: []
-  readerScrollIntent: []
+  readerScrollIntent: [towardTail: boolean]
   regenerateAssistant: [sourceRunId: string]
   followupAssistant: [assistantMessageId: string, branchId: string]
   returnToLatest: []
@@ -202,7 +202,7 @@ defineExpose<BuddyChatMessageListHandle>({
     @reader-layout-intent="emit('readerLayoutIntent')"
     @regenerate-assistant="emit('regenerateAssistant', $event)"
     @followup-assistant="(messageId, branchId) => emit('followupAssistant', messageId, branchId)"
-    @reader-scroll-intent="emit('readerScrollIntent')"
+    @reader-scroll-intent="emit('readerScrollIntent', $event)"
     @return-to-latest="emit('returnToLatest')"
     @select-outline-message="emit('selectOutlineMessage', $event)"
     @scroll="(metrics, options) => emit('scroll', metrics, options)"
