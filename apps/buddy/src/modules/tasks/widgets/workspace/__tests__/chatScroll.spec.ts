@@ -114,7 +114,9 @@ describe('desktopChatScroll', () => {
 
   it('does not resume following when the content fits or a layout correction moves down to the tail', () => {
     const reader = reconcileChatScrollOwnership({ ownership: 'detached', observedTop: 700 }, {
-      clientHeight: 600, scrollHeight: 600, scrollTop: 0,
+      clientHeight: 600,
+      scrollHeight: 600,
+      scrollTop: 0,
     })
     expect(reader).toEqual({ observedTop: 0, ownership: 'detached' })
     const metrics = { clientHeight: 600, scrollHeight: 800, scrollTop: 200 }

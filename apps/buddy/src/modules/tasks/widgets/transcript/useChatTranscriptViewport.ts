@@ -558,8 +558,9 @@ export function useChatTranscriptViewport(
     const view = viewport.value
     for (let node = target as Element | null; node && node !== view; node = node.parentElement) {
       if (node.getAttribute('data-scrollable') === 'true'
-        || (node.scrollHeight > node.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)))
+        || (node.scrollHeight > node.clientHeight && /^(?:auto|scroll)$/.test(getComputedStyle(node).overflowY))) {
         return true
+      }
     }
     return false
   }
