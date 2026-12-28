@@ -5,6 +5,7 @@ import type { ChatAgentToolNode } from '../../model/transcript/chatAgentTurn'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { computed, defineAsyncComponent, inject } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { setTerminalCommandDragData } from '../context-panel/terminal/terminalCommandDrag'
 import { chatToolPreviewPath } from '../../model/transcript/chatToolDisplay'
 import { sessionReferenceNavigationKey } from '../references/sessionReferenceNavigation'
 import BuddyChatImageToolDetails from './BuddyChatImageToolDetails.vue'
@@ -33,6 +34,15 @@ const filePath = computed(() => chatToolPreviewPath(props))
 const canPreview = computed(() => filePath.value !== undefined && actions.canPreviewFile(filePath.value))
 const diff = computed(() => props.status !== 'denied' && props.presentation.card === 'diff' ? props.presentation.diff : null)
 const terminal = computed(() => props.presentation.card === 'terminal' ? props.presentation : null)
+
+function onTerminalCommandDragStart(event: DragEvent) {
+  const command = terminal.value?.command
+  if (!command || !event.dataTransfer || actions.presentationOnly) {
+    event.preventDefault()
+    return
+  }
+  setTerminalCommandDragData(event.dataTransfer, command)
+}
 const image = computed(() => props.presentation.card === 'image'
   ? props.presentation
   : null)
@@ -121,7 +131,14 @@ const output = computed(() => {
         </div>
       </dl>
     </section>
-    <section v-if="terminal" class="buddy-chat-terminal-card min-w-0 overflow-hidden rounded-micro bg-subtle">
+    <section
+      v-if="terminal"
+      class="buddy-chat-terminal-card min-w-0 overflow-hidden rounded-micro bg-subtle"
+      :draggable="!actions.presentationOnly"
+      :title="actions.presentationOnly ? undefined : t('desktop.terminal.dragCommandHint')"
+      data-testid="chat-terminal-command-drag"
+      @dragstart="onTerminalCommandDragStart"
+    >
       <BuddyChatToolToolbar
         :language="language" :title="t('desktop.chat.processToolCommand')"
         :copy-text="terminal.command" :copy-label="t('desktop.chat.processToolCopyCommand')"

@@ -24,6 +24,7 @@ export const builtinSettings = {
     { id: 'settings.general.general', module: 'settings.general', title: text('desktop.settings.category.general'), order: 0 },
     { id: 'settings.general.context-panel', module: 'settings.general', title: text('desktop.settings.contextPanel'), order: 10 },
     { id: 'settings.general.composer', module: 'settings.general', title: text('desktop.settings.conversationInput'), order: 20 },
+    { id: 'settings.general.terminal', module: 'settings.general', title: text('desktop.settings.terminal'), order: 30 },
     ...builtinSettingsCategories.filter(category => category !== 'general').map(category => ({
       id: `settings.${category}.content`,
       module: `settings.${category}`,
@@ -35,6 +36,7 @@ export const builtinSettings = {
     { id: 'settings.general.exitBehavior', group: 'settings.general.general', order: 1, kind: 'general', field: 'exitBehavior' },
     { id: 'settings.general.pasteTextAsAttachment', group: 'settings.general.composer', order: 0, kind: 'general', field: 'pasteTextAsAttachment' },
     { id: 'settings.general.chineseInputTriggers', group: 'settings.general.composer', order: 10, kind: 'general', field: 'chineseInputTriggers' },
+    { id: 'settings.general.terminalDragRequiresApproval', group: 'settings.general.terminal', order: 0, kind: 'general', field: 'terminalDragRequiresApproval' },
     ...(['language', 'contextPanelMode', 'contextPanelGlobal', 'contextPanelAutoCollapse'] as GeneralSettingField[]).map((field, order) => ({
       id: `settings.general.${field}`,
       group: field === 'language' ? 'settings.general.general' : 'settings.general.context-panel',

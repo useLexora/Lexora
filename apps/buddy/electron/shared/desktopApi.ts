@@ -253,6 +253,8 @@ export interface DesktopChatPreferences {
   pasteTextAsAttachment: boolean
   chineseInputTriggers: boolean
   deepSearch: boolean
+  /** When true, dragging a chat command into the right terminal asks for confirmation (R-24). Default off. */
+  terminalDragRequiresApproval: boolean
   permissionMode: import('../../shared/permissions/permissionMode').BuddyPermissionMode
   welcome: DesktopChatWelcomePreference
   welcomeEnabled: boolean
@@ -270,6 +272,7 @@ export const DEFAULT_DESKTOP_CHAT_PREFERENCES: Readonly<DesktopChatPreferences> 
   pasteTextAsAttachment: true,
   chineseInputTriggers: false,
   deepSearch: false,
+  terminalDragRequiresApproval: false,
   permissionMode: BUDDY_DEFAULT_PERMISSION_MODE,
   welcome: 'random',
   welcomeEnabled: true,

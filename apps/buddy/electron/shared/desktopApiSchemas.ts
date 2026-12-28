@@ -102,6 +102,7 @@ export const lexoraConfigPatchSchema: z.ZodType<LexoraConfigPatch> = z.object({
       pasteTextAsAttachment: z.boolean().optional(),
       chineseInputTriggers: z.boolean().optional(),
       deepSearch: z.boolean().optional(),
+      terminalDragRequiresApproval: z.boolean().optional(),
       permissionMode: z.enum(BUDDY_PERMISSION_MODES).optional(),
       welcome: z.string().trim().min(1).max(64).optional(),
       welcomeItems: desktopChatWelcomeItemsSchema.optional(),
