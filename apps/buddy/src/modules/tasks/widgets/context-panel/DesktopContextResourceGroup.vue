@@ -123,7 +123,7 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
     <div v-if="unsupported" class="m-auto max-w-80 p-4 text-sm text-muted" role="status">
       {{ t('desktop.context.moveUnsupported') }}
     </div>
-    <DesktopFilesContextSurface v-if="!unsupported && activeTab?.kind === 'files'" :key="activeTab.id" :tab="activeTab" :file-preview="views.files(activeTab.id)" :files="context.files" :language="language" :panel="panel" :group-id="groupId">
+    <DesktopFilesContextSurface v-if="!unsupported && activeTab?.kind === 'files'" :key="activeTab.id" :tab="activeTab" :file-preview="views.files(activeTab.id)" :files="context.files" :language="language" :panel="panel" :group-id="groupId" :visible="visible">
       <template #file-toolbar="bindings">
         <slot name="file-toolbar" v-bind="bindings" />
       </template>

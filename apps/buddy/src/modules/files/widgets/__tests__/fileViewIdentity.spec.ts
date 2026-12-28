@@ -51,8 +51,15 @@ vi.mock('@/shared/ui/markdown/DesktopMarkdownContent.vue', async () => {
 class Editor {
   readonly node = document.createElement('textarea')
   column = 1
+  line = 1
+  visibleStart = 1
+  visibleEnd = 40
   disposed = 0
-  cursor?: () => void
+  revealed: number[] = []
+  nearTopRevealed: number[] = []
+  centerRevealed: number[] = []
+  cursor?: (event: { position: { lineNumber: number, column: number } }) => void
+  scroll?: () => void
   constructor(element: HTMLElement, text: string) {
     this.node.value = text
     element.append(this.node)
@@ -64,22 +71,65 @@ class Editor {
     state.column = -1
   }
 
-  onDidChangeCursorPosition(callback: () => void) {
+  getPosition() { return { lineNumber: this.line, column: this.column } }
+  setPosition(position: { lineNumber: number, column: number }) {
+    this.line = position.lineNumber
+    this.column = position.column
+  }
+
+  setSelection() {}
+  revealLineNearTop(line: number) {
+    this.revealed.push(line)
+    this.nearTopRevealed.push(line)
+    this.visibleStart = line
+    this.visibleEnd = line + 30
+  }
+  revealLineInCenter(line: number) {
+    this.revealed.push(line)
+    this.centerRevealed.push(line)
+    this.visibleStart = line
+    this.visibleEnd = line + 30
+  }
+  getVisibleRanges() {
+    return [{ startLineNumber: this.visibleStart, endLineNumber: this.visibleEnd }]
+  }
+
+  onDidChangeCursorPosition(callback: (event: { position: { lineNumber: number, column: number } }) => void) {
     this.cursor = callback
     return { dispose: () => this.cursor = undefined }
   }
 
-  onDidScrollChange() { return { dispose() {} } }
+  onDidScrollChange(callback: () => void) {
+    this.scroll = callback
+    return { dispose: () => this.scroll = undefined }
+  }
   updateOptions() {}
   layout() {}
   setModel(model: { text: string } | null) {
     this.column = 1
+    this.line = 1
     this.node.value = model?.text ?? ''
   }
 
   move(column: number) {
     this.column = column
-    this.cursor?.()
+    this.cursor?.({ position: { lineNumber: this.line, column } })
+  }
+
+  moveLine(line: number, column = 1) {
+    this.line = line
+    this.column = column
+    if (line < this.visibleStart)
+      this.visibleStart = line
+    if (line > this.visibleEnd)
+      this.visibleEnd = line
+    this.cursor?.({ position: { lineNumber: line, column } })
+  }
+
+  scrollVisible(start: number, end = start + 39) {
+    this.visibleStart = start
+    this.visibleEnd = end
+    this.scroll?.()
   }
 
   dispose() {
@@ -116,6 +166,7 @@ async function mount(options: { deferredFirst?: boolean, preview?: boolean, read
   }
   autoSave?.start()
   const editors: Editor[] = []
+  const editorOptions: Array<Record<string, unknown>> = []
   const editorPool = new TextEditorPool()
   const visible = shallowRef(options.visible ?? true)
   const leases: Array<{ resource: ResourceRef, releases: number }> = []
@@ -128,9 +179,10 @@ async function mount(options: { deferredFirst?: boolean, preview?: boolean, read
     return {
       model: { text: String(resource.data.path) },
       release: () => held.releases++,
-      monaco: { editor: { create: (element: HTMLElement) => {
+      monaco: { editor: { create: (element: HTMLElement, options: Record<string, unknown>) => {
         const editor = new Editor(element, String(resource.data.path))
         editors.push(editor)
+        editorOptions.push(options)
         return editor
       } } },
     }
@@ -157,7 +209,7 @@ async function mount(options: { deferredFirst?: boolean, preview?: boolean, read
     element.remove()
     expect(errors).toEqual([])
   })
-  return { controller, copies, autoSave, editors, leases, resume, element, id, visible }
+  return { controller, copies, autoSave, editors, editorOptions, leases, resume, element, id, visible }
 }
 
 describe('file view semantic identity', () => {
@@ -243,6 +295,71 @@ describe('file view semantic identity', () => {
     expect(f.controller.layout.views[f.id]!.state.editor).toEqual({ column: 7 })
     expect(current.node.isConnected).toBe(true)
     expect(current.disposed).toBe(0)
+  })
+
+  it('keeps markdown preview scroll and editor cursor line aligned across mode switches', async () => {
+    const lines = Array.from({ length: 60 }, (_, index) => `Line ${index + 1}`).join('\n')
+    const f = await mount({ readDocument: async () => ({ text: lines, etag: 'a' }) })
+    await vi.waitFor(() => expect(f.editors).toHaveLength(1))
+    await vi.waitFor(() => expect(f.copies.get(resource('first.md'))?.text).toBe(lines))
+    const editor = f.editors[0]!
+    const viewState = () => f.controller.layout.views[f.id]!.state
+    const decorate = (article: HTMLElement) => {
+      Object.defineProperty(article, 'scrollHeight', { configurable: true, get: () => 1_252 })
+      Object.defineProperty(article, 'clientHeight', { configurable: true, get: () => 400 })
+      Object.defineProperty(article, 'scrollWidth', { configurable: true, get: () => 800 })
+      Object.defineProperty(article, 'clientWidth', { configurable: true, get: () => 800 })
+      article.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    }
+    f.controller.updateView(f.id, { state: { ...viewState(), mode: 'preview' } })
+    await nextTick()
+    await nextTick()
+    const preview = f.element.querySelector<HTMLElement>('.desktop-document-content__markdown')!
+    decorate(preview)
+    await vi.waitFor(() => expect(viewState().previewScrollTop).toBe(0), { timeout: 2_500 })
+    preview.scrollTop = 300
+    preview.dispatchEvent(new Event('scroll'))
+    await vi.waitFor(() => expect(viewState().previewScrollTop).toBe(300))
+
+    f.controller.updateView(f.id, { state: { ...viewState(), mode: 'edit' } })
+    await vi.waitFor(() => expect(editor.revealed.at(-1)).toBe(22))
+    expect(editor.nearTopRevealed.at(-1)).toBe(22)
+    expect(editor.centerRevealed).toEqual([])
+    expect(f.editorOptions.at(-1)?.stickyScroll).toEqual({ enabled: false })
+    editor.moveLine(10)
+    await nextTick()
+    f.controller.updateView(f.id, { state: { ...viewState(), mode: 'preview' } })
+    await nextTick()
+    await nextTick()
+    const second = f.element.querySelector<HTMLElement>('.desktop-document-content__markdown')!
+    expect(second).not.toBe(preview)
+    decorate(second)
+    const expectedTop = (10 - 1) / (60 - 1) * (1_252 - 400)
+    await vi.waitFor(() => expect(second.scrollTop).toBeCloseTo(expectedTop, 1), { timeout: 2_500 })
+    await vi.waitFor(() => expect(viewState().previewScrollTop).toBeCloseTo(expectedTop, 1))
+  })
+
+  it('uses the editor visible range when the cursor scrolled out of view', async () => {
+    const lines = Array.from({ length: 60 }, (_, index) => `Line ${index + 1}`).join('\n')
+    const f = await mount({ readDocument: async () => ({ text: lines, etag: 'a' }) })
+    await vi.waitFor(() => expect(f.editors).toHaveLength(1))
+    await vi.waitFor(() => expect(f.copies.get(resource('first.md'))?.text).toBe(lines))
+    const editor = f.editors[0]!
+    const viewState = () => f.controller.layout.views[f.id]!.state
+    editor.moveLine(5)
+    editor.scrollVisible(40, 59)
+    await nextTick()
+    f.controller.updateView(f.id, { state: { ...viewState(), mode: 'preview' } })
+    await nextTick()
+    await nextTick()
+    const preview = f.element.querySelector<HTMLElement>('.desktop-document-content__markdown')!
+    Object.defineProperty(preview, 'scrollHeight', { configurable: true, get: () => 1_252 })
+    Object.defineProperty(preview, 'clientHeight', { configurable: true, get: () => 400 })
+    Object.defineProperty(preview, 'scrollWidth', { configurable: true, get: () => 800 })
+    Object.defineProperty(preview, 'clientWidth', { configurable: true, get: () => 800 })
+    preview.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    const expectedTop = (40 - 1) / (60 - 1) * (1_252 - 400)
+    await vi.waitFor(() => expect(preview.scrollTop).toBeCloseTo(expectedTop, 1), { timeout: 2_500 })
   })
 
   it('detaches hidden editors and restores independent view state on reuse', async () => {

@@ -74,7 +74,7 @@ export interface TaskFilesContextTab extends ContextTabSource {
   target: SpaceFileTarget
   documents?: readonly string[]
   comparisons?: { items: readonly FileComparison[], active?: FileComparison }
-  selection?: { line: number, column: number, length?: number }
+  selection?: { line: number, column: number, length?: number, preview?: boolean }
   treeTarget?: { path: string, kind: 'file' | 'directory' }
   rootName: string
 }

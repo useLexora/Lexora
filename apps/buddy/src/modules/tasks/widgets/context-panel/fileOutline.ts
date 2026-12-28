@@ -1,4 +1,4 @@
-import { lexer } from 'marked'
+import { extractMarkdownHeadings } from '@/shared/ui/markdown/markdownOutline'
 import ScriptOutlineWorker from './scriptOutline.worker?worker'
 
 export interface FileSymbol {
@@ -15,24 +15,14 @@ export function hasOutline(path: string) {
 }
 
 function markdownOutline(text: string): FileSymbol[] {
-  const headings: FileSymbol[] = []
-  const levels: number[] = []
-  let line = 1
-  for (const token of lexer(text)) {
-    if (token.type === 'heading') {
-      while (levels.length && levels.at(-1)! >= token.depth)
-        levels.pop()
-      const first = token.raw.split('\n', 1)[0]!
-      const column = first.indexOf(token.text) + 1
-      headings.push({ kind: 'heading', name: token.text.replace(/\s+/g, ' '), depth: levels.length, line, column: column || 1, length: column ? token.text.length : first.length })
-      levels.push(token.depth)
-    }
-    for (const c of token.raw) {
-      if (c === '\n')
-        line++
-    }
-  }
-  return headings
+  return extractMarkdownHeadings(text).map(heading => ({
+    kind: 'heading' as const,
+    name: heading.text,
+    depth: heading.depth,
+    line: heading.line,
+    column: 1,
+    length: heading.text.length,
+  }))
 }
 
 async function javaOutline(text: string): Promise<FileSymbol[]> {

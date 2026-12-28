@@ -3,6 +3,7 @@ import type { BuddyFileQuote, BuddyTextQuote } from '@buddy-shared/conversation/
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { JsonValue } from '@buddy-shared/workbench/workbenchState'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
+import type { DocumentReadingPosition } from '@/shared/ui/files/DesktopDocumentContent.vue'
 import type { TextEditorPool } from '@/workbench/browser/TextEditorPool'
 import type { TextModelPool } from '@/workbench/browser/TextModelPool'
 import type { ResourceRef, WorkbenchView } from '@/workbench/common/workbench'
@@ -10,7 +11,7 @@ import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
 import { Save20Regular } from '@vicons/fluent'
 import { NButton, NSwitch } from 'naive-ui'
-import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowReactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
@@ -19,6 +20,7 @@ import DesktopDocumentContent from '@/shared/ui/files/DesktopDocumentContent.vue
 import DesktopDocumentToolbar from '@/shared/ui/files/DesktopDocumentToolbar.vue'
 import DesktopFileAction from '@/shared/ui/files/DesktopFileAction.vue'
 import { fileDocumentModes, resolveFileDocumentMode } from '@/shared/ui/files/fileDocumentPresentation'
+import { clearActiveHeading, setActiveHeading } from '@/shared/ui/markdown/markdownActiveHeading'
 import { observeDesktopMonacoLayout } from '@/shared/ui/monaco/desktopMonacoLayout'
 import ResourceSelectionQuoteMenu from '@/shared/ui/selection/ResourceSelectionQuoteMenu.vue'
 import { revealMonacoQuote } from '@/shared/ui/selection/revealMonacoQuote'
@@ -49,12 +51,24 @@ const autoSaveEnabled = computed({
   set: value => autoSave?.setEnabled(value),
 })
 const container = useTemplateRef<HTMLElement>('container')
+let editor: Monaco.editor.IStandaloneCodeEditor | undefined
 const { t } = useBuddyI18n(() => props.language)
 function quoteSource(format: 'source' | 'markdown' = 'source'): BuddyFileQuote['source'] {
   return { kind: 'file', title: props.view.title, file: spaceFileTargetSchema.strip().parse(props.view.resource.data), format }
 }
 const failed = shallowRef(false)
 const editorReady = shallowRef(false)
+const editorLine = shallowRef<number | null>(null)
+const editorVisibleRange = shallowRef<{ start: number, end: number } | null>(null)
+const readingLine = computed(() => {
+  const cursor = editorLine.value
+  const range = editorVisibleRange.value
+  if (cursor == null)
+    return range?.start ?? null
+  if (range && (cursor < range.start || cursor > range.end))
+    return range.start
+  return cursor
+})
 const document = useTemplateRef<InstanceType<typeof DesktopDocumentContent>>('document')
 const copy = shallowRef(copies.get(props.view.resource))
 const autoSaveStatus = computed(() => {
@@ -85,10 +99,87 @@ const provider = computed(() => (opening?.resolve(props.view.title, 'inline') ??
 const handler = computed(() => fileOpeningHandler(provider.value))
 const previewRenderer = computed(() => filePreviewRenderer({ provider: provider.value, ownerId: props.view.id, target: target.value, source: 'working-copy', resourceReady: !!copy.value?.etag && !copy.value.blocked, text: copy.value?.text ?? '', name: props.view.title, visible: props.visible, language: props.language }))
 const modes = computed(() => fileDocumentModes({ preview: handler.value?.input === 'text' && !!handler.value.preview, source: !!copy.value?.etag, edit: !!copy.value?.etag }))
+const loadingCopy = computed(() => !copy.value || copy.value.loading)
 const mode = computed({
-  get: () => resolveFileDocumentMode(props.view.state.mode ?? (props.view.state.preview === false ? 'edit' : undefined), modes.value),
+  get: () => {
+    const requested = props.view.state.mode ?? (props.view.state.preview === false ? 'edit' : undefined)
+    if (loadingCopy.value && (requested === 'edit' || requested === 'source'))
+      return requested
+    return resolveFileDocumentMode(requested, modes.value)
+  },
   set: value => controller.updateView(props.view.id, { state: { ...props.view.state, mode: value } }),
 })
+const readingPosition = shallowReactive<DocumentReadingPosition>({
+  scrollTop: typeof props.view.state.previewScrollTop === 'number' ? props.view.state.previewScrollTop : undefined,
+  scrollLeft: typeof props.view.state.previewScrollLeft === 'number' ? props.view.state.previewScrollLeft : undefined,
+})
+let previewScrollSave: ReturnType<typeof setTimeout> | undefined
+let pendingReadingChange: Partial<DocumentReadingPosition> = {}
+function writeReadingPosition(change: Partial<DocumentReadingPosition>) {
+  const view = controller.layout.views[props.view.id] ?? controller.navigation.find(props.view.id)?.view
+  if (!view)
+    return
+  controller.updateView(view.id, {
+    state: {
+      ...view.state,
+      ...(change.scrollTop !== undefined ? { previewScrollTop: change.scrollTop } : {}),
+      ...(change.scrollLeft !== undefined ? { previewScrollLeft: change.scrollLeft } : {}),
+    },
+  })
+}
+function saveReadingPosition(change: Partial<DocumentReadingPosition>) {
+  if (change.scrollTop !== undefined) {
+    readingPosition.scrollTop = change.scrollTop
+    pendingReadingChange.scrollTop = change.scrollTop
+  }
+  if (change.scrollLeft !== undefined) {
+    readingPosition.scrollLeft = change.scrollLeft
+    pendingReadingChange.scrollLeft = change.scrollLeft
+  }
+  if (change.scrollTop === undefined && change.scrollLeft === undefined)
+    return
+  clearTimeout(previewScrollSave)
+  previewScrollSave = setTimeout(() => {
+    const pending = pendingReadingChange
+    pendingReadingChange = {}
+    writeReadingPosition(pending)
+  }, 120)
+}
+onScopeDispose(() => {
+  clearTimeout(previewScrollSave)
+  const pending = pendingReadingChange
+  pendingReadingChange = {}
+  if (pending.scrollTop !== undefined || pending.scrollLeft !== undefined)
+    writeReadingPosition(pending)
+})
+watch(() => [props.view.id, props.view.state.previewScrollTop, props.view.state.previewScrollLeft] as const, ([id, top, left], previous) => {
+  const rebound = previous !== undefined && previous[0] !== id
+  readingPosition.scrollTop = typeof top === 'number' ? top : rebound ? undefined : readingPosition.scrollTop
+  readingPosition.scrollLeft = typeof left === 'number' ? left : rebound ? undefined : readingPosition.scrollLeft
+})
+
+function jumpToOutlineLine(line: number) {
+  if (mode.value === 'preview')
+    mode.value = 'source'
+  const apply = () => {
+    if (!editor)
+      return false
+    editor.revealLineNearTop(line, 1 as Monaco.editor.ScrollType)
+    editor.setPosition({ lineNumber: line, column: 1 })
+    editorLine.value = line
+    updateVisibleRange(editor)
+    return true
+  }
+  if (apply())
+    return
+  const stop = watch(editorReady, (ready) => {
+    if (!ready)
+      return
+    apply()
+    stop()
+  }, { flush: 'post' })
+}
+
 function resourceIdentity(resource: ResourceRef): string {
   const { scheme, id, data } = resource
   return JSON.stringify([scheme, id, data.spaceId, data.directoryId, data.revision, data.path])
@@ -104,7 +195,6 @@ function captureResource() {
   return { resource: spaceFileTargetSchema.strip().parse(props.view.resource.data) }
 }
 const viewId = computed(() => props.view.id)
-let editor: Monaco.editor.IStandaloneCodeEditor | undefined
 function revealSource(quote: BuddyTextQuote) {
   return !!editor && revealMonacoQuote(editor, quote)
 }
@@ -117,14 +207,26 @@ function findInFile() {
   else
     findPending = true
 }
-watch([editorReady, () => props.view.state.fileSelection], ([ready, location]) => {
+function updateVisibleRange(target?: Monaco.editor.IStandaloneCodeEditor | undefined) {
+  const range = (target ?? editor)?.getVisibleRanges()[0]
+  editorVisibleRange.value = range ? { start: range.startLineNumber, end: range.endLineNumber } : null
+}
+
+watch([editorReady, () => props.view.state.fileSelection, mode], ([ready, location, currentMode]) => {
+  if (location && typeof location === 'object' && 'line' in location && currentMode === 'preview') {
+    if (document.value?.revealLine(Number(location.line)))
+      controller.updateView(props.view.id, { state: { ...props.view.state, fileSelection: null } })
+    return
+  }
   if (!ready || !editor)
     return
   if (location && typeof location === 'object' && 'line' in location && 'column' in location) {
     const line = Number(location.line)
     const column = Number(location.column)
     editor.setSelection({ startLineNumber: line, startColumn: column, endLineNumber: line, endColumn: column + Number('length' in location ? location.length : 0) })
-    editor.revealLineInCenter(line)
+    editor.revealLineNearTop(line, 1 as Monaco.editor.ScrollType)
+    editorLine.value = line
+    updateVisibleRange(editor)
     controller.updateView(props.view.id, { state: { ...props.view.state, fileSelection: null } })
   }
   if (findPending) {
@@ -132,11 +234,17 @@ watch([editorReady, () => props.view.state.fileSelection], ([ready, location]) =
     findInFile()
   }
 }, { flush: 'post' })
+function publishActiveHeading(index: number | null) {
+  setActiveHeading(props.view.id, index)
+}
+onScopeDispose(() => clearActiveHeading(props.view.id))
 const attempt = shallowRef(0)
 watch(identity, (_, __, onCleanup) => {
   const resource = props.view.resource
   let active = true
   failed.value = false
+  editorLine.value = null
+  editorVisibleRange.value = null
   copy.value = copies.get(resource)
   onCleanup(copies.onDidChangeResource(resource)(() => copy.value = copies.get(resource)).dispose)
   onCleanup(() => active = false)
@@ -209,6 +317,7 @@ watch([container, attempt, viewId, identity, () => props.visible], async ([eleme
       fontSize: 13,
       lineHeight: 21,
       minimap: { enabled: false },
+      stickyScroll: { enabled: false },
       wordWrap: (props.view.state.wrap ?? controller.configuration.get('workbench.wordWrap')) ? 'on' : 'off',
       tabSize: Number(controller.configuration.get('workbench.tabSize') ?? 2),
       scrollBeyondLastLine: false,
@@ -223,6 +332,8 @@ watch([container, attempt, viewId, identity, () => props.visible], async ([eleme
       subscriptions.push(registerMonacoResourceQuote(ownedEditor, { label: () => t('desktop.chat.quoteSelection'), source: () => quoteSource(), prepare: selection.prepare }))
     if (props.view.state.editor)
       ownedEditor.restoreViewState(JSON.parse(JSON.stringify(props.view.state.editor)) as Monaco.editor.ICodeEditorViewState)
+    editorLine.value = ownedEditor.getPosition()?.lineNumber ?? null
+    updateVisibleRange(ownedEditor)
     editorReady.value = true
     const schedule = () => {
       if (disposed)
@@ -230,7 +341,17 @@ watch([container, attempt, viewId, identity, () => props.visible], async ([eleme
       clearTimeout(capture)
       capture = setTimeout(state, 250)
     }
-    subscriptions.push(ownedEditor.onDidChangeCursorPosition(schedule), ownedEditor.onDidScrollChange(schedule))
+    subscriptions.push(
+      ownedEditor.onDidChangeCursorPosition((event) => {
+        editorLine.value = event.position.lineNumber
+        updateVisibleRange(ownedEditor)
+        schedule()
+      }),
+      ownedEditor.onDidScrollChange(() => {
+        updateVisibleRange(ownedEditor)
+        schedule()
+      }),
+    )
   }
   catch {
     const active = !disposed
@@ -304,10 +425,10 @@ onScopeDispose(controller.configuration.subscribe(() => editor?.updateOptions({ 
     </div>
     <ResourceSelectionQuoteMenu v-if="selection.enabled" :selection="selection" :language="language" />
     <DesktopDocumentContent
-      ref="document" :source-ready="editorReady" :reveal-source="revealSource"
-      :mode="mode" :name="view.title" :text="copy?.text ?? ''" :resolve-image="imageResolver" :language="language" :write-clipboard-text="writeClipboardText"
+      ref="document" :source-ready="editorReady" :reveal-source="revealSource" :position="readingPosition" :active-line="readingLine"
+      :mode="mode" :name="String(view.resource.data.path ?? view.title)" :text="copy?.text ?? ''" :resolve-image="imageResolver" :language="language" :write-clipboard-text="writeClipboardText"
       :quote-source="selection.enabled ? quoteSource('markdown') : undefined" :prepare-quote="selection.prepare" @scroll.capture="selection.close"
-      @open-link="emit('openLink', target, $event)"
+      @position="saveReadingPosition" @jump-to-line="jumpToOutlineLine" @active-heading="publishActiveHeading" @open-link="emit('openLink', target, $event)"
     >
       <template v-if="previewRenderer" #preview>
         <component :is="previewRenderer.component" v-bind="previewRenderer.props" @error="failed = true" />

@@ -25,14 +25,15 @@ import DesktopFileTabs from './DesktopFileTabs.vue'
 import DesktopRepositoryDiff from './DesktopRepositoryDiff.vue'
 import { hasOutline } from './fileOutline'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   tab: TaskFilesContextTab
   panel: TaskResourcePanel
   groupId: string
   files: WorkspaceFilesApi
   filePreview: ReturnType<typeof useWorkspaceFilePreview>
   language: BuddyLocale
-}>()
+  visible?: boolean
+}>(), { visible: true })
 const { t } = useBuddyI18n(() => props.language)
 const fileView = props.filePreview.current
 const root = useTemplateRef<HTMLElement>('root')
@@ -60,7 +61,7 @@ function contextTarget() {
 const { actions, launch } = useWorkbenchLaunchers(controller, contextTarget, 'files.sidebar')
 const views = computed(() => Object.values(layout.value.views).filter(view => view.state.contextTabId === props.tab.id))
 const outline = useTemplateRef<InstanceType<typeof DesktopFileOutline>>('outline')
-const activeFile = computed(() => hasOutline(props.tab.target.path) ? views.value.find(view => view.resource.scheme === 'file' && view.resource.data.path === props.tab.target.path)?.resource : undefined)
+const activeView = computed(() => hasOutline(props.tab.target.path) ? views.value.find(view => view.resource.scheme === 'file' && view.resource.data.path === props.tab.target.path) : undefined)
 const sidebarView = computed(() => views.value.find(view => view.state.sidebar === fileView.value?.sidebar))
 const dirty = computed(() => new Set(views.value.filter(view => view.resource.scheme === 'file' && copies.get(view.resource)?.dirty).map(view => String(view.resource.data.path))))
 const entries = computed(() => [
@@ -95,6 +96,9 @@ async function closeDocuments(items: FileDocument[]) {
   const comparisons = items.filter(item => typeof item !== 'string')
   if (comparisons.length)
     props.panel.removeComparisons(id, comparisons)
+}
+function jumpToOutline(location: { line: number, column: number, length: number }) {
+  props.panel.selectFile(props.tab.id, props.tab.target.path, { ...location, preview: true })
 }
 function select(path: string, selection?: FileSelection) {
   if (fileView.value?.sidebar === 'files')
@@ -184,7 +188,7 @@ function shortcut(event: KeyboardEvent) {
           @select="selectDocument" @close="closeDocuments" @open-in-tab="openInTab" @reveal="reveal" @copy="files.copyFilePath({ ...tab.target, path: $event }).catch(() => message.error(t('desktop.artifacts.copyPathFailed')))"
         >
           <template #outline>
-            <DesktopFileOutline v-if="!comparison && activeFile" :key="activeFile.id" ref="outline" :resource="activeFile" :language="language" @jump="select(tab.target.path, $event)" />
+            <DesktopFileOutline v-if="!comparison && activeView" :key="activeView.id" ref="outline" :resource="activeView.resource" :view-key="activeView.id" :visible="visible" :language="language" @jump="jumpToOutline" />
           </template>
           <template v-if="comparison">
             <DesktopFileAction :icon="sideBySide ? TextColumnTwo20Regular : TextColumnOne20Regular" :label="t(sideBySide ? 'desktop.context.inlineDiff' : 'desktop.context.splitDiff')" @click="split = !sideBySide" />
