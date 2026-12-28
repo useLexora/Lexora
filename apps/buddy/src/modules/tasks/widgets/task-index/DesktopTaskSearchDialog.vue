@@ -1,230 +1,158 @@
 <script setup lang="ts">
-import type { LocalConversationSummary } from '@buddy-shared/conversation/conversationApi'
+import type { HistorySearchHit } from '@buddy-shared/conversation/historySearchApi'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { TaskIndex } from '../../contracts'
-
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { TaskListSquareLtr20Regular } from '@vicons/fluent'
-import { NButton, NInput, NModal, useMessage } from 'naive-ui'
-import { computed, nextTick, useTemplateRef, watch } from 'vue'
+import { Dismiss20Regular } from '@vicons/fluent'
+import { useIntersectionObserver } from '@vueuse/core'
+import { NButton, NInput, NModal } from 'naive-ui'
+import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
-import DesktopSpaceIcon from '../space/DesktopSpaceIcon.vue'
+import DesktopTaskSearchResult from './DesktopTaskSearchResult.vue'
+import DesktopTaskSpaceFilter from './DesktopTaskSpaceFilter.vue'
 import { useTaskHistorySearch } from './useTaskHistorySearch'
 
 const props = defineProps<{
   search: TaskIndex['history']['search']
   language: BuddyLocale
-  spaces: ReadonlyArray<LocalSpace>
+  spaces: readonly LocalSpace[]
   show: boolean
 }>()
 const emit = defineEmits<{
-  'openTask': [conversation: LocalConversationSummary]
-  'openSpace': [spaceId: string]
+  'openTask': [hit: HistorySearchHit]
   'update:show': [show: boolean]
 }>()
 
 const { t } = useBuddyI18n(() => props.language)
-const message = useMessage()
-const resultsElement = useTemplateRef<HTMLElement>('resultsElement')
-const historySearch = useTaskHistorySearch({
+const input = useTemplateRef('input')
+const results = useTemplateRef<HTMLElement>('results')
+const endOfResults = useTemplateRef<HTMLElement>('endOfResults')
+const listId = useId()
+const { query, spaceId, normalizedQuery, items, total, loading, failed, indexing, nextCursor, loadMore } = useTaskHistorySearch({
   show: () => props.show,
-  search: (query, cursor) => props.search(query, cursor),
-  onError: () => message.error(t('desktop.search.failed')),
+  search: input => props.search(input),
 })
-const { query, normalizedQuery, items, loading, failed, nextCursor } = historySearch
-const activeSpaces = computed(() => props.spaces.filter(space => space.revokedAt === null))
-const spaceNames = computed(() => new Map(activeSpaces.value.map(space => [space.id, space.name])))
-const matchingConversations = computed(() => items.value.map(item => item.conversation))
-const matchingSpaces = computed(() => {
-  if (!normalizedQuery.value)
-    return []
-  const query = normalizedQuery.value.toLocaleLowerCase()
-  return activeSpaces.value.filter(space => (
-    space.name.toLocaleLowerCase().includes(query)
-    || space.primaryDirectory?.root.toLocaleLowerCase().includes(query)
-    || space.additionalDirectories.some(directory => directory.root.toLocaleLowerCase().includes(query))
-  ))
-})
-const hasResults = computed(() => matchingConversations.value.length > 0 || matchingSpaces.value.length > 0)
+const pattern = computed(() => new RegExp(`(${RegExp.escape(normalizedQuery.value)})`, 'iu'))
+const dateFormat = computed(() => new Intl.DateTimeFormat(props.language, { dateStyle: 'medium', timeStyle: 'short' }))
+const spaceNames = computed(() => new Map(props.spaces.map(space => [space.id, space.name])))
+const selectedId = shallowRef<string | null>(null)
+const selected = computed(() => Math.max(0, items.value.findIndex(item => item.conversationId === selectedId.value)))
+
 watch(() => props.show, (show) => {
-  if (show)
+  if (show) {
     query.value = ''
-}, { flush: 'sync' })
-
-async function loadMore(event: MouseEvent) {
-  const focused = document.activeElement === event.currentTarget
-  await historySearch.loadMore()
-  await nextTick()
-  if (focused && !nextCursor.value && !failed.value) {
-    const tasks = resultsElement.value?.querySelectorAll<HTMLElement>('.desktop-task-search-dialog__task')
-    tasks?.[tasks.length - 1]?.focus({ preventScroll: true })
+    spaceId.value = undefined
   }
+}, { flush: 'sync' })
+watch([normalizedQuery, spaceId], () => {
+  selectedId.value = null
+  results.value?.scrollTo(0, 0)
+})
+
+useIntersectionObserver(endOfResults, ([entry]) => {
+  if (entry?.isIntersecting && entry.target === endOfResults.value && !failed.value)
+    void loadMore()
+}, { root: results, rootMargin: '0px 0px 160px 0px' })
+
+function select(index: number) {
+  selectedId.value = items.value[index]?.conversationId ?? null
+  void nextTick(() => results.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }))
 }
 
-function formatTaskTitle(conversation: LocalConversationSummary) {
-  return conversation.title?.trim() || t('desktop.tasks.untitled')
+async function more() {
+  const previous = items.value
+  const current = selected.value
+  input.value?.focus()
+  await loadMore()
+  if (items.value.length > previous.length && items.value[current] === previous[current] && current === selected.value)
+    select(previous.length)
 }
 
-function taskContext(conversation: LocalConversationSummary) {
-  return conversation.spaceId === null
-    ? t('desktop.search.taskContext')
-    : spaceNames.value.get(conversation.spaceId) ?? t('desktop.search.spaceContext')
+function keydown(event: KeyboardEvent) {
+  if (event.isComposing || !['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key))
+    return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.key === 'Enter') {
+    const hit = items.value[selected.value]
+    if (hit)
+      emit('openTask', hit)
+    else if (failed.value)
+      void more()
+    return
+  }
+  if (!items.value.length)
+    return
+  if (event.key === 'ArrowDown' && selected.value === items.value.length - 1 && nextCursor.value) {
+    void more()
+    return
+  }
+  select((selected.value + (event.key === 'ArrowDown' ? 1 : -1) + items.value.length) % items.value.length)
 }
 </script>
 
 <template>
-  <NModal
-    :show="show"
-    preset="card"
-    class="desktop-task-search-dialog"
-    :style="{ width: 'min(44rem, calc(100vw - 2rem))' }"
-    :title="t('desktop.search.title')"
-    @update:show="emit('update:show', $event)"
-  >
-    <NInput
-      v-model:value="query"
-      clearable
-      :maxlength="512"
-      size="large"
-      :placeholder="t('desktop.search.placeholder')"
+  <NModal :show="show" @update:show="emit('update:show', $event)">
+    <div
+      class="desktop-task-search-dialog mx-auto mt-[12vh] w-[min(42rem,calc(100vw-2rem))] rounded-control bg-raised shadow-overlay border border-solid border-border"
+      role="dialog" aria-modal="true" :aria-label="t('desktop.search.title')"
     >
-      <template #prefix>
-        <DesktopIcon name="toolSearch" :size="18" />
-      </template>
-    </NInput>
-
-    <div v-if="!normalizedQuery" class="desktop-task-search-dialog__initial flex flex-col items-center justify-center p-8 text-center">
-      <span aria-hidden="true">
-        <DesktopIcon name="toolSearch" :size="18" />
-      </span>
-      <p>{{ t('desktop.search.description') }}</p>
-    </div>
-
-    <div v-else ref="resultsElement" class="desktop-task-search-dialog__results grid content-start gap-4 overflow-y-auto pr-[0.2rem]" :aria-busy="loading || undefined">
-      <template v-if="hasResults">
-        <section v-if="matchingConversations.length" class="grid gap-1">
-          <h3 class="m-0 text-muted text-sidebar-section [font-weight:var(--buddy-sidebar-section-font-weight)] py-1 px-[0.4rem]">
-            {{ t('desktop.search.taskCount', { count: matchingConversations.length }) }}
-          </h3>
-          <button
-            v-for="conversation in matchingConversations"
-            :key="conversation.id"
-            class="desktop-task-search-dialog__result desktop-task-search-dialog__task flex w-full min-w-0 items-center gap-3 border-0 rounded-[8px] bg-transparent text-muted cursor-pointer py-[0.65rem] px-3 text-left hover:bg-selected ui-focus-ring"
-            type="button"
-            @click="emit('openTask', conversation)"
-          >
-            <DesktopIcon :component="TaskListSquareLtr20Regular" />
-            <span>
-              <strong>{{ formatTaskTitle(conversation) }}</strong>
-              <small>{{ taskContext(conversation) }}</small>
-            </span>
-          </button>
-        </section>
-
-        <section v-if="matchingSpaces.length" class="grid gap-1">
-          <h3 class="m-0 text-muted text-sidebar-section [font-weight:var(--buddy-sidebar-section-font-weight)] py-1 px-[0.4rem]">
-            {{ t('desktop.search.spaceCount', { count: matchingSpaces.length }) }}
-          </h3>
-          <button
-            v-for="space in matchingSpaces"
-            :key="space.id"
-            class="desktop-task-search-dialog__result flex w-full min-w-0 items-center gap-3 border-0 rounded-[8px] bg-transparent text-muted cursor-pointer py-[0.65rem] px-3 text-left hover:bg-selected ui-focus-ring"
-            type="button"
-            @click="emit('openSpace', space.id)"
-          >
-            <DesktopSpaceIcon :icon="space.icon" :icon-color="space.iconColor" />
-            <span>
-              <strong>{{ space.name }}</strong>
-              <small>{{ space.primaryDirectory?.root ?? t('desktop.tasks.spaceDirectoryEmpty') }}</small>
-            </span>
-          </button>
-        </section>
-      </template>
-
-      <div v-if="loading" class="px-3 text-muted" role="status">
-        {{ t('common.loading') }}
+      <div class="flex min-w-0 items-center gap-2 p-2">
+        <NInput
+          ref="input" v-model:value="query" autofocus clearable :maxlength="200" :bordered="false"
+          class="min-w-0 flex-1" size="large" :placeholder="t('desktop.search.placeholder')"
+          :input-props="{
+            'role': 'combobox',
+            'aria-label': t('desktop.search.title'),
+            'aria-autocomplete': 'list',
+            'aria-expanded': !!items.length,
+            'aria-controls': items.length ? listId : undefined,
+            'aria-activedescendant': items.length ? `${listId}-${selected}` : undefined,
+          }"
+          @keydown="keydown"
+        >
+          <template #prefix>
+            <DesktopIcon name="toolSearch" :size="18" class="text-muted" />
+          </template>
+        </NInput>
+        <DesktopTaskSpaceFilter
+          v-model:space-id="spaceId" class="max-w-[30%] w-36" size="small" :spaces="spaces" :language="language"
+          data-testid="task-search-space-filter" @update:space-id="nextTick(() => input?.focus())"
+        />
+        <NButton quaternary class="buddy-icon-button" :aria-label="t('common.close')" @click="emit('update:show', false)">
+          <template #icon>
+            <DesktopIcon :component="Dismiss20Regular" />
+          </template>
+        </NButton>
       </div>
-      <div v-else-if="failed" class="px-3 text-muted" role="status">
-        {{ t('desktop.search.failed') }}
-      </div>
-      <NButton v-if="nextCursor || failed" :loading="loading" :disabled="loading" @click="loadMore">
-        {{ failed ? t('desktop.tasks.retryHistory') : t('desktop.search.moreResults') }}
-      </NButton>
-      <div v-else-if="!hasResults && !loading" class="desktop-task-search-dialog__no-results grid h-full place-items-center content-center gap-3 text-muted text-center">
-        <DesktopIcon name="toolSearch" :size="18" />
-        <p>{{ t('desktop.search.noResults') }}</p>
+      <div v-if="normalizedQuery" class="border-t border-t-solid border-t-border p-2 text-muted text-sidebar-section">
+        <div v-if="items.length || (indexing && !failed)" role="status" class="flex flex-wrap justify-between gap-2 px-3 py-1">
+          <span v-if="items.length">{{ t('desktop.search.taskCount', { count: total }) }}</span>
+          <span v-if="indexing && !failed">{{ t('desktop.search.indexing') }}</span>
+        </div>
+        <div
+          v-if="items.length" :id="listId" ref="results" class="desktop-task-search-dialog__results max-h-[54vh] overflow-x-hidden overflow-y-auto overscroll-contain"
+          role="listbox" :aria-label="t('desktop.search.title')" :aria-busy="loading"
+        >
+          <DesktopTaskSearchResult
+            v-for="(hit, index) in items" :id="`${listId}-${index}`" :key="hit.conversationId"
+            :hit="hit" :pattern="pattern" :language="language" :time="dateFormat.format(new Date(hit.createdAt))"
+            :space="hit.spaceId === null ? t('desktop.archive.unbound') : spaceNames.get(hit.spaceId) ?? t('desktop.archive.unknownSpace')"
+            :selected="index === selected" @mousemove="selectedId = hit.conversationId" @mousedown.prevent @click="emit('openTask', hit)"
+          />
+          <div v-if="nextCursor && !failed" :key="nextCursor" ref="endOfResults" aria-hidden="true" class="h-px" />
+        </div>
+        <div v-else-if="!indexing && !failed" role="status" class="px-3 py-2">
+          {{ loading ? t('common.loading') : t('desktop.search.noResults') }}
+        </div>
+        <div v-if="failed" class="flex items-center justify-center gap-2 pt-1">
+          <span role="alert">{{ t('desktop.search.failed') }}</span>
+          <NButton size="small" quaternary @click="more">
+            {{ t('desktop.tasks.retryHistory') }}
+          </NButton>
+        </div>
       </div>
     </div>
   </NModal>
 </template>
-
-<style scoped lang="scss">
-.desktop-task-search-dialog__initial,
-.desktop-task-search-dialog__results {
-  height: min(22rem, calc(100vh - 13rem));
-  min-height: 15rem;
-  margin-top: 1rem;
-}
-
-.desktop-task-search-dialog__initial {
-  > span {
-    display: grid;
-    width: 3rem;
-    height: 3rem;
-    place-items: center;
-    border-radius: 0.75rem;
-    background: var(--buddy-surface-subtle);
-    color: var(--buddy-text-secondary);
-    font-size: 1.4rem;
-  }
-
-  > p {
-    margin: 1rem 0 0;
-    color: var(--buddy-text-secondary);
-    font-size: 0.82rem;
-  }
-}
-
-.desktop-task-search-dialog__result {
-  > .n-icon {
-    flex: none;
-    font-size: 1rem;
-  }
-
-  > span {
-    display: grid;
-    min-width: 0;
-    gap: 0.15rem;
-  }
-
-  strong,
-  small {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  strong {
-    color: var(--buddy-text-strong);
-    font-size: 0.84rem;
-    font-weight: 500;
-  }
-
-  small {
-    color: var(--buddy-text-secondary);
-    font-size: 0.72rem;
-  }
-}
-
-.desktop-task-search-dialog__no-results {
-  > .n-icon {
-    font-size: 1.5rem;
-  }
-
-  > p {
-    margin: 0;
-    font-size: 0.82rem;
-  }
-}
-</style>

@@ -1,7 +1,7 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { MessageRole } from '../storage/conversationHistoryRepository'
 import type { ProductReadViews } from './ProductReadViews'
-import { redactSensitiveText } from '../../../shared/permissions/approvalReviewPayload'
+import { SEARCH_PUBLIC_MESSAGE_SQL, searchableText } from '../conversations/publicMessageText'
 import { ProductPageReader } from './ProductPageReader'
 
 const documentBytes = 262_144
@@ -32,9 +32,7 @@ export class ProductHistorySearch {
     const table = `(SELECT c.rowid * 2 AS rowid, 'task:' || c.id AS id, c.id AS conversation_id, c.space_id, c.deleted_at, c.archived_at FROM conversations c WHERE c.active_branch_id IS NOT NULL
       UNION ALL SELECT m.rowid * 2 + 1 AS rowid, 'message:' || m.id AS id, c.id AS conversation_id, c.space_id, c.deleted_at, c.archived_at
       FROM messages m JOIN conversations c ON c.id = m.conversation_id
-      WHERE m.role IN ('user', 'assistant') AND (m.run_id IS NULL OR EXISTS (
-        SELECT 1 FROM runs r WHERE r.id = m.run_id AND r.conversation_id = m.conversation_id AND r.branch_id = m.branch_id
-          AND r.execution_kind IN ('root', 'actor_child') AND (r.execution_kind = 'root' OR m.role = 'assistant' OR EXISTS (SELECT 1 FROM conversation_publications p WHERE p.message_id = m.id)))))`
+      WHERE ${SEARCH_PUBLIC_MESSAGE_SQL})`
     let skippedOversized = 0
     const page = this.#pages.read(`conversations.search:${input.scope ?? 'active'}:${query}`, input, table, conditions.join(' AND '), params, (key) => {
       const task = key.startsWith('task:')
@@ -64,9 +62,4 @@ export class ProductHistorySearch {
     })
     return { ...page, partial: page.nextCursor !== null || skippedOversized > 0, skippedOversized }
   }
-}
-
-export function searchableText(value: string): string {
-  return redactSensitiveText(value)
-    .replace(/(?:\b[A-Z]:[\\/]|\\\\|(?<![\w:/])\/(?!\/))[^\s<>"'`]+/gi, '[path]')
 }

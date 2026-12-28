@@ -429,11 +429,13 @@ private fun SpaceRow(name: String, count: Int?, icon: ImageVector, open: () -> U
 }
 
 @Composable
-internal fun TaskRow(task: JSONObject, space: String?, onClick: () -> Unit, confirmLabel: String = mobileText(R.string.label_confirm), confirm: (() -> Unit)? = null) {
+internal fun TaskRow(task: JSONObject, space: String?, onClick: () -> Unit, query: String, confirmLabel: String?, confirm: () -> Unit) {
     val state = taskRowState(task)
     val preview = task.opt("previewText") as? String
-    val subtitle = remember(state, preview, MobileStrings.language) { state.subtitle(preview) }
-    val details = listOfNotNull(space, subtitle).joinToString(" · ")
+    val subtitle = remember(state, preview, query, MobileStrings.language) {
+        if (query.isNotEmpty() && preview?.contains(query, true) == true) preview else state.subtitle(preview)
+    }
+    val details = if (query.isNotEmpty()) subtitle.orEmpty() else listOfNotNull(space, subtitle).joinToString(" · ")
     val unreadLabel = mobileText(R.string.label_unread)
     val runningLabel = mobileText(R.string.label_in_progress)
     Row(
@@ -442,7 +444,7 @@ internal fun TaskRow(task: JSONObject, space: String?, onClick: () -> Unit, conf
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(taskTitle(task), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(searchHighlight(taskTitle(task), query), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (task.optBoolean("unread")) { Spacer(Modifier.width(8.dp)); Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.primary).semantics { contentDescription = unreadLabel }) }
                 when (state) {
                     TaskRowState.Running -> AnimatedOrbitGlyph(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.padding(start = 10.dp).size(18.dp).semantics { contentDescription = runningLabel })
@@ -450,14 +452,15 @@ internal fun TaskRow(task: JSONObject, space: String?, onClick: () -> Unit, conf
                         desktopSymbol(if (state == TaskRowState.Answer) DesktopSymbol.AwaitingAnswer else DesktopSymbol.AwaitingApproval),
                         contentDescription = null, modifier = Modifier.padding(start = 10.dp).size(18.dp), tint = MaterialTheme.colorScheme.tertiary,
                     )
-                    TaskRowState.Failed, TaskRowState.Stopped, TaskRowState.Idle -> if (confirm == null) taskTime(task)?.let {
+                    TaskRowState.Failed, TaskRowState.Stopped, TaskRowState.Idle -> if (confirmLabel == null) taskTime(task)?.let {
                         Spacer(Modifier.width(10.dp)); Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
-            if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (details.isNotEmpty()) Text(searchHighlight(details, query), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = if (query.isEmpty()) 1 else 2, overflow = TextOverflow.Ellipsis)
+            if (query.isNotEmpty() && space != null) Text(space, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (confirm != null) {
+        if (confirmLabel != null) {
             Spacer(Modifier.width(12.dp))
             TextButton(onClick = confirm, modifier = Modifier.heightIn(min = 48.dp)) { Text(confirmLabel) }
         }
@@ -556,7 +559,7 @@ private fun EmptyPane(title: String, body: String, actionLabel: String, onAction
 }
 
 @Composable
-private fun RowDivider() = HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+internal fun RowDivider() = HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
 private data class SheetEntry(val title: String, val icon: ImageVector, val action: MobileAction? = null, val next: MobileSheet? = null)
 

@@ -100,7 +100,7 @@ function historyFixture(): TaskIndex['history'] {
     ensureScope: async () => {},
     loadMore: async () => {},
     setActiveTask: async () => {},
-    search: async () => ({ items: [], nextCursor: null }),
+    search: async () => ({ items: [], nextCursor: null, total: 0, indexing: false }),
   }
 }
 

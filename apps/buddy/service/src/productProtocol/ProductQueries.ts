@@ -7,6 +7,7 @@ import type { ProductRequestHandler } from './ProductConnection'
 import { createHash } from 'node:crypto'
 import { hostname, platform } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
+import { historySearchInputSchema } from '../../../shared/conversation/historySearchApi'
 import { productActivityStepTargetSchema, productReadActivityStepDetailInputSchema } from '../../../shared/productProtocol/activityStepDetail'
 import { ProductProtocolError } from '../../../shared/productProtocol/errors'
 import { PRODUCT_LIMITS, productByteLength } from '../../../shared/productProtocol/limits'
@@ -15,6 +16,7 @@ import { PRODUCT_QUERY_METHODS, productAttentionListInputSchema, productWorkbenc
 import { decodeProductCursor, encodeProductCursor, encodeProductRevision } from '../../../shared/productProtocol/scalars'
 import { parseProductTopic } from '../../../shared/productProtocol/topics'
 import { productActivityStepsInputSchema, productTurnWindowInputSchema } from '../../../shared/productProtocol/turns'
+import { searchHistory } from '../conversations/searchHistory'
 import { ConversationCommandRepository } from '../storage/ConversationCommandRepository'
 import { listBranchVersions } from '../storage/conversationHistoryRepository'
 import { createTaskMarkRepository } from '../storage/taskMarkRepository'
@@ -186,7 +188,7 @@ export class ProductQueries {
     const handlers: Partial<Record<ProductMethod, ProductRequestHandler>> = {}
     for (const method of Object.keys(PRODUCT_QUERY_METHODS).filter(method => !method.startsWith('providers.') && method !== 'conversations.listArchived' && method !== 'conversations.getArchivePolicy' && method !== 'conversations.getQueueControls') as (keyof typeof PRODUCT_QUERY_METHODS)[]) {
       handlers[method] = { handle: (input, context) => {
-        if (method === 'conversations.search' && (input as { scope: string }).scope === 'archived' && context.role !== 'owner')
+        if ((method === 'conversations.search' || method === 'conversations.searchHistory') && (input as { scope: string }).scope === 'archived' && context.role !== 'owner')
           throw new ProductProtocolError('NOT_AUTHORIZED')
         assertCommittedRead(this.#database)
         return withTransaction(this.#database, () => this.#read(method, input as Record<string, unknown>))
@@ -203,6 +205,7 @@ export class ProductQueries {
       case 'service.info': return { name: hostname() || 'Lexora' }
       case 'buddies.list': return new ProductBuddyDirectory(this.#database, this.#instance).list(input)
       case 'conversations.listMembers': return new ProductBuddyDirectory(this.#database, this.#instance).members(input)
+      case 'conversations.searchHistory': return searchHistory(this.#database, historySearchInputSchema.parse(input), this.#instance)
       case 'conversations.search': return new ProductHistorySearch(this.#database, this.#instance, this.views).search(input)
       case 'conversations.readActivityImage': return readActivityImage(this.#database, this.turns, productActivityStepTargetSchema.parse(input))
       case 'conversations.readActivityStepDetail': return readActivityStepDetail(this.#database, this.turns, productReadActivityStepDetailInputSchema.parse(input))

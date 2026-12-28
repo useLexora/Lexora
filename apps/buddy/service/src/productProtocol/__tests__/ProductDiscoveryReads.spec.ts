@@ -1,11 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ProductSearchPage } from '../../../../shared/productProtocol/queries'
 import { Buffer } from 'node:buffer'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
+import { historySearchPageSchema } from '../../../../shared/conversation/historySearchApi'
 import { PRODUCT_QUERY_METHODS, productBuddyPageSchema, productMemberPageSchema, productMessageWindowSchema, productSearchPageSchema } from '../../../../shared/productProtocol/queries'
 import { PRODUCT_TOPIC_SCHEMAS } from '../../../../shared/productProtocol/topics'
 import { productActivityStepsPageSchema } from '../../../../shared/productProtocol/turns'
@@ -16,6 +17,7 @@ import { createBuddyRepository } from '../../storage/buddyRepository'
 import { ConversationCommandRepository } from '../../storage/ConversationCommandRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyMigrationCandidate } from '../../storage/database'
+import { hasHistorySearchBacklog, registerHistorySearchCache } from '../../storage/historySearchCache'
 import { createProductSynchronization } from '../createProductSynchronization'
 import { ProductConnection } from '../ProductConnection'
 import { ProductQueries } from '../ProductQueries'
@@ -40,10 +42,173 @@ function fixture(file = false) {
   const read = (method: keyof typeof PRODUCT_QUERY_METHODS, input: unknown) => queries.read(method, PRODUCT_QUERY_METHODS[method].input.parse(input) as Record<string, unknown>)
   const message = (id: string, content: unknown, branchId = 'branch-task', runId: string | null = null) => conversations.createMessage({ id, conversationId: 'task', branchId, runId, role: 'assistant', content, createdAt: now })
   const search = (query: string, extra: Record<string, unknown> = {}): ProductSearchPage => productSearchPageSchema.parse(read('conversations.search', { query, ...extra }))
-  return { database, queries, conversations, read, message, search }
+  const history = (query: string, extra: Record<string, unknown> = {}) => historySearchPageSchema.parse(read('conversations.searchHistory', { query, ...extra }))
+  return { database, queries, conversations, read, message, search, history }
 }
 
 describe('product discovery read contracts', () => {
+  it('keeps pagination stable while trigrams build and invalidates changed pages', async () => {
+    const f = fixture()
+    f.message('a', 'MaGpie 代码, 100%_，说 "hello"')
+    f.message('b', 'Magpie')
+    seedSqliteRun(f.database, 'root2', { conversationId: 'second' })
+    f.database.exec('UPDATE conversations SET title = \'Magpie\' WHERE id = \'second\'')
+    const first = f.history('magpie', { limit: 1 })
+    expect(first).toMatchObject({ total: 2, indexing: false, items: [{ kind: 'task', conversationId: 'second', matchCount: 0 }] })
+    expect(first.nextCursor).toBeTruthy()
+    await expect.poll(() => f.database.prepare('SELECT fts_after FROM history_search_state').get()?.fts_after).toBeNull()
+    const second = f.history('magpie', { cursor: first.nextCursor })
+    expect(second).toMatchObject({
+      total: 2,
+      nextCursor: null,
+      items: [{ kind: 'message', messageId: 'b', matchCount: 2 }],
+    })
+    expect(() => f.history('magpie', { cursor: first.nextCursor, spaceId: null })).toThrow('CURSOR_EXPIRED')
+    for (const query of ['代码', '码', '10', '%_', '100%_', '"hello"', 'MaGpIe 代码'])
+      expect(f.history(query).items).toMatchObject([{ messageId: 'a' }])
+    expect(f.history('1000%').total).toBe(0)
+    expect(f.history('magpie', { cursor: first.nextCursor })).toEqual(second)
+    f.database.exec('UPDATE conversations SET title = \'New title\' WHERE id = \'second\'')
+    expect(() => f.history('magpie', { cursor: first.nextCursor })).toThrow('CURSOR_EXPIRED')
+    expect(f.history('magpie').total).toBe(1)
+    expect(f.history('new title').items).toMatchObject([{ conversationId: 'second' }])
+  })
+
+  it('resumes only complete tasks from a contentless cache and rechecks changed visibility against the source', async () => {
+    const f = fixture(true)
+    const databasePath = f.database.location()!
+    const directory = join(dirname(databasePath), 'history-search')
+    const failures: string[] = []
+    f.message('old', 'original marker', 'branch-task', 'root')
+    f.message('change', 'previous wording')
+    seedSqliteRun(f.database, 'other', { conversationId: 'unchanged' })
+    f.conversations.createMessage({
+      id: 'untouched',
+      conversationId: 'unchanged',
+      branchId: 'branch-unchanged',
+      runId: null,
+      role: 'assistant',
+      content: 'unrelated conversation',
+      createdAt: now,
+    })
+
+    async function reopen(check: (database: DatabaseSync, search: (text: string) => ReturnType<typeof f.history>) => void) {
+      const database = openBuddyMigrationCandidate({ databasePath })
+      const dispose = registerHistorySearchCache(database, directory, () => failures.push('cache'))
+      const queries = new ProductQueries(database, 'desktop-local', 'instance')
+      try {
+        check(database, query => historySearchPageSchema.parse(queries.read('conversations.searchHistory', { query })))
+        await expect.poll(() => hasHistorySearchBacklog(database)).toBe(false)
+      }
+      finally {
+        dispose()
+        database.close()
+      }
+    }
+
+    await reopen((_, search) => {
+      expect(search('original').items).toMatchObject([{ messageId: 'old' }])
+    })
+    expect(readFileSync(join(directory, 'messages.sqlite3')).includes('unrelated conversation')).toBe(false)
+    await reopen((database, search) => {
+      expect(search('original').items).toMatchObject([{ messageId: 'old' }])
+      expect(database.prepare(`SELECT 1 FROM history_search_documents WHERE source = 'untouched'`).get()).toBeUndefined()
+      expect(search('unrelated').items).toMatchObject([{ messageId: 'untouched' }])
+    })
+    f.database.exec(`UPDATE runs SET execution_kind = 'npc_child' WHERE id = 'root'`)
+    f.database.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(JSON.stringify('changed wording'), 'change')
+    await reopen((database, search) => {
+      expect(search('original').total).toBe(0)
+      expect(search('previous').total).toBe(0)
+      expect(search('changed').items).toMatchObject([{ messageId: 'change' }])
+      expect(database.prepare(`SELECT 1 FROM history_search_documents WHERE source = 'untouched'`).get()).toBeUndefined()
+    })
+    await reopen((database, search) => {
+      expect(search('changed').items).toMatchObject([{ messageId: 'change' }])
+      database.exec(`DELETE FROM messages WHERE id = 'change'`)
+      expect(search('changed').total).toBe(0)
+    })
+    f.database.exec(`UPDATE storage_profile SET data_generation = 'restored' WHERE id = 1`)
+    await reopen((database, search) => {
+      expect(search('changed').total).toBe(0)
+      expect(hasHistorySearchBacklog(database)).toBe(true)
+    })
+    expect(failures).toEqual([])
+    writeFileSync(join(directory, 'messages.sqlite3'), 'damaged cache')
+    await reopen((_, search) => {
+      expect(search('unrelated').items).toMatchObject([{ messageId: 'untouched' }])
+    })
+    expect(failures).toEqual(['cache'])
+  })
+
+  it('prefers the original user request to incidental newer replies while keeping exact titles first', () => {
+    const f = fixture()
+    f.database.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(JSON.stringify({ userContent: createBuddyUserContent('查找 Magpie'), resourceSnapshots: [] }), 'input-root')
+    f.message('reply', 'Magpie 的说明')
+    seedSqliteRun(f.database, 'other', { conversationId: 'incidental' })
+    f.database.prepare('UPDATE messages SET role = ?, content_json = ?, created_at = ? WHERE id = ?').run('assistant', JSON.stringify({ text: 'Magpie' }), now, 'input-other')
+    seedSqliteRun(f.database, 'title', { conversationId: 'title' })
+    f.database.prepare('UPDATE conversations SET title = ? WHERE id = ?').run('Magpie', 'title')
+    expect(f.history('Magpie').items).toMatchObject([
+      { kind: 'task', conversationId: 'title' },
+      { kind: 'message', messageId: 'input-root', matchCount: 2, snippet: '查找 Magpie' },
+      { kind: 'message', messageId: 'input-other' },
+    ])
+  })
+
+  it('uses branch lineage cutoffs and returns the viewed branch for inherited message anchors', () => {
+    const f = fixture()
+    f.message('first', 'shared needle')
+    f.message('later', 'unrelated needle')
+    f.conversations.createBranch({ id: 'fork', conversationId: 'task', parentBranchId: 'branch-task', forkedFromMessageId: 'first', createdAt: now, activate: false })
+    f.message('fork-hit', 'fork needle', 'fork')
+    const scope = { conversationId: 'task', branchId: 'fork', limit: 1 }
+    const first = f.history('needle', scope)
+    expect(first).toMatchObject({ total: 2, items: [{ messageId: 'fork-hit', branchId: 'fork', matchCount: 1 }] })
+    const next = f.history('needle', { ...scope, cursor: first.nextCursor })
+    expect(next).toMatchObject({ nextCursor: null, items: [{ messageId: 'first', branchId: 'fork' }] })
+    expect(() => f.history('needle', { ...scope, cursor: first.nextCursor, branchId: 'branch-task' })).toThrow('CURSOR_EXPIRED')
+    expect(f.history('needle', { conversationId: 'task' }).total).toBe(3)
+    expect(f.conversations.findById('task')?.activeBranchId).toBe('branch-task')
+  })
+
+  it('backfills beyond empty candidate batches and returns long public messages without indexing raw JSON', async () => {
+    const f = fixture()
+    f.message('early', { text: `${'old '.repeat(70_000)}尾部关键词`, modelId: 'not-indexed' })
+    for (let i = 0; i < 300; i++)
+      f.message(`unrelated-${i}`, 'other text')
+    const first = f.history('尾部', { limit: 1 })
+    expect(first).toMatchObject({ indexing: true, nextCursor: null })
+    await expect.poll(() => f.history('尾部', { limit: 1 })).toMatchObject({
+      indexing: false,
+      total: 1,
+      items: [{ messageId: 'early', snippet: expect.stringContaining('尾部关键词') }],
+      nextCursor: null,
+    })
+    expect(f.history('not-indexed').items).toEqual([])
+    expect(f.database.prepare('SELECT name FROM main.sqlite_master WHERE name LIKE \'history_search_%\'').all()).toEqual([])
+  })
+
+  it('keeps private text out of indexed results after edits, revocation, rollback and deletion', () => {
+    const f = fixture()
+    f.message('visible', 'token=credential-needle /home/private/path-needle visible-word', 'branch-task', 'root')
+    f.message('hidden', { kind: 'reasoning', text: 'private-needle' })
+    expect(f.history('needle').items).toEqual([])
+    expect(f.history('visible-word').items).toMatchObject([{ snippet: 'token=[redacted] [path] visible-word' }])
+    f.database.exec('BEGIN; DELETE FROM messages WHERE id = \'visible\'; ROLLBACK')
+    expect(f.history('visible-word').total).toBe(1)
+    f.database.exec('UPDATE runs SET execution_kind = \'npc_child\' WHERE id = \'root\'')
+    expect(f.history('visible-word').total).toBe(0)
+    f.database.exec('UPDATE runs SET execution_kind = \'root\' WHERE id = \'root\'')
+    expect(f.history('visible-word').total).toBe(1)
+    f.database.exec('DELETE FROM messages WHERE id = \'visible\'')
+    expect(f.history('visible-word').total).toBe(0)
+    f.message('new', 'newest-visible')
+    expect(f.history('newest-visible').items).toMatchObject([{ messageId: 'new' }])
+    f.database.prepare('UPDATE conversations SET deleted_at = ?').run(now)
+    expect(f.history('newest-visible').total).toBe(0)
+  })
+
   it('finds old full public text and opens its exact branch/message without activating it', () => {
     const f = fixture()
     f.message('early', { text: `${'old text '.repeat(100)}buried-needle` })
@@ -76,6 +241,8 @@ describe('product discovery read contracts', () => {
     f.database.prepare('UPDATE messages SET role = \'user\' WHERE id = \'rich-user\'').run()
     for (const query of ['private-needle', 'reasoning-needle', 'credential-needle', 'path-needle']) expect(f.search(query).items).toEqual([])
     expect(f.search('rich-public-needle').items).toMatchObject([{ messageId: 'rich-user' }])
+    expect(f.history('rich-public-needle').items).toMatchObject([{ messageId: 'rich-user', role: 'user' }])
+    expect(f.history('private-needle').items).toEqual([])
     expect(f.search('visible-word').items).toMatchObject([{ snippet: 'token=[redacted] [path] visible-word' }])
     expect(() => f.read('conversations.getMessageWindow', { conversationId: 'task', branchId: 'branch-task', messageId: 'private-message' })).toThrow('OBJECT_DELETED')
     f.database.prepare('UPDATE conversations SET deleted_at = ? WHERE id = \'task\'').run(now)
@@ -118,11 +285,13 @@ describe('product discovery read contracts', () => {
         return true
       }, close: () => {} })
       await connection.receive(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocol: { major: 1, minMinor: 1, maxMinor: 1 }, client: { kind: 'mobile', version: '1' }, supportedContentKinds: [], supportedReviewKinds: [] } }))
-      await connection.receive(JSON.stringify({ jsonrpc: '2.0', id: 'search', method: 'conversations.search', params: { query: 'archive-needle', scope: 'archived' } }))
-      if (role === 'reader')
-        expect(frames.at(-1)?.error?.code).toBe('NOT_AUTHORIZED')
-      else
-        expect(frames.at(-1)?.result).toMatchObject({ items: [{ messageId: 'archived' }] })
+      for (const method of ['conversations.search', 'conversations.searchHistory']) {
+        await connection.receive(JSON.stringify({ jsonrpc: '2.0', id: method, method, params: { query: 'archive-needle', scope: 'archived' } }))
+        if (role === 'reader')
+          expect(frames.at(-1)?.error?.code).toBe('NOT_AUTHORIZED')
+        else
+          expect(frames.at(-1)?.result).toMatchObject({ items: [{ messageId: 'archived' }] })
+      }
       connection.close()
     }
     expect(f.search('archive-needle').items).toEqual([])

@@ -14,7 +14,7 @@ function fixture() {
   const scope = effectScope()
   scopes.push(scope)
   const index = scope.run(() => useTaskIndexData({ api: {
-    conversations: { listHistory: async () => ({ items: [], nextCursor: null }), getHistoryEntries: async () => [] },
+    conversations: { searchHistory: async () => ({ items: [], nextCursor: null, total: 0, indexing: false }), listHistory: async () => ({ items: [], nextCursor: null }), getHistoryEntries: async () => [] },
     spaces: { list: () => {
       const request = deferred<readonly LocalSpace[]>()
       pending.push(request)

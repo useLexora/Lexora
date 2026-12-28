@@ -21,6 +21,7 @@ export const pagedServiceReads = new Set<string>([
   'context.usageSnapshot',
   'conversations.getHistoryEntries',
   'conversations.listHistory',
+  'conversations.searchHistory',
   'conversations.listOutline',
   'conversations.listTimeline',
   'conversations.getNodeDetail',

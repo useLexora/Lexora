@@ -1,10 +1,11 @@
 import type { DesktopOpenTarget } from '@buddy-electron/shared/desktopApi'
+import type { HistorySearchHit } from '@buddy-shared/conversation/historySearchApi'
 import type { LocalRun } from '@buddy-shared/runs/runApi'
 import type { Ref } from 'vue'
 import type { RouteLocationRaw, Router } from 'vue-router'
 import type { NotificationCenterStore } from '@/modules/notifications'
 import type { DesktopNotification } from '@/modules/notifications/contracts'
-import type { TaskResultIntent, TaskSession } from '@/modules/tasks/contracts'
+import type { TaskMessageTarget, TaskResultIntent, TaskSession } from '@/modules/tasks/contracts'
 import { useTimeoutFn } from '@vueuse/core'
 import { nextTick, onScopeDispose, readonly, shallowRef, watch } from 'vue'
 import { createNotificationActions } from '@/modules/notifications'
@@ -23,13 +24,14 @@ interface DesktopNavigationOptions {
   getRun: (runId: string) => Promise<RunTarget | null>
   activateRunBranch: (run: RunTarget, signal?: AbortSignal) => Promise<boolean>
   onError: (error: unknown) => void
+  onSearchMiss?: () => void
 }
 
 type RunTarget = Pick<LocalRun, 'conversationId' | 'branchId' | 'triggeringMessageId'>
 
 export function useDesktopNavigation(options: DesktopNavigationOptions) {
   const { router, session } = options
-  const notificationTarget = shallowRef<{ conversationId: string, branchId: string, messageId: string } | null>(null)
+  const notificationTarget = shallowRef<TaskMessageTarget | null>(null)
   const resultIntent = shallowRef<TaskResultIntent | null>(null)
   const highlightTimer = useTimeoutFn(() => notificationTarget.value = null, 3_000, { immediate: false })
   let pending: { controller: AbortController, taskId: string | null, spaceId?: string, version: number } | null = null
@@ -52,7 +54,7 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
       cancel()
   }, { flush: 'sync' })
   watch([options.activeBranchId, options.activeViewId], ([id, viewId]) => {
-    const location = resultIntent.value?.location
+    const location = resultIntent.value?.location ?? notificationTarget.value
     if (location && (location.branchId !== id || (location.viewId && location.viewId !== viewId)))
       cancel()
   }, { flush: 'sync' })
@@ -117,6 +119,37 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
     })
   }
 
+  async function openSearchHit(hit: HistorySearchHit): Promise<boolean> {
+    const { conversationId, branchId } = hit
+    let opened = false
+    await openWorkspace({ taskId: conversationId }, async (signal) => {
+      await session.openTask(conversationId, signal, hit.kind === 'message' ? branchId : undefined)
+      if (signal.aborted || session.activeTaskId.value !== conversationId)
+        return
+      if (hit.kind === 'message') {
+        if (options.activeBranchId.value !== branchId) {
+          options.onSearchMiss?.()
+          return
+        }
+        notificationTarget.value = {
+          conversationId,
+          branchId,
+          messageId: hit.messageId,
+          viewId: options.activeViewId.value ?? undefined,
+          onRevealed(found) {
+            if (signal.aborted)
+              return
+            notificationTarget.value = null
+            if (!found)
+              options.onSearchMiss?.()
+          },
+        }
+      }
+      opened = true
+    })
+    return opened
+  }
+
   async function openSpace(spaceId: string) {
     await openWorkspace({ taskId: null, spaceId }, () => session.startTask(spaceId))
   }
@@ -177,7 +210,7 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
   }
 
   const reviewOperation = (recoveryId: string) => actions.dispatch({ type: 'review-operation', recoveryId })
-  return { reviewOperation, registerNotificationAction: actions.register, navigate, resultIntent: readonly(resultIntent), notificationTarget: readonly(notificationTarget), openNotification, openSpace, openTarget, openTask }
+  return { reviewOperation, registerNotificationAction: actions.register, navigate, resultIntent: readonly(resultIntent), notificationTarget: readonly(notificationTarget), openNotification, openSearchHit, openSpace, openTarget, openTask }
 }
 
 export type DesktopNavigation = ReturnType<typeof useDesktopNavigation>

@@ -38,14 +38,15 @@ const viewMode = computed<'chat' | 'canvas'>({
   get: () => props.view.state.viewMode === 'canvas' ? 'canvas' : 'chat',
   set: viewMode => workbench.controller.updateView(props.view.id, { state: { ...props.view.state, viewMode } }),
 })
-const notificationTargetMessageId = computed(() => {
+const notificationTarget = computed(() => {
   const target = environment.notificationTarget.value
-  return target?.conversationId === task.value?.session.activeTaskId.value
-    && target?.branchId === task.value?.workspace.session.activeBranchId.value
-    ? target?.messageId ?? null
+  return target && target.conversationId === task.value?.session.activeTaskId.value
+    && target.branchId === task.value?.workspace.session.activeBranchId.value
+    && (!target.viewId || target.viewId === props.view.id)
+    ? target
     : null
 })
-const context = computed(() => ({ ...environment, notificationTargetMessageId, tasks: task.value!, startTask: (spaceId: string | null = null) => task.value!.session.startTask(spaceId) }))
+const context = computed(() => ({ ...environment, notificationTarget, tasks: task.value!, startTask: (spaceId: string | null = null) => task.value!.session.startTask(spaceId) }))
 const message = useMessage()
 const showTaskError = useTaskErrorMessage()
 const newTaskActions = computed<DropdownOption[]>(() => {

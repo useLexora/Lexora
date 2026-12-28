@@ -28,6 +28,7 @@ interface UseChatViewportOptions {
   activeConversationId: ValueRef<string | null>
   resultIntent?: ValueRef<TaskResultIntent | null>
   revealMessageId: ValueRef<string | null>
+  onRevealed?: (found: boolean) => void
   hasOlderMessages: ValueRef<boolean>
   isLoading: ValueRef<boolean>
   isLoadingOlderMessages: ValueRef<boolean>
@@ -44,6 +45,7 @@ interface RevealMessageOptions {
   result?: TaskResultIntent
   behavior?: ScrollBehavior
   highlight?: boolean
+  onRevealed?: (found: boolean) => void
 }
 
 interface ScrollOperation {
@@ -204,7 +206,8 @@ export function useChatViewport(options: UseChatViewportOptions) {
     if (!options.list.value || options.isLoading.value)
       return true
     const result = options.resultIntent?.value ?? undefined
-    const revealing = revealMessage(messageId, () => pendingRevealMessageId === messageId && (!result || result.current()), { result })
+    const onRevealed = result ? undefined : options.onRevealed
+    const revealing = revealMessage(messageId, () => pendingRevealMessageId === messageId && (!result || result.current()), { result, onRevealed, highlight: !!onRevealed })
     const generation = operationGeneration
     void revealing.then(() => {
       if (generation === operationGeneration)
@@ -469,18 +472,19 @@ export function useChatViewport(options: UseChatViewportOptions) {
     await nextTick()
     if (!isActive())
       return
-    if (revealOptions.highlight)
-      operation.list?.highlightMessage(messageId)
     // Loading is keyed by the persisted trigger; the virtual row we reveal must
     // contain the exact terminal result, never the trigger or another run.
     const metrics = revealOptions.result
       ? operation.list?.scrollToResult(revealOptions.result.resultRunId, revealOptions.result.current)
       : operation.list?.scrollToMessage(messageId, loadedHistory ? 'auto' : revealOptions.behavior)
     if (metrics) {
+      if (revealOptions.highlight)
+        operation.list?.highlightMessage(messageId)
       scrollState.value = recordProgrammaticChatScroll(scrollState.value, metrics)
       readingAnchor = operation.list?.captureScrollAnchor() ?? null
     }
     finishPositioning()
+    revealOptions.onRevealed?.(!!metrics)
   }
 
   function revealOutlineMessage(messageId: string) {

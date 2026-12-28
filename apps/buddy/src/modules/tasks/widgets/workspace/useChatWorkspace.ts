@@ -14,7 +14,6 @@ export function useChatWorkspace(
   const session = computed(() => workspace.value.session)
   const status = computed(() => workspace.value.status)
   const transcript = computed(() => workspace.value.transcript)
-  const revealMessageId = computed(() => props.revealMessageId)
   const isEmpty = computed(() => session.value.activeConversationId.value === null)
   const welcomeVariant = shallowRef(selectDesktopChatWelcomeVariant(workspace.value.welcomePreference.value, workspace.value.welcomeItems.value))
   const isLoading = computed(() => status.value.isLoading.value)
@@ -23,7 +22,8 @@ export function useChatWorkspace(
     readingPositions: props.readingPositions,
     activeBranchId: computed(() => session.value.activeBranchId.value),
     activeConversationId: computed(() => session.value.activeConversationId.value),
-    revealMessageId,
+    revealMessageId: computed(() => props.revealTarget?.messageId ?? null),
+    get onRevealed() { return props.revealTarget?.onRevealed },
     resultIntent: computed(() => {
       const intent = props.resultIntent
       const location = intent?.location

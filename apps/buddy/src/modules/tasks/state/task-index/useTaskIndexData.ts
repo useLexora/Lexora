@@ -7,7 +7,7 @@ import { useTaskHistory } from './useTaskHistory'
 
 interface UseTaskIndexDataOptions {
   api: {
-    conversations: Pick<LexoraDesktopApi['localChat']['conversations'], 'listHistory' | 'getHistoryEntries'>
+    conversations: Pick<LexoraDesktopApi['localChat']['conversations'], 'listHistory' | 'getHistoryEntries' | 'searchHistory'>
     spaces: Pick<LexoraDesktopApi['localChat']['spaces'], 'list'>
   }
   onError?: (error: unknown) => void
