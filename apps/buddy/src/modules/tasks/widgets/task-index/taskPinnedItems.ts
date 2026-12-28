@@ -2,6 +2,7 @@ import type { DesktopTaskPinnedItem, DesktopTaskSidebarSection } from '@buddy-el
 import type { LocalConversationSummary } from '@buddy-shared/conversation/conversationApi'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { TaskActivity, TaskIndex } from '../../contracts'
+import { orderSidebarTasks, sidebarTaskOrderSnapshot, sortByManualOrder } from '../../state/task-index/taskOrdering'
 
 export type TaskIndexRow
   = | {
@@ -37,40 +38,30 @@ export interface TaskIndexProjection {
   pinnedRows: TaskIndexRow[]
   spaceRows: TaskIndexRow[]
   globalTasks: LocalConversationSummary[]
+  taskOrderSnapshot: Record<string, string[]>
 }
 
 export type DesktopTaskPinnedDropPosition = 'after' | 'before'
 
 export function resolveTaskIndexProjection(input: {
+  autoSortByActivity?: boolean
   expandedSpaceIds: ReadonlySet<string>
   markedTaskIds: ReadonlySet<string>
   unreadTaskIds: ReadonlySet<string>
   pinnedItems: ReadonlyArray<DesktopTaskPinnedItem>
+  spaceOrder?: readonly string[]
+  taskOrder?: Readonly<Record<string, readonly string[]>>
   spaces: ReadonlyArray<LocalSpace>
   tasks: ReadonlyArray<LocalConversationSummary>
 }): TaskIndexProjection {
-  const activeSpaces = input.spaces.filter(space => space.revokedAt === null)
-  const spacesById = new Map(activeSpaces.map(space => [space.id, space]))
-  const globalTasks = input.tasks.filter(task => task.spaceId === null)
-  const globalTasksById = new Map(globalTasks.map(task => [task.id, task]))
-  const tasksBySpace = new Map<string, LocalConversationSummary[]>()
-
-  for (const task of input.tasks) {
-    if (!task.spaceId)
-      continue
-    const tasks = tasksBySpace.get(task.spaceId) ?? []
-    tasks.push(task)
-    tasksBySpace.set(task.spaceId, tasks)
-  }
-
-  const compareTasks = (left: LocalConversationSummary, right: LocalConversationSummary) => (
-    Number(input.markedTaskIds.has(right.id)) - Number(input.markedTaskIds.has(left.id))
-    || Number(input.unreadTaskIds.has(right.id)) - Number(input.unreadTaskIds.has(left.id))
-    || right.lastActivityAt.localeCompare(left.lastActivityAt)
+  const activeSpaces = sortByManualOrder(
+    input.spaces.filter(space => space.revokedAt === null),
+    input.spaceOrder,
+    () => 0,
   )
-  globalTasks.sort(compareTasks)
-  for (const tasks of tasksBySpace.values())
-    tasks.sort(compareTasks)
+  const spacesById = new Map(activeSpaces.map(space => [space.id, space]))
+  const { globalTasks, tasksBySpace } = orderSidebarTasks(input)
+  const globalTasksById = new Map(globalTasks.map(task => [task.id, task]))
 
   const pinnedItems = resolveVisiblePinnedItems({
     items: input.pinnedItems,
@@ -84,8 +75,11 @@ export function resolveTaskIndexProjection(input: {
     .filter(item => item.kind === 'conversation')
     .map(item => item.id))
 
+  const taskOrderSnapshot = sidebarTaskOrderSnapshot({ globalTasks, tasksBySpace })
+
   return {
     pinnedItems,
+    taskOrderSnapshot,
     pinnedRows: pinnedItems.flatMap((item) => {
       const pinKey = getDesktopTaskPinnedItemKey(item)
       if (item.kind === 'conversation') {
@@ -239,6 +233,24 @@ export function resolveSpaceActivities(
       activities.set(task.spaceId, activity)
   }
   return activities
+}
+
+export function reorderTaskRowKeys(
+  keys: readonly string[],
+  sourceKey: string,
+  targetKey: string,
+  position: DesktopTaskPinnedDropPosition,
+): string[] {
+  const sourceIndex = keys.indexOf(sourceKey)
+  if (sourceIndex < 0 || sourceKey === targetKey || !keys.includes(targetKey))
+    return [...keys]
+  const next = [...keys]
+  const [source] = next.splice(sourceIndex, 1)
+  const targetIndex = next.indexOf(targetKey)
+  if (targetIndex < 0)
+    return [...keys]
+  next.splice(position === 'after' ? targetIndex + 1 : targetIndex, 0, source)
+  return next
 }
 
 function createSpaceRows(

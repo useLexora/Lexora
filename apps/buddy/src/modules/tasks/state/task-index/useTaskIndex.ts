@@ -9,6 +9,7 @@ import { onScopeDispose, readonly, shallowRef, watch } from 'vue'
 import { resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
 import { migrateLegacyTaskDrafts } from '../drafts/migrateLegacyTaskDrafts'
 import { createTaskArchiveActions } from './createTaskArchiveActions'
+import { orderSidebarTasks, sidebarTaskOrderSnapshot } from './taskOrdering'
 import { useTaskActivities } from './useTaskActivities'
 import { useTaskIndexData } from './useTaskIndexData'
 import { useTaskMarks } from './useTaskMarks'
@@ -52,6 +53,45 @@ export function useTaskIndex(options: TaskIndexOptions) {
   })
   const pins = useTaskPinnedItems(applicationSettings)
   const sidebar = useTaskSidebarPreferences(applicationSettings)
+  function snapshotManualTaskOrder() {
+    const snapshot = sidebarTaskOrderSnapshot(orderSidebarTasks({
+      autoSortByActivity: true,
+      markedTaskIds: new Set([...data.markStates.value.values()]
+        .filter(state => state.markId !== null)
+        .map(state => state.conversationId)),
+      unreadTaskIds: new Set([...data.markStates.value.values()]
+        .filter(state => state.unread)
+        .map(state => state.conversationId)),
+      taskOrder: sidebar.taskOrder.value,
+      tasks: data.conversations.value,
+    }))
+    const existing = sidebar.taskOrder.value
+    const next: Record<string, readonly string[]> = { ...existing }
+    let changed = false
+    for (const [scope, ids] of Object.entries(snapshot)) {
+      const merged = [...ids, ...(existing[scope] ?? []).filter(id => !ids.includes(id))]
+      const previous = existing[scope] ?? []
+      if (merged.length !== previous.length || merged.some((id, index) => id !== previous[index])) {
+        next[scope] = merged
+        changed = true
+      }
+    }
+    if (!changed)
+      return
+    for (const [scope, ids] of Object.entries(next))
+      void sidebar.setTaskOrder(scope, ids)
+  }
+  watch(sidebar.autoSortByActivity, (autoSort, previous) => {
+    // Turning activity sorting off freezes the currently visible order into manual positions; turning it back on drops those manual snapshots.
+    // Dragging while automatic sorting is on already wrote its own manual snapshot, so it must not be overwritten here.
+    if (!autoSort && previous === true) {
+      if (!sidebar.takeManualTaskOrderWrite())
+        snapshotManualTaskOrder()
+    }
+    else if (autoSort && previous === false) {
+      void sidebar.clearTaskOrder()
+    }
+  })
   const marks = useTaskMarks({
     api: api.taskMarks,
     conversations: data.conversations,

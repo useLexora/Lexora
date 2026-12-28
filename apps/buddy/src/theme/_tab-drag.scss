@@ -37,6 +37,23 @@
   white-space: nowrap;
 }
 
+[data-content-tab-ghost='task-title'] {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  max-width: 150px;
+  height: 28px;
+  padding: 0 10px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--buddy-accent-solid) 70%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--buddy-surface-raised) 62%, transparent);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+  color: var(--buddy-text-primary);
+  font: 500 0.75rem/1 var(--buddy-font-ui);
+  opacity: 0.72;
+}
+
 [data-content-tab-ghost] > canvas {
   display: block;
 }

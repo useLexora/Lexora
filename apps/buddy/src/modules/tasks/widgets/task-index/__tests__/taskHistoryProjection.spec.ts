@@ -91,6 +91,59 @@ describe('task history projection', () => {
     expect(resolveTaskHistoryRows({ ...input, scopes: scopes(false) })).toEqual(before)
   })
 
+  it('applies manual space and per-scope task order before falling back to creation order in manual mode', () => {
+    const result = resolveTaskIndexProjection({
+      autoSortByActivity: false,
+      expandedSpaceIds: new Set(['a', 'b']),
+      markedTaskIds: new Set(),
+      unreadTaskIds: new Set(),
+      pinnedItems: [],
+      spaceOrder: ['b', 'a'],
+      taskOrder: { 'space:a': ['old', 'new'], 'tasks': ['second-global', 'first-global'] },
+      spaces: [space('a'), space('b')],
+      tasks: [task('new', 'a', '2026-09-03T00:00:00.000Z'), task('old', 'a', '2026-09-01T00:00:00.000Z'), task('first-global', null, '2026-09-03T00:00:00.000Z'), task('second-global', null, '2026-09-01T00:00:00.000Z')],
+    })
+    expect(result.spaceRows.filter(row => row.kind === 'space').map(row => row.space.id)).toEqual(['b', 'a'])
+    expect(result.spaceRows.filter(row => row.kind === 'task').map(row => row.task.id)).toEqual(['old', 'new'])
+    expect(result.globalTasks.map(item => item.id)).toEqual(['second-global', 'first-global'])
+  })
+
+  it('keeps unlisted tasks after manually ordered ones in creation order in manual mode', () => {
+    const result = resolveTaskIndexProjection({
+      autoSortByActivity: false,
+      expandedSpaceIds: new Set(['a']),
+      markedTaskIds: new Set(),
+      unreadTaskIds: new Set(),
+      pinnedItems: [],
+      taskOrder: { 'space:a': ['old'] },
+      spaces: [space('a')],
+      tasks: [
+        { ...task('new', 'a', '2026-09-03T00:00:00.000Z'), createdAt: '2026-08-03T00:00:00.000Z' },
+        { ...task('old', 'a', '2026-09-01T00:00:00.000Z'), createdAt: '2026-08-01T00:00:00.000Z' },
+        { ...task('middle', 'a', '2026-09-02T00:00:00.000Z'), createdAt: '2026-08-02T00:00:00.000Z' },
+      ],
+    })
+    expect(result.spaceRows.filter(row => row.kind === 'task').map(row => row.task.id)).toEqual(['old', 'middle', 'new'])
+  })
+
+  it('freezes activity order when auto sorting by conversation time is turned off', () => {
+    const tasks = [
+      { ...task('early', 'a', '2026-09-01T00:00:00.000Z'), createdAt: '2026-08-01T00:00:00.000Z' },
+      { ...task('late', 'a', '2026-09-03T00:00:00.000Z'), createdAt: '2026-08-03T00:00:00.000Z' },
+      { ...task('middle', 'a', '2026-09-02T00:00:00.000Z'), createdAt: '2026-08-02T00:00:00.000Z' },
+    ]
+    const base = { expandedSpaceIds: new Set(['a']), markedTaskIds: new Set(['early']), unreadTaskIds: new Set<string>(), pinnedItems: [], spaces: [space('a')], tasks }
+    const sorted = resolveTaskIndexProjection(base)
+    const ids = (result: ReturnType<typeof resolveTaskIndexProjection>) => result.spaceRows.filter(row => row.kind === 'task').map(row => row.task.id)
+    expect(ids(sorted)).toEqual(['early', 'late', 'middle'])
+    expect(sorted.taskOrderSnapshot['space:a']).toEqual(['early', 'late', 'middle'])
+    expect(ids(resolveTaskIndexProjection({ ...base, taskOrder: { 'space:a': ['middle', 'late', 'early'] } }))).toEqual(['early', 'late', 'middle'])
+    expect(ids(resolveTaskIndexProjection({ ...base, autoSortByActivity: false }))).toEqual(['early', 'middle', 'late'])
+    expect(ids(resolveTaskIndexProjection({ ...base, autoSortByActivity: false, taskOrder: { 'space:a': sorted.taskOrderSnapshot['space:a'] } }))).toEqual(['early', 'late', 'middle'])
+    const updated = tasks.map(task => ({ ...task, lastActivityAt: task.id === 'late' ? '2025-01-01T00:00:00.000Z' : task.lastActivityAt }))
+    expect(ids(resolveTaskIndexProjection({ ...base, autoSortByActivity: false, taskOrder: { 'space:a': sorted.taskOrderSnapshot['space:a'] }, tasks: updated }))).toEqual(['early', 'late', 'middle'])
+  })
+
   it('hides empty pins while retaining the space and task categories', () => {
     const empty = resolveTaskIndexProjection({ expandedSpaceIds: new Set(), markedTaskIds: new Set(), unreadTaskIds: new Set(), pinnedItems: [], spaces: [], tasks: [] })
     const rows = resolveTaskHistoryRows({ projection: empty, collapsedSections: new Set(), expandedSpaceIds: new Set(), scopes: new Map([['global', { initialized: true, loading: false, hasMore: false }]]) })

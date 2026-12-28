@@ -67,10 +67,22 @@ const taskSidebarConfigSchema = z.object({
     .refine(ids => new Set(ids).size === ids.length)
     .default([]),
   width: z.number().int().min(0).max(10_000).optional(),
+  space_order: z.array(z.string().min(1).max(128))
+    .max(10_000)
+    .refine(ids => new Set(ids).size === ids.length)
+    .default([]),
+  task_order: z.record(
+    z.string().min(1).max(256),
+    z.array(z.string().min(1).max(128)).max(10_000).refine(ids => new Set(ids).size === ids.length),
+  ).default({}),
+  auto_sort_by_activity: z.boolean().default(true),
 }).passthrough().default({
   collapsed: false,
   collapsed_sections: [],
   collapsed_spaces: [],
+  space_order: [],
+  task_order: {},
+  auto_sort_by_activity: true,
 })
 
 const desktopConfigSchema = z.object({
@@ -168,7 +180,7 @@ const desktopConfigSchema = z.object({
   context_panel_auto_collapse: false,
   keybindings: {},
   task_sidebar_pinned_items: [],
-  task_sidebar: { collapsed: false, collapsed_sections: [], collapsed_spaces: [] },
+  task_sidebar: { collapsed: false, collapsed_sections: [], collapsed_spaces: [], space_order: [], task_order: {}, auto_sort_by_activity: true },
   profile: { user_name: '', device_name: '', avatar: '' },
   developer_tools_enabled: false,
   language: 'zh-CN',
@@ -495,6 +507,9 @@ function decodeConfig(value: unknown): LexoraConfig {
         collapsedSections: config.desktop.task_sidebar.collapsed_sections,
         collapsedSpaces: config.desktop.task_sidebar.collapsed_spaces,
         width: config.desktop.task_sidebar.width ?? null,
+        spaceOrder: config.desktop.task_sidebar.space_order,
+        taskOrder: config.desktop.task_sidebar.task_order,
+        autoSortByActivity: config.desktop.task_sidebar.auto_sort_by_activity,
       },
       profile: {
         userName: config.desktop.profile.user_name,
@@ -579,6 +594,9 @@ function encodeConfig(config: LexoraConfig) {
         collapsed: config.desktop.taskSidebar.collapsed,
         collapsed_sections: config.desktop.taskSidebar.collapsedSections,
         collapsed_spaces: config.desktop.taskSidebar.collapsedSpaces,
+        space_order: config.desktop.taskSidebar.spaceOrder,
+        task_order: config.desktop.taskSidebar.taskOrder,
+        auto_sort_by_activity: config.desktop.taskSidebar.autoSortByActivity,
         ...(config.desktop.taskSidebar.width === null ? {} : { width: config.desktop.taskSidebar.width }),
       },
       profile: {

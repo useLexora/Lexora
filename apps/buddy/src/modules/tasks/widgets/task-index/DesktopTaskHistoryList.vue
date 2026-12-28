@@ -7,6 +7,7 @@ import type { useTaskIndexController } from './useTaskIndexController'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NVirtualList } from 'naive-ui'
 import { computed, nextTick, useTemplateRef, watch } from 'vue'
+import { isDraftPlaceholderId } from '@/app/workbench/taskDraftPlaceholders'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { spaceLocationHints } from '../space/spaceLocationHints'
 import DesktopTaskRow from './DesktopTaskRow.vue'
@@ -88,6 +89,22 @@ function rowScope(row: TaskHistoryRow) {
   return spaceId === undefined ? undefined : getTaskHistoryScopeKey(spaceId)
 }
 
+function reorderGroup(row: TaskHistoryRow): string | null {
+  if (row.kind !== 'space' && row.kind !== 'task')
+    return null
+  if (row.pinnedTopLevel)
+    return 'pinned'
+  if (row.kind === 'space')
+    return 'spaces'
+  return row.task.spaceId ? `space:${row.task.spaceId}` : 'tasks'
+}
+
+function rowReorderable(row: TaskHistoryRow): boolean {
+  if (row.kind === 'task')
+    return !isDraftPlaceholderId(row.task.id)
+  return row.kind === 'space'
+}
+
 function moreLabel(row: Extract<TaskHistoryRow, { kind: 'more' }>) {
   if (row.loading)
     return t('common.loading')
@@ -156,26 +173,29 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
         <div
           :data-row-key="item.key"
           :data-row-kind="item.kind"
+          :data-reorder-group="reorderGroup(item) ?? undefined"
           :data-history-pin="item.pinnedTopLevel ? item.pinKey : undefined"
           :data-scope="rowScope(item)"
           class="h-[var(--buddy-task-sidebar-row-size)]"
         >
           <div v-if="item.kind === 'space'" class="h-full pr-[var(--buddy-task-sidebar-scrollbar-gutter)] pb-[calc(var(--buddy-task-sidebar-row-size)_-_var(--buddy-task-sidebar-row-height))] pl-[var(--buddy-task-sidebar-scrollbar-gutter)]">
             <DesktopTaskSpaceRow
-              :dragging="controller.draggedPinnedItemKey.value === item.pinKey"
-              :drop-position="item.pinnedTopLevel ? controller.getPinnedDropPosition(item.pinKey) : undefined"
+              :dragging="controller.draggedTaskRowKey.value === item.key"
+              :drop-position="controller.getTaskRowDropPosition(item.key)"
+              :settled="controller.settledTaskRowKey.value === item.key"
               :expanded="controller.isSpaceExpanded(item.space.id)"
               :language="language"
               :pin-mode="item.pinnedTopLevel ? 'unpin' : 'pin'"
               :activity="controller.spaceActivities.value.get(item.space.id)"
               :space="item.space"
               :location-hint="spaceHints.get(item.space.id)"
-              :reorderable="item.pinnedTopLevel"
-              :reorder-target="item.pinnedTopLevel"
-              @drag-end="controller.endPinnedDrag"
-              @drag-over="controller.enterPinnedDropTarget(item.pinKey!, $event)"
-              @drag-start="controller.beginPinnedDrag(item.pinKey!)"
-              @drop="controller.dropPinnedItem(item.pinKey!, $event)"
+              :reorderable="rowReorderable(item)"
+              :reorder-target="rowReorderable(item)"
+              :reorder-group="reorderGroup(item) ?? undefined"
+              @drag-end="controller.endTaskRowDrag"
+              @drag-over="controller.enterTaskRowDropTarget(item.key, reorderGroup(item) ?? '', $event)"
+              @drag-start="controller.beginTaskRowDrag(item.key, reorderGroup(item) ?? '')"
+              @drop="controller.dropTaskRow(item.key, reorderGroup(item) ?? '', $event)"
               @menu="controller.selectSpaceMenuAction(item.space, $event)"
               @pin="item.pinnedTopLevel ? controller.unpinItem(item.pinKey!) : controller.pinSpace(item.space.id)"
               @toggle="controller.toggleSpace(item.space.id)"
@@ -191,17 +211,20 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
             :mark-state="marks.states.value.get(item.task.id)"
             :marks-busy="marks.busy.value"
             :move-to-space-available="moveToSpaceAvailable(item.task)"
-            :dragging="item.pinnedTopLevel && controller.draggedPinnedItemKey.value === item.pinKey"
-            :drop-position="item.pinnedTopLevel ? controller.getPinnedDropPosition(item.pinKey) : undefined"
+            :dragging="controller.draggedTaskRowKey.value === item.key"
+            :drop-position="controller.getTaskRowDropPosition(item.key)"
+            :settled="controller.settledTaskRowKey.value === item.key"
             :language="language"
             :now="controller.relativeTimeNow.value"
             :occurred-at="item.task.lastActivityAt"
-            :pin-mode="item.pinnedTopLevel ? 'unpin' : item.spaceTask ? undefined : 'pin'"
+            :ephemeral="isDraftPlaceholderId(item.task.id)"
+            :pin-mode="isDraftPlaceholderId(item.task.id) ? undefined : item.pinnedTopLevel ? 'unpin' : item.spaceTask ? undefined : 'pin'"
             :space-task="item.spaceTask"
-            :reorderable="item.pinnedTopLevel"
-            :reorder-target="item.pinnedTopLevel"
+            :reorderable="rowReorderable(item)"
+            :reorder-target="rowReorderable(item)"
+            :reorder-group="reorderGroup(item) ?? undefined"
             :pinned-insertion="item.pinnedTopLevel ? insertionFor(item.pinKey!) : undefined"
-            :title="controller.getTaskTitle(item.task)"
+            :title="isDraftPlaceholderId(item.task.id) ? t('desktop.tasks.newTask') : controller.getTaskTitle(item.task)"
             @assign-mark="marks.assign(item.task.id, $event)"
             @clear-marks="marks.clear(item.task.id)"
             @set-read="marks.setRead(item.task.id, $event)"
@@ -209,10 +232,10 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
             @move-to-space="emit('moveTask', item.task.id)"
             @delete="controller.requestTaskDelete(item.task)"
             @archive="emit('archiveTask', item.task)"
-            @drag-end="controller.endPinnedDrag"
-            @drag-over="controller.enterPinnedDropTarget(item.pinKey!, $event)"
-            @drag-start="controller.beginPinnedDrag(item.pinKey!)"
-            @drop="controller.dropPinnedItem(item.pinKey!, $event)"
+            @drag-end="controller.endTaskRowDrag"
+            @drag-over="controller.enterTaskRowDropTarget(item.key, reorderGroup(item) ?? '', $event)"
+            @drag-start="controller.beginTaskRowDrag(item.key, reorderGroup(item) ?? '')"
+            @drop="controller.dropTaskRow(item.key, reorderGroup(item) ?? '', $event)"
             @open="emit('openTask', item.task.id)"
             @pin="item.pinnedTopLevel ? controller.unpinItem(item.pinKey!) : controller.pinTask(item.task.id)"
             @rename="controller.requestTaskRename(item.task)"
@@ -259,9 +282,12 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
       z-index: 1;
       inset-inline: var(--buddy-task-sidebar-scrollbar-gutter);
       height: 2px;
+      border-radius: 999px;
       background: var(--buddy-accent-solid);
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--buddy-accent-solid) 32%, transparent);
       content: '';
       pointer-events: none;
+      animation: desktop-task-drop-line 1s ease-in-out infinite;
     }
 
     &:is([data-native-insert='before'], [data-content-insert='before'])::after { top: 0; }
@@ -271,6 +297,18 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
   :deep(.v-vl) {
     overflow-anchor: none;
     overscroll-behavior: contain;
+  }
+}
+
+@keyframes desktop-task-drop-line {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-task-history-list [data-history-pin]:is([data-native-insert], [data-content-insert])::after {
+    animation: none;
+    opacity: 1;
   }
 }
 </style>

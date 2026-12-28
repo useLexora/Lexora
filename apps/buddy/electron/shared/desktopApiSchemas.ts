@@ -47,11 +47,23 @@ const taskSidebarCollapsedSpacesSchema = z.array(z.string().min(1).max(128))
 
 const taskSidebarWidthSchema = z.number().int().min(0).max(10_000).nullable()
 
+const taskSidebarSpaceOrderSchema = z.array(z.string().min(1).max(128))
+  .max(10_000)
+  .refine(ids => new Set(ids).size === ids.length)
+
+const taskSidebarTaskOrderSchema = z.record(
+  z.string().min(1).max(256),
+  z.array(z.string().min(1).max(128)).max(10_000).refine(ids => new Set(ids).size === ids.length),
+)
+
 const taskSidebarPreferencesSchema = z.object({
   collapsed: z.boolean().optional(),
   collapsedSections: taskSidebarCollapsedSectionsSchema.optional(),
   collapsedSpaces: taskSidebarCollapsedSpacesSchema.optional(),
   width: taskSidebarWidthSchema.optional(),
+  spaceOrder: taskSidebarSpaceOrderSchema.optional(),
+  taskOrder: taskSidebarTaskOrderSchema.optional(),
+  autoSortByActivity: z.boolean().optional(),
 }).strict()
 
 const desktopUserProfilePatchSchema = z.object({

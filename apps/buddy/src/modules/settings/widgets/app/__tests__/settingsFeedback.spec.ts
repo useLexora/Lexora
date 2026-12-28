@@ -75,7 +75,7 @@ describe('settings action feedback', () => {
   it('keeps the saved navigation layout while pending or failed and saves a retry without changing sidebar preferences', async () => {
     const config = await configFixture()
     config.value.desktop.sidebarCollapsed = true
-    config.value.desktop.taskSidebar = { collapsed: true, collapsedSections: ['tasks'], collapsedSpaces: ['space-a'], width: 336 }
+    config.value.desktop.taskSidebar = { collapsed: true, collapsedSections: ['tasks'], collapsedSpaces: ['space-a'], width: 336, spaceOrder: [], taskOrder: {}, autoSortByActivity: true }
     const legacy = structuredClone(config.value.desktop.taskSidebar)
     let finish = (_success: boolean) => {}
     const root = mount(DesktopNavigationLayoutSettings, () => ({

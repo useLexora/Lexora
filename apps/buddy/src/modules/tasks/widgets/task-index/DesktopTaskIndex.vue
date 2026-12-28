@@ -10,11 +10,13 @@ import type { TaskSpaceInput } from '@/modules/tasks/state/task-index/typing'
 import { parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 import { Add20Regular, Tag20Regular } from '@vicons/fluent'
 import { NAlert, NButton, NInput, NModal, NTooltip, useMessage } from 'naive-ui'
-import { computed, inject, shallowRef, toRef } from 'vue'
+import { computed, inject, onScopeDispose, shallowRef, toRef } from 'vue'
+import { isDraftPlaceholderId } from '@/app/workbench/taskDraftPlaceholders'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopSpaceDialog from '@/modules/tasks/widgets/task-index/DesktopSpaceDialog.vue'
 import DesktopTaskSearchDialog from '@/modules/tasks/widgets/task-index/DesktopTaskSearchDialog.vue'
 import { useTaskIndexController } from '@/modules/tasks/widgets/task-index/useTaskIndexController'
+import { registerTaskHistoryCrossWindowSort } from '@/platform/desktop/taskHistorySortBridge'
 import { rendererDiagnosticKey } from '@/platform/runtime/RendererDiagnostics'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopWorkspaceSidebarIdentity from '@/shared/ui/workspace-sidebar/DesktopWorkspaceSidebarIdentity.vue'
@@ -64,7 +66,7 @@ const moveTargets = computed(() => props.spaces
   .filter(space => space.revokedAt === null)
   .map(space => ({ id: space.id, name: space.name })))
 function moveToSpaceAvailable(task: LocalConversationSummary) {
-  if (task.spaceId !== null)
+  if (isDraftPlaceholderId(task.id) || task.spaceId !== null)
     return undefined
   return moveTargets.value.length > 0 && task.activity === 'idle' && !props.pendingConversationIds?.includes(task.id)
 }
@@ -100,6 +102,8 @@ const sections = computed<DesktopTaskSidebarSection[]>(() => controller.pinnedIt
   ? ['pinned', 'spaces', 'tasks']
   : ['spaces', 'tasks'])
 
+onScopeDispose(registerTaskHistoryCrossWindowSort(({ sourceKey, targetKey, position }) => controller.reorderTaskRowFromCrossWindow(sourceKey, targetKey, position)))
+
 const {
   confirmTaskDelete,
   confirmTaskRename,
@@ -128,7 +132,7 @@ function openSearchSpace(spaceId: string) {
 </script>
 
 <template>
-  <aside data-task-history class="desktop-task-sidebar flex w-full h-full min-h-0 flex-none flex-col border-r-1 border-r-solid border-r-border bg-workspace-sidebar text-workspace-sidebar-fg" data-theme-surface="layout">
+  <aside data-task-history class="desktop-task-sidebar relative flex w-full h-full min-h-0 flex-none flex-col border-r-1 border-r-solid border-r-border bg-workspace-sidebar text-workspace-sidebar-fg" data-theme-surface="layout">
     <header class="flex flex-none items-center justify-between gap-1 border-b-1 border-b-solid border-b-border pt-0 pr-2 pb-0 pl-3 h-region-header">
       <DesktopWorkspaceSidebarIdentity
         :label="t('desktop.navigation.tasks')"
@@ -183,6 +187,17 @@ function openSearchSpace(spaceId: string) {
         @archive-task="archiveTarget = $event"
       />
     </nav>
+
+    <Transition name="desktop-task-sidebar-drag-hint">
+      <div
+        v-if="controller.draggedTaskRowKey.value"
+        class="desktop-task-sidebar__drag-hint"
+        role="status"
+        aria-live="polite"
+      >
+        {{ t('desktop.tasks.dragSortHint') }}
+      </div>
+    </Transition>
 
     <DesktopTaskArchiveAction v-model:target="archiveTarget" :actions="archive" :language="language" />
 
@@ -334,5 +349,43 @@ function openSearchSpace(spaceId: string) {
 .desktop-task-sidebar__delete-space-content p {
   margin: 0;
   line-height: 1.65;
+}
+
+.desktop-task-sidebar__drag-hint {
+  position: absolute;
+  right: 0.5rem;
+  bottom: 0.625rem;
+  left: 0.5rem;
+  z-index: 5;
+  width: fit-content;
+  max-width: calc(100% - 1rem);
+  margin-inline: auto;
+  padding: 0.3125rem 0.625rem;
+  border: 1px solid var(--buddy-border-subtle);
+  border-radius: var(--buddy-radius-control, 8px);
+  background: var(--buddy-surface-raised);
+  box-shadow: var(--buddy-shadow-window);
+  color: var(--buddy-text-secondary);
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  text-align: center;
+  pointer-events: none;
+}
+
+.desktop-task-sidebar-drag-hint-enter-active,
+.desktop-task-sidebar-drag-hint-leave-active {
+  transition: opacity 120ms ease;
+}
+
+.desktop-task-sidebar-drag-hint-enter-from,
+.desktop-task-sidebar-drag-hint-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-task-sidebar-drag-hint-enter-active,
+  .desktop-task-sidebar-drag-hint-leave-active {
+    transition: none;
+  }
 }
 </style>

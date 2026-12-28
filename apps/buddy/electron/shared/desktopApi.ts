@@ -225,6 +225,9 @@ export interface DesktopTaskSidebarPreferences {
   collapsedSections: DesktopTaskSidebarSection[]
   collapsedSpaces: string[]
   width: number | null
+  spaceOrder: string[]
+  taskOrder: Record<string, string[]>
+  autoSortByActivity: boolean
 }
 
 export type { DesktopNavigationLayout } from '../../shared/desktopNavigationLayout'

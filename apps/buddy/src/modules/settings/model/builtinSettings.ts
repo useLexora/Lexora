@@ -33,6 +33,7 @@ export const builtinSettings = {
   ],
   items: [
     { id: 'settings.general.exitBehavior', group: 'settings.general.general', order: 1, kind: 'general', field: 'exitBehavior' },
+    { id: 'settings.general.taskAutoSortByActivity', group: 'settings.general.general', order: 2, kind: 'general', field: 'taskAutoSortByActivity' },
     { id: 'settings.general.pasteTextAsAttachment', group: 'settings.general.composer', order: 0, kind: 'general', field: 'pasteTextAsAttachment' },
     { id: 'settings.general.chineseInputTriggers', group: 'settings.general.composer', order: 10, kind: 'general', field: 'chineseInputTriggers' },
     ...(['language', 'contextPanelMode', 'contextPanelGlobal', 'contextPanelAutoCollapse'] as GeneralSettingField[]).map((field, order) => ({

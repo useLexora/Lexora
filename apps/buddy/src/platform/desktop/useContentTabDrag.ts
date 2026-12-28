@@ -20,5 +20,13 @@ export function useContentTabDrag(sourceFor: (handle: Element) => TabDragSource 
     const source = handle && sourceFor(handle)
     return !!source && contentWindowDrag.startPointer(event, handle, source)
   }
-  return { native, pointerDown, dragStart, startPointer }
+  function startWindowDrag(event: Event | undefined, handle: Element | undefined) {
+    const source = handle && sourceFor(handle)
+    if (!source || !handle || !event)
+      return false
+    if (chromeTabDrag.supported.value && 'pointerId' in event && chromeTabDrag.startFromPointer(event as PointerEvent, handle, source))
+      return true
+    return contentWindowDrag.startPointer(event, handle, source)
+  }
+  return { native, pointerDown, dragStart, startPointer, startWindowDrag }
 }

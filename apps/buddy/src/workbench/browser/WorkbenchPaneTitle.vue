@@ -15,6 +15,7 @@ const workbench = inject(workbenchKey, null)
 const element = useTemplateRef<HTMLElement>('element')
 const previewElement = () => element.value?.closest<HTMLElement>('.workbench__view') ?? null
 const { pointerDown, dragStart, startPointer, native: useNativeDrag } = useTaskTitleDrag(() => props.moveWindow, () => props.view.title, () => props.view.id, previewElement, {
+  taskId: props.view.resource.scheme === 'task' ? props.view.resource.id : undefined,
   reuseWindow() {
     const id = element.value?.closest<HTMLElement>('[data-content-window-id]')?.dataset.contentWindowId
     return !!id && workbench?.controller.windowRoot(id)?.kind === 'pane'

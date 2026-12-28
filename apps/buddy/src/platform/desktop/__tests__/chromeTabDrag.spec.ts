@@ -4,6 +4,7 @@ import type { ContentDragWindow } from '../contentWindowDrop'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createChromeTabDrag } from '../chromeTabDrag'
 import { vContentWindowDrop } from '../contentWindowDrag'
+import { registerTaskHistoryCrossWindowSort } from '../taskHistorySortBridge'
 
 async function flush() {
   await Promise.resolve()
@@ -560,4 +561,102 @@ it('cancels a moving window if another pane is added before release', async () =
   await flush()
   expect(api.endDragPreview.mock.calls).toEqual([['ticket']])
   expect(source.move).not.toHaveBeenCalled()
+})
+
+it('returns a detached task to the sidebar on a history drop, showing only a title-row ghost and sorting on the target row', async () => {
+  const { drag, hosts, session, source, api, child } = fixture()
+  hosts[1]!.kind = 'task'
+  session.hosts[1]!.name = 'native-group'
+  const history = document.body.appendChild(document.createElement('aside'))
+  history.dataset.taskHistory = ''
+  const makeRow = (key: string, group: string, top: number) => {
+    const wrapper = history.appendChild(document.createElement('div'))
+    wrapper.dataset.rowKey = key
+    wrapper.dataset.reorderGroup = group
+    const row = wrapper.appendChild(document.createElement('div'))
+    row.className = 'desktop-task-row'
+    row.getBoundingClientRect = () => ({ left: 10, right: 210, top, bottom: top + 40, height: 40 }) as DOMRect
+    return row
+  }
+  const targetRow = makeRow('conversation:task-2', 'tasks', 0)
+  makeRow('conversation:task-1', 'tasks', 40)
+  const oldPoint = document.elementFromPoint
+  document.elementFromPoint = vi.fn(() => targetRow)
+  const requests: unknown[] = []
+  const unregister = registerTaskHistoryCrossWindowSort((request) => {
+    requests.push(request)
+    return true
+  })
+  const handle = child.document.createElement('button')
+  child.document.body.appendChild(handle)
+  let captured = false
+  handle.setPointerCapture = () => {
+    captured = true
+  }
+  handle.hasPointerCapture = () => captured
+  handle.releasePointerCapture = () => {
+    captured = false
+  }
+  vi.spyOn(child.document, 'hasFocus').mockReturnValue(true)
+  let childFrame: FrameRequestCallback | undefined
+  vi.spyOn(child, 'requestAnimationFrame').mockImplementation((callback) => {
+    childFrame = callback
+    return 9
+  })
+  vi.spyOn(child, 'cancelAnimationFrame').mockImplementation(() => {
+    childFrame = undefined
+  })
+  const tickChild = () => {
+    const callback = childFrame
+    childFrame = undefined
+    callback?.(0)
+  }
+  const childAdd = vi.spyOn(child.document, 'addEventListener')
+  const childEvent = (type: string, screenX = 0, screenY = 50) => ({
+    type,
+    currentTarget: handle,
+    target: handle,
+    isTrusted: true,
+    pointerId: 21,
+    pointerType: 'mouse',
+    isPrimary: true,
+    button: 0,
+    buttons: type === 'pointerup' ? 0 : 1,
+    view: child,
+    screenX,
+    screenY,
+    clientX: (screenX - 504) / 2,
+    clientY: (screenY - 100) / 2,
+    preventDefault: vi.fn(),
+    stopImmediatePropagation: vi.fn(),
+  })
+  const sendChild = (type: string, screenX = 20, screenY = 50) => {
+    const call = childAdd.mock.calls.findLast(([event, , options]) => event === type && !(options as AddEventListenerOptions)?.signal?.aborted)
+    if (call)
+      (call[1] as EventListener)(childEvent(type, screenX, screenY) as unknown as Event)
+  }
+  onTestFinished(() => {
+    unregister()
+    history.remove()
+    document.elementFromPoint = oldPoint
+  })
+  const taskSource = { ...source, kind: 'task' as const, title: '任务 A', taskId: 'task-1' }
+  drag.start(childEvent('pointerdown') as unknown as PointerEvent, taskSource)
+  sendChild('pointermove')
+  tickChild()
+  await flush()
+  tickChild()
+  const ghost = document.querySelector<HTMLElement>('[data-content-tab-ghost="task-title"]')
+  expect(ghost?.textContent).toBe('任务 A')
+  expect(document.querySelector('[data-task-drag-preview]')).toBeNull()
+  expect(targetRow.dataset.contentInsert).toBe('before')
+  expect(api.updateDragPreview).toHaveBeenLastCalledWith('ticket', null, false, undefined)
+  expect(requests).toEqual([])
+  sendChild('pointerup')
+  await flush()
+  expect(api.endDragPreview).toHaveBeenCalledWith('ticket')
+  expect(requests).toEqual([{ sourceKey: 'conversation:task-1', targetKey: 'conversation:task-2', position: 'before' }])
+  expect(taskSource.move).toHaveBeenCalledWith('main', {})
+  expect(document.querySelector('[data-content-tab-ghost]')).toBeNull()
+  expect(targetRow.dataset.contentInsert).toBeUndefined()
 })

@@ -3,6 +3,7 @@ import type { ContentDragKind, ContentDragWindow } from '../contentWindowDrop'
 import type { DropPosition, PaneReturnPlan } from '@/workbench/common/workbench'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createContentWindowDrag, vContentWindowDrop } from '../contentWindowDrag'
+import { registerTaskHistoryCrossWindowSort } from '../taskHistorySortBridge'
 
 function fixture(childKind: ContentDragKind = 'context') {
   const target = document.implementation.createHTMLDocument()
@@ -270,6 +271,54 @@ it('prioritizes a local pin insertion, but rechecks the final row or pane before
   receive('drop', { ...event, target: remotePane, clientX: 200, clientY: 10 })
   expect(order).toEqual(['before'])
   expect(delivered).toEqual([['main', { paneId: 'main-pane', position: 'center' }], ['group', { paneId: 'group-pane', position: 'up' }]])
+})
+
+it('returns a task dragged from a detached window over the main history to its original workspace slot, sorting it when dropped on a row of its own list', () => {
+  const { drag, child, start, source, event, send, delivered } = fixture('task')
+  const history = document.body.appendChild(document.createElement('aside'))
+  history.dataset.taskHistory = ''
+  const row = (key: string, group: string, top: number) => {
+    const wrapper = history.appendChild(document.createElement('div'))
+    wrapper.dataset.rowKey = key
+    wrapper.dataset.reorderGroup = group
+    const rowElement = wrapper.appendChild(document.createElement('div'))
+    rowElement.className = 'desktop-task-row'
+    rowElement.getBoundingClientRect = () => ({ left: 10, right: 210, top, bottom: top + 34, height: 34 }) as DOMRect
+    return rowElement
+  }
+  const sourceRow = row('conversation:task-1', 'space:a', 10)
+  const targetRow = row('conversation:task-2', 'space:a', 100)
+  const otherGroup = row('conversation:task-3', 'space:b', 190)
+  const requests: unknown[] = []
+  const unregister = registerTaskHistoryCrossWindowSort((request) => {
+    requests.push(request)
+    return true
+  })
+  onTestFinished(() => {
+    unregister()
+    history.remove()
+  })
+  const taskSource = { ...source, kind: 'task' as const, taskId: 'task-1' }
+  const begin = () => drag.startNative({ ...start, currentTarget: child.window.document.createElement('strong') } as unknown as DragEvent, taskSource)
+  begin()
+  send('dragover', { ...event, target: targetRow, clientX: 60, clientY: 105 })
+  expect(targetRow.dataset.nativeInsert).toBe('before')
+  expect(targetRow.hasAttribute('data-content-drop-active')).toBe(true)
+  send('drop', { ...event, target: targetRow, clientX: 60, clientY: 105 })
+  expect(requests).toEqual([{ sourceKey: 'conversation:task-1', targetKey: 'conversation:task-2', position: 'before' }])
+  expect(delivered).toEqual([['main', {}]])
+  expect(targetRow.hasAttribute('data-native-insert')).toBe(false)
+  begin()
+  send('dragover', { ...event, target: otherGroup, clientX: 60, clientY: 195 })
+  expect(otherGroup.dataset.nativeInsert).toBeUndefined()
+  send('drop', { ...event, target: otherGroup, clientX: 60, clientY: 195 })
+  expect(delivered).toEqual([['main', {}], ['main', {}]])
+  expect(requests).toHaveLength(1)
+  begin()
+  send('dragover', { ...event, target: sourceRow, clientX: 60, clientY: 15 })
+  send('drop', { ...event, target: sourceRow, clientX: 60, clientY: 15 })
+  expect(requests).toHaveLength(1)
+  expect(sourceRow.dataset.nativeInsert).toBeUndefined()
 })
 
 it('never treats a native task leaving, ending with dropEffect none, or landing on history/window chrome as a new window', () => {

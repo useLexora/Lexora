@@ -7,6 +7,7 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopTaskPinnedDropPosition } from '@/modules/tasks/widgets/task-index/taskPinnedItems'
 import type { TaskSpaceMenuAction } from '@/modules/tasks/widgets/task-index/useTaskIndexManagement'
 import {
+  Add16Regular,
   ChevronDown16Regular,
   ChevronRight16Regular,
   FolderOpen20Regular,
@@ -27,6 +28,7 @@ import { useTaskHistoryDrag } from './useTaskHistoryDrag'
 const props = defineProps<{
   dragging?: boolean
   dropPosition?: DesktopTaskPinnedDropPosition
+  settled?: boolean
   expanded: boolean
   language: BuddyLocale
   locationHint?: string
@@ -34,6 +36,7 @@ const props = defineProps<{
   space: LocalSpace
   reorderable?: boolean
   reorderTarget?: boolean
+  reorderGroup?: string
   activity?: TaskActivity
 }>()
 const emit = defineEmits<{
@@ -47,6 +50,9 @@ const emit = defineEmits<{
 }>()
 const { t } = useBuddyI18n(() => props.language)
 const router = useRouter()
+const pinLabel = computed(() => props.pinMode === 'pin'
+  ? t('desktop.tasks.pin')
+  : t('desktop.tasks.unpin'))
 const menuOptions = computed<DropdownOption[]>(() => [
   {
     icon: () => h(DesktopIcon, { name: 'navigationTask', size: 14 }),
@@ -66,6 +72,11 @@ const menuOptions = computed<DropdownOption[]>(() => [
     label: t('desktop.skills.manage'),
   },
   {
+    icon: () => h(DesktopIcon, { name: props.pinMode === 'pin' ? 'windowPin' : 'pinOff', size: 14 }),
+    key: 'pin',
+    label: pinLabel.value,
+  },
+  {
     icon: () => h(DesktopIcon, { name: 'edit', size: 14 }),
     key: 'edit',
     label: t('common.edit'),
@@ -82,13 +93,14 @@ const menuThemeOverrides = {
   optionSuffixWidthSmall: '12px',
 }
 const showActivity = computed(() => !props.expanded && props.activity && props.activity !== 'idle')
-const pinLabel = computed(() => props.pinMode === 'pin'
-  ? t('desktop.tasks.pin')
-  : t('desktop.tasks.unpin'))
 
 function handleMenuAction(action: string | number): void {
   if (action === 'skills') {
     void router.push(desktopRouteLocations.skills(props.space.id))
+    return
+  }
+  if (action === 'pin') {
+    emit('pin')
     return
   }
   if (action === 'new-task' || action === 'open-directory' || action === 'edit' || action === 'delete')
@@ -115,7 +127,7 @@ useTaskHistoryDrag({
   element: computed(() => props.reorderable ? element.value : null),
   handle: computed(() => props.reorderable ? handle.value : null),
   type: 'pinned-space',
-  data: () => ({ title: props.space.name }),
+  data: () => ({ title: props.space.name, reorderGroup: props.reorderGroup }),
   disabled: () => !props.reorderable,
   reorderable: () => !!props.reorderable,
   reorderTarget: () => !!props.reorderTarget,
@@ -134,6 +146,7 @@ useTaskHistoryDrag({
       'is-dragging': dragging,
       'is-drop-after': dropPosition === 'after',
       'is-drop-before': dropPosition === 'before',
+      'is-drop-settled': settled,
       'is-reorderable': reorderable,
     }"
     @contextmenu.prevent="openContextMenu"
@@ -187,13 +200,13 @@ useTaskHistoryDrag({
         </button>
       </NDropdown>
       <button
-        class="desktop-task-space-row__action desktop-task-space-row__pin ui-focus-ring"
+        class="desktop-task-space-row__action desktop-task-space-row__new-task ui-focus-ring"
         type="button"
-        :aria-label="pinLabel"
-        :aria-pressed="pinMode === 'unpin'"
-        @click="emit('pin')"
+        data-testid="space-row-new-task"
+        :aria-label="t('desktop.tasks.newTask')"
+        @click="emit('menu', 'new-task')"
       >
-        <DesktopIcon :name="pinMode === 'pin' ? 'windowPin' : 'pinOff'" :size="16" />
+        <DesktopIcon :component="Add16Regular" :size="16" />
       </button>
     </div>
     <DesktopTaskActivity
@@ -212,10 +225,20 @@ useTaskHistoryDrag({
 
   &.is-reorderable {
     cursor: grab;
+
+    .desktop-task-space-row__name {
+      cursor: grab;
+    }
+
+    &:active,
+    .desktop-task-space-row__name:active {
+      cursor: grabbing;
+    }
   }
 
   &.is-dragging {
     opacity: 0.48;
+    cursor: grabbing;
   }
 
   &.is-drop-before::before,
@@ -225,9 +248,12 @@ useTaskHistoryDrag({
     right: 0;
     left: 0;
     height: 2px;
+    border-radius: 999px;
     background: var(--buddy-accent-solid);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--buddy-accent-solid) 32%, transparent);
     content: '';
     pointer-events: none;
+    animation: desktop-task-drop-line 1s ease-in-out infinite;
   }
 
   &.is-drop-before::before {
@@ -236,6 +262,62 @@ useTaskHistoryDrag({
 
   &.is-drop-after::after {
     bottom: 0;
+  }
+
+  &[data-content-insert='before']::before,
+  &[data-content-insert='after']::after,
+  &[data-native-insert='before']::before,
+  &[data-native-insert='after']::after {
+    position: absolute;
+    z-index: 1;
+    right: 0;
+    left: 0;
+    height: 2px;
+    border-radius: 999px;
+    background: var(--buddy-accent-solid);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--buddy-accent-solid) 32%, transparent);
+    content: '';
+    pointer-events: none;
+    animation: desktop-task-drop-line 1s ease-in-out infinite;
+  }
+
+  &[data-content-insert='before']::before,
+  &[data-native-insert='before']::before {
+    top: 0;
+  }
+
+  &[data-content-insert='after']::after,
+  &[data-native-insert='after']::after {
+    bottom: 0;
+  }
+
+  &.is-drop-settled {
+    animation: desktop-task-space-row-settled 420ms ease-out;
+  }
+}
+
+@keyframes desktop-task-drop-line {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+@keyframes desktop-task-space-row-settled {
+  0% { outline: 2px solid color-mix(in srgb, var(--buddy-accent-solid) 55%, transparent); outline-offset: -2px; }
+  100% { outline: 2px solid transparent; outline-offset: -2px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-task-space-row {
+    &.is-drop-before::before,
+    &.is-drop-after::after,
+    &[data-content-insert]::before,
+    &[data-content-insert]::after,
+    &[data-native-insert]::before,
+    &[data-native-insert]::after,
+    &.is-drop-settled {
+      animation: none;
+      opacity: 1;
+    }
   }
 }
 
@@ -303,14 +385,6 @@ button {
   &:hover {
     background: var(--buddy-nav-hover);
     color: var(--buddy-text-strong);
-  }
-}
-
-.desktop-task-space-row__pin {
-  color: var(--buddy-text-muted);
-
-  &[aria-pressed='true'] {
-    color: var(--buddy-accent-solid);
   }
 }
 </style>

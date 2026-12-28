@@ -208,6 +208,23 @@ export function createFeedback(title: string, start: MouseEvent, handle: Element
     }
     shell.style.transform = `translate3d(${x}px, ${y}px, 0)${task && scale !== 1 ? ` scale(${scale})` : ''}`
   }
+  function titleGhost(doc: Document, point: { x: number, y: number }) {
+    if (cursorVisible)
+      return
+    if (shell?.ownerDocument !== doc || shell.dataset.contentTabGhost !== 'task-title') {
+      const previous = shell
+      shell = doc.createElement('div')
+      shell.dataset.contentTabGhost = 'task-title'
+      shell.setAttribute('aria-hidden', 'true')
+      shell.inert = true
+      const label = doc.createElement('span')
+      label.textContent = title
+      shell.append(label)
+      ;(doc.getElementById('app') ?? doc.body).append(shell)
+      previous?.remove()
+    }
+    shell.style.transform = `translate3d(${point.x - 16}px, ${point.y - 16}px, 0)`
+  }
   function dispose() {
     disposed = true
     endCursorPreview?.()
@@ -216,5 +233,5 @@ export function createFeedback(title: string, start: MouseEvent, handle: Element
     desktop?.dispose()
     resetGhost()
   }
-  return { ghost, mark, resetGhost, dispose, showDesktop, followCursor }
+  return { ghost, titleGhost, mark, resetGhost, dispose, showDesktop, followCursor }
 }

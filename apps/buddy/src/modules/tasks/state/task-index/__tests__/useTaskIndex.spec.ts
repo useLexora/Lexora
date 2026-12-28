@@ -5,7 +5,7 @@ import type { LocalSpace, SpaceChangeNotice } from '@buddy-shared/spaces/spaceAp
 import type { ApplicationSettings } from '@/modules/settings'
 import { deferred } from '@buddy-tests/deferred'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { effectScope, shallowRef } from 'vue'
+import { effectScope, nextTick, shallowRef } from 'vue'
 import { useTaskIndex } from '../useTaskIndex'
 import { useTaskSpaces } from '../useTaskSpaces'
 
@@ -17,7 +17,7 @@ afterEach(() => {
 function space(): LocalSpace {
   return { id: 'created', name: 'Created', icon: 'folder', iconColor: 'default', activeRunCount: 0, additionalDirectories: [], createdAt: '2026-09-08T00:00:00.000Z', memoryScope: 'space_only', primaryDirectory: null, revokedAt: null, updatedAt: '2026-09-08T00:00:00.000Z' }
 }
-function fixture(initialSpace?: LocalSpace) {
+function fixture(initialSpace?: LocalSpace, initialTasks?: LocalConversationSummary[]) {
   const scope = effectScope()
   const paneScope = effectScope()
   scopes.push(scope, paneScope)
@@ -25,7 +25,7 @@ function fixture(initialSpace?: LocalSpace) {
   const spaceId = shallowRef<string | null>(null)
   const creation = deferred<LocalSpace>()
   let savedSpaces: LocalSpace[] = initialSpace ? [initialSpace] : []
-  let savedTasks: LocalConversationSummary[] = [{
+  let savedTasks: LocalConversationSummary[] = initialTasks ?? [{
     buddyId: 'default',
     id: 'task',
     title: 'Task',
@@ -71,7 +71,25 @@ function fixture(initialSpace?: LocalSpace) {
     taskMarks: { list: async () => [], states: async () => [] },
     workspaceState: { read: async () => null },
   } as unknown as LexoraDesktopApi['localChat']
-  const index = scope.run(() => useTaskIndex({ api, applicationSettings: { config: shallowRef(null), language: shallowRef('zh-CN') } as unknown as ApplicationSettings, ready: shallowRef(true), beforeTaskDelete: beforeDelete, onTaskRemoved: id => deleted.push(id) }))!
+  const config = shallowRef<{ desktop: { taskSidebar: { collapsed: boolean, collapsedSections: string[], collapsedSpaces: string[], width: number | null, spaceOrder: string[], taskOrder: Record<string, string[]>, autoSortByActivity: boolean }, taskSidebarPinnedItems: readonly unknown[] } } | null>(null)
+  const settingsWrites: Array<{ desktop?: { taskSidebar?: { autoSortByActivity?: boolean, taskOrder?: Record<string, string[]> } } }> = []
+  const applicationSettings = {
+    config,
+    language: shallowRef('zh-CN'),
+    updateSettings: async (patch: { desktop?: { taskSidebar?: { autoSortByActivity?: boolean, taskOrder?: Record<string, string[]> } } }) => {
+      settingsWrites.push(patch)
+      if (config.value && patch.desktop?.taskSidebar) {
+        config.value = {
+          desktop: {
+            ...config.value.desktop,
+            taskSidebar: { ...config.value.desktop.taskSidebar, ...patch.desktop.taskSidebar },
+          },
+        }
+      }
+      return true
+    },
+  } as unknown as ApplicationSettings
+  const index = scope.run(() => useTaskIndex({ api, applicationSettings, ready: shallowRef(true), beforeTaskDelete: beforeDelete, onTaskRemoved: id => deleted.push(id) }))!
   const owner = paneScope.run(() => useTaskSpaces({
     index,
     activateDraftScope: (id) => {
@@ -84,7 +102,7 @@ function fixture(initialSpace?: LocalSpace) {
     selectDefaultModel() {},
     spaceId,
   }))!
-  return { index, changeSpace(value: LocalSpace, revision: number) {
+  return { index, config, settingsWrites, changeSpace(value: LocalSpace, revision: number) {
     savedSpaces = [value]
     for (const listener of spaceListeners) listener({ sourceId: 'source', spaceId: value.id, kind: 'updated', revision })
   }, creation, draftId, errors, owner, persistWorkspaceState, listSpaces, scope, paneScope, spaceId, beforeDelete, deleted, activity(value: LocalConversationSummary['activity'], conversationId = 'task') {
@@ -193,6 +211,35 @@ describe('shared task index ownership', () => {
     expect(f.draftId.value).toBe('global-draft')
     expect(f.spaceId.value).toBe('newer-space')
   })
+  it('freezes the visible task order into manual positions when automatic time sorting is turned off', async () => {
+    const make = (id: string, time: string) => ({ buddyId: 'default', id, title: id, activity: 'idle', activeBranchId: `branch-${id}`, spaceId: null, deletedAt: null, createdAt: time, lastActivityAt: time, updatedAt: time, approvalPolicy: 'policy', executionProfile: 'workspace_write', modelSelection: null, automationOccurrence: null }) as LocalConversationSummary
+    const f = fixture(undefined, [
+      make('old', '2026-01-01T00:00:00Z'),
+      make('new', '2026-01-03T00:00:00Z'),
+      make('mid', '2026-01-02T00:00:00Z'),
+    ])
+    const setAutoSort = async (autoSortByActivity: boolean) => {
+      f.config.value = { desktop: { taskSidebar: { collapsed: false, collapsedSections: [], collapsedSpaces: [], width: null, spaceOrder: [], taskOrder: f.config.value?.desktop.taskSidebar.taskOrder ?? {}, autoSortByActivity }, taskSidebarPinnedItems: [] } }
+      await nextTick()
+    }
+    await setAutoSort(true)
+    await f.index.initialize()
+    await setAutoSort(false)
+    await nextTick()
+    await Promise.resolve()
+    await Promise.resolve()
+    const writer = f.settingsWrites.find(write => write.desktop?.taskSidebar?.taskOrder)
+    expect(writer?.desktop?.taskSidebar?.taskOrder?.tasks).toEqual(['new', 'mid', 'old'])
+    expect(f.index.index.sidebar.taskOrder.value.tasks).toEqual(['new', 'mid', 'old'])
+
+    await setAutoSort(true)
+    await nextTick()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(f.settingsWrites.at(-1)?.desktop?.taskSidebar?.taskOrder).toEqual({})
+    expect(f.index.index.sidebar.taskOrder.value).toEqual({})
+  })
+
   it('keeps the shared result after closing the originating pane', async () => {
     const f = fixture()
     const creating = f.owner.createSpace(input)

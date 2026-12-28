@@ -12,6 +12,7 @@ import {
 } from '@vicons/fluent'
 import { NDropdown, NTooltip } from 'naive-ui'
 import { computed, h, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { parseDraftPlaceholderId } from '@/app/workbench/taskDraftPlaceholders'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useTaskWindowActions } from '@/modules/tasks/taskWindowActions'
 import DesktopOverflowingLabel from '@/modules/tasks/widgets/task-index/DesktopOverflowingLabel.vue'
@@ -37,6 +38,8 @@ const props = withDefaults(defineProps<{
   moveToSpaceAvailable?: boolean
   dragging?: boolean
   dropPosition?: DesktopTaskPinnedDropPosition
+  settled?: boolean
+  ephemeral?: boolean
   language: BuddyLocale
   now: number
   occurredAt: string
@@ -44,6 +47,7 @@ const props = withDefaults(defineProps<{
   spaceTask?: boolean
   reorderable?: boolean
   reorderTarget?: boolean
+  reorderGroup?: string
   pinnedInsertion?: PinnedInsertion
   title: string
 }>(), {
@@ -69,7 +73,12 @@ const emit = defineEmits<{
 
 const { t } = useBuddyI18n(() => props.language)
 const taskWindows = useTaskWindowActions()
-const resource = computed(() => ({ scheme: 'task', id: props.taskId, data: {} }))
+const resource = computed(() => {
+  const draftId = parseDraftPlaceholderId(props.taskId)
+  return draftId
+    ? { scheme: 'draft' as const, id: draftId, data: {} }
+    : { scheme: 'task' as const, id: props.taskId, data: {} }
+})
 const location = computed(() => taskWindows?.locate(resource.value))
 const detached = computed(() => location.value?.windowId)
 const moveWindow = computed<ContentDragMove | undefined>(() => {
@@ -79,7 +88,7 @@ const moveWindow = computed<ContentDragMove | undefined>(() => {
 const relativeTimeLabel = computed(() => (
   formatTaskRelativeTime(props.occurredAt, props.now, props.language)
 ))
-const { pointerDown, dragStart, startPointer, native: useNativeHistoryDrag } = useTaskTitleDrag(
+const { pointerDown, dragStart, startPointer, startWindowDrag, native: useNativeHistoryDrag } = useTaskTitleDrag(
   () => moveWindow.value,
   () => props.title,
   () => {
@@ -130,20 +139,34 @@ const { actions: taskActions, select: selectTaskAction } = useTaskMenuActions({
   moveToSpaceAvailable: () => props.moveToSpaceAvailable,
   moveToSpace: () => emit('moveToSpace'),
 })
-const actions = computed<DropdownOption[]>(() => [
-  ...taskActions.value,
-  ...(taskWindows
-    ? [{
-        key: 'move-window',
-        label: t(detached.value ? 'desktop.tasks.returnToMain' : 'desktop.tasks.moveToWindow'),
-        icon: () => h(DesktopIcon, { 'aria-hidden': true, 'component': detached.value ? ReturnToMainWindowIcon : DetachWindowIcon }),
-      }]
-    : []),
-  { icon: () => h(DesktopIcon, { name: 'edit' }), key: 'rename', label: t('desktop.tasks.renameTask') },
-  { icon: () => h(DesktopIcon, { component: Archive20Regular }), key: 'archive', label: t('desktop.archive.archive') },
-  { type: 'divider', key: 'delete-divider' },
-  { icon: () => h(DesktopIcon, { name: 'delete', class: 'text-danger' }), key: 'delete', label: () => h('span', { class: 'text-danger' }, t('desktop.tasks.deleteTask')) },
-])
+const actions = computed<DropdownOption[]>(() => {
+  if (props.ephemeral) {
+    return [
+      ...(taskWindows
+        ? [{
+            key: 'move-window',
+            label: t(detached.value ? 'desktop.tasks.returnToMain' : 'desktop.tasks.moveToWindow'),
+            icon: () => h(DesktopIcon, { 'aria-hidden': true, 'component': detached.value ? ReturnToMainWindowIcon : DetachWindowIcon }),
+          }]
+        : []),
+      { icon: () => h(DesktopIcon, { name: 'delete', class: 'text-danger' }), key: 'delete', label: () => h('span', { class: 'text-danger' }, t('desktop.tasks.deleteTask')) },
+    ]
+  }
+  return [
+    ...taskActions.value,
+    ...(taskWindows
+      ? [{
+          key: 'move-window',
+          label: t(detached.value ? 'desktop.tasks.returnToMain' : 'desktop.tasks.moveToWindow'),
+          icon: () => h(DesktopIcon, { 'aria-hidden': true, 'component': detached.value ? ReturnToMainWindowIcon : DetachWindowIcon }),
+        }]
+      : []),
+    { icon: () => h(DesktopIcon, { name: 'edit' }), key: 'rename', label: t('desktop.tasks.renameTask') },
+    { icon: () => h(DesktopIcon, { component: Archive20Regular }), key: 'archive', label: t('desktop.archive.archive') },
+    { type: 'divider', key: 'delete-divider' },
+    { icon: () => h(DesktopIcon, { name: 'delete', class: 'text-danger' }), key: 'delete', label: () => h('span', { class: 'text-danger' }, t('desktop.tasks.deleteTask')) },
+  ]
+})
 
 function handleAction(action: string | number) {
   if (action === 'move-window') {
@@ -186,7 +209,9 @@ useTaskHistoryDrag({
   data: () => ({
     title: props.title,
     resource: resource.value,
+    reorderGroup: props.reorderGroup,
     startPointer,
+    startWindowDrag,
   }),
   keyboardOnly: () => useNativeHistoryDrag.value,
   reorderable: () => !!props.reorderable,
@@ -208,6 +233,7 @@ useTaskHistoryDrag({
       'is-dragging opacity-48': dragging,
       'is-drop-after': dropPosition === 'after',
       'is-drop-before': dropPosition === 'before',
+      'is-drop-settled': settled,
       'is-space-task pl-7': spaceTask,
       'pl-[var(--buddy-task-sidebar-scrollbar-gutter,_0)]': !spaceTask,
       'is-reorderable cursor-grab': reorderable,
@@ -244,12 +270,12 @@ useTaskHistoryDrag({
       <button
         ref="handle"
         :draggable="useNativeHistoryDrag"
-        class="desktop-task-sidebar__task flex h-full min-w-0 flex-1 items-center text-[length:var(--buddy-task-sidebar-item-font-size,_var(--buddy-sidebar-item-font-size))] [font-weight:var(--buddy-sidebar-item-font-weight)] leading-[20px] pt-0 pr-2 pb-0 pl-[4px] text-left text-inherit ui-focus-ring focus-visible:rounded-micro border-0 bg-transparent cursor-pointer"
-        :class="{ 'is-active': active }"
+        class="desktop-task-sidebar__task flex h-full min-w-0 flex-1 items-center text-[length:var(--buddy-task-sidebar-item-font-size,_var(--buddy-sidebar-item-font-size))] [font-weight:var(--buddy-sidebar-item-font-weight)] leading-[20px] pt-0 pr-2 pb-0 pl-[4px] text-left text-inherit ui-focus-ring focus-visible:rounded-micro border-0 bg-transparent"
+        :class="[{ 'is-active': active }, reorderable ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer']"
         type="button"
         :aria-busy="loading || undefined"
-        @pointerdown.capture="pointerDown"
-        @dragstart="dragStart"
+        @pointerdown.capture="!reorderable && pointerDown($event)"
+        @dragstart="!reorderable && dragStart($event)"
         @click="emit('open')"
       >
         <span v-if="opening" class="desktop-task-row__opening flex flex-none items-center mr-[6px]" aria-hidden="true"><BuddyChatActivitySpinner /></span>
@@ -306,13 +332,46 @@ useTaskHistoryDrag({
     right: var(--buddy-task-sidebar-scrollbar-gutter, 0);
     left: var(--buddy-task-sidebar-scrollbar-gutter, 0);
     height: 2px;
+    border-radius: 999px;
     background: var(--buddy-accent-solid);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--buddy-accent-solid) 32%, transparent);
     content: '';
     pointer-events: none;
+    animation: desktop-task-drop-line 1s ease-in-out infinite;
   }
 
   &.is-drop-before::before { top: 0; }
   &.is-drop-after::after { bottom: 0; }
+
+  &[data-content-insert='before']::before,
+  &[data-content-insert='after']::after,
+  &[data-native-insert='before']::before,
+  &[data-native-insert='after']::after {
+    position: absolute;
+    z-index: 1;
+    right: var(--buddy-task-sidebar-scrollbar-gutter, 0);
+    left: var(--buddy-task-sidebar-scrollbar-gutter, 0);
+    height: 2px;
+    border-radius: 999px;
+    background: var(--buddy-accent-solid);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--buddy-accent-solid) 32%, transparent);
+    content: '';
+    pointer-events: none;
+    animation: desktop-task-drop-line 1s ease-in-out infinite;
+  }
+
+  &[data-content-insert='before']::before,
+  &[data-native-insert='before']::before { top: 0; }
+
+  &[data-content-insert='after']::after,
+  &[data-native-insert='after']::after { bottom: 0; }
+
+  &.is-reorderable:active,
+  &.is-dragging { cursor: grabbing; }
+
+  &.is-drop-settled {
+    animation: desktop-task-row-settled 420ms ease-out;
+  }
 
   &:hover,
   &:has(:focus-visible) {
@@ -324,6 +383,31 @@ useTaskHistoryDrag({
     .desktop-task-row__actions {
       opacity: 1;
       pointer-events: auto;
+    }
+  }
+}
+
+@keyframes desktop-task-drop-line {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+@keyframes desktop-task-row-settled {
+  0% { outline: 2px solid color-mix(in srgb, var(--buddy-accent-solid) 55%, transparent); outline-offset: -2px; }
+  100% { outline: 2px solid transparent; outline-offset: -2px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-task-row {
+    &.is-drop-before::before,
+    &.is-drop-after::after,
+    &[data-content-insert]::before,
+    &[data-content-insert]::after,
+    &[data-native-insert]::before,
+    &[data-native-insert]::after,
+    &.is-drop-settled {
+      animation: none;
+      opacity: 1;
     }
   }
 }

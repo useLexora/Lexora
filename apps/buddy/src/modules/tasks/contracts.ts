@@ -115,10 +115,17 @@ export interface TaskIndex {
     collapsedSections: State<ReadonlySet<DesktopTaskSidebarSection>>
     collapsedSpaceIds: State<ReadonlySet<string>>
     width: State<number | null>
+    spaceOrder: State<readonly string[]>
+    taskOrder: State<Readonly<Record<string, readonly string[]>>>
+    autoSortByActivity: State<boolean>
     pruneSpaces: (validSpaceIds: ReadonlySet<string>) => void
     setLayout: (layout: TaskSidebarLayoutPatch) => Promise<boolean>
     setSectionExpanded: (section: DesktopTaskSidebarSection, expanded: boolean) => Promise<boolean>
     setSpaceExpanded: (spaceId: string, expanded: boolean) => Promise<boolean>
+    setSpaceOrder: (ids: readonly string[]) => Promise<boolean>
+    setTaskOrder: (scope: string, ids: readonly string[]) => Promise<boolean>
+    clearTaskOrder: () => Promise<boolean>
+    setManualTaskOrder: (order: Readonly<Record<string, readonly string[]>>) => Promise<boolean>
   }
   spaces: State<readonly LocalSpace[]>
   tasks: State<readonly LocalConversationSummary[]>

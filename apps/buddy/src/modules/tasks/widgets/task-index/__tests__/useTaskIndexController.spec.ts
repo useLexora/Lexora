@@ -4,6 +4,7 @@ import type { LocalTaskMarkState } from '@buddy-shared/conversation/taskMarkApi'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { ShallowRef } from 'vue'
 import type { TaskIndex } from '../../../contracts'
+import type { TaskIndexRow } from '../taskPinnedItems'
 import { afterEach, describe, expect, it } from 'vitest'
 import { effectScope, nextTick, shallowRef } from 'vue'
 import { useTaskSidebarPreferences } from '@/modules/tasks/state/task-index/useTaskSidebarPreferences'
@@ -28,6 +29,9 @@ interface SidebarFixture {
       collapsedSections: DesktopTaskSidebarSection[]
       collapsedSpaces: string[]
       width: number | null
+      spaceOrder?: string[]
+      taskOrder?: Record<string, string[]>
+      autoSortByActivity?: boolean
     }
   }
 }
@@ -40,6 +44,9 @@ function createSidebarFixture(writes: SidebarFixture['desktop'][]) {
         collapsedSections: [],
         collapsedSpaces: [],
         width: null,
+        spaceOrder: [],
+        taskOrder: {},
+        autoSortByActivity: true,
       },
     },
   })
@@ -211,6 +218,100 @@ describe('task index presentation', () => {
     markStates.value = new Map([[unread.conversationId, unread]])
     expect(controller.spaceRows.value.map(row => row.key)).toEqual(['space:a', 'conversation:a-unread', 'conversation:a-new', 'conversation:a-marked'])
     expect(controller.pinnedRows.value.map(row => row.key)).toEqual(['space:b', 'conversation:b-new', 'conversation:b-marked', 'conversation:global-pinned'])
+  })
+
+  it('reorders unpinned spaces and tasks within their own scope', async () => {
+    const { config, sidebar, writes } = createSidebarFixture([])
+    config.value = { desktop: { taskSidebar: { ...config.value.desktop.taskSidebar, autoSortByActivity: false } } }
+    await nextTick()
+    const spaces = shallowRef<readonly LocalSpace[]>([space('a'), space('b')])
+    const tasks = shallowRef<readonly LocalConversationSummary[]>([
+      ['a1', 'a'],
+      ['a2', 'a'],
+      ['b1', 'b'],
+      ['global', null],
+    ].map(([id, spaceId]) => ({ id, spaceId, activity: 'idle', lastActivityAt: '2026-09-08T00:00:00.000Z', updatedAt: '2026-09-08T00:00:00.000Z' } as LocalConversationSummary)))
+    const controller = createController({ pins: shallowRef([]), sidebar, spaces, tasks })
+
+    controller.beginTaskRowDrag('space:b', 'spaces')
+    controller.enterTaskRowDropTarget('space:a', 'spaces', 'before')
+    controller.dropTaskRow('space:a', 'spaces', 'before')
+    await flushWrites()
+    expect(controller.spaceRows.value.filter(row => row.kind === 'space').map(row => row.space.id)).toEqual(['b', 'a'])
+    expect(writes.at(-1)?.taskSidebar.spaceOrder).toEqual(['b', 'a'])
+    expect(controller.settledTaskRowKey.value).toBe('space:b')
+
+    controller.beginTaskRowDrag('conversation:a2', 'space:a')
+    controller.enterTaskRowDropTarget('conversation:a1', 'space:a', 'before')
+    controller.dropTaskRow('conversation:a1', 'space:a', 'before')
+    await flushWrites()
+    expect(controller.spaceRows.value.filter((row): row is Extract<TaskIndexRow, { kind: 'task' }> => row.kind === 'task' && row.task.spaceId === 'a').map(row => row.task.id)).toEqual(['a2', 'a1'])
+    expect(writes.at(-1)?.taskSidebar.taskOrder?.['space:a']).toEqual(['a2', 'a1'])
+    expect(controller.settledTaskRowKey.value).toBe('conversation:a2')
+
+    controller.beginTaskRowDrag('conversation:a1', 'space:a')
+    controller.enterTaskRowDropTarget('conversation:b1', 'space:b', 'before')
+    controller.dropTaskRow('conversation:b1', 'space:b', 'before')
+    await flushWrites()
+    expect(writes.at(-1)?.taskSidebar.taskOrder?.['space:b']).toBeUndefined()
+    expect(controller.settledTaskRowKey.value).toBe('conversation:a2')
+  })
+
+  it('keeps manual order when automatic time sorting is disabled and ignores later activity', async () => {
+    const { config, sidebar } = createSidebarFixture([])
+    config.value = { desktop: { taskSidebar: { ...config.value.desktop.taskSidebar, autoSortByActivity: false, taskOrder: { 'space:a': ['new', 'middle', 'old'] } } } }
+    await nextTick()
+    const make = (id: string, lastActivityAt: string, createdAt: string) => ({ id, spaceId: 'a', activity: 'idle', lastActivityAt, createdAt, updatedAt: lastActivityAt } as LocalConversationSummary)
+    const tasks = shallowRef<readonly LocalConversationSummary[]>([
+      make('new', '2026-09-03T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+      make('old', '2026-09-01T00:00:00.000Z', '2026-08-03T00:00:00.000Z'),
+      make('middle', '2026-09-02T00:00:00.000Z', '2026-08-02T00:00:00.000Z'),
+    ])
+    const controller = createController({ pins: shallowRef([]), sidebar, spaces: shallowRef([space('a')]), tasks })
+    const ids = () => controller.spaceRows.value.filter((row): row is Extract<TaskIndexRow, { kind: 'task' }> => row.kind === 'task').map(row => row.task.id)
+    expect(ids()).toEqual(['new', 'middle', 'old'])
+    tasks.value = [
+      make('new', '2026-09-03T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+      make('old', '2026-12-31T00:00:00.000Z', '2026-08-03T00:00:00.000Z'),
+      make('middle', '2026-09-02T00:00:00.000Z', '2026-08-02T00:00:00.000Z'),
+    ]
+    await nextTick()
+    expect(ids()).toEqual(['new', 'middle', 'old'])
+  })
+
+  it('switches to manual order and freezes all visible groups when dragging while automatic sorting is on', async () => {
+    const { sidebar, writes } = createSidebarFixture([])
+    const make = (id: string, spaceId: string | null, lastActivityAt: string) => ({ id, spaceId, activity: 'idle', lastActivityAt, createdAt: lastActivityAt, updatedAt: lastActivityAt } as LocalConversationSummary)
+    const tasks = shallowRef<readonly LocalConversationSummary[]>([
+      make('a-old', 'a', '2026-09-01T00:00:00.000Z'),
+      make('a-new', 'a', '2026-09-03T00:00:00.000Z'),
+      make('b-1', 'b', '2026-09-02T00:00:00.000Z'),
+      make('g-1', null, '2026-09-04T00:00:00.000Z'),
+    ])
+    const controller = createController({ pins: shallowRef([]), sidebar, spaces: shallowRef([space('a'), space('b')]), tasks })
+    const ids = () => controller.spaceRows.value.filter((row): row is Extract<TaskIndexRow, { kind: 'task' }> => row.kind === 'task' && row.task.spaceId === 'a').map(row => row.task.id)
+    expect(sidebar.autoSortByActivity.value).toBe(true)
+    expect(ids()).toEqual(['a-new', 'a-old'])
+
+    controller.beginTaskRowDrag('conversation:a-new', 'space:a')
+    controller.enterTaskRowDropTarget('conversation:a-old', 'space:a', 'after')
+    controller.dropTaskRow('conversation:a-old', 'space:a', 'after')
+    await flushWrites()
+    expect(sidebar.autoSortByActivity.value).toBe(false)
+    const frozen = writes.at(-1)?.taskSidebar.taskOrder
+    expect(frozen?.['space:a']).toEqual(['a-old', 'a-new'])
+    expect(frozen?.['space:b']).toEqual(['b-1'])
+    expect(frozen?.tasks).toEqual(['g-1'])
+    expect(ids()).toEqual(['a-old', 'a-new'])
+
+    tasks.value = [
+      make('a-old', 'a', '2026-12-31T00:00:00.000Z'),
+      make('a-new', 'a', '2026-09-03T00:00:00.000Z'),
+      make('b-1', 'b', '2026-09-02T00:00:00.000Z'),
+      make('g-1', null, '2026-09-04T00:00:00.000Z'),
+    ]
+    await nextTick()
+    expect(ids()).toEqual(['a-old', 'a-new'])
   })
 
   it('keeps folded Spaces and pinned order across refresh while expanding newly introduced Spaces', async () => {

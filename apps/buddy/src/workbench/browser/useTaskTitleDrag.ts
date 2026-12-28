@@ -41,7 +41,7 @@ export function useTaskTitleDrag(
   title: () => string,
   viewId?: () => string,
   previewElement?: () => HTMLElement | null,
-  extra?: { pinnedInsertion?: PinnedInsertion, reuseWindow?: () => boolean, subtitle?: string },
+  extra?: { pinnedInsertion?: PinnedInsertion, reuseWindow?: () => boolean, subtitle?: string, taskId?: string },
 ) {
   const workbench = inject(workbenchKey, null)
   return useContentTabDrag(() => {

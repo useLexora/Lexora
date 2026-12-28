@@ -3,6 +3,7 @@ import type { DropZone } from './contentWindowDragZones'
 import type { DropPosition, PaneReturnPlan } from '@/workbench/common/workbench'
 import { resolveWorkbenchDrop } from '@/workbench/common/workbenchDrop'
 import { nearestDropZone, tabInsertion } from './contentWindowDragZones'
+import { requestTaskHistoryCrossWindowSort } from './taskHistorySortBridge'
 
 export type ContentDragKind = 'context' | 'task'
 export interface ContentDragWindow { id: string, nativeName?: string, kind: ContentDragKind | 'main', window: Window }
@@ -16,6 +17,7 @@ export interface ContentDragSource {
   kind: ContentDragKind
   title?: string
   subtitle?: string
+  taskId?: string
   previewElement?: () => HTMLElement | null
   move: ContentDragMove
   detachOnOutsideDrop?: boolean
@@ -42,9 +44,18 @@ export function contentDragOrigin(source: ContentDragSource, host: ContentDragWi
 }
 export type ContentDragOrigin = ReturnType<typeof contentDragOrigin>
 
+export interface TaskHistorySortSlot {
+  element: HTMLElement
+  edge: Edge
+  key: string
+  group: string
+  sourceTaskId: string
+}
+
 export type ContentDrop
   = | { type: 'local', point: Point, hit: Element }
     | { type: 'pinned', point: Point, slot: NonNullable<ReturnType<PinnedInsertion>> }
+    | { type: 'task-return', point: Point, element: Element, slot?: TaskHistorySortSlot }
     | { type: 'target', id: string, nativeName: string, zone: ContentDragDestination, point: Point, element: Element, edge?: Edge | null, taskPreview?: PaneReturnPlan }
     | { type: 'new-window', element: Element, zone: DropZone }
 
@@ -63,14 +74,44 @@ export function nearSourceStrip(origin: ContentDragOrigin, point: Point) {
 type DropMode = 'tear-off' | 'explicit'
 const blocked = '[aria-modal="true"], dialog, [role="dialog"], [role="menu"], .n-dropdown-menu, .n-modal-mask, [data-content-window-overlays]'
 
+function taskHistorySlot(origin: ContentDragOrigin, hit: Element, point: Point): TaskHistorySortSlot | null {
+  if (origin.source.kind !== 'task' || origin.host.kind !== 'task')
+    return null
+  const taskId = origin.source.taskId ?? origin.source.previewElement?.()?.dataset.resourceId
+  if (!taskId)
+    return null
+  const wrapper = hit.closest<HTMLElement>('[data-row-key]')
+  const key = wrapper?.dataset.rowKey
+  const group = wrapper?.dataset.reorderGroup
+  const element = wrapper?.querySelector<HTMLElement>('.desktop-task-row, .desktop-task-space-row')
+  if (!wrapper || !key || !group || !element)
+    return null
+  const doc = wrapper.ownerDocument
+  const sourceKey = `conversation:${taskId}`
+  const sourceRow = [...doc.querySelectorAll<HTMLElement>('[data-task-history] [data-row-key]')].find(row => row.dataset.rowKey === sourceKey)
+  if (!sourceRow || sourceRow === wrapper || sourceRow.dataset.reorderGroup !== group)
+    return null
+  const rect = element.getBoundingClientRect()
+  if (rect.height <= 0 || point.x < rect.left || point.x >= rect.right || point.y < rect.top || point.y >= rect.bottom)
+    return null
+  return { element, edge: point.y < rect.top + rect.height / 2 ? 'before' : 'after', key, group, sourceTaskId: taskId }
+}
+
 function taskDrop(origin: ContentDragOrigin, host: ContentDragWindow, hit: Element, point: Point, same: boolean): ContentDragHit {
   const slot = same && origin.source.pinnedInsertion?.(point, hit)
   if (slot)
     return { type: 'pinned', point, slot }
 
   const stay = { type: 'stay', point, host } as const
-  if (hit.closest('[data-task-history]'))
+  const history = hit.closest('[data-task-history]')
+  if (history) {
+    // Returning a detached task to the sidebar restores its original workspace slot; dropping on a row of its own list also places it there.
+    if (!same && host.kind === 'main') {
+      const sortSlot = taskHistorySlot(origin, hit, point)
+      return sortSlot ? { type: 'task-return', point, element: history, slot: sortSlot } : { type: 'task-return', point, element: history }
+    }
     return stay
+  }
   const drop = nearestDropZone(hit)
   if (drop?.zone.kind !== 'task' || drop.zone.newWindow)
     return stay
@@ -134,12 +175,14 @@ export function resolveContentDrop(origin: ContentDragOrigin, host: ContentDragW
 }
 
 export function isContentDrop(hit: ContentDragHit): hit is ContentDrop {
-  return hit.type === 'local' || hit.type === 'pinned' || hit.type === 'target' || hit.type === 'new-window'
+  return hit.type === 'local' || hit.type === 'pinned' || hit.type === 'task-return' || hit.type === 'target' || hit.type === 'new-window'
 }
 
 export function sameContentDrop(previous: ContentDrop, current: ContentDragHit) {
   if (previous.type === 'pinned' && current.type === 'pinned')
     return previous.slot.element === current.slot.element && previous.slot.edge === current.slot.edge
+  if (previous.type === 'task-return' && current.type === 'task-return')
+    return previous.element === current.element && previous.slot?.element === current.slot?.element && previous.slot?.edge === current.slot?.edge
   return previous.type === 'target' && current.type === 'target' && previous.id === current.id && previous.element === current.element
     && previous.zone.paneId === current.zone.paneId && previous.zone.position === current.zone.position && previous.zone.beforeId === current.zone.beforeId
 }
@@ -155,12 +198,21 @@ export function previewContentDrop(source: ContentDragSource, hit: ContentDragHi
   }
   else {
     source.clearPreview?.()
-    if (hit.type === 'pinned')
+    if (hit.type === 'pinned') {
       mark(hit.slot.element, hit.slot.edge)
-    else if (hit.type === 'target')
+    }
+    else if (hit.type === 'task-return') {
+      if (hit.slot)
+        mark(hit.slot.element, hit.slot.edge)
+      else
+        mark(hit.element)
+    }
+    else if (hit.type === 'target') {
       mark(hit.element, hit.edge, hit.zone.position)
-    else
+    }
+    else {
       mark(hit.type === 'new-window' ? hit.element : undefined)
+    }
   }
 }
 
@@ -168,6 +220,11 @@ export function commitContentDrop(source: ContentDragSource, hit: ContentDrop) {
   switch (hit.type) {
     case 'local': return source.localDrop?.(hit.point, hit.hit)
     case 'pinned': return hit.slot.commit()
+    case 'task-return': {
+      if (hit.slot)
+        requestTaskHistoryCrossWindowSort({ sourceKey: `conversation:${hit.slot.sourceTaskId}`, targetKey: hit.slot.key, position: hit.slot.edge })
+      return source.move('main', {})
+    }
     case 'target': return source.move(hit.id, hit.zone)
     case 'new-window': return source.move(null, hit.zone)
   }

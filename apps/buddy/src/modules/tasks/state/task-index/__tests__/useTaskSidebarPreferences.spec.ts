@@ -9,6 +9,7 @@ interface SidebarTaskSidebar {
   collapsedSections: DesktopTaskSidebarSection[]
   collapsedSpaces: string[]
   width: number | null
+  autoSortByActivity?: boolean
 }
 
 interface SidebarDesktopSettings {
@@ -88,6 +89,21 @@ describe('task sidebar preferences', () => {
     expect(sidebar.collapsed.value).toBe(false)
     await expect(sidebar.setSpaceExpanded('space-a', false)).resolves.toBe(false)
     expect(sidebar.isSpaceExpanded('space-a')).toBe(true)
+  })
+
+  it('defaults activity auto sorting on and reads a disabled preference from config', () => {
+    expect(createFixture().sidebar.autoSortByActivity.value).toBe(true)
+    expect(createFixture({ initial: { taskSidebar: { autoSortByActivity: false } } }).sidebar.autoSortByActivity.value).toBe(false)
+  })
+
+  it('clears manual task order when automatic sorting returns and switches to manual order atomically', async () => {
+    const { sidebar, writes } = createFixture()
+    await sidebar.setTaskOrder('tasks', ['b', 'a'])
+    await sidebar.clearTaskOrder()
+    expect(sidebar.taskOrder.value).toEqual({})
+    await sidebar.setManualTaskOrder({ tasks: ['a'] })
+    expect(sidebar.autoSortByActivity.value).toBe(false)
+    expect(writes.at(-1)).toEqual({ taskSidebar: { autoSortByActivity: false, taskOrder: { tasks: ['a'] } } })
   })
 
   it('drops folded Spaces that disappeared while keeping the preference before Spaces load', async () => {

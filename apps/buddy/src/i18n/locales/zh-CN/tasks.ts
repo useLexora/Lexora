@@ -153,6 +153,7 @@ export default {
   'desktop.tasks.newTask': '新任务',
   'desktop.tasks.pin': '置顶',
   'desktop.tasks.pinnedSection': '置顶',
+  'desktop.tasks.dragSortHint': '拖动排序：松开放置 · 拖出侧栏成为独立窗口 · Esc 取消',
   'desktop.tasks.spaceWorkingDirectory': '工作目录',
   'desktop.tasks.openSpaceWorkingDirectory': '打开工作目录',
   'desktop.tasks.spaceEnvironment': '工作环境',

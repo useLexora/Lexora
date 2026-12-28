@@ -114,24 +114,27 @@ export function createChromeTabDrag() {
     }
   }
 
-  function start(down: PointerEvent, source: TabDragSource) {
-    const handle = down.currentTarget as HTMLElement | null
+  function begin(down: PointerEvent, source: TabDragSource, handleOverride: HTMLElement | null = null, fromMove = false) {
+    const handle = handleOverride ?? down.currentTarget as HTMLElement | null
     const doc = handle?.ownerDocument
     const owner = doc?.defaultView
     const host = hosts.find(host => host.window === owner)
     const api = preview
+    const pointerStart = fromMove
+      ? down.type === 'pointermove'
+      : down.type === 'pointerdown' && down.button === 0
     if (!handle || !doc || !owner || !host || (!api && !(owner === singleTaskHost && source.kind === 'task')) || (host.kind !== 'main' && host.kind !== source.kind)
-      || !down.isTrusted || down.type !== 'pointerdown' || down.pointerType !== 'mouse' || !down.isPrimary || down.button !== 0 || down.buttons !== 1 || down.altKey || down.ctrlKey || down.metaKey || down.shiftKey) {
-      return
+      || !down.isTrusted || !pointerStart || down.pointerType !== 'mouse' || !down.isPrimary || down.buttons !== 1 || down.altKey || down.ctrlKey || down.metaKey || down.shiftKey) {
+      return false
     }
     let captureHost: Element = handle
     disposeGesture?.()
     try {
       captureHost.setPointerCapture(down.pointerId)
       if (!captureHost.hasPointerCapture(down.pointerId))
-        return
+        return false
     }
-    catch { return }
+    catch { return false }
     down.stopImmediatePropagation()
     const draggingTaskWindow = host.kind === 'task' && source.kind === 'task' && source.reuseWindow?.() === true
     const resourceTab = handle.closest('[data-resource-tab]')
@@ -371,7 +374,16 @@ export function createChromeTabDrag() {
         feedback.ghost(target.hit.ownerDocument, target.point)
       }
       else if (target.type === 'stay') {
-        feedback.ghost(target.host.window.document, target.point, scale)
+        const targetDocument = target.host.window.document
+        const fromHistory = origin.strip.closest('[data-task-history]')
+        // Returning from a sidebar-origin tear-off shows only the title row while the pointer is back inside the sidebar.
+        if (fromHistory && targetDocument.elementFromPoint(target.point.x, target.point.y)?.closest('[data-task-history]'))
+          feedback.titleGhost(targetDocument, target.point)
+        else
+          feedback.ghost(targetDocument, target.point, scale)
+      }
+      else if (target.type === 'task-return') {
+        feedback.titleGhost(target.element.ownerDocument, target.point)
       }
       else if (target.type === 'target') {
         feedback.ghost(target.element.ownerDocument, target.point, scale)
@@ -422,7 +434,7 @@ export function createChromeTabDrag() {
         return
       }
       latest = e
-      if (!dragging && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 6) {
+      if (!dragging && (fromMove || Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 6)) {
         dragging = true
         if (source.kind === 'task' && !draggingTaskWindow)
           restoreSource = dimTaskDragSource(handle!, source.previewElement)
@@ -558,6 +570,16 @@ export function createChromeTabDrag() {
         commitContentDrop(source, target)
         return
       }
+      else if (target.type === 'task-return') {
+        if (source.kind === 'task' && api) {
+          const ticket = releaseTicket()
+          if (ticket)
+            await api.endDragPreview(ticket).catch(() => null)
+        }
+        close()
+        commitContentDrop(source, target)
+        return
+      }
       close()
     }
 
@@ -609,9 +631,24 @@ export function createChromeTabDrag() {
     }, { signal: events.signal })
     activeOriginWindow = owner
     disposeGesture = close
+    return true
   }
 
-  return { active: readonly(active), supported: readonly(supported), configure, start }
+  function start(down: PointerEvent, source: TabDragSource) {
+    begin(down, source)
+  }
+
+  function startFromPointer(event: PointerEvent, handle: Element, source: TabDragSource) {
+    if (!handle.ownerDocument.defaultView?.PointerEvent || !(event instanceof handle.ownerDocument.defaultView.PointerEvent))
+      return false
+    return begin(event, source, handle as HTMLElement, true)
+  }
+
+  function cancel() {
+    disposeGesture?.()
+  }
+
+  return { active: readonly(active), supported: readonly(supported), configure, start, startFromPointer, cancel }
 }
 
 export const chromeTabDrag = createChromeTabDrag()

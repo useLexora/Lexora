@@ -155,6 +155,7 @@ export default {
   'desktop.tasks.newTask': 'New task',
   'desktop.tasks.pin': 'Pin',
   'desktop.tasks.pinnedSection': 'Pinned',
+  'desktop.tasks.dragSortHint': 'Sorting: release to drop · drag outside the sidebar for a separate window · Esc to cancel',
   'desktop.tasks.spaceWorkingDirectory': 'Working directory',
   'desktop.tasks.openSpaceWorkingDirectory': 'Open working directory',
   'desktop.tasks.spaceEnvironment': 'Environment',

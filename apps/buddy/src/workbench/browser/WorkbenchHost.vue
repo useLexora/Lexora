@@ -117,6 +117,13 @@ function dragStart(event: DragStartEvent) {
   dragging.value = true
   const source = event.operation.source
   if (source?.type === 'workbench-task') {
+    // Pinned list reorder owns the gesture inside the history list (R-06).
+    // Window tear-off starts only after the pointer leaves the list (escalation).
+    if (source.data.pinned) {
+      windowDragStarted = false
+      panels.beginDrag()
+      return
+    }
     windowDragStarted = source.data.startPointer?.(event.nativeEvent, source.element) === true
     if (!windowDragStarted)
       panels.beginDrag()
@@ -124,7 +131,8 @@ function dragStart(event: DragStartEvent) {
 }
 function dragEnd(event: DragEndEvent) {
   dragging.value = false
-  if (windowDragStarted) {
+  // Include late escalation from pinned list reorder → window tear-off (R-06).
+  if (windowDragStarted || contentWindowDrag.session.value?.type === 'pointer') {
     windowDragStarted = false
     contentWindowDrag.finishPointer(event.nativeEvent, event.canceled)
     return
@@ -257,8 +265,8 @@ provide(workbenchKey, { panels, resize, controller: props.controller, copies: pr
     </main>
     <DragOverlay :drop-animation="null">
       <template #default="{ source }">
-        <div class="py-[8px] px-[12px] text-fg bg-raised border border-solid border-accent rounded-[4px] text-[12px]">
-          {{ source.data.title }}
+        <div class="workbench__drag-ghost">
+          <span class="workbench__drag-ghost-title">{{ source.data.title }}</span>
         </div>
       </template>
     </DragOverlay>
@@ -269,6 +277,30 @@ provide(workbenchKey, { panels, resize, controller: props.controller, copies: pr
 .workbench__commands button { display: flex; justify-content: space-between; border: none; background: none; color: inherit; padding: 10px 8px; cursor: pointer; }
 .workbench__commands button:hover, .workbench__commands button:focus-visible { background: var(--buddy-state-hover); }
 .workbench__resize-shield { cursor: var(--workbench-resize-cursor); }
+.workbench__drag-ghost {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 60%;
+  height: 100%;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--buddy-accent-solid) 70%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--buddy-surface-raised) 62%, transparent);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+  color: var(--buddy-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.72;
+}
+
+.workbench__drag-ghost-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .workbench.is-resizing { user-select: none; }
 .workbench.is-dragging { user-select: none; }
 .workbench.is-dragging :deep(.workbench__view) { pointer-events: none; }
