@@ -58,6 +58,29 @@ describe('task history projection', () => {
     expect(tasks[0]?.id).toBe('task-0')
   })
 
+  it.each([false, true])('shows unread only for collapsed spaces with unread tasks (pinned: %s)', (pinned) => {
+    const input = {
+      expandedSpaceIds: new Set<string>(),
+      markedTaskIds: new Set(['marked', 'both']),
+      unreadTaskIds: new Set(['both', 'unread', 'global']),
+      pinnedItems: pinned ? [{ kind: 'space' as const, id: 'a' }] : [],
+      spaces: [space('a'), space('b')],
+      tasks: [task('both'), task('unread'), task('marked', 'b'), task('global', null)],
+    }
+    const indicators = () => {
+      const { pinnedRows, spaceRows } = resolveTaskIndexProjection(input)
+      return [...pinnedRows, ...spaceRows].filter(row => row.kind === 'space' && row.showUnread).map(row => row.key)
+    }
+    expect(indicators()).toEqual(['space:a'])
+    input.expandedSpaceIds.add('a')
+    expect(indicators()).toEqual([])
+    input.expandedSpaceIds.clear()
+    input.unreadTaskIds.delete('unread')
+    expect(indicators()).toEqual(['space:a'])
+    input.unreadTaskIds.delete('both')
+    expect(indicators()).toEqual([])
+  })
+
   it('keeps row identity and scope placeholders when spaces and tasks are pinned', () => {
     const before = projection()
     const after = projection({ pinnedItems: [{ kind: 'space', id: 'a' }, { kind: 'conversation', id: 'global' }] })
@@ -113,7 +136,7 @@ describe('task history viewport', () => {
   })
 
   it('requests only viewport-near scopes even with 100 expanded spaces', () => {
-    const spaceRows: TaskHistoryRow[] = Array.from({ length: 100 }, (_, index) => ({ kind: 'space', key: `space:${index}`, space: space(String(index)) }))
+    const spaceRows: TaskHistoryRow[] = Array.from({ length: 100 }, (_, index) => ({ kind: 'space', key: `space:${index}`, showUnread: false, space: space(String(index)) }))
     const near = resolveNearbyTaskHistoryScopes({ rows: spaceRows, scrollTop: 34 * 50, height: 34 * 10, isSpaceExpanded: () => true })
     expect(near).toEqual(expect.arrayContaining(Array.from({ length: 10 }, (_, index) => String(50 + index))))
     expect(near.every(id => id !== null && Number(id) >= 40 && Number(id) < 70)).toBe(true)
