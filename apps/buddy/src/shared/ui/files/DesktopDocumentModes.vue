@@ -6,13 +6,13 @@ import { computed } from 'vue'
 import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
-const props = defineProps<{ modes: readonly FileDocumentMode[], language: BuddyLocale }>()
+const props = defineProps<{ modes: readonly FileDocumentMode[], markdownSource?: boolean, language: BuddyLocale }>()
 
 const mode = defineModel<FileDocumentMode | null>({ required: true })
 const icons = { preview: { component: Eye16Regular }, source: { component: Code16Regular }, edit: { name: 'edit' as const } }
 const labels = computed(() => props.language === 'en-US'
-  ? { preview: 'Preview', source: 'Source', edit: 'Edit' }
-  : { preview: '预览', source: '源码', edit: '编辑' })
+  ? { preview: props.markdownSource ? 'Reading' : 'Preview', source: 'Source', edit: props.markdownSource ? 'Source' : 'Edit' }
+  : { preview: props.markdownSource ? '阅读' : '预览', source: '源码', edit: props.markdownSource ? '源码' : '编辑' })
 function navigate(event: KeyboardEvent, index: number) {
   const next = event.key === 'Home'
     ? 0
@@ -36,7 +36,7 @@ function navigate(event: KeyboardEvent, index: number) {
     <ContentWindowTooltip v-for="(item, index) in modes" :key="item" trigger="hover" :delay="350">
       <template #trigger>
         <button type="button" role="tab" :data-testid="`document-mode-${item}`" :aria-label="labels[item]" :aria-selected="mode === item" :tabindex="mode === item ? 0 : -1" :class="{ 'is-active': mode === item }" @click="mode = item" @keydown="navigate($event, index)">
-          <DesktopIcon v-bind="icons[item]" :size="14" aria-hidden="true" />
+          <DesktopIcon v-bind="icons[markdownSource && item === 'edit' ? 'source' : item]" :size="14" aria-hidden="true" />
         </button>
       </template>
       {{ labels[item] }}

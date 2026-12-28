@@ -16,6 +16,7 @@ import { useDocumentImagePreview } from '@/shared/ui/media/useDocumentImagePrevi
 import { readResourceTextSelection } from '@/shared/ui/selection/resourceQuoteSelection'
 import { useQuoteHighlight } from '@/shared/ui/selection/useQuoteHighlight'
 import DesktopMonacoFile from './DesktopMonacoFile.vue'
+import MarkdownReading from './MarkdownReading.vue'
 
 export interface DocumentReadingPosition {
   scrollTop?: number
@@ -24,20 +25,22 @@ export interface DocumentReadingPosition {
   media?: MediaReadingPosition
 }
 
-const props = withDefaults(defineProps<{ position?: DocumentReadingPosition, mode: FileDocumentMode | null, name: string, text?: string | null, imageUrl?: string | null, mediaKind?: 'audio' | 'video' | null, mediaUrl?: string | null, resolveImage?: MarkdownImageResolver, visible?: boolean, language: BuddyLocale, writeClipboardText: (text: string) => Promise<void>, wrap?: boolean, sourceReady?: boolean, revealSource?: (quote: BuddyTextQuote) => boolean, quoteSource?: BuddyTextQuote['source'], prepareQuote?: PrepareResourceQuote }>(), { wrap: true, visible: true })
-const emit = defineEmits<{ previewError: [], position: [change: Partial<DocumentReadingPosition>], openLink: [href: string] }>()
+const props = withDefaults(defineProps<{ editableMarkdown?: boolean, position?: DocumentReadingPosition, mode: FileDocumentMode | null, name: string, text?: string | null, imageUrl?: string | null, mediaKind?: 'audio' | 'video' | null, mediaUrl?: string | null, resolveImage?: MarkdownImageResolver, visible?: boolean, language: BuddyLocale, writeClipboardText: (text: string) => Promise<void>, wrap?: boolean, sourceReady?: boolean, revealSource?: (quote: BuddyTextQuote) => boolean, quoteSource?: BuddyTextQuote['source'], prepareQuote?: PrepareResourceQuote }>(), { wrap: true, visible: true })
+const emit = defineEmits<{ markdownEdit: [text: string], previewError: [], position: [change: Partial<DocumentReadingPosition>], openLink: [href: string] }>()
 defineSlots<{ source?: () => unknown, preview?: () => unknown }>()
 const { preview, prepareImage, openImage } = useDocumentImagePreview(() => props.language)
 watch([() => props.imageUrl, () => props.mode, () => props.visible, () => props.name], () => {
   preview.value = null
 })
 const markdown = useTemplateRef<HTMLElement>('markdown')
-watch(markdown, (element) => {
-  if (element && props.position) {
-    element.scrollLeft = props.position.scrollLeft ?? 0
-    element.scrollTop = props.position.scrollTop ?? 0
+const reading = useTemplateRef<InstanceType<typeof MarkdownReading>>('reading')
+function restoreScroll() {
+  if (markdown.value && props.position) {
+    markdown.value.scrollLeft = props.position.scrollLeft ?? 0
+    markdown.value.scrollTop = props.position.scrollTop ?? 0
   }
-}, { flush: 'post' })
+}
+watch(markdown, restoreScroll, { flush: 'post' })
 function rememberScroll() {
   if (!props.position || !markdown.value)
     return
@@ -45,7 +48,7 @@ function rememberScroll() {
 }
 const monaco = useTemplateRef<InstanceType<typeof DesktopMonacoFile>>('monaco')
 const highlight = useQuoteHighlight('buddy-resource-quote')
-const ready = computed(() => props.mode === 'preview' ? !!markdown.value : props.sourceReady ?? monaco.value?.ready ?? false)
+const ready = computed(() => props.mode === 'preview' ? !!markdown.value && (!props.editableMarkdown || !!reading.value?.ready) : props.sourceReady ?? monaco.value?.ready ?? false)
 function reveal(quote: BuddyTextQuote) {
   if (props.mode === 'preview')
     return !!markdown.value && highlight.show(markdown.value, quote, markdown.value)
@@ -57,7 +60,7 @@ function quoteText(event: MouseEvent) {
   if (!props.quoteSource || !props.prepareQuote || !root)
     return
   const selection = root.ownerDocument.getSelection()
-  const quote = readResourceTextSelection(root, selection, props.quoteSource)
+  const quote = readResourceTextSelection(root, selection, props.quoteSource, reading.value?.readCode)
   if (!quote || !selection?.containsNode(event.target as Node, true))
     return
   const show = props.prepareQuote(quote, event.clientX, event.clientY, 'menu')
@@ -74,7 +77,10 @@ function quoteText(event: MouseEvent) {
     <slot v-if="mode === 'preview' && $slots.preview" name="preview" />
     <DesktopMediaPreview v-else-if="mode === 'preview' && mediaKind && mediaUrl" :position="position?.media" :kind="mediaKind" :src="mediaUrl" :name="name" :language="language" :visible="visible" @position="media => emit('position', { media })" />
     <article v-else-if="mode === 'preview' && text != null" ref="markdown" class="desktop-document-content__markdown flex-1 min-h-0 overflow-auto pt-[20px] pr-[24px] pb-[32px] pl-[24px] text-fg font-sans [overflow-wrap:anywhere]" @scroll.passive="rememberScroll" @contextmenu="quoteText" @load.capture="prepareImage" @click="openImage" @keydown="openImage">
-      <DesktopMarkdownContent :content="text" :resolve-image="resolveImage" remote-images="allow" code-overflow="scroll" :language="language" :write-clipboard-text="writeClipboardText" @open-link="emit('openLink', $event)" />
+      <MarkdownReading v-if="editableMarkdown" :key="name" ref="reading" :text="text" :name="name" :language="language" :resolve-image="resolveImage" @ready="restoreScroll" @edit="emit('markdownEdit', $event)" @open-link="emit('openLink', $event)">
+        <DesktopMarkdownContent :content="text" :resolve-image="resolveImage" remote-images="allow" code-overflow="scroll" :language="language" :write-clipboard-text="writeClipboardText" @open-link="emit('openLink', $event)" />
+      </MarkdownReading>
+      <DesktopMarkdownContent v-else :content="text" :resolve-image="resolveImage" remote-images="allow" code-overflow="scroll" :language="language" :write-clipboard-text="writeClipboardText" @open-link="emit('openLink', $event)" />
     </article>
     <div v-else-if="mode === 'preview' && imageUrl" class="desktop-document-content__image grid flex-1 min-h-0 overflow-auto p-[16px] place-items-center">
       <DesktopImagePreviewTrigger

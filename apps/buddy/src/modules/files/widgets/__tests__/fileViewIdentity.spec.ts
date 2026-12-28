@@ -305,11 +305,13 @@ describe('file editor auto-save controls', () => {
     first.click()
     await nextTick()
     expect(switches().map(value => value.getAttribute('aria-checked'))).toEqual(['false', 'false'])
-    for (const mode of ['preview', 'source']) {
-      f.controller.updateView(f.id, { state: { mode } })
-      await nextTick()
-      expect(switches()).toHaveLength(0)
-    }
+    f.controller.updateView(f.id, { state: { mode: 'preview' } })
+    await nextTick()
+    expect(switches()).toHaveLength(0)
+    // Persisted source tabs now open the editable Monaco source view.
+    f.controller.updateView(f.id, { state: { mode: 'source' } })
+    await nextTick()
+    expect(switches()).toHaveLength(2)
     f.controller.updateView(f.id, { state: { mode: 'edit' } })
     await nextTick()
     expect(switches()).toHaveLength(2)

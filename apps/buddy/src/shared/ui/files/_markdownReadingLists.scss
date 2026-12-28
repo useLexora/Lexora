@@ -1,0 +1,92 @@
+@mixin reading-lists {
+  .milkdown .ProseMirror {
+    // Markstream uses list padding plus a 6px text inset. Crepe's label occupies that space.
+    --reading-marker-width: 1.625em;
+
+    @media (max-width: 1023px) {
+      --reading-marker-width: 1.375em;
+    }
+
+    :is(ul, ol) {
+      margin: 0.375rem 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    @media (max-width: 1023px) {
+      ul {
+        margin-block: calc(4em / 3);
+      }
+    }
+
+    .milkdown-list-item-block {
+      & + .milkdown-list-item-block {
+        margin-top: 0.1875rem;
+      }
+
+      > .list-item {
+        gap: 0.375rem;
+      }
+
+      .children > .content-dom {
+        > :first-child { margin-top: 0; }
+        > :last-child { margin-bottom: 0; }
+      }
+
+      li .label-wrapper {
+        flex: none;
+        width: var(--reading-marker-width);
+        height: calc(var(--buddy-chat-final-font-size) * var(--buddy-chat-final-line-height));
+        color: var(--buddy-text-secondary);
+        user-select: none;
+
+        &:has(> .ordered) {
+          min-width: max(2.25em, 5ch);
+          width: max-content;
+          padding-inline-end: 4px;
+          justify-content: flex-end;
+        }
+
+        &:has(> .checked, > .unchecked) {
+          width: calc(var(--reading-marker-width) + 0.25rem);
+        }
+
+        .label {
+          display: flex;
+          align-items: center;
+          width: auto;
+          height: 100%;
+          padding: 0;
+          line-height: inherit;
+          white-space: nowrap;
+        }
+
+        svg {
+          width: 16px;
+          height: 16px;
+          fill: currentColor;
+        }
+
+        .bullet svg {
+          width: 20px;
+          height: 20px;
+        }
+
+        .bullet { transform: translateX(-3px); }
+
+        .bullet,
+        .unchecked {
+          opacity: 0.5;
+        }
+
+        .checked {
+          color: #3373cc;
+
+          :root[data-buddy-theme='dark'] & {
+            color: #6995d3;
+          }
+        }
+      }
+    }
+  }
+}

@@ -304,6 +304,11 @@ const animateStreaming = computed(() => (
   color: inherit;
 }
 
+// Chinese fonts often lack italic glyphs while the global preflight disables synthesis.
+.buddy-chat-markdown-host :deep(em) {
+  font-synthesis: style;
+}
+
 :global(.buddy-chat-markdown > .node-slot:first-of-type .node-content > :first-child) {
   margin-top: 0;
 }
