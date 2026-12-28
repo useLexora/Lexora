@@ -57,29 +57,30 @@ import { readTransactionFailure } from '../storage/transaction'
 import { storedAttachmentMetadata } from './attachmentMetadata'
 import { AttachmentError, DRAFT_ATTACHMENT_RETENTION_MS, normalizeAttachmentMetadata } from './AttachmentService'
 import { ComposerDirectorySources } from './ComposerDirectorySources'
+import { conversationComposerSources } from './conversationComposerSources'
 import { bindDesktopReference, readDesktopRange, withDesktopFile } from './desktopReference'
-import { historicalComposerSources } from './historicalComposerSources'
 import { inspectLocalResource } from './localResource'
 import { validateResourceBytes } from './validateResourceBytes'
 import { requireWorkspaceResource } from './workspaceResource'
 
 export interface ComposerResourceServiceOptions {
-  artifacts?: Pick<ArtifactService, 'listConversationArtifacts' | 'resolveConversationArtifactLocation'>
-  attachments: Pick<AttachmentService, 'cleanupDrafts' | 'getInputMetadata' | 'listForConversation' | 'registerFiles' | 'prepareUploads' | 'release' | 'releaseDraft' | 'resolvePreview' | 'readText'>
+  artifacts?: Pick<ArtifactService, 'listRecentArtifactLocations' | 'resolveConversationArtifactLocation'>
+  attachments: Pick<AttachmentService, 'cleanupDrafts' | 'getInputMetadata' | 'listForMessages' | 'registerFiles' | 'prepareUploads' | 'release' | 'releaseDraft' | 'resolvePreview' | 'readText'>
   conversationGrants?: Pick<ConversationDirectoryGrantRepository, 'listActive'>
-  conversations?: Pick<ConversationRepository, 'findById' | 'findMessageById' | 'listBranches' | 'listBranchMessages'>
+  conversations?: Pick<ConversationRepository, 'findById' | 'findMessageById' | 'hasBranch' | 'listResourceMessages'>
   drafts?: Pick<ComposerDraftRepository, 'findById'>
   linuxFiles?: {
     search: SpaceService['searchLinuxDirectory']
     inspect: SpaceFileService['inspectLinuxResource']
   }
-  publications: Pick<ConversationTreeRepository, 'listPublications'>
+  publications: Pick<ConversationTreeRepository, 'listPublishedArtifactIds'>
   paths: Pick<BuddyDataPaths, 'conversationWorkspace' | 'draftAttachments' | 'spaceWorkspace'>
   repository: ComposerResourceRepository
   spaces?: Pick<SpaceRepository, 'findById'>
 }
 
 export interface ComposerSourceScope {
+  editMessageId?: string
   branchId: string | null
   conversationId: string | null
   spaceId: string | null
@@ -217,7 +218,7 @@ export class ComposerResourceService {
       this.#directories.list(scope, parsed.draftId, parsed.query, parsed.deepSearch ?? false, parsed.directoryOnly),
       parsed.directoryOnly ? [] : this.#listConversationSources(scope, parsed.query),
     ])
-    return { ...directorySources, files: [...directorySources.files.slice(0, 64), ...conversationFiles.filter(file => file.category === 'history').slice(0, 32), ...conversationFiles.filter(file => file.category === 'artifact').slice(0, 32)] }
+    return { ...directorySources, files: [...directorySources.files.slice(0, 64), ...conversationFiles] }
   }
 
   selectSource(input: BuddyComposerSourceSelect, referencedResourceIds: readonly string[] = [], reason: ComposerResourceChangeReason = 'selection'): Promise<BuddyComposerResource> {
@@ -262,7 +263,8 @@ export class ComposerResourceService {
       const resourceIds = getBuddyUserContentResourceIds(content)
       if (resourceIds.length > BUDDY_ATTACHMENT_COUNT_LIMIT)
         throw new AttachmentError('VALIDATION_FAILED')
-      const resources = resourceIds.map((resourceId) => {
+      const inherited = this.#editAttachments(scope, content.panelResourceIds)
+      const resources = resourceIds.filter(id => !inherited.has(id)).map((resourceId) => {
         const candidate = this.#repository.findById(resourceId)
         const resource = this.#requireOwned({ draftId: candidate?.draftId === legacyResourceDraftId ? legacyResourceDraftId! : draftId, resourceId })
         if (resource.state !== 'ready')
@@ -284,6 +286,8 @@ export class ComposerResourceService {
           throw new Error('COMPOSER_INPUT_SETTLED')
         if (!sameLinuxWorkspace(linux, workspace()))
           throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+        if (inherited.size && !sameAttachments(inherited, this.#editAttachments(scope, content.panelResourceIds)))
+          throw new AttachmentError('ATTACHMENT_NOT_FOUND')
         for (const resource of resources) {
           if (resource.source && 'workspaceReference' in resource.source) {
             const reference = resource.source.workspaceReference
@@ -315,9 +319,9 @@ export class ComposerResourceService {
         return promise
       }
       try {
-        const result: BuddyUserMessageResourceSnapshot[] = []
+        const result: BuddyUserMessageResourceSnapshot[] = Array.from(inherited, ([resourceId, attachment]) => ({ resourceId, attachmentId: attachment.id }))
         const orderedResources = resources.toSorted((left, right) => Number(isNewLocalReference(left)) - Number(isNewLocalReference(right)))
-        let totalBytes = 0
+        let totalBytes = Array.from(inherited.values()).reduce((sum, attachment) => sum + attachment.sizeBytes, 0)
         for (const resource of orderedResources) {
           if (resource.source && 'workspaceReference' in resource.source) {
             const reference = resource.source.workspaceReference
@@ -382,7 +386,7 @@ export class ComposerResourceService {
       throw new BuddyServiceError('VALIDATION_FAILED')
     if (conversation.spaceId !== input.spaceId)
       throw new BuddyServiceError('VALIDATION_FAILED')
-    if (!this.#conversations!.listBranches(conversation.id).some(branch => branch.id === input.branchId))
+    if (!this.#conversations!.hasBranch(conversation.id, input.branchId!))
       throw new BuddyServiceError('VALIDATION_FAILED')
     return { branchId: input.branchId, conversationId: conversation.id, spaceId: conversation.spaceId }
   }
@@ -390,40 +394,12 @@ export class ComposerResourceService {
   async #listConversationSources(scope: ComposerSourceScope, query: string): Promise<BuddyComposerSourceOption[]> {
     if (!scope.conversationId || !scope.branchId)
       return []
-    const history = this.#requireVisibleHistory(scope.conversationId, scope.branchId)
-    const historical = historicalComposerSources(history, this.#attachments.listForConversation(scope.conversationId), scope.conversationId, scope.branchId, scope.spaceId)
-    const visibleArtifactIds = this.#visibleArtifactIds(scope.conversationId, scope.branchId)
-    const artifacts = (await Promise.all((this.#artifacts?.listConversationArtifacts(scope.conversationId) ?? []).map(async (artifact): Promise<BuddyComposerSourceOption | null> => {
-      if (!visibleArtifactIds.has(artifact.id))
-        return null
-      const source = {
-        artifactId: artifact.id,
-        branchId: scope.branchId!,
-        conversationId: scope.conversationId!,
-      }
-      try {
-        const location = await this.#resolveArtifactSource(source)
-        const metadata = await inspectLocalResource(location.path)
-        return {
-          category: 'artifact',
-          description: artifact.relativePath,
-          label: metadata.name,
-          ...metadata,
-          kind: metadata.kind,
-          path: location.linuxSnapshot ? null : location.path,
-          source,
-        }
-      }
-      catch {
-        return null
-      }
-    }))).filter((value): value is BuddyComposerSourceOption => value !== null)
-    const normalizedQuery = query.toLowerCase()
-    return [...historical, ...artifacts].filter(option => [option.label, option.name, option.path, option.history?.createdAt]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase()
-      .includes(normalizedQuery))
+    return conversationComposerSources({
+      conversations: this.#conversations!,
+      attachments: this.#attachments,
+      publications: this.#publications,
+      artifacts: this.#artifacts,
+    }, scope.conversationId, scope.branchId, scope.spaceId, query)
   }
 
   async #resolveSource(source: BuddyComposerSource): Promise<{
@@ -528,6 +504,23 @@ export class ComposerResourceService {
     return { attachmentId: null, bytes: Uint8Array.from(bytes), metadata }
   }
 
+  #editAttachments(scope: ComposerSourceScope, selected: readonly string[]) {
+    const attachments = new Map<string, AttachmentRecord>()
+    const { conversationId, branchId, editMessageId: messageId } = scope
+    if (!messageId || !conversationId || !branchId || !selected.length)
+      return attachments
+    const source = { conversationId, branchId, messageId }
+    const content = readBuddyUserMessageContent(this.#requireHistoryInput(source).content)
+    if (!content)
+      return attachments
+    for (const { resourceId, attachmentId } of content.resourceSnapshots) {
+      if (!attachmentId || !selected.includes(resourceId) || !content.userContent.panelResourceIds.includes(resourceId))
+        continue
+      attachments.set(resourceId, this.#messageAttachment({ ...source, attachmentId }))
+    }
+    return attachments
+  }
+
   #resolveMessageResource(source: BuddyMessageResourceSource): BuddyUserMessageResourceSnapshot {
     const message = this.#requireHistoryInput(source)
     const snapshot = readBuddyUserMessageContent(message.content)?.resourceSnapshots.find(item => item.resourceId === source.resourceId)
@@ -618,25 +611,23 @@ export class ComposerResourceService {
 
   #resolveMessageInput(source: BuddyMessageInputSource): AttachmentRecord {
     this.#requireHistoryInput(source)
+    return this.#messageAttachment(source)
+  }
+
+  #messageAttachment(source: BuddyMessageInputSource): AttachmentRecord {
     const [attachment] = this.#attachments.getInputMetadata([source.attachmentId], source.conversationId)
     if (!attachment || attachment.messageId !== source.messageId)
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
     return attachment
   }
 
-  #requireVisibleHistory(conversationId: string, branchId: string) {
-    const conversation = this.#conversations?.findById(conversationId)
-    if (!conversation || conversation.deletedAt !== null)
-      throw new BuddyServiceError('VALIDATION_FAILED')
-    return this.#conversations!.listBranchMessages(conversationId, branchId)
-  }
-
   #visibleArtifactIds(conversationId: string, branchId: string): Set<string> {
-    return new Set(this.#publications.listPublications(conversationId, branchId).flatMap(material => material.kind === 'output' ? material.artifacts.map(artifact => artifact.artifactId) : []))
+    return new Set(this.#publications.listPublishedArtifactIds(conversationId, branchId))
   }
 
   #requireVisibleArtifact(source: BuddyArtifactSource): void {
-    this.#requireVisibleHistory(source.conversationId, source.branchId)
+    if (this.#conversations?.findById(source.conversationId)?.deletedAt !== null)
+      throw new BuddyServiceError('VALIDATION_FAILED')
     if (!this.#visibleArtifactIds(source.conversationId, source.branchId).has(source.artifactId))
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
   }
@@ -810,7 +801,7 @@ export class ComposerResourceService {
 
   recoverInterruptedImports(unavailableAttachmentIds: readonly string[] = []): void {
     this.#operations.assertAccepting()
-    this.#commit(null, 'recovery', () => {
+    this.#commit({ unavailableAttachmentIds }, 'recovery', () => {
       this.#repository.interruptImports(new Date().toISOString())
       this.#repository.failUnavailableAttachments(unavailableAttachmentIds, new Date().toISOString())
     })
@@ -819,16 +810,19 @@ export class ComposerResourceService {
   async cleanupDrafts(now = Date.now()): Promise<string[]> {
     return this.#operations.track(async () => {
       const cutoff = new Date(now - DRAFT_ATTACHMENT_RETENTION_MS).toISOString()
-      const staleResources = this.#repository.listAll().filter(resource => resource.createdAt < cutoff)
+      const staleResources = this.#repository.listBefore(cutoff)
+      const references = new Map<string, Set<string>>()
       const retainedAttachmentIds = new Set<string>()
       const removableByDraft = new Map<string, string[]>()
 
       for (const resource of staleResources) {
-        const draft = this.#drafts?.findById(resource.draftId)
-        const referenced = draft
-          ? getBuddyUserContentResourceIds(draft.content).includes(resource.resourceId)
-          : false
-        if (referenced) {
+        let idsInDraft = references.get(resource.draftId)
+        if (!idsInDraft) {
+          const draft = this.#drafts?.findById(resource.draftId)
+          idsInDraft = new Set(draft ? getBuddyUserContentResourceIds(draft.content) : [])
+          references.set(resource.draftId, idsInDraft)
+        }
+        if (idsInDraft.has(resource.resourceId)) {
           if (resource.attachmentId)
             retainedAttachmentIds.add(resource.attachmentId)
           continue
@@ -859,16 +853,17 @@ export class ComposerResourceService {
     this.#changes.dispose()
   }
 
-  #commit<T>(draftId: string | null, reason: ComposerResourceChangeReason, work: () => T): T {
+  #commit<T>(scope: string | { unavailableAttachmentIds: readonly string[] }, reason: ComposerResourceChangeReason, work: () => T): T {
     if (this.#disposed)
       throw new AttachmentError('RUNTIME_UNAVAILABLE')
-    const read = () => draftId === null ? this.#repository.listAll() : this.#repository.listForDraft(draftId)
-    const before = new Map(read().map(resource => [resource.resourceId, resource]))
+    const current = typeof scope === 'string' ? this.#repository.listForDraft(scope) : this.#repository.listRecoveryTargets(scope.unavailableAttachmentIds)
+    const before = new Map(current.map(resource => [resource.resourceId, resource]))
     try {
       return work()
     }
     finally {
-      const after = new Map(read().map(resource => [resource.resourceId, resource]))
+      const updated = typeof scope === 'string' ? this.#repository.listForDraft(scope) : this.#repository.listByIds([...before.keys()])
+      const after = new Map(updated.map(resource => [resource.resourceId, resource]))
       const resources: ComposerResourceChange['resources'][number][] = []
       for (const id of new Set([...before.keys(), ...after.keys()])) {
         const previous = before.get(id)
@@ -931,6 +926,10 @@ export class ComposerResourceService {
 
 function isLiveReference(source: BuddyComposerSourceOrigin): source is BuddyLocalResourceOrigin | { workspaceReference: BuddyWorkspaceResource } {
   return 'localReference' in source || 'workspaceReference' in source
+}
+
+function sameAttachments(before: Map<string, AttachmentRecord>, after: Map<string, AttachmentRecord>) {
+  return before.size === after.size && Array.from(before).every(([id, file]) => file.id === after.get(id)?.id)
 }
 
 function isNewLocalReference(resource: ComposerResourceRecord): boolean {

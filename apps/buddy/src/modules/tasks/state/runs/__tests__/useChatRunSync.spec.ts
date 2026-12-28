@@ -4,9 +4,11 @@ import type { LocalApproval } from '@buddy-shared/permissions/approvalApi'
 import type { LocalRun, LocalRunEvent } from '@buddy-shared/runs/runApi'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, vi } from 'vitest'
-import { effectScope, ref } from 'vue'
+import { effectScope, ref, watch } from 'vue'
 
 import { projectPersistedChatTranscriptRows } from '../../../model/transcript/chatPersistedTranscriptRows'
+import { useChatSession } from '../../conversations/useChatSession'
+import { useTaskLifecycle } from '../../useTaskLifecycle'
 import { useChatRunSync } from '../useChatRunSync'
 
 describe('useChatRunSync', () => {
@@ -84,11 +86,159 @@ describe('useChatRunSync', () => {
     }
   })
 
+  it.each([1, 5, 15])('routes live events and scoped notices across %i task projections', async (count) => {
+    vi.useFakeTimers()
+    const frames = stubAnimationFrameWindow()
+    const scope = effectScope()
+    const api = createApi({ listTimeline: async ({ conversationId, branchId }) => timelinePage([
+      timelineMessage(`input-${branchId}`, conversationId, branchId!, 1),
+    ], null, [{ ...run(`root-${branchId}`, conversationId), branchId: branchId! }]) })
+    const { emit, notice, get, listeners } = liveEvents(api, 'task-0')
+    const tasks = scope.run(() => Array.from({ length: count }, (_, index) =>
+      liveTask(api, index === 1 ? 'task-0' : `task-${index}`, `branch-task-${index}`)))!
+    const list = vi.mocked(api.conversations.listTimeline)
+    const approvals = vi.mocked(api.approvals.list)
+    const samples: Record<string, number[]> = {}
+    const measure = async (label: string) => {
+      frames.flush()
+      await vi.advanceTimersByTimeAsync(150)
+      samples[label] = [list.mock.calls.length, approvals.mock.calls.length, get.mock.calls.length]
+      if (label !== 'initial') {
+        for (const [input] of [...list.mock.calls, ...approvals.mock.calls])
+          expect(input).toMatchObject({ conversationId: 'task-0', branchId: 'branch-task-0' })
+      }
+      list.mockClear()
+      approvals.mockClear()
+      get.mockClear()
+    }
+    try {
+      await Promise.all(tasks.map(task => task.runSync.refreshActiveConversation()))
+      await measure('initial')
+      for (let i = 1; i <= 100; i++) {
+        emit('root-branch-task-0', 'message.delta', i)
+        emit('child', 'message.delta', i)
+      }
+      await measure('delta')
+      expect(tasks[0]!.runSync.runEventBuckets.value.get('root-branch-task-0')?.events).toHaveLength(100)
+      emit('root-branch-task-0', 'message.completed', 101)
+      await measure('known')
+      emit('child', 'approval.requested', 101)
+      await measure('request')
+      emit('child', 'approval.resolved', 102)
+      await measure('resolve')
+      emit('child', 'message.completed', 103)
+      await measure('answer')
+      emit('child', 'output.produced', 104)
+      emit('child', 'run.completed', 105)
+      await measure('terminalBurst')
+      emit('outside', 'run.failed')
+      await measure('outside')
+      notice(1)
+      notice(1)
+      await measure('timeline')
+      emit('root-branch-task-0', 'run.cancelled', 102)
+      notice(2)
+      await measure('overlap')
+      expect(listeners.size).toBe(1)
+      expect(samples).toEqual({
+        initial: [count, count, 0],
+        delta: [0, 0, 0],
+        known: [1, 1, 0],
+        request: [1, 1, 1],
+        resolve: [1, 1, 0],
+        answer: [1, 1, 0],
+        terminalBurst: [1, 1, 0],
+        outside: [0, 0, 1],
+        timeline: [1, 1, 0],
+        overlap: [1, 1, 0],
+      })
+      expect(tasks.every(task => !task.runSync.runEventBuckets.value.has('child'))).toBe(true)
+    }
+    finally {
+      tasks.forEach(task => task.lifecycle.dispose())
+      scope.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('recovers a failed ownership read once, expires its scope and coalesces an unavailable owner', async () => {
+    vi.useFakeTimers()
+    stubAnimationFrameWindow()
+    const scope = effectScope()
+    const api = createApi({})
+    const { emit, get } = liveEvents(api)
+    const tasks = scope.run(() => [liveTask(api), liveTask(api, 'conversation-b')])!
+    const list = vi.mocked(api.approvals.list)
+    try {
+      await Promise.all(tasks.map(task => task.runSync.refreshActiveConversation()))
+      list.mockClear()
+      get.mockRejectedValueOnce(new Error('Disconnected'))
+      emit('child', 'approval.requested')
+      emit('child', 'message.completed', 2)
+      await vi.advanceTimersByTimeAsync(150)
+      expect(get).toHaveBeenCalledTimes(2)
+      expect(list.mock.calls.map(([input]) => input?.conversationId)).toEqual(['conversation-a'])
+      await vi.advanceTimersByTimeAsync(1000)
+      get.mockRejectedValue(new Error('Unavailable'))
+      emit('child', 'approval.resolved', 3)
+      emit('child', 'run.failed', 4)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(get).toHaveBeenCalledTimes(4)
+      expect(list.mock.calls.map(([input]) => input?.conversationId)).toEqual(['conversation-a', 'conversation-a', 'conversation-b'])
+      expect(tasks.every(task => !task.runSync.runEventBuckets.value.has('child'))).toBe(true)
+    }
+    finally {
+      scope.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('invalidates late lookups and pending notices on reconnect, navigation and last disposal', async () => {
+    vi.useFakeTimers()
+    stubAnimationFrameWindow()
+    const scope = effectScope()
+    const api = createApi({})
+    const { emit, get, listeners, notice } = liveEvents(api)
+    const { lifecycle, session, runSync } = scope.run(() => liveTask(api))!
+    const list = vi.mocked(api.conversations.listTimeline)
+    const late = deferred<LocalRun>()
+    try {
+      await runSync.refreshActiveConversation()
+      get.mockReturnValueOnce(late.promise)
+      emit('child', 'message.completed')
+      notice(1)
+      await lifecycle.refreshRuntimeDependentState(true)
+      expect(list).toHaveBeenCalledTimes(2)
+      late.resolve(run('child', 'conversation-a'))
+      await vi.advanceTimersByTimeAsync(150)
+      expect(list).toHaveBeenCalledTimes(2)
+      emit('child', 'approval.requested', 2)
+      await vi.advanceTimersByTimeAsync(150)
+      expect(get).toHaveBeenCalledTimes(2)
+      expect(list).toHaveBeenCalledTimes(3)
+      await lifecycle.refreshRuntimeDependentState()
+      emit('child', 'approval.resolved', 3)
+      await vi.advanceTimersByTimeAsync(150)
+      expect(get).toHaveBeenCalledTimes(3)
+      expect(list).toHaveBeenCalledTimes(5)
+      notice(2)
+      session.setActiveBranch('another-branch')
+      await runSync.refreshActiveConversation()
+      await vi.advanceTimersByTimeAsync(150)
+      expect(list).toHaveBeenCalledTimes(6)
+      scope.stop()
+      expect(listeners.size).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    finally {
+      scope.stop()
+      vi.useRealTimers()
+    }
+  })
+
   it('refreshes scoped child approvals without adding private child events to the transcript', async () => {
     vi.useFakeTimers()
     stubAnimationFrameWindow()
-    const activeConversationId = ref<string | null>('conversation-a')
-    const activeBranchId = ref<string | null>('branch-conversation-a')
     const approval: LocalApproval = {
       id: 'child-approval',
       runId: 'child-run',
@@ -114,42 +264,37 @@ describe('useChatRunSync', () => {
         : []),
     ], null, [run('run-a', input.conversationId)]) })
     vi.mocked(api.approvals.list).mockImplementation(async scope => pending && scope?.conversationId === 'conversation-a' && scope.branchId === 'branch-conversation-a' ? [approval] : [])
-    const sync = useChatRunSync({
-      activeConversationId,
-      activeBranchId,
-      api,
-      onError: (error) => {
-        throw error
-      },
-    })
+    const { emit } = liveEvents(api)
+    const { session, runSync: sync, lifecycle } = liveTask(api)
     try {
       await sync.refreshActiveConversation()
       expect(sync.approvals.value).toEqual([])
       pending = true
-      sync.handleRunEvent({ ...event('child-run', 1), type: 'approval.requested' })
+      emit('child-run', 'approval.requested')
       await vi.advanceTimersByTimeAsync(100)
       expect(sync.approvals.value).toEqual([approval])
       expect(sync.runs.value.map(run => run.id)).toEqual(['run-a'])
       expect(sync.runEventBuckets.value.has('child-run')).toBe(false)
       published = true
-      sync.handleRunEvent({ ...event('child-run', 2), type: 'message.completed', payload: { content: { text: 'Private event body' } } })
+      emit('child-run', 'message.completed', 2, { content: { text: 'Private event body' } })
       await vi.advanceTimersByTimeAsync(100)
       expect(sync.messages.value.at(-1)?.content).toEqual({ text: 'Published actor answer' })
       expect(sync.runEventBuckets.value.has('child-run')).toBe(false)
       expect(JSON.stringify(sync.messages.value)).not.toContain('Private event body')
-      activeBranchId.value = 'another-branch'
+      session.setActiveBranch('another-branch')
       await sync.refreshActiveConversation()
       expect(sync.approvals.value).toEqual([])
-      activeBranchId.value = 'branch-conversation-a'
+      session.setActiveBranch('branch-conversation-a')
       await sync.refreshActiveConversation()
       expect(sync.approvals.value).toEqual([approval])
       pending = false
-      sync.handleRunEvent({ ...event('child-run', 2), type: 'approval.resolved' })
+      emit('child-run', 'approval.resolved', 3)
       await vi.advanceTimersByTimeAsync(100)
       expect(sync.approvals.value).toEqual([])
       expect(sync.runEventBuckets.value.has('child-run')).toBe(false)
     }
     finally {
+      lifecycle.dispose()
       sync.dispose()
       vi.useRealTimers()
     }
@@ -604,7 +749,7 @@ describe('useChatRunSync', () => {
     finally { sync.dispose() }
   })
 
-  it('reveals the first page before event replay and isolates late events across quick switches', async () => {
+  it('keeps loading until the active event window replays and isolates late events across quick switches', async () => {
     const activeConversationId = ref('a')
     const activeBranchId = ref('branch-a')
     const gates = { a: deferred<void>(), b: deferred<void>() }
@@ -621,19 +766,76 @@ describe('useChatRunSync', () => {
     try {
       const stale = sync.refreshActiveConversation()
       await vi.waitUntil(() => sync.messages.value[0]?.id === 'answer-a')
-      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.isLoadingConversation.value).toBe(true)
       activeConversationId.value = 'b'
       activeBranchId.value = 'branch-b'
       await sync.refreshActiveConversation({ waitForEvents: false })
       gates.a.resolve()
       await stale
       expect(sync.messages.value[0]?.id).toBe('answer-b')
-      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.isLoadingConversation.value).toBe(true)
       expect(sync.runEventBuckets.value.has('a')).toBe(false)
       gates.b.resolve()
-      await vi.waitUntil(() => sync.runEventBuckets.value.has('b'))
+      await vi.waitUntil(() => !sync.isLoadingConversation.value)
       expect(sync.runEventBuckets.value.get('b')?.events).toEqual([event('b', 1)])
       expect(onError).not.toHaveBeenCalled()
+    }
+    finally { sync.dispose() }
+  })
+
+  it('opens a running turn from its summary, appends only new events and still hydrates earlier details', async () => {
+    const active = run('a', 'a')
+    const detail = { ...event('a', 1), type: 'tool.completed', payload: { toolCallId: 'tool', output: 'details' } }
+    const summary = { ...detail, detailDeferred: true as const, payload: { toolCallId: 'tool' } }
+    const suffix = event('a', 2)
+    const opening = deferred<void>()
+    const reads: number[][] = []
+    const api = createApi({ listTimeline: async ({ summarizeActive }) => ({
+      ...timelinePage([], null, [active], summarizeActive ? [summary] : []),
+      eventWindows: [summarizeActive
+        ? { runId: 'a', count: 1, throughSequence: 1, summarized: true }
+        : { runId: 'a', count: 2, throughSequence: 2 }],
+    }) })
+    api.conversations.readEventPage = async ({ afterSequence, throughSequence }) => {
+      reads.push([afterSequence, throughSequence])
+      if (afterSequence === 0)
+        await opening.promise
+      return { events: [detail, suffix].slice(afterSequence, throughSequence), nextSequence: null }
+    }
+    const sync = useChatRunSync({ activeBranchId: ref('branch-a'), activeConversationId: ref('a'), api, onError: vi.fn() })
+    try {
+      await sync.refreshActiveConversation()
+      expect(sync.runEventBuckets.value.get('a')?.events).toEqual([summary])
+      expect(reads).toEqual([])
+      const details = sync.loadActivityDetail([summary])
+      await sync.refreshActiveConversation()
+      expect(sync.runEventBuckets.value.get('a')?.events).toEqual([summary, suffix])
+      const reopened = sync.loadActivityDetail([summary])
+      opening.resolve()
+      await Promise.all([details, reopened])
+      expect(sync.runEventBuckets.value.get('a')?.events).toEqual([detail, suffix])
+      expect(reads).toEqual([[0, 1], [1, 2]])
+    }
+    finally { sync.dispose() }
+  })
+
+  it('exposes the accepted snapshot after a replay error and repairs it on the next refresh', async () => {
+    const api = createApi({ listTimeline: async () => ({
+      ...timelinePage([timelineMessage('answer', 'a', 'branch-a', 1)], null, [run('a', 'a')]),
+      eventWindows: [{ runId: 'a', count: 1, throughSequence: 1 }],
+    }) })
+    const onError = vi.fn()
+    const error = new Error('Event page unavailable')
+    api.conversations.readEventPage = vi.fn().mockRejectedValueOnce(error).mockResolvedValue({ events: [event('a', 1)], nextSequence: null })
+    const sync = useChatRunSync({ activeBranchId: ref('branch-a'), activeConversationId: ref('a'), api, onError })
+    try {
+      await sync.refreshActiveConversation()
+      expect(sync.messages.value[0]?.id).toBe('answer')
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.conversationLoadFailed.value).toBe(false)
+      expect(onError).toHaveBeenCalledWith(error)
+      await sync.refreshActiveConversation()
+      expect(sync.runEventBuckets.value.get('a')?.events).toEqual([event('a', 1)])
     }
     finally { sync.dispose() }
   })
@@ -709,6 +911,53 @@ describe('useChatRunSync', () => {
     }
     finally {
       gate.resolve()
+      sync.dispose()
+    }
+  })
+
+  it('keeps loading covered until running run events load while skipping summarized windows', async () => {
+    const completed = { ...run('run-done', 'conversation-a'), status: 'completed' as const }
+    const running = run('run-active', 'conversation-a')
+    const message = timelineMessage('message-a', running.conversationId, running.branchId, 1, 'assistant')
+    const summaryEvent = { ...event(completed.id, 1), type: 'tool.started' }
+    const toolEvent = { ...event(running.id, 1), type: 'tool.started' }
+    const eventsReady = deferred<void>()
+    const api = createApi({
+      listTimeline: async () => ({
+        ...timelinePage([message], null, [completed, running]),
+        runEvents: [summaryEvent],
+        eventWindows: [
+          { runId: completed.id, throughSequence: 1, count: 1, summarized: true as const },
+          { runId: running.id, throughSequence: 1, count: 1 },
+        ],
+      }),
+    })
+    api.conversations.readEventPage = vi.fn(async () => {
+      await eventsReady.promise
+      return { events: [toolEvent], nextSequence: null }
+    })
+    const sync = useChatRunSync({ activeBranchId: ref(running.branchId), activeConversationId: ref(running.conversationId), api, onError: vi.fn() })
+    const readyWithEvents: boolean[] = []
+    const stop = watch(sync.isLoadingConversation, (loading) => {
+      if (!loading)
+        readyWithEvents.push(sync.runEventBuckets.value.get(running.id)?.events.includes(toolEvent) ?? false)
+    }, { flush: 'sync' })
+    try {
+      await sync.refreshActiveConversation({ waitForEvents: false })
+      expect(sync.isLoadingConversation.value).toBe(true)
+      expect(sync.runEventBuckets.value.get(completed.id)?.events).toEqual([summaryEvent])
+      expect(sync.runEventBuckets.value.get(running.id)?.events ?? []).toEqual([])
+      eventsReady.resolve()
+      await sync.refreshActiveConversation()
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.runEventBuckets.value.get(running.id)?.events).toEqual([toolEvent])
+      expect(readyWithEvents).toEqual([true])
+      expect(api.conversations.readEventPage).toHaveBeenCalledTimes(1)
+      expect(api.conversations.readEventPage).toHaveBeenCalledWith(expect.objectContaining({ runId: running.id }))
+    }
+    finally {
+      eventsReady.resolve()
+      stop()
       sync.dispose()
     }
   })
@@ -1164,6 +1413,62 @@ describe('useChatRunSync', () => {
     sync.dispose()
   })
 })
+
+function liveEvents(api: LocalChatApi, conversationId = 'conversation-a') {
+  const listeners = new Set<Parameters<LocalChatApi['chat']['onRunEvent']>[0]>()
+  const timelines = new Set<Parameters<LocalChatApi['conversations']['onTimelineChanged']>[0]>()
+  const get = vi.fn(async (id: string) => run(id, id === 'outside' ? 'outside' : conversationId))
+  const onRunEvent: LocalChatApi['chat']['onRunEvent'] = (listener) => {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+  Object.assign(api, {
+    artifacts: { onChanged: () => () => {} },
+    changes: { onChanged: () => () => {} },
+    chat: { onRunEvent },
+    runs: { get },
+  })
+  api.conversations.onTimelineChanged = (listener) => {
+    timelines.add(listener)
+    return () => timelines.delete(listener)
+  }
+  return {
+    get,
+    listeners,
+    emit(runId: string, type: string, sequence = 1, payload: LocalRunEvent['payload'] = {}) {
+      for (const listener of listeners)
+        listener({ ...event(runId, sequence), type, payload })
+    },
+    notice(revision: number) {
+      for (const listener of timelines)
+        listener({ sourceId: '00000000-0000-4000-8000-000000000001', revision, conversationId, branchId: `branch-${conversationId}` })
+    },
+  }
+}
+
+function liveTask(api: LocalChatApi, conversationId = 'conversation-a', branchId = `branch-${conversationId}`) {
+  const session = useChatSession()
+  session.acceptTurn(conversationId, branchId)
+  session.replaceBranches([{ conversationId, id: branchId, parentBranchId: null, forkedFromMessageId: null, createdAt: '2026-08-14T00:00:00.000Z' }])
+  const onError = (error: unknown) => {
+    throw error
+  }
+  const runSync = useChatRunSync({ ...session, api, onError })
+  const lifecycle = useTaskLifecycle({
+    api,
+    session,
+    runSync,
+    onError,
+    activeConversation: ref(null),
+    clearError: () => {},
+    refreshBranches: async () => {},
+    restoreScopeModel: () => {},
+    taskIndex: { initialize: async () => {} },
+    taskModels: { currentSelection: () => null },
+    workspacePersistence: { restorationState: ref('ready' as const), restore: async () => true },
+  })
+  return { lifecycle, runSync, session }
+}
 
 function createApi(options: {
   listTimeline?: LocalChatApi['conversations']['listTimeline']

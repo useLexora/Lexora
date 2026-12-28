@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { BuddyRunEvent } from './BuddyRunEvent'
 import type { RunEventCheckpoint, RunEventRecoveryRun } from './RunEventRecovery'
 import { z } from 'zod'
@@ -109,11 +109,31 @@ type ApprovalRequestProjection = z.infer<typeof approvalRequestPayloadSchema>
 type ApprovalResolutionProjection = z.infer<typeof approvalResolutionPayloadSchema>
 type UsageProjection = z.infer<typeof usageEventPayloadSchema>
 
+const insertRunEvent = `
+  INSERT INTO run_events (run_id, sequence, event_type, payload_json, created_at)
+  VALUES (?, ?, ?, ?, ?)
+`
+
+function prepareFactChecks(database: DatabaseSync) {
+  return {
+    findRun: database.prepare('SELECT execution_kind AS kind FROM runs WHERE id = ?'),
+    findMessage: database.prepare('SELECT 1 FROM messages WHERE id = ?'),
+    findApproval: database.prepare('SELECT run_id AS runId, status FROM approvals WHERE id = ?'),
+    findUsageById: database.prepare('SELECT 1 FROM usage_records WHERE id = ?'),
+    findUsageBySource: database.prepare('SELECT 1 FROM usage_records WHERE run_id = ? AND source_entry_id = ? AND purpose = ?'),
+  }
+}
+
 export class RunEventProjector {
   readonly #database: DatabaseSync
+  readonly #mailbox: ReturnType<typeof createMailboxRepository>
+  #factChecks?: ReturnType<typeof prepareFactChecks>
+  #insertEvent?: StatementSync
+  #replayEvent?: StatementSync
 
   constructor(database: DatabaseSync) {
     this.#database = database
+    this.#mailbox = createMailboxRepository(database)
   }
 
   append(events: readonly BuddyRunEvent[]): number {
@@ -163,8 +183,7 @@ export class RunEventProjector {
   rebuild(runId: string, events: readonly BuddyRunEvent[], checkpoint?: RunEventCheckpoint | null): number {
     return withTransaction(this.#database, () => {
       this.#invalidateCheckpointRows(runId)
-      const mailbox = createMailboxRepository(this.#database)
-      mailbox.resetOwnedFacts(runId)
+      this.#mailbox.resetOwnedFacts(runId)
       const executionKind = readExecutionKind(this.#database, runId)
       const messageIds = new Set<string>()
       for (const event of events) {
@@ -235,28 +254,20 @@ export class RunEventProjector {
 
   validateNewFacts(events: readonly BuddyRunEvent[]): void {
     const runId = events[0]!.runId
-    if (!this.#runExists(runId))
+    this.#factChecks ??= prepareFactChecks(this.#database)
+    const { findRun, findMessage, findApproval, findUsageById, findUsageBySource } = this.#factChecks
+    const run = findRun.get(runId) as { kind: string } | undefined
+    if (!run)
       throw new Error(`Lexora Buddy run event conflicts with storage: ${runId}`)
 
     const messageIds = new Set<string>()
     const approvalStates = new Map<string, ApprovalFactState>()
     const usageRecordIds = new Set<string>()
     const usageSourceKeys = new Set<string>()
-    const findMessage = this.#database.prepare('SELECT 1 FROM messages WHERE id = ?')
-    const findApproval = this.#database.prepare(`
-      SELECT run_id AS runId, status FROM approvals WHERE id = ?
-    `)
-    const findUsageById = this.#database.prepare('SELECT 1 FROM usage_records WHERE id = ?')
-    const findUsageBySource = this.#database.prepare(`
-      SELECT 1 FROM usage_records
-      WHERE run_id = ? AND source_entry_id = ? AND purpose = ?
-    `)
-    const mailbox = createMailboxRepository(this.#database)
-    mailbox.validateNewFacts(events)
-    const executionKind = readExecutionKind(this.#database, runId)
+    this.#mailbox.validateNewFacts(events)
     for (const event of events) {
       const parsed = parseProductMessage(event)
-      const message = parsed && isPublicMessage(executionKind, parsed) ? parsed : null
+      const message = parsed && isPublicMessage(run.kind, parsed) ? parsed : null
       if (message && (messageIds.has(message.messageId) || findMessage.get(message.messageId))) {
         throw new Error(
           `Lexora Buddy ${message.conflictKind} message conflicts with storage: ${message.messageId}`,
@@ -304,18 +315,17 @@ export class RunEventProjector {
   }
 
   #project(event: BuddyRunEvent, mode: 'append' | 'rebuild' | 'new' = 'append'): number {
-    const result = this.#database.prepare(`
-      INSERT INTO run_events (run_id, sequence, event_type, payload_json, created_at)
-      VALUES (?, ?, ?, ?, ?)
-      ${mode === 'new' ? '' : 'ON CONFLICT (run_id, sequence) DO NOTHING'}
-    `).run(
+    const insert = mode === 'new'
+      ? this.#insertEvent ??= this.#database.prepare(insertRunEvent)
+      : this.#replayEvent ??= this.#database.prepare(`${insertRunEvent} ON CONFLICT (run_id, sequence) DO NOTHING`)
+    const result = insert.run(
       event.runId,
       event.sequence,
       event.type,
       JSON.stringify(event.payload),
       event.createdAt,
     )
-    createMailboxRepository(this.#database).project(event)
+    this.#mailbox.project(event)
     projectRunStatus(this.#database, event, mode === 'rebuild' ? 'rebuild' : 'append')
     projectProductMessage(this.#database, event, mode === 'rebuild' ? 'rebuild' : 'append')
     projectConversationPublication(this.#database, event)
@@ -323,10 +333,6 @@ export class RunEventProjector {
     projectApprovalResolution(this.#database, event)
     projectUsage(this.#database, event)
     return Number(result.changes)
-  }
-
-  #runExists(runId: string): boolean {
-    return this.#database.prepare('SELECT 1 FROM runs WHERE id = ?').get(runId) !== undefined
   }
 }
 

@@ -458,25 +458,31 @@ export class ArtifactService {
     }, batch)
   }
 
-  listConversationArtifacts(
-    conversationId: string,
-    limit = BUDDY_ARTIFACT_COUNT_LIMIT,
-  ): ArtifactResource[] {
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > BUDDY_ARTIFACT_COUNT_LIMIT)
-      throw new ArtifactError('VALIDATION_FAILED')
-    return this.#repository.listForConversation(conversationId)
-      .slice(-limit)
-      .reverse()
-      .map(toArtifactResource)
+  listRecentArtifactLocations(conversationId: string): ConversationArtifactLocation[] {
+    return this.#repository.listRecentForConversation(conversationId, BUDDY_ARTIFACT_COUNT_LIMIT)
+      .map(artifact => this.#artifactLocation(artifact))
+  }
+
+  resolveConversationArtifactLocations(conversationId: string, ids: readonly string[]): ConversationArtifactLocation[] {
+    const records = new Map(this.#repository.listForConversation(conversationId, ids).map(record => [record.id, record]))
+    return ids.map((id) => {
+      const artifact = records.get(id)
+      if (!artifact || artifact.conversationId !== conversationId)
+        throw new ArtifactError('ARTIFACT_NOT_FOUND')
+      return this.#artifactLocation(artifact)
+    })
   }
 
   resolveConversationArtifactLocation(
     conversationId: string,
     artifactId: string,
   ): ConversationArtifactLocation {
-    const artifact = this.#requireConversationArtifact(conversationId, artifactId)
+    return this.#artifactLocation(this.#requireConversationArtifact(conversationId, artifactId))
+  }
+
+  #artifactLocation(artifact: ArtifactRecord): ConversationArtifactLocation {
     const linuxSnapshot = artifact.kind === 'file'
-      && dirname(artifact.directoryRoot) === this.#paths?.conversationArtifactsDirectory(conversationId)
+      && dirname(artifact.directoryRoot) === this.#paths?.conversationArtifactsDirectory(artifact.conversationId)
       && basename(artifact.directoryRoot) === `linux-${artifact.directoryGrantId}`
       && dirname(artifact.currentPath) === artifact.directoryRoot
     return {
@@ -587,16 +593,21 @@ export class ArtifactService {
   ): Promise<{ images: ImageContent[], records: ArtifactRecord[] }> {
     if (!access)
       throw new ArtifactError('DIRECTORY_NOT_AUTHORIZED')
-    const available = this.#repository.listForConversation(conversationId)
-      .filter(record => record.kind === 'file' && record.mimeType.startsWith('image/'))
-    const selected = ids === undefined
-      ? available.slice(-1)
-      : ids.map(id => this.#requireConversationArtifact(conversationId, id))
-          .filter((artifact) => {
-            if (artifact.kind !== 'file' || !artifact.mimeType.startsWith('image/'))
-              throw new ArtifactError('ARTIFACT_NOT_FOUND')
-            return true
-          })
+    const available = this.#repository.listForConversation(conversationId, ids)
+      .filter(record => record.conversationId === conversationId && record.kind === 'file' && record.mimeType.startsWith('image/'))
+    let selected: ArtifactRecord[]
+    if (ids === undefined) {
+      selected = available.slice(-1)
+    }
+    else {
+      const byId = new Map(available.map(record => [record.id, record]))
+      selected = ids.map((id) => {
+        const artifact = byId.get(id)
+        if (!artifact)
+          throw new ArtifactError('ARTIFACT_NOT_FOUND')
+        return artifact
+      })
+    }
     const images = await Promise.all(selected.map(async (artifact): Promise<ImageContent> => {
       access.signal?.throwIfAborted()
       const location = await resolveGrantedPath(access.grants, resolve(access.cwd, artifact.currentPath), 'existing')

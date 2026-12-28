@@ -59,7 +59,16 @@ export interface ProviderModelStateRecord {
   updatedAt: string
 }
 
+interface ProviderModelCount {
+  providerId: string
+  type: ProviderModelType
+  total: number
+  enabledAvailable: number
+}
+
 export interface ProviderModelStateRepository {
+  countByType: () => ProviderModelCount[]
+  listIds: (providerId: string) => string[]
   find: (providerId: string, modelId: string) => ProviderModelStateRecord | null
   list: (providerId?: string) => ProviderModelStateRecord[]
   remove: (providerId: string, modelId: string) => boolean
@@ -115,6 +124,12 @@ export function createProviderModelStateRepository(
     WHERE provider_id = ?
     ORDER BY display_name, model_id
   `)
+  const counts = database.prepare(`
+    SELECT provider_id AS providerId, COALESCE(type_override, model_type) AS type,
+      COUNT(*) AS total, COUNT(*) FILTER (WHERE enabled = 1 AND available = 1) AS enabledAvailable
+    FROM provider_model_states GROUP BY provider_id, COALESCE(type_override, model_type)
+  `)
+  const ids = database.prepare('SELECT model_id FROM provider_model_states WHERE provider_id = ?')
   const remove = database.prepare(`
     DELETE FROM provider_model_states WHERE provider_id = ? AND model_id = ?
   `)
@@ -199,6 +214,12 @@ export function createProviderModelStateRepository(
   }
 
   return {
+    countByType() {
+      return counts.all() as unknown as ProviderModelCount[]
+    },
+    listIds(providerId) {
+      return ids.all(providerId).map(row => row.model_id as string)
+    },
     find(providerId, modelId) {
       const row = find.get(providerId, modelId) as ProviderModelStateRow | undefined
       return row ? toProviderModelState(row) : null

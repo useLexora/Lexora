@@ -277,7 +277,7 @@ onBeforeUnmount(clearOutlineHighlight)
     </div>
     <BuddyChatOutline
       :key="`${conversationId}:${activeBranchId}`"
-      :active-message-id="activeOutlineMessageId"
+      :active-message-id="highlightedOutlineMessageId ?? activeOutlineMessageId"
       :failed="outlineFailed"
       :is-loading="outlineLoading"
       :items="outlineItems"

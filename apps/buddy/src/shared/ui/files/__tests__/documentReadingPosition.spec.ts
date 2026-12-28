@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  PREVIEW_READING_ANCHOR,
   alignOutlineHeadingTops,
   normalizeHeadingText,
+  PREVIEW_READING_ANCHOR,
   resolveActiveHeadingIndex,
   resolvePreviewScrollTopForLine,
   resolvePreviewSourceLine,
@@ -90,6 +90,13 @@ describe('markdown preview reading position mapping', () => {
     expect(resolvePreviewSourceLine({ scrollTop: 1_992, maxTop, textLineCount, outline, headingTops })).toBe(61)
     expect(resolvePreviewSourceLine({ scrollTop: maxTop, maxTop, textLineCount, outline, headingTops })).toBe(textLineCount)
     expect(resolvePreviewSourceLine({ scrollTop: 500, maxTop, textLineCount, outline, headingTops: [] })).toBeNull()
+  })
+
+  it('keeps the heading after a reflow rounds its fractional scroll position to a CSS pixel', () => {
+    const layout = { outline, maxTop, textLineCount, headingTops: [20, 492.15625, 1_000] }
+    const scrollTop = Math.round(resolvePreviewScrollTopForLine({ ...layout, line: 21 })!)
+    expect(resolvePreviewSourceLine({ ...layout, scrollTop })).toBe(21)
+    expect(resolvePreviewSourceLine({ ...layout, scrollTop: scrollTop - 1 })).toBe(20)
   })
 
   it('round trips line targets through preview scroll', () => {

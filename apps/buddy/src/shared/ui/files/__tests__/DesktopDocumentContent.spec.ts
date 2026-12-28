@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import type { App, ShallowRef } from 'vue'
-import type { FileDocumentMode } from '../fileDocumentPresentation'
 import type { DocumentReadingPosition } from '../DesktopDocumentContent.vue'
+import type { FileDocumentMode } from '../fileDocumentPresentation'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, shallowReactive, shallowRef } from 'vue'
-import { resolvePreviewScrollTopForLine } from '../documentReadingPosition'
 import DesktopDocumentContent from '../DesktopDocumentContent.vue'
+import { resolvePreviewScrollTopForLine } from '../documentReadingPosition'
 
 const markdownControl = vi.hoisted(() => ({
   defer: false,
@@ -24,10 +24,11 @@ vi.mock('@/shared/ui/markdown/DesktopMarkdownContent.vue', async () => {
       props: ['content'],
       setup(props) {
         const ready = shallowRef(!markdownControl.defer)
-        if (!ready.value)
+        if (!ready.value) {
           markdownControl.triggers.push(() => {
             ready.value = true
           })
+        }
         return () => {
           if (!ready.value)
             return h('div', { class: 'markdown-stub' })
@@ -35,7 +36,7 @@ vi.mock('@/shared/ui/markdown/DesktopMarkdownContent.vue', async () => {
           const headings = []
           let line = 1
           for (const raw of lines) {
-            const match = /^#{1,6}\s+(.*)$/.exec(raw)
+            const match = /^#{1,6}\s+(\S.*)$/.exec(raw)
             if (match)
               headings.push(h('h2', { 'data-line': line }, match[1]))
             line += 1
@@ -270,7 +271,7 @@ function expectedTarget(line: number, geometry: Geometry, outlineLines = HEADING
   })
 }
 
-describe('DesktopDocumentContent reading position', () => {
+describe('desktopDocumentContent reading position', () => {
   it('maps the scrolled preview to the source line and jumps without losing the preview position', async () => {
     const geometry: Geometry = { shiftAfterLine: Infinity, shift: 0, heightOverride: null }
     const mounted = mountDocument({ mode: 'preview' })
@@ -407,12 +408,33 @@ describe('DesktopDocumentContent reading position', () => {
     geometry.shiftAfterLine = 21
     geometry.shift = 400
     geometry.heightOverride = null
+    root.dispatchEvent(new Event('load'))
     await stepFramesWithRender(40)
 
     const target = expectedTarget(75, geometry)
     expect(target).toBeGreaterThan(1_800)
     expect(root.scrollTop).toBeCloseTo(target!, 1)
     expect(mounted.position.scrollTop).toBeCloseTo(target!, 1)
+  })
+
+  it('keeps an unreachable saved offset until late content makes it reachable', async () => {
+    const geometry: Geometry = { shiftAfterLine: Infinity, shift: 0, heightOverride: 1_200 }
+    const mounted = mountDocument({ position: { scrollTop: 1_500 } })
+    await settleTicks()
+    const root = mounted.article()!
+    decorate(root, geometry)
+    await stepFramesWithRender(40)
+    expect(root.scrollTop).toBe(800)
+    expect(mounted.position.scrollTop).toBe(1_500)
+
+    geometry.heightOverride = null
+    root.dispatchEvent(new Event('load'))
+    await stepFramesWithRender(2)
+    expect(root.scrollTop).toBe(1_500)
+    await userScroll(root, 500)
+    root.dispatchEvent(new Event('load'))
+    await stepFramesWithRender(2)
+    expect(root.scrollTop).toBe(500)
   })
 
   it('delivers the pending line to the default source editor once it becomes ready', async () => {
@@ -465,6 +487,22 @@ describe('document outline navigation', () => {
     expect(target).toBeGreaterThan(500)
     expect(root.scrollTop).toBeCloseTo(target, 1)
     expect(mounted.headings.at(-1)).toBe(2)
+  })
+
+  it('uses a preview outline jump instead of the entry line when going straight back to edit', async () => {
+    const mounted = mountDocument({ mode: 'source', activeLine: 21 })
+    mounted.mode.value = 'preview'
+    await settleTicks()
+    const root = mounted.article()!
+    decorate(root, { shiftAfterLine: Infinity, shift: 0, heightOverride: null })
+    await stepFramesWithRender(2)
+    expect(mounted.document()?.revealLine(81)).toBe(true)
+    root.dispatchEvent(new Event('scroll'))
+    await settleTicks()
+    expect(mounted.headings.at(-1)).toBe(4)
+    mounted.mode.value = 'edit'
+    await settleTicks()
+    expect(mounted.jumpLines).toEqual([81])
   })
 
   it('reports the active heading for the source line in source and edit modes', async () => {

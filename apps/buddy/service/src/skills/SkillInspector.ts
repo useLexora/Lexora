@@ -172,7 +172,7 @@ export class SkillInspector {
         allowedRoot = await requireSkillPath(directory.canonicalRoot, sourceRoot)
     }
     else {
-      const record = this.#options.repository.list().find(record => record.id === id)
+      const record = this.#options.repository.findById(id)
       if ((!record && entry.managedBy === 'user') || (record?.spaceId && record.spaceId !== spaceId))
         throw new SkillError('SKILL_NOT_FOUND')
       if (record) {
@@ -213,7 +213,7 @@ export class SkillInspector {
       await this.#options.plugins.assertCurrent(target.skill, false)
     }
     else if (target.skill.managedBy !== 'directory') {
-      const record = this.#options.repository.list().find(record => record.id === target.skill.id)
+      const record = this.#options.repository.findById(target.skill.id)
       if ((record?.path ?? null) !== target.installationPath)
         throw new SkillError('SKILL_CHANGED')
     }

@@ -1,3 +1,4 @@
+import { isMarkdownFile } from '@/shared/ui/files/fileDocumentPresentation'
 import { extractMarkdownHeadings } from '@/shared/ui/markdown/markdownOutline'
 import ScriptOutlineWorker from './scriptOutline.worker?worker'
 
@@ -11,7 +12,7 @@ export interface FileSymbol {
 }
 
 export function hasOutline(path: string) {
-  return /\.(?:m(?:d|arkdown)|[cm]?[jt]s|[jt]sx|java)$/i.test(path)
+  return isMarkdownFile(path) || /\.(?:[cm]?[jt]s|[jt]sx|java)$/i.test(path)
 }
 
 function markdownOutline(text: string): FileSymbol[] {
@@ -20,8 +21,8 @@ function markdownOutline(text: string): FileSymbol[] {
     name: heading.text,
     depth: heading.depth,
     line: heading.line,
-    column: 1,
-    length: heading.text.length,
+    column: heading.column,
+    length: heading.length,
   }))
 }
 
@@ -66,7 +67,7 @@ async function javaOutline(text: string): Promise<FileSymbol[]> {
 
 export async function readFileOutline(path: string, source: string, signal: AbortSignal): Promise<FileSymbol[]> {
   const text = source.replace(/\r\n?/g, '\n')
-  if (/\.(?:md|markdown)$/i.test(path))
+  if (isMarkdownFile(path))
     return markdownOutline(text)
   if (/\.java$/i.test(path))
     return javaOutline(text)

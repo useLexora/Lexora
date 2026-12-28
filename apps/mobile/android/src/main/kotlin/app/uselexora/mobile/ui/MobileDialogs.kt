@@ -748,7 +748,7 @@ private class SkinnedComponentDialog(
             }
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
-        val composeView = ComposeView(hostActivity).apply {
+        val composeView = ComposeView(context).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 content { if (isShowing) runCatching { dismiss() } }

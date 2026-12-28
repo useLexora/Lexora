@@ -11,15 +11,14 @@ export function registerMcpConnectorRpc(
 ): () => void {
   const disposers: Array<() => void> = []
 
-  disposers.push(registerRuntimeRequest(rpc, connectorsRpc.list, () => {
-    return service.list().map(record => toPublicConnector(record, service.state(record.id)))
-  }))
+  const list = () => service.listWithState().map(({ record, runtime }) => toPublicConnector(record, runtime))
+  disposers.push(registerRuntimeRequest(rpc, connectorsRpc.list, list))
   disposers.push(registerRuntimeRequest(rpc, connectorsRpc.upsert, async (input) => {
     await service.save({
       config: { ...input.config, credentialRef: null },
       credential: input.credential,
     })
-    return service.list().map(record => toPublicConnector(record, service.state(record.id)))
+    return list()
   }))
   disposers.push(registerRuntimeRequest(rpc, connectorsRpc.remove, async (input) => {
     await service.remove(input.connectorId)

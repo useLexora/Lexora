@@ -5,6 +5,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import nodeRuntime from '../../../apps/buddy/platform/native/nodeRuntime.json' with { type: 'json' }
 import { createReleaseSet, hashReleaseFile, readReleaseSet, WINDOWS_DESKTOP_FILENAME, windowsDesktopIdentity } from '../../../apps/buddy/platform/service/releaseSet.ts'
+import { buildDockTile, signDockTile } from './macos-dock.mjs'
 import { resolveBuildTarget } from './targets.mjs'
 
 export async function writeFileInventory(directory, output, excluded = []) {
@@ -72,6 +73,8 @@ function packagedResourcesRoot(context) {
 export async function packageDesktopService(context) {
   const source = join(context.packager.projectDir, '.output/build/service')
   await cp(source, join(packagedResourcesRoot(context), 'lexora-service'), { recursive: true, verbatimSymlinks: true })
+  if (context.electronPlatformName === 'darwin')
+    buildDockTile(resolve(packagedResourcesRoot(context), '../..'), resolveBuildTarget(), context.packager.appInfo)
   if (context.electronPlatformName !== 'win32')
     await writePackagedReleaseSet(context)
 }
@@ -87,6 +90,7 @@ export async function signMacosReleaseSet(options, packager) {
   const require = createRequire(fileURLToPath(new URL('../../../apps/buddy/package.json', import.meta.url)))
   const builder = createRequire(require.resolve('electron-builder'))
   const { sign } = builder('app-builder-lib/out/codeSign/macCodeSign.js')
+  signDockTile(options)
   await sign(options)
   await writePackagedReleaseSet({ appOutDir: dirname(options.app), packager })
   await sign({ ...options, preAutoEntitlements: false, binaries: [], ignore: [path => resolve(path) !== resolve(options.app)] })

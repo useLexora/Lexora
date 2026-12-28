@@ -40,6 +40,7 @@ class NetworkSession extends EventEmitter implements BrowserSecuritySession {
     return new Promise((resolve) => {
       if (this.headersReceived) {
         this.headersReceived({
+          id: 1,
           webContentsId,
           url: 'https://example.test/data',
           resourceType: 'xhr',

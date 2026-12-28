@@ -270,7 +270,7 @@ async function checkedTurns(overrides: Partial<InputModel> = {}, open = openBudd
     return { runId, completion: Promise.resolve(run) }
   } }
   const recovery = new BuddySessionRecoveryService({ attachments, conversations, models, runs, runInputs, usage: createUsageRepository(database) })
-  const tree = new BuddyConversationTree({ threads: createThreadBindingRepository(database), conversationsDirectory: paths.conversationsDirectory, conversations, runs, recovery, repository: createConversationTreeRepository(database) })
+  const tree = new BuddyConversationTree({ threads: createThreadBindingRepository(database), conversationsDirectory: paths.conversationsDirectory, runs, recovery, repository: createConversationTreeRepository(database) })
   const providers: RuntimeModelProvider = { executionModels: models, getDefaultModel: async () => ({ modelId: model.id, providerId: model.provider, reasoning: null, serviceTier: null }) }
   const turns = new ChatTurnService({
     definitions: new BuddyDefinitionResolver({ buddies: createBuddyRepository(database), members: createConversationMemberRepository(database), providers }),
@@ -810,6 +810,13 @@ describe('composer resource import', () => {
     const filtered = await fixture.service.listSources({ ...scope, query: 'Image #2' })
     expect(filtered.files).toHaveLength(1)
     expect(filtered.files[0]).toMatchObject({ label: '[Image #2]', source: { messageId: 'images', resourceId: 'first-image' }, history: { messageNumber: 2 } })
+    const edited = { ...createBuddyUserContent('Edited'), panelResourceIds: ['first-image', 'second-image'] }
+    expect(await resolveInputs(fixture.service, 'new-input', edited, { ...scope, editMessageId: 'images' })).toEqual([
+      { resourceId: 'first-image', attachmentId: 'first-image' },
+      { resourceId: 'second-image', attachmentId: 'second-image' },
+    ])
+    await expect(fixture.service.resolveInput('new-input', edited, { ...scope, editMessageId: 'first' })).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+    await expect(fixture.service.resolveInput('new-input', edited, scope)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
     const selected = await fixture.service.selectSource({ draftId: 'draft', resourceId: 'selected-image', source: filtered.files[0]!.source })
     expect(await resolveInputs(fixture.service, 'draft', { ...createBuddyUserContent(), panelResourceIds: [selected.resourceId] }, scope)).toEqual([{ resourceId: selected.resourceId, attachmentId: 'first-image' }])
   })
@@ -1040,6 +1047,33 @@ describe('composer resource import', () => {
       await expect(fixture.service.selectSource({ draftId: scope.draftId, resourceId: 'revoked', source: option.source })).resolves.toMatchObject({ resourceId: 'old-result' })
       expect((await fixture.artifacts.readText(artifact!.id)).text).toBe('old output')
     }
+  })
+
+  it('fills the recent artifact window past missing paths without widening its catalogue or losing late matches', async () => {
+    const f = await setup()
+    const conversationId = 'conversation-1'
+    const branchId = 'branch-1'
+    const createdAt = '2026-09-06T00:00:00.000Z'
+    f.conversations.create({ id: conversationId, branchId, createdAt, approvalPolicy: 'policy', executionProfile: 'workspace_write', title: null, spaceId: null })
+    f.run()
+    const repository = createArtifactRepository(f.database)
+    const ids: string[] = []
+    for (let i = 0; i <= 512; i++) {
+      const id = `file-${String(i).padStart(3, '0')}`
+      const name = `${id}.txt`
+      const currentPath = join(f.root, name)
+      repository.save({ id, conversationId, directoryGrantId: conversationId, directoryRoot: f.root, name, currentPath, relativePath: name, kind: 'file', sizeBytes: 1, mimeType: 'text/plain', createdAt, updatedAt: createdAt, sourceArtifactId: null })
+      if (i <= 1 || i >= 475) {
+        ids.push(id)
+        if (i !== 512 && i !== 507)
+          await writeFile(currentPath, 'a')
+      }
+    }
+    f.publish({ runId: 'run-1', createdAt, sequence: 1, type: 'output.produced', payload: { artifactIds: ids, sourceToolCallId: 'call', sourceToolName: 'present' } })
+    const list = async (query: string) => (await f.service.listSources({ conversationId, branchId, spaceId: null, draftId: 'draft', query })).files.map(option => option.name)
+    expect(await list('file-')).toEqual(ids.slice(2).reverse().filter(id => id !== 'file-507' && id !== 'file-512').slice(0, 32).map(id => `${id}.txt`))
+    expect(await list('FILE-001')).toEqual(['file-001.txt'])
+    expect(await list('file-000')).toEqual([])
   })
 
   it.each(['conversation', 'space', 'space-with-primary'])('keeps owned Artifacts and historical inputs available in %s', async (owner) => {
@@ -1640,7 +1674,17 @@ describe('composer resource import', () => {
       now: new Date().toISOString(),
       scope: { kind: 'global' },
     })
+    const recovery: ComposerResourceChange[] = []
+    service.onDidChange(event => recovery.push(event))
     service.recoverInterruptedImports([unavailable!.attachmentId])
+    service.recoverInterruptedImports([unavailable!.attachmentId])
+    expect(recovery).toMatchObject([{
+      reason: 'recovery',
+      resources: [
+        { draftId: 'draft-1', resourceId: 'interrupted', state: 'failed', kind: 'changed' },
+        { draftId: 'draft-1', resourceId: 'unavailable', state: 'failed', kind: 'changed' },
+      ],
+    }])
     expect(service.list('draft-1')).toEqual(expect.arrayContaining([
       retained,
       orphan,

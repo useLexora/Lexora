@@ -37,7 +37,6 @@ export class ComposerResourceConflictError extends Error {}
 
 export function createComposerResourceRepository(database: DatabaseSync) {
   const find = database.prepare('SELECT * FROM composer_resources WHERE id = ?')
-  const listAll = database.prepare('SELECT * FROM composer_resources ORDER BY created_at, id')
   const list = database.prepare('SELECT * FROM composer_resources WHERE draft_id = ? ORDER BY created_at, id')
   const remove = database.prepare('DELETE FROM composer_resources WHERE id = ? AND draft_id = ?')
   const insert = database.prepare(`
@@ -123,8 +122,21 @@ export function createComposerResourceRepository(database: DatabaseSync) {
       const row = find.get(id) as ComposerResourceRow | undefined
       return row ? toResource(row) : null
     },
-    listAll(): ComposerResourceRecord[] {
-      return (listAll.all() as unknown as ComposerResourceRow[]).map(toResource)
+    listRecoveryTargets(unavailableAttachmentIds: readonly string[]): ComposerResourceRecord[] {
+      const targets = database.prepare(`SELECT * FROM composer_resources
+        WHERE state = 'importing' OR (state = 'ready' AND attachment_id IN (SELECT value FROM json_each(?)))
+        ORDER BY created_at, id`)
+      return (targets.all(JSON.stringify(unavailableAttachmentIds)) as unknown as ComposerResourceRow[]).map(toResource)
+    },
+    listByIds(ids: readonly string[]): ComposerResourceRecord[] {
+      if (!ids.length)
+        return []
+      const byId = database.prepare('SELECT * FROM composer_resources WHERE id IN (SELECT value FROM json_each(?)) ORDER BY created_at, id')
+      return (byId.all(JSON.stringify(ids)) as unknown as ComposerResourceRow[]).map(toResource)
+    },
+    listBefore(cutoff: string): ComposerResourceRecord[] {
+      const stale = database.prepare('SELECT * FROM composer_resources WHERE created_at < ? ORDER BY created_at, id')
+      return (stale.all(cutoff) as unknown as ComposerResourceRow[]).map(toResource)
     },
     listForDraft(draftId: string): ComposerResourceRecord[] {
       return (list.all(draftId) as unknown as ComposerResourceRow[]).map(toResource)

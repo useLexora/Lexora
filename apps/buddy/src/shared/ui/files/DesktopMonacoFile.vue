@@ -8,6 +8,7 @@ import { loadDesktopMonaco, observeDesktopMonacoTheme } from '@/shared/ui/monaco
 import { monacoFileLanguage } from '@/shared/ui/monaco/monacoFileLanguage'
 import { revealMonacoQuote } from '@/shared/ui/selection/revealMonacoQuote'
 import { registerMonacoResourceQuote } from '@/shared/ui/selection/useMonacoResourceQuote'
+import { monacoReadingLine, restoreReadingLine } from './monacoReadingLine'
 
 const props = defineProps<{ text: string, path: string, wrap: boolean, viewState?: Monaco.editor.ICodeEditorViewState | null, language: 'zh-CN' | 'en-US', quoteSource?: BuddyTextQuote['source'], prepareQuote?: PrepareResourceQuote }>()
 const emit = defineEmits<{ viewState: [state: Monaco.editor.ICodeEditorViewState | null], line: [line: number] }>()
@@ -17,8 +18,7 @@ function revealLine(line: number) {
   const current = activeEditor.value
   if (!current)
     return false
-  current.revealLineNearTop(line, 1 as Monaco.editor.ScrollType)
-  current.setPosition({ lineNumber: line, column: 1 })
+  restoreReadingLine(current, line)
   emit('line', line)
   return true
 }
@@ -78,13 +78,10 @@ watch(container, async (element, _previous, onCleanup) => {
     if (props.quoteSource && props.prepareQuote)
       registerMonacoResourceQuote(editor, { label: () => t('desktop.chat.quoteSelection'), source: () => props.quoteSource!, prepare: (...args) => props.prepareQuote?.(...args) ?? null })
     activeEditor.value = editor
-    stopCursor = editor.onDidChangeCursorPosition(event => emit('line', event.position.lineNumber))
     const createdEditor = editor
-    stopScroll = editor.onDidScrollChange(() => {
-      const visible = createdEditor.getVisibleRanges()[0]?.startLineNumber
-      if (typeof visible === 'number')
-        emit('line', visible)
-    })
+    const updateLine = () => emit('line', monacoReadingLine(createdEditor))
+    stopCursor = editor.onDidChangeCursorPosition(updateLine)
+    stopScroll = editor.onDidScrollChange(updateLine)
     stopTheme = observeDesktopMonacoTheme(monaco, editor)
     stopUpdates = watch(() => [props.text, props.path, props.wrap] as const, ([text, path, wrap], previous) => {
       if (!editor || !model)
@@ -98,7 +95,7 @@ watch(container, async (element, _previous, onCleanup) => {
     }, { immediate: true })
     if (props.viewState)
       editor.restoreViewState(props.viewState)
-    emit('line', editor.getPosition()?.lineNumber ?? 1)
+    updateLine()
   }
   catch {
     dispose()

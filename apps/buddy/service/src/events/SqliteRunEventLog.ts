@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { AppendBuddyRunEventInput, BuddyRunEvent, ListBuddyRunEventsOptions } from './BuddyRunEvent'
 import type { RunEventMaintenanceOptions } from './RunEventMaintenanceService'
 import type { RunEventLogPort } from './RunEventPorts'
@@ -35,6 +35,7 @@ export class SqliteRunEventLog implements RunEventLogPort {
   readonly #onFatalFailure?: SqliteRunEventLogOptions['onFatalFailure']
   readonly onDidCommit: RunEventLogPort['onDidCommit']
   readonly onDidQuarantine = this.#quarantineChanges.event
+  #checkSequences?: StatementSync
   #closed = false
   #closePromise: Promise<void> | undefined
   #failure: RunEventDatabaseError | null = null
@@ -212,14 +213,19 @@ export class SqliteRunEventLog implements RunEventLogPort {
   }
 
   #assertSequences(runIds: readonly string[]): void {
-    const invalid = this.#database.prepare(`SELECT 1 FROM runs WHERE id = ? AND (${invalidSequence})`)
-    const unsupported = this.#database.prepare('SELECT 1 FROM run_events WHERE run_id = ? AND format_version != 1 LIMIT 1')
-    for (const runId of new Set(runIds)) {
-      if (invalid.get(runId, Number.MAX_SAFE_INTEGER))
-        throw new Error('Run event sequence is unverified or inconsistent')
-      if (unsupported.get(runId))
-        throw new Error('Run event format is not supported')
-    }
+    this.#checkSequences ??= this.#database.prepare(`
+      SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM runs WHERE runs.id = requested.value AND (${invalidSequence})) THEN 'sequence'
+        WHEN EXISTS (SELECT 1 FROM run_events WHERE run_id = requested.value AND format_version != 1) THEN 'format'
+      END AS failure
+      FROM json_each(?) AS requested
+      WHERE failure IS NOT NULL ORDER BY requested.key LIMIT 1
+    `)
+    const result = this.#checkSequences.get(Number.MAX_SAFE_INTEGER, JSON.stringify([...new Set(runIds)]))
+    if (result?.failure === 'sequence')
+      throw new Error('Run event sequence is unverified or inconsistent')
+    if (result?.failure === 'format')
+      throw new Error('Run event format is not supported')
   }
 
   #execute<T>(runId: string, operation: RunEventDatabaseError['operation'], callback: () => T, committedRead = true): T {

@@ -1,8 +1,9 @@
-import type { SshConnectionError, SshHost, SshHostChange } from '@buddy-shared/spaces/linuxWorkspace'
+import type { SshConnectionError, SshHost, SshHostChange, SshHostOption } from '@buddy-shared/spaces/linuxWorkspace'
 import type { SshManagementError, SshPasswordChange, SshProtection } from '@buddy-shared/spaces/sshPassword'
 import type { SshTestResult } from '../model/connectionNodes'
 import type { BuddyI18nKey } from '@/i18n/buddyI18n'
 import { shallowReactive, shallowRef } from 'vue'
+import { z } from 'zod'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { setSshHostNames } from '@/platform/desktop/sshHostNames'
 import { passwordError } from '@/shared/ui/browser/passwordActions'
@@ -20,9 +21,62 @@ export function sshError(reason: SshConnectionError | SshManagementError): Buddy
   }
 }
 
+const cachedTest = z.object({
+  issue: z.enum([
+    'release',
+    'download',
+    'timeout',
+    'storage',
+    'hostStorage',
+    'execution',
+    'localPackage',
+    'verification',
+    'identity',
+    'replaced',
+    'directory',
+    'disabled',
+    'connection',
+    'unsupported',
+    'passwordRequired',
+    'hostKey',
+    'authentication',
+    'vault',
+  ] satisfies SshConnectionError[]).nullable(),
+  testedAt: z.int().min(0).max(8_640_000_000_000_000),
+  configModifiedAt: z.number().optional(),
+  enabled: z.boolean(),
+})
+
+function restoreTest(host: SshHost): SshTestResult | undefined {
+  try {
+    const key = `lexora.ssh.lastTest.${host.binding}`
+    const data = localStorage.getItem(key)
+    if (!data)
+      return
+    const result = cachedTest.safeParse(JSON.parse(data))
+    if (result.success && host.available && (!host.manual || host.passwordSaved)
+      && result.data.enabled === host.enabled && result.data.configModifiedAt === host.configModifiedAt) {
+      return { issue: result.data.issue, testedAt: result.data.testedAt }
+    }
+    localStorage.removeItem(key)
+  }
+  catch {}
+}
+
+function cacheTest({ binding, enabled, configModifiedAt }: SshHost, result?: SshTestResult) {
+  try {
+    const key = `lexora.ssh.lastTest.${binding}`
+    if (result)
+      localStorage.setItem(key, JSON.stringify({ ...result, enabled, configModifiedAt }))
+    else
+      localStorage.removeItem(key)
+  }
+  catch {}
+}
+
 function sameConnection(host: SshHost, current: SshHost | undefined) {
-  return current?.available && host.available && host.alias === current.alias
-    && host.address === current.address && host.fingerprint === current.fingerprint
+  return current?.available && host.available && host.alias === current.alias && host.binding === current.binding
+    && host.configModifiedAt === current.configModifiedAt && host.address === current.address && host.fingerprint === current.fingerprint
     && host.target === current.target && host.enabled === current.enabled && host.passwordSaved === current.passwordSaved
 }
 
@@ -34,6 +88,19 @@ export function useSshHosts() {
   const pending = shallowReactive(new Map<string, 'test' | 'save'>())
   const results = shallowReactive(new Map<string, SshTestResult>())
   let generation = 0
+  let restored = false
+
+  function record(host: SshHost, issue: SshConnectionError | null, temporary = false) {
+    const result = { issue, testedAt: Date.now() }
+    results.set(host.alias, result)
+    if (!temporary && (!host.manual || host.passwordSaved))
+      cacheTest(host, result)
+  }
+
+  function clear(host: SshHost) {
+    if (results.delete(host.alias))
+      cacheTest(host)
+  }
 
   async function refresh() {
     const token = ++generation
@@ -46,7 +113,15 @@ export function useSshHosts() {
       const next = new Map(items.map(host => [host.alias, host]))
       for (const host of hosts.value) {
         if (!sameConnection(host, next.get(host.alias)))
-          results.delete(host.alias)
+          clear(host)
+      }
+      if (!restored) {
+        for (const host of items) {
+          const result = restoreTest(host)
+          if (result)
+            results.set(host.alias, result)
+        }
+        restored = true
       }
       hosts.value = items
       setSshHostNames(items)
@@ -62,10 +137,13 @@ export function useSshHosts() {
     }
   }
 
-  async function refreshVerified(alias: string) {
-    const current = await refresh()
-    if (current?.get(alias)?.available)
-      results.set(alias, { issue: null, testedAt: Date.now() })
+  async function refreshVerified(candidate: SshHostOption) {
+    const host = (await refresh())?.get(candidate.alias)
+    if (!host?.available)
+      return
+    if (!host.manual && (host.address !== candidate.address || host.configModifiedAt !== candidate.configModifiedAt))
+      return clear(host)
+    record(host, null)
   }
 
   async function save({ alias, action }: SshHostChange | SshPasswordChange, run: () => Promise<SshManagementError | SshConnectionError | null>) {
@@ -79,10 +157,11 @@ export function useSshHosts() {
           await refresh()
         return error
       }
-      if (action !== 'rename')
-        results.delete(alias)
+      const previous = hosts.value.find(item => item.alias === alias)
+      if (previous && action !== 'rename')
+        clear(previous)
       if (action === 'save')
-        await refreshVerified(alias)
+        await refreshVerified({ alias })
       else
         await refresh()
       return null
@@ -109,7 +188,6 @@ export function useSshHosts() {
     if (!host.available || pending.has(alias))
       return 'disabled' as const
     pending.set(alias, 'test')
-    results.delete(alias)
     let issue: SshConnectionError | null
     try {
       issue = await api.test(alias, password)
@@ -121,7 +199,7 @@ export function useSshHosts() {
       pending.delete(alias)
     }
     if (sameConnection(host, hosts.value.find(item => item.alias === alias)))
-      results.set(alias, { issue, testedAt: Date.now() })
+      record(host, issue, password !== undefined)
     return issue
   }
 

@@ -236,6 +236,84 @@ it('offers saved accounts only in the current secure origin and submits an opaqu
   expect(passwords.list.mock.calls).toHaveLength(1)
 })
 
+it('collects both fields privately, suppresses a duplicate paste, and submits exactly once', async () => {
+  const { button, state, passwords, respondToPassword } = mountSurface()
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const origin = 'https://example.com'
+  state.value = { ...state.value, controller: 'agent', workState: 'working', passwordRequest: { id: 'joint', origin, mode: 'login', submit: true } }
+  await vi.waitFor(() => expect(button('password-username')).not.toBeNull())
+  const input = passwordInput()
+  const username = document.querySelector<HTMLInputElement>('[data-testid="browser-password-username"]')!
+  input.value = 'fixture-secret'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  expect(button('password-submit')!.disabled).toBe(true)
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(paste, 'clipboardData', { value: { getData: () => input.value } })
+  input.dispatchEvent(paste)
+  expect(paste.defaultPrevented).toBe(true)
+  username.value = 'fixture-account'
+  username.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  expect(button('password-submit')!.textContent).toContain('Fill and submit')
+  input.focus()
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  await nextTick()
+  expect(document.activeElement).toBe(button('password-submit'))
+  expect(passwords.respond.mock.calls).toEqual([])
+  button('password-submit')!.click()
+  button('password-submit')!.click()
+  await vi.waitFor(() => expect(button('password-request')).toBeNull())
+  expect(respondToPassword.mock.calls).toEqual([])
+  expect(passwords.respond.mock.calls).toEqual([[{
+    sessionId: 'session',
+    requestId: 'joint',
+    choice: 'input',
+    reply: { kind: 'login', username: 'fixture-account', password: 'fixture-secret', submit: true },
+  }]])
+  expect(input.value).toBe('')
+})
+
+it('does not read saved accounts or offer reuse for an OTP step', async () => {
+  const { button, state, passwords } = mountSurface()
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const origin = 'https://example.com'
+  state.value = { ...state.value, controller: 'agent', workState: 'working', passwordRequest: { id: 'step', origin, mode: 'otp' } }
+  await nextTick()
+  expect(button('password-username')).toBeNull()
+  expect(button('password-reuse')).toBeNull()
+  expect(button('password-request')!.textContent).toContain('Verification code')
+  expect(passwords.list.mock.calls).toEqual([])
+  const input = passwordInput()
+  input.value = '004812'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  button('password-submit')!.click()
+  expect(passwords.respond.mock.calls).toEqual([[{ sessionId: 'session', requestId: 'step', choice: 'input', reply: { kind: 'otp', code: '004812', submit: false } }]])
+})
+
+it('makes automatic submission explicit and defaults to a single use of a saved login', async () => {
+  const { button, state, passwords } = mountSurface()
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const origin = 'https://example.com'
+  passwords.list.mockResolvedValue([{ id: 'saved', username: 'fixture', origin }])
+  for (const [submit, reuse] of [[false, true], [true, false], [true, true]] as const) {
+    const id = `grant-${submit}-${reuse}`
+    state.value = { ...state.value, controller: 'agent', workState: 'working', passwordRequest: { id, origin, mode: 'login', allowReuse: true, submit } }
+    await vi.waitFor(() => expect(button('password-reuse')).not.toBeNull())
+    expect(button('password-reuse')!.textContent).toContain('this turn')
+    expect(button('password-reuse')!.textContent.includes('submit')).toBe(submit)
+    expect(button('password-use')!.textContent.includes('Fill and submit')).toBe(submit)
+    if (reuse) {
+      button('password-reuse')!.click()
+      await nextTick()
+    }
+    button('password-use')!.click()
+    await vi.waitFor(() => expect(button('password-request')).toBeNull())
+    expect(passwords.respond.mock.calls.at(-1)).toEqual([{ sessionId: 'session', requestId: id, choice: 'use', id: 'saved', mode: 'login', ...(submit && { submit: true }), ...(reuse && { reuse: true }) }])
+  }
+})
+
 it('asks for one masked fill without stealing focus or replacing the page', async () => {
   const { button, respondToPassword, state } = mountSurface()
   const response = deferred<boolean>()

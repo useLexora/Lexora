@@ -30,6 +30,12 @@ export function createManagedCapabilityRepository(database: DatabaseSync) {
         : database.prepare('SELECT * FROM extension_capabilities WHERE extension_id = ? ORDER BY kind, contribution_id').all(extensionId)
       return rows.map(row => parse(row)!)
     },
+    listForConnectors(): ManagedCapabilityRecord[] {
+      return database.prepare(`
+        SELECT c.* FROM extension_capabilities c
+        JOIN mcp_servers s ON s.id = c.id WHERE c.kind = 'mcp'
+      `).all().map(row => parse(row)!)
+    },
     listKind(kind: ManagedCapabilityRecord['kind']): ManagedCapabilityRecord[] {
       return database.prepare('SELECT * FROM extension_capabilities WHERE kind = ? ORDER BY extension_id, contribution_id').all(kind).map(row => parse(row)!)
     },

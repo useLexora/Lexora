@@ -11,6 +11,7 @@ import type { CredentialVault } from '../secrets/CredentialVault'
 import type { DesktopEnvironment } from './typing'
 import { join } from 'node:path'
 import process from 'node:process'
+import { isDeepStrictEqual } from 'node:util'
 import { app, powerMonitor } from 'electron'
 import { z } from 'zod'
 import { currentPlatform } from '../../../platform/currentPlatform'
@@ -288,6 +289,7 @@ export class DesktopRuntimeHost {
           return this.extensionAgent.invoke(extensionAgentInvocationSchema.parse(input), signal ?? new AbortController().signal)
         }),
         peer.onRequest(runtimePreferencesRpc.get, () => this.#config!.runtime),
+        peer.onRequest(runtimePreferencesRpc.getDownloadSettings, () => this.#config!.downloads),
         peer.onRequest(runtimePreferencesRpc.getDefaultPermissionMode, async () => (await this.configStore.read()).desktop.chat.permissionMode),
         peer.onRequest(runtimePreferencesRpc.getFollowUpBehavior, async () => (await this.configStore.read()).desktop.chat.followUpBehavior),
         peer.onRequest(networkPermissionsRpc.get, async () => (await this.configStore.read()).browser.networkPermissions),
@@ -375,7 +377,7 @@ export class DesktopRuntimeHost {
     const previousLaunchAtLogin = this.#config?.desktop.launchAtLogin
     const previous = this.#config?.runtime
     this.#config = config
-    if (previous?.cacheWarming !== config.runtime.cacheWarming || previous?.codemode !== config.runtime.codemode || previous?.modelRetryLimit !== config.runtime.modelRetryLimit || previous?.codemodeWorkerLimit !== config.runtime.codemodeWorkerLimit || previous?.codemodeOverflow !== config.runtime.codemodeOverflow)
+    if (!isDeepStrictEqual(previous, config.runtime))
       this.#service?.notify(runtimePreferencesRpc.changed, config.runtime)
     if (app.isPackaged && this.#environment.paths.profile === 'stable' && previousLaunchAtLogin !== undefined && previousLaunchAtLogin !== config.desktop.launchAtLogin)
       await this.#environment.setAutostart(config.desktop.launchAtLogin)

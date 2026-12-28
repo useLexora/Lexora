@@ -45,11 +45,10 @@ export class AttachmentInputMaterializer {
     conversationId: string,
     ids?: readonly string[],
   ): Promise<{ images: ImageContent[], records: AttachmentRecord[] }> {
-    const available = this.#listForConversation(conversationId)
+    const selectedIds = ids ?? this.#listForConversation(conversationId)
       .filter(record => isAttachmentImageMimeType(record.mimeType))
-    const selectedIds = ids === undefined
-      ? available.slice(-1).map(record => record.id)
-      : ids
+      .slice(-1)
+      .map(record => record.id)
     if (selectedIds.length === 0)
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
     const records = selectedIds.map((id) => {

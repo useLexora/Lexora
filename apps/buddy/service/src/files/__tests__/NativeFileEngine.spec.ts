@@ -301,6 +301,9 @@ class TransportChild extends EventEmitter {
       else if (request.command.type === 'register') {
         this.reply(request.id, { identity: 'transport-identity', path: request.command.path })
       }
+      else if (this.respond && request.command.type === 'gitProgram') {
+        this.reply(request.id, null)
+      }
       else if (this.respond && request.command.type === 'read') {
         this.reply(request.id, { text: 'transport-result', identity: 'transport-file', etag: '0'.repeat(64) })
       }
@@ -335,6 +338,59 @@ function transportEngine(ready = true) {
   })
   return { engine, transport }
 }
+
+describe('file protocol negotiation', () => {
+  it.each([
+    { repository: true },
+    { extensions: ['future', 'repository'], extra: 1 },
+  ])('only uses declared commands, including after reconnect: %j', async (capabilities) => {
+    const { engine, transport } = transportEngine(false)
+    transport.stdout.write(`${JSON.stringify({ ...capabilities, version: 2, event: 'ready' })}\n`)
+    await expect(engine.gitProgram()).resolves.toBeNull()
+    expect(transport.commands.map(request => request.command.type)).toEqual(['gitProgram'])
+    transport.close()
+    const replacement = new TransportChild()
+    vi.mocked(spawn).mockImplementationOnce(() => replacement.connect())
+    await expect(engine.gitProgram()).rejects.toThrow('FILE_UNSUPPORTED')
+    await expect(engine.repositoryAction('root', 'stamp', { kind: 'commit', message: 'test' })).rejects.toThrow('FILE_UNSUPPORTED')
+    expect(replacement.commands).toEqual([])
+    expect((await engine.read('root', 'note')).text).toBe('transport-result')
+    await engine.dispose()
+  })
+
+  it('allows search without repository operations and ignores unknown extensions', async () => {
+    const { engine, transport } = transportEngine(false)
+    transport.stdout.write('{"event":"ready","version":2,"extensions":["search","future"]}\n')
+    await expect(engine.repository('root', false)).rejects.toThrow('FILE_UNSUPPORTED')
+    const result = engine.search('root', {
+      spaceId: 'space',
+      directoryId: 'directory',
+      revision: 1,
+      path: '',
+      session: randomUUID(),
+      query: 'note',
+      names: true,
+      caseSensitive: false,
+      regexp: false,
+    }, [])
+    await vi.waitFor(() => expect(transport.commands[0]?.command.type).toBe('search'))
+    transport.reply(transport.commands[0]!.id, { hits: [], limited: false })
+    expect(await result).toEqual({ hits: [], limited: false })
+  })
+
+  it.each([
+    '{"event":"changed","roots":[]}',
+    '{"event":"ready","version":3}',
+    '{"event":"ready","version":2,"extensions":[123]}',
+    '{"event":"ready","version":2}\n{"event":"ready","version":2,"repository":true}',
+  ])('rejects a missing, invalid or repeated handshake: %s', async (frame) => {
+    const { engine, transport } = transportEngine(false)
+    const request = engine.gitProgram()
+    transport.stdout.write(`${frame}\n`)
+    await expect(request).rejects.toThrow('FILE_ENGINE_INTERRUPTED')
+    expect(transport.commands).toEqual([])
+  })
+})
 
 describe('transport-only fault ordering', () => {
   it('retires an explicitly released lease after late close without retiring another live owner', async () => {

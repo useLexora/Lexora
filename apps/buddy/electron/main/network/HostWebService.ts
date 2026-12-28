@@ -2,16 +2,20 @@ import type { Session } from 'electron'
 import type { WebRequestBudget, WebResourceFact } from '../../../shared/network/webProtocol'
 import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
 import type { ProxyAuthenticator } from './requestThroughHost'
-import { randomUUID } from 'node:crypto'
-import { session } from 'electron'
 import { BoundedSemaphore, QueueFullError } from '../../../shared/async/BoundedSemaphore'
 import { WebError, webError, webPreflightResultSchema } from '../../../shared/network/webProtocol'
+import { createNetworkSession } from './createNetworkSession'
 import { HostWebNetwork } from './HostWebNetwork'
 import { requestThroughHost } from './requestThroughHost'
 
 type ResourceKind = WebResourceFact['kind']
 interface RequestInput { requestId: string, budget: WebRequestBudget }
-type ResourceWork<T> = (signal: AbortSignal, track: (closed: Promise<void>) => void, cleaning: () => void) => Promise<T>
+export type WebResourceTracker = (closed: Promise<unknown>, retirement?: Promise<unknown>) => void
+type ResourceWork<T> = (signal: AbortSignal, track: WebResourceTracker, cleaning: () => void) => Promise<T>
+
+const RENDER_QUEUE_MS = 5_000
+const RENDER_CLEANUP_MS = 2_000
+const HOST_DRAIN_MS = 10_000
 
 export class HostWebService {
   readonly network: HostWebNetwork
@@ -24,7 +28,7 @@ export class HostWebService {
   #disposing?: Promise<void>
 
   constructor(options: { authenticateProxy?: ProxyAuthenticator, assertAvailable?: () => void, report?: (fact: WebResourceFact) => void, network?: HostWebNetwork } = {}) {
-    this.#session = options.network?.session ?? session.fromPartition(`buddy-web-network:${randomUUID()}`, { cache: false })
+    this.#session = options.network?.session ?? createNetworkSession('buddy-web-network')
     this.#session.setPermissionCheckHandler(() => false)
     this.#session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     this.network = options.network ?? new HostWebNetwork(this.#session, (session, input, signal, track) => requestThroughHost(session, input, signal, options.authenticateProxy, track))
@@ -75,17 +79,25 @@ export class HostWebService {
     }
     const deadline = new AbortController()
     const remaining = Math.min(120_000, input.budget.deadline - Date.now())
-    let running = false
     let executionStarted = queuedAt
-    const timer = setTimeout(() => deadline.abort(new WebError(running ? 'WEB_TIMEOUT' : 'WEB_QUEUE_TIMEOUT')), Math.max(0, remaining))
+    const queueMs = kind === 'render' ? Math.min(remaining, RENDER_QUEUE_MS) : remaining
+    const queueTimer = setTimeout(() => deadline.abort(new WebError('WEB_QUEUE_TIMEOUT')), Math.max(0, queueMs))
     const signal = AbortSignal.any([parent, deadline.signal])
     const cancelled = () => result.reject(webError(signal.reason, signal))
     signal.addEventListener('abort', cancelled, { once: true })
     let release: (() => void) | undefined
     let executionTimer: ReturnType<typeof setTimeout> | undefined
-    const resources: Promise<void>[] = []
+    const resources: Promise<unknown>[] = []
+    const retirements: Promise<boolean>[] = []
+    const cleanupLimit = Promise.withResolvers<void>()
     let cleaningAt: number | undefined
     let cleanupTimer: ReturnType<typeof setTimeout> | undefined
+    let failed = false
+    const cleanupFailed = () => {
+      if (!failed)
+        publish('cleanup-failed', cleaningAt!, 'WEB_NETWORK_ERROR')
+      failed = true
+    }
     const cleaning = () => {
       if (cleaningAt !== undefined)
         return
@@ -93,9 +105,10 @@ export class HostWebService {
       clearTimeout(executionTimer)
       publish('cleaning', executionStarted)
       cleanupTimer = setTimeout(() => {
-        publish('cleanup-failed', cleaningAt!, 'WEB_NETWORK_ERROR')
+        cleanupFailed()
         result.reject(new WebError('WEB_NETWORK_ERROR'))
-      }, 10_000)
+        cleanupLimit.resolve()
+      }, kind === 'render' ? RENDER_CLEANUP_MS : HOST_DRAIN_MS)
     }
     try {
       this.#assertAvailable()
@@ -110,13 +123,15 @@ export class HostWebService {
       if (!preflight.ok)
         throw new WebError(preflight.code)
       signal.throwIfAborted()
-      running = true
+      clearTimeout(queueTimer)
       executionStarted = performance.now()
       publish('running', queuedAt)
       executionTimer = setTimeout(() => deadline.abort(new WebError('WEB_TIMEOUT')), Math.max(1, Math.min(preflight.executionMs, input.budget.executionMs, kind === 'render' ? 20_000 : 50_000, input.budget.deadline - Date.now())))
-      result.resolve(await work(signal, (closed) => {
+      result.resolve(await work(signal, (closed, retirement) => {
         resources.push(closed)
         void closed.catch(() => {})
+        if (retirement)
+          retirements.push(retirement.then(() => true, () => false))
       }, cleaning))
     }
     catch (error) {
@@ -126,18 +141,21 @@ export class HostWebService {
     }
     finally {
       signal.removeEventListener('abort', cancelled)
-      clearTimeout(timer)
+      clearTimeout(queueTimer)
       clearTimeout(executionTimer)
       if (release) {
         cleaning()
         try {
           await Promise.all(resources)
+          if (retirements.length) {
+            const completed = await Promise.race([Promise.all(retirements), cleanupLimit.promise])
+            if (completed?.includes(false))
+              cleanupFailed()
+          }
           release()
           publish('released', cleaningAt!)
         }
-        catch {
-          publish('cleanup-failed', cleaningAt!, 'WEB_NETWORK_ERROR')
-        }
+        catch { cleanupFailed() }
         finally { clearTimeout(cleanupTimer) }
       }
     }
@@ -153,13 +171,19 @@ export class HostWebService {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
-        Promise.allSettled([...this.#pending]),
-        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('WEB_HOST_DRAIN_TIMEOUT')), 10_000) }),
+        this.#drain(),
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('WEB_HOST_DRAIN_TIMEOUT')), HOST_DRAIN_MS) }),
       ])
-      if (this.snapshot.network.active || this.snapshot.render.active)
-        throw new Error('WEB_HOST_CLEANUP_FAILED')
-      await Promise.all([this.#session.closeAllConnections(), this.#session.clearStorageData(), this.#session.clearCache()])
     }
     finally { clearTimeout(timer) }
+  }
+
+  async #drain(): Promise<void> {
+    const [connections] = await Promise.allSettled([this.#session.closeAllConnections(), ...this.#pending])
+    if (this.snapshot.network.active || this.snapshot.render.active)
+      throw new Error('WEB_HOST_CLEANUP_FAILED')
+    await Promise.all([this.#session.clearStorageData(), this.#session.clearCache()])
+    if (connections.status === 'rejected')
+      throw connections.reason
   }
 }

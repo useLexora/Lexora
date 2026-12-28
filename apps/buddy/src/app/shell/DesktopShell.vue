@@ -8,7 +8,8 @@ import DesktopAppSidebar from '@/app/shell/DesktopAppSidebar.vue'
 import DesktopImmersiveNavigation from '@/app/shell/DesktopImmersiveNavigation.vue'
 import DesktopTitleBar from '@/app/shell/window/DesktopTitleBar.vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { DesktopFeatureDiscovery, DesktopOnboardingScreen } from '@/modules/onboarding/ui'
+import { DesktopAppIconGuide, DesktopFeatureDiscovery, DesktopOnboardingScreen } from '@/modules/onboarding/ui'
+import { DesktopAppIconRestart } from '@/modules/settings/ui'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useWorkbenchAnchor } from '@/shared/ui/contributions/workbenchUiContext'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
@@ -26,7 +27,7 @@ const windowElement = useTemplateRef<HTMLElement>('windowElement')
 useWorkbenchAnchor('window', () => windowElement.value)
 const hasBeenReady = computed(() => bindings.lifecycle.state.value.hasBeenReady)
 const startupVisible = computed(() => !hasBeenReady.value && route.meta.requiresRuntime !== false)
-const onboardingPending = bindings.onboarding.pending
+const { pending: onboardingPending, iconGuideOpen, iconRestartPreview } = bindings.onboarding
 const onboardingVisible = computed(() => onboardingPending.value && hasBeenReady.value)
 const blocked = computed(() => startupVisible.value || onboardingVisible.value)
 const activeView = computed(() => bindings.pages.current.value)
@@ -138,7 +139,9 @@ function showTasks() {
         />
       </Transition>
     </div>
-    <DesktopFeatureDiscovery v-if="!blocked" :controller="bindings.featureDiscovery" :language="language" :can-remind="hasBeenReady && bindings.taskIndex.tasks.value.every(task => task.activity === 'idle')" />
+    <DesktopAppIconGuide v-if="hasBeenReady && !blocked && iconGuideOpen && bindings.featureDiscovery.initialized.value" :controller="bindings.onboarding" :language="language" />
+    <DesktopAppIconRestart v-model="iconRestartPreview" :language="language" :app-info="bindings.appInfo.value" />
+    <DesktopFeatureDiscovery v-if="!blocked && !iconGuideOpen && !iconRestartPreview" :controller="bindings.featureDiscovery" :language="language" :can-remind="hasBeenReady && bindings.taskIndex.tasks.value.every(task => task.activity === 'idle')" />
   </div>
 </template>
 

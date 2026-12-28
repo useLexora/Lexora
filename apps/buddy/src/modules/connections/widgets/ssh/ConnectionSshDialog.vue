@@ -20,9 +20,10 @@ import SshManualForm from './SshManualForm.vue'
 import SshProtectionFields from './SshProtectionFields.vue'
 
 const props = defineProps<{ language: BuddyLocale, state: SshHostsState, copy?: ManualSshHost }>()
-const emit = defineEmits<{ close: [], added: [alias: string] }>()
+const emit = defineEmits<{ close: [], added: [host: SshHostOption] }>()
 const { t } = useBuddyI18n(() => props.language)
-const { stage, failure, canCancel, canceling, start, decide } = useSshImport(alias => emit('added', alias), () => {
+const summary = shallowRef<SshHostOption>()
+const { stage, failure, canCancel, canceling, start, decide } = useSshImport(alias => emit('added', { ...summary.value, alias }), () => {
   if (failure.value === 'unconfirmed')
     void props.state.refresh()
   emit('close')
@@ -37,7 +38,6 @@ const triedImport = shallowRef(false)
 const selected = shallowRef<SshHostOption>()
 const form = useTemplateRef('manualForm')
 const protection = shallowRef<SshProtection>()
-const summary = shallowRef<SshHostOption>()
 const title = computed(() => {
   if (stage.value?.stage === 'trust')
     return t('connectionSsh.trust')

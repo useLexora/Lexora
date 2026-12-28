@@ -20,9 +20,7 @@ watch(() => props.tab.target, (target) => {
 watch([() => view.value?.id, () => props.tab.selection], ([id, selection]) => {
   const current = view.value
   if (id && current && selection) {
-    const preview = selection.preview && (current.state.mode === undefined || current.state.mode === 'preview')
-    const mode = preview ? current.state.mode : current.state.mode === 'edit' ? 'edit' : 'source'
-    controller.updateView(id, { state: { ...current.state, mode, fileSelection: { ...selection } } })
+    controller.updateView(id, { state: { ...current.state, mode: current.state.mode === 'edit' ? 'edit' : 'source', fileSelection: { ...selection } } })
     props.bindings.resources.consumeFileSelection(props.tab.id)
   }
 }, { immediate: true })

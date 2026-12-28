@@ -56,9 +56,11 @@ export type SshHostUpdate = z.infer<typeof updateSshHostRpc.input>
 export interface SshHostOption {
   alias: string
   address?: string
+  configModifiedAt?: number
 }
 
 export interface SshHost extends SshHostOption {
+  binding: string
   enabled: boolean
   available: boolean
   target?: WorkspaceRuntimeTarget

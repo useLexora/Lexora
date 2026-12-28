@@ -5,13 +5,14 @@ import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { BuddyChatToolIcon, getChatToolRegistration } from '../modules/tasks/reader'
 import { useReaderStrings } from './readerStrings'
+import { readerWebTool } from './readerWebTool'
 
 const props = defineProps<{ step: NonNullable<ReaderWireEntry['steps']>['items'][number], language: string, open: boolean }>()
 defineEmits<{ toggle: [] }>()
 const labels = useReaderStrings()
 const { t } = useBuddyI18n(() => props.language === 'en' ? 'en-US' : 'zh-CN')
 const tool = computed(() => getChatToolRegistration(props.step))
-const target = computed(() => props.step.summary || props.step.toolName)
+const target = computed(() => readerWebTool(props.step.toolName, props.step.summary, props.language)?.target ?? (props.step.summary || props.step.toolName))
 const status = computed(() => ({ running: labels.value.running, completed: labels.value.done, failed: labels.value.failed, interrupted: labels.value.stopped })[props.step.status])
 </script>
 
@@ -24,7 +25,7 @@ const status = computed(() => ({ running: labels.value.running, completed: label
   <button v-else class="activity-step-heading" type="button" :aria-expanded="open" @click="$emit('toggle')">
     <BuddyChatToolIcon :icon="tool.icon" class="activity-step-icon" aria-hidden="true" />
     <span class="activity-step-action">{{ t(tool.label) }}</span>
-    <span class="activity-step-target" dir="auto">{{ target }}</span>
+    <span v-if="target" class="activity-step-target" dir="auto">{{ target }}</span>
     <small v-if="step.status !== 'completed'" class="activity-step-status" :class="{ 'text-danger': step.status === 'failed' }">{{ status }}</small>
     <ChevronRight20Regular class="activity-step-chevron" aria-hidden="true" />
   </button>

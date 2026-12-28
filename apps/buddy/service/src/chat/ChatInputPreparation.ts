@@ -73,7 +73,12 @@ export class ChatInputPreparation {
       this.#options.definitions.validateActors(input.newParticipants)
     if (!this.#options.resources)
       throw new BuddyServiceError('VALIDATION_FAILED')
-    const materialized = await this.#options.resources.resolveInput(draft.draftId, draft.content, { branchId: existingConversationId ? branchId : null, conversationId: existingConversationId, spaceId: space?.id ?? null }, selectedModel, draft.legacyResourceDraftId)
+    const materialized = await this.#options.resources.resolveInput(draft.draftId, draft.content, {
+      branchId: existingConversationId ? branchId : null,
+      conversationId: existingConversationId,
+      spaceId: space?.id ?? null,
+      ...(draft.commit === null && draft.scope.kind === 'message_edit' ? { editMessageId: draft.scope.userMessageId } : {}),
+    }, selectedModel, draft.legacyResourceDraftId)
     let stagedAttachments: PreparedTurnAttachments | null = null
     try {
       const content = buddyUserContentToText(draft.content).trim()

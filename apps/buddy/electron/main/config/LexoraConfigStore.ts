@@ -77,6 +77,7 @@ const desktopConfigSchema = z.object({
   feature_discovery: featureDiscoverySchema.default(EMPTY_FEATURE_DISCOVERY),
   feature_announcements_enabled: z.boolean().default(true),
   onboarding_completed: z.boolean().default(true),
+  app_icon_guide_seen: z.boolean().default(false),
   typography: z.object({
     ui_font: typographyPreferencesSchema.shape.uiFont.default(DEFAULT_TYPOGRAPHY.uiFont),
     body_font: typographyPreferencesSchema.shape.bodyFont.default(DEFAULT_TYPOGRAPHY.bodyFont),
@@ -144,6 +145,7 @@ const desktopConfigSchema = z.object({
   feature_discovery: EMPTY_FEATURE_DISCOVERY,
   feature_announcements_enabled: true,
   onboarding_completed: true,
+  app_icon_guide_seen: false,
   background_close_notice_shown: false,
   typography: { ui_font: '', body_font: '', code_font: '', body_size: DEFAULT_TYPOGRAPHY.bodySize },
   plugin_author: '',
@@ -197,6 +199,7 @@ const lexoraConfigFileSchema = z.object({
     codemode_worker_limit: runtimePreferencesSchema.shape.codemodeWorkerLimit.default(DEFAULT_RUNTIME_PREFERENCES.codemodeWorkerLimit),
     codemode_overflow: runtimePreferencesSchema.shape.codemodeOverflow.default(DEFAULT_RUNTIME_PREFERENCES.codemodeOverflow),
     model_retry_limit: runtimePreferencesSchema.shape.modelRetryLimit.default(DEFAULT_RUNTIME_PREFERENCES.modelRetryLimit),
+    model_snapshot_auto_sync: runtimePreferencesSchema.shape.modelSnapshotAutoSync.default(DEFAULT_RUNTIME_PREFERENCES.modelSnapshotAutoSync),
   }).passthrough().prefault({}),
   browser: z.object({
     link_opening: browserPreferencesSchema.shape.linkOpening.default(DEFAULT_BROWSER_PREFERENCES.linkOpening),
@@ -445,7 +448,7 @@ function decodeConfig(value: unknown): LexoraConfig {
   }
 
   return {
-    runtime: { cacheWarming: config.runtime.cache_warming, codemode: config.runtime.codemode, modelRetryLimit: config.runtime.model_retry_limit, codemodeWorkerLimit: config.runtime.codemode_worker_limit, codemodeOverflow: config.runtime.codemode_overflow },
+    runtime: { cacheWarming: config.runtime.cache_warming, codemode: config.runtime.codemode, modelRetryLimit: config.runtime.model_retry_limit, modelSnapshotAutoSync: config.runtime.model_snapshot_auto_sync, codemodeWorkerLimit: config.runtime.codemode_worker_limit, codemodeOverflow: config.runtime.codemode_overflow },
     browser: {
       linkOpening: config.browser.link_opening,
       screenshotDestination: config.browser.screenshot_destination,
@@ -464,6 +467,7 @@ function decodeConfig(value: unknown): LexoraConfig {
       featureDiscovery: config.desktop.feature_discovery,
       featureAnnouncementsEnabled: config.desktop.feature_announcements_enabled,
       onboardingCompleted: config.desktop.onboarding_completed,
+      appIconGuideSeen: config.desktop.app_icon_guide_seen,
       backgroundCloseNoticeShown: config.desktop.background_close_notice_shown,
       images: config.desktop.images,
       speech: config.desktop.speech,
@@ -530,7 +534,7 @@ function decodeConfig(value: unknown): LexoraConfig {
 
 function encodeConfig(config: LexoraConfig) {
   return {
-    runtime: { cache_warming: config.runtime.cacheWarming, codemode: config.runtime.codemode, model_retry_limit: config.runtime.modelRetryLimit, codemode_worker_limit: config.runtime.codemodeWorkerLimit, codemode_overflow: config.runtime.codemodeOverflow },
+    runtime: { cache_warming: config.runtime.cacheWarming, codemode: config.runtime.codemode, model_retry_limit: config.runtime.modelRetryLimit, model_snapshot_auto_sync: config.runtime.modelSnapshotAutoSync, codemode_worker_limit: config.runtime.codemodeWorkerLimit, codemode_overflow: config.runtime.codemodeOverflow },
     browser: {
       link_opening: config.browser.linkOpening,
       screenshot_destination: config.browser.screenshotDestination,
@@ -549,6 +553,7 @@ function encodeConfig(config: LexoraConfig) {
       feature_discovery: config.desktop.featureDiscovery,
       feature_announcements_enabled: config.desktop.featureAnnouncementsEnabled,
       onboarding_completed: config.desktop.onboardingCompleted,
+      app_icon_guide_seen: config.desktop.appIconGuideSeen,
       background_close_notice_shown: config.desktop.backgroundCloseNoticeShown,
       images: config.desktop.images,
       speech: config.desktop.speech,

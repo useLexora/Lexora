@@ -272,6 +272,16 @@ describe('service model metadata', () => {
     expect((await f.service.listModels(connection.id))[0]).toMatchObject({ id: directoryModel.slug, enabled: true, metadataKnown: false, sourceContextWindow: 128_000, sourceMaxTokens: 16_384, contextWindow: 32_000, maxTokens: 4_000, capabilities: ['text'] })
   })
 
+  it('does not discard in-flight provider discovery when the public snapshot refreshes', async () => {
+    const f = await fixture()
+    const gate = Promise.withResolvers<void>()
+    f.setGate(gate.promise)
+    const pending = f.service.syncModels(connection.id)
+    await f.service.refreshModelSnapshot()
+    gate.resolve()
+    await expect(pending).resolves.toMatchObject([{ id: directoryModel.slug }])
+  })
+
   it('rejects a discovery response from the previous connection', async () => {
     const f = await fixture()
     const gate = Promise.withResolvers<void>()

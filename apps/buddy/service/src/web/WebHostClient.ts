@@ -87,8 +87,8 @@ export class WebHostClient {
     finally { this.#finish(requestId, outcome, signal.aborted) }
   }
 
-  get: PublicWebGet = async (url, signal, limit = 12 * 1024 * 1024) => {
-    const result = await this.#request({ url, scope: 'public', method: 'GET', headers: {}, limit }, signal)
+  get: PublicWebGet = async (url, signal, limit = 12 * 1024 * 1024, redirects) => {
+    const result = await this.#request({ url, scope: 'public', method: 'GET', headers: {}, limit, ...(redirects && { redirects }) }, signal)
     return { bytes: await readResponseBytes(result.response, limit), headers: result.response.headers, status: result.response.status, url: result.url }
   }
 

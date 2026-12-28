@@ -1,17 +1,13 @@
 import { lexer } from 'marked'
 
 export interface MarkdownOutlineHeading {
-  readonly id: string
+  readonly column: number
+  readonly length: number
   readonly text: string
   readonly level: number
   readonly depth: number
   readonly line: number
   readonly index: number
-}
-
-/** Prefer this name; kept as alias for call sites that say "outline". */
-export function extractMarkdownOutline(text: string): MarkdownOutlineHeading[] {
-  return extractMarkdownHeadings(text)
 }
 
 export function extractMarkdownHeadings(text: string): MarkdownOutlineHeading[] {
@@ -25,8 +21,11 @@ export function extractMarkdownHeadings(text: string): MarkdownOutlineHeading[] 
         levels.pop()
       const headingText = token.text.replace(/\s+/g, ' ').trim()
       if (headingText) {
+        const firstLine = token.raw.split('\n', 1)[0]!
+        const offset = firstLine.indexOf(token.text)
         headings.push({
-          id: `md-h-${index}`,
+          column: offset < 0 ? 1 : offset + 1,
+          length: offset < 0 ? firstLine.length : token.text.length,
           text: headingText,
           level: token.depth,
           depth: levels.length,

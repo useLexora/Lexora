@@ -484,11 +484,10 @@ export class ChangeCaptureService {
 
   async getForRuns(runIds: readonly string[]) {
     const sets = this.#repository.listSetsForRuns(runIds)
-    const setsByRun = new Map(sets.map(set => [set.runId, set]))
-    const captures = runIds.flatMap((runId) => {
-      const set = setsByRun.get(runId)
-      return set ? this.#repository.listCaptures(set.id) : []
-    }).sort((left, right) => (left.invocation?.sequence ?? 0) - (right.invocation?.sequence ?? 0))
+    const setsByRun = new Map(sets.map(set => [set.runId, set.id]))
+    const setIds = runIds.flatMap(runId => setsByRun.get(runId) ?? [])
+    const captures = this.#repository.listCapturesForSets(setIds)
+      .sort((left, right) => (left.invocation?.sequence ?? 0) - (right.invocation?.sequence ?? 0))
     const packCache = new Map<string, Promise<Map<string, string> | null>>()
     const files = await Promise.all(aggregateCaptures(captures).map(change => this.#toFileDetail(change, packCache)))
     return {

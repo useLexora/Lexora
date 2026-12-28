@@ -595,6 +595,7 @@ export interface LocalChatApi {
       anchorMessageId?: string
       newerCursor?: string
       eventView?: 'paged' | 'reading'
+      summarizeActive?: boolean
       branchId?: string
       conversationId: string
       cursor?: string

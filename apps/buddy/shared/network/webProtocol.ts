@@ -1,6 +1,9 @@
 import { z } from 'zod'
+import { idSchema } from '../runtime/apiValidation'
 
 export const WEB_SEARCH_PROVIDERS = ['native', 'tavily', 'google', 'bing', 'duckduckgo', 'brave'] as const
+export const webSearchWeakReasonSchema = z.enum(['navigation', 'off_topic', 'repeated'])
+export type WebSearchWeakReason = z.infer<typeof webSearchWeakReasonSchema>
 export const webSearchSourceSchema = z.object({
   provider: z.enum(WEB_SEARCH_PROVIDERS),
   enabled: z.boolean(),
@@ -8,7 +11,14 @@ export const webSearchSourceSchema = z.object({
 export type WebSearchSource = z.infer<typeof webSearchSourceSchema>
 export type WebSearchProvider = WebSearchSource['provider']
 
+const webSearchModelSchema = z.object({
+  providerId: idSchema,
+  modelId: idSchema,
+}).strict()
+export type WebSearchModelSelection = z.infer<typeof webSearchModelSchema>
+
 export const webSettingsSchema = z.object({
+  searchModel: webSearchModelSchema.optional(),
   search: z.array(webSearchSourceSchema).length(WEB_SEARCH_PROVIDERS.length).refine(sources => new Set(sources.map(source => source.provider)).size === WEB_SEARCH_PROVIDERS.length),
   fetch: z.object({
     render: z.boolean(),
@@ -38,6 +48,12 @@ export const WEB_ERROR_CODES = [
   'WEB_ACCESS_DENIED',
   'WEB_CHALLENGE',
   'WEB_URL_BLOCKED',
+  'WEB_DOMAIN_MISMATCH',
+  'WEB_REFERENCE_EXPIRED',
+  'WEB_SECTION_INVALID',
+  'WEB_OFFSET_INVALID',
+  'WEB_PAGE_NOT_FOUND',
+  'WEB_PAGE_SHELL',
   'WEB_UNSUPPORTED_CONTENT',
   'WEB_EMPTY_CONTENT',
   'WEB_RENDER_REQUIRED',
@@ -102,6 +118,7 @@ export const webNetworkRequestSchema = z.object({
   budget: webRequestBudgetSchema,
   url: z.string().min(1).max(4096),
   scope: z.enum(['public', 'provider']),
+  redirects: z.literal('same-origin').optional(),
   method: z.enum(['GET', 'POST']),
   headers: z.record(z.string().max(256), z.string().max(16 * 1024)),
   body: z.string().refine(value => value.length <= webRequestBodyLimit && new TextEncoder().encode(value).byteLength <= webRequestBodyLimit).optional(),

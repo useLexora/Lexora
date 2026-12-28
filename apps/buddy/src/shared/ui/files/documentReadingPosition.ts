@@ -2,6 +2,7 @@ import type { MarkdownOutlineHeading } from '@/shared/ui/markdown/markdownOutlin
 
 export const PREVIEW_READING_ANCHOR = 8
 export const PREVIEW_HEADING_ACTIVE_TOLERANCE = 24
+const SCROLL_ROUNDING_TOLERANCE = 0.5
 
 export interface HeadingSnapshot {
   readonly text: string
@@ -76,14 +77,16 @@ export function resolveActiveHeadingIndex(
   headingTops: readonly number[],
   tolerance = PREVIEW_HEADING_ACTIVE_TOLERANCE,
 ): number {
-  let active = 0
-  for (let index = 0; index < headingTops.length; index += 1) {
-    if (headingTops[index]! - scrollTop <= tolerance)
-      active = index
+  let start = 0
+  let end = headingTops.length
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2)
+    if (headingTops[middle]! <= scrollTop + tolerance)
+      start = middle + 1
     else
-      break
+      end = middle
   }
-  return active
+  return Math.max(0, start - 1)
 }
 
 /**
@@ -141,18 +144,16 @@ export function resolvePreviewSourceLine(input: PreviewSourceLineInput): number 
   if (outline.length) {
     if (headingTops.length < outline.length)
       return null
-    const firstLine = outline[0]!.line
-    const firstTop = headingTops[0]!
     const readingTop = scrollTop + anchor
-    if (firstLine > 1 && readingTop < firstTop) {
-      const ratio = clamp(readingTop / Math.max(1, firstTop), 0, 1)
-      return Math.max(1, Math.min(firstLine, 1 + Math.floor(ratio * (firstLine - 1) + 1e-6)))
-    }
-    let index = 0
-    while (index + 1 < outline.length && headingTops[index + 1]! <= readingTop)
-      index += 1
+    const index = resolveActiveHeadingIndex(readingTop, headingTops, SCROLL_ROUNDING_TOLERANCE)
     const activeLine = outline[index]!.line
     const activeTop = headingTops[index]!
+    if (Math.abs(readingTop - activeTop) <= SCROLL_ROUNDING_TOLERANCE)
+      return activeLine
+    if (index === 0 && activeLine > 1 && readingTop < activeTop) {
+      const ratio = clamp(readingTop / Math.max(1, activeTop), 0, 1)
+      return Math.max(1, Math.min(activeLine, 1 + Math.floor(ratio * (activeLine - 1) + 1e-6)))
+    }
     const nextLine = outline[index + 1]?.line
     const nextTop = headingTops[index + 1]
     if (nextLine !== undefined && nextTop !== undefined && nextTop > activeTop) {

@@ -65,8 +65,9 @@ class Editor {
     element.append(this.node)
   }
 
-  saveViewState() { return { column: this.column } }
-  restoreViewState(state: { column: number }) {
+  saveViewState() { return { column: this.column, line: this.line } }
+  restoreViewState(state: { column: number, line?: number }) {
+    this.line = state.line ?? 1
     this.column = state.column
     state.column = -1
   }
@@ -84,12 +85,14 @@ class Editor {
     this.visibleStart = line
     this.visibleEnd = line + 30
   }
+
   revealLineInCenter(line: number) {
     this.revealed.push(line)
     this.centerRevealed.push(line)
     this.visibleStart = line
     this.visibleEnd = line + 30
   }
+
   getVisibleRanges() {
     return [{ startLineNumber: this.visibleStart, endLineNumber: this.visibleEnd }]
   }
@@ -103,6 +106,7 @@ class Editor {
     this.scroll = callback
     return { dispose: () => this.scroll = undefined }
   }
+
   updateOptions() {}
   layout() {}
   setModel(model: { text: string } | null) {
@@ -272,7 +276,7 @@ describe('file view semantic identity', () => {
     const editor = f.editors[0]!
     editor.node.value = 'ongoing input'
     editor.move(5)
-    await vi.waitFor(() => expect(f.controller.layout.views[f.id]!.state.editor).toEqual({ column: 5 }))
+    await vi.waitFor(() => expect(f.controller.layout.views[f.id]!.state.editor).toEqual({ column: 5, line: 1 }))
     f.controller.updateView(f.id, { title: 'renamed.md', state: { ...f.controller.layout.views[f.id]!.state, wrap: true } })
     await nextTick()
     expect(f.element.querySelector('textarea')).toBe(editor.node)
@@ -339,6 +343,27 @@ describe('file view semantic identity', () => {
     await vi.waitFor(() => expect(viewState().previewScrollTop).toBeCloseTo(expectedTop, 1))
   })
 
+  it('preserves the cursor column on a round trip and prioritizes search over the old preview position', async () => {
+    const text = Array.from({ length: 100 }, (_, i) => `Line ${i + 1}, some more text`).join('\n')
+    const f = await mount({ readDocument: async () => ({ text, etag: 'a' }) })
+    await vi.waitFor(() => expect(f.editors).toHaveLength(1))
+    const editor = f.editors[0]!
+    const change = (mode: string, fileSelection?: { line: number, column: number, length: number }) =>
+      f.controller.updateView(f.id, { state: { ...f.controller.layout.views[f.id]!.state, mode, fileSelection: fileSelection ?? null } })
+    editor.moveLine(12, 9)
+    await nextTick()
+    change('preview')
+    await vi.waitFor(() => expect(f.element.querySelector('article')).not.toBeNull())
+    change('edit')
+    await vi.waitFor(() => expect(editor.getPosition()).toEqual({ lineNumber: 12, column: 9 }))
+    change('preview')
+    await vi.waitFor(() => expect(f.element.querySelector('article')).not.toBeNull())
+    editor.revealed.length = 0
+    change('source', { line: 75, column: 6, length: 3 })
+    await vi.waitFor(() => expect(editor.revealed.length).toBeGreaterThan(0))
+    expect(editor.revealed).toEqual([75])
+  })
+
   it('uses the editor visible range when the cursor scrolled out of view', async () => {
     const lines = Array.from({ length: 60 }, (_, index) => `Line ${index + 1}`).join('\n')
     const f = await mount({ readDocument: async () => ({ text: lines, etag: 'a' }) })
@@ -371,7 +396,7 @@ describe('file view semantic identity', () => {
     await nextTick()
     expect(f.element.querySelector('textarea')).toBeNull()
     expect(f.leases[0]!.releases).toBe(1)
-    expect(f.controller.layout.views[f.id]!.state.editor).toEqual({ column: 19 })
+    expect(f.controller.layout.views[f.id]!.state.editor).toEqual({ column: 19, line: 1 })
     f.visible.value = true
     await vi.waitFor(() => expect(f.element.querySelector('textarea')).toBe(editor.node))
     expect(editor.column).toBe(19)

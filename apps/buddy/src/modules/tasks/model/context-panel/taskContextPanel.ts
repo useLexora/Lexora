@@ -47,7 +47,8 @@ export interface TaskChangesContextTab extends ContextTabSource {
 export interface TaskTerminalContextTab extends ContextTabSource {
   kind: 'terminal'
   id: string
-  sessionId: string
+  sessionId: string | null
+  runtimeTarget?: Omit<SpaceFileTarget, 'path'>
   cwd?: string
   background?: boolean
 }
@@ -74,7 +75,7 @@ export interface TaskFilesContextTab extends ContextTabSource {
   target: SpaceFileTarget
   documents?: readonly string[]
   comparisons?: { items: readonly FileComparison[], active?: FileComparison }
-  selection?: { line: number, column: number, length?: number, preview?: boolean }
+  selection?: { line: number, column: number, length?: number }
   treeTarget?: { path: string, kind: 'file' | 'directory' }
   rootName: string
 }

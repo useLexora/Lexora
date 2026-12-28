@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { browserDialogSchema } from './browserDialog'
 import { BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT, BROWSER_MAX_OBSERVATION_TEXT_BYTES, BROWSER_MAX_SCREENSHOT_BYTES, browserElementRefSchema, browserFrameIdSchema, browserIdSchema, browserRuntimeUrlSchema } from './primitives'
 import { browserPageOwnerSchema } from './session'
 
@@ -7,13 +8,18 @@ export function getBrowserObservationTextByteLength(observation: object): number
 }
 
 export const browserSnapshotOptionsSchema = z.object({
+  compact: z.boolean().optional(),
+  includeDiff: z.boolean().optional(),
+  fullPage: z.boolean().optional(),
   mode: z.enum(['semantic', 'screenshot']).optional(),
   query: z.string().trim().min(1).max(256).optional(),
   selector: z.string().trim().min(1).max(512).optional(),
   maxElements: z.number().int().min(1).max(BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT).optional(),
-}).strict()
+}).strict().refine(options => options.mode === 'screenshot'
+  ? options.compact === undefined && options.includeDiff === undefined && !(options.fullPage && options.selector)
+  : options.fullPage === undefined, 'Use compact/includeDiff for semantics and fullPage for an unclipped screenshot')
 
-export const browserObserveParamsSchema = browserSnapshotOptionsSchema.extend({
+export const browserObserveParamsSchema = browserSnapshotOptionsSchema.safeExtend({
   owner: browserPageOwnerSchema.optional(),
   pageId: browserIdSchema,
   sessionId: browserIdSchema,
@@ -52,6 +58,7 @@ export const browserObservationTruncationSchema = z.object({
 export const browserScreenshotRefSchema = z.object({
   byteLength: z.number().int().min(8).max(BROWSER_MAX_SCREENSHOT_BYTES),
   clipped: z.boolean().optional(),
+  fullPage: z.literal(true).optional(),
   height: z.number().int().positive().max(32_768),
   mimeType: z.literal('image/png'),
   reasons: z.array(browserScreenshotFallbackReasonSchema)
@@ -60,13 +67,15 @@ export const browserScreenshotRefSchema = z.object({
     .refine(reasons => new Set(reasons).size === reasons.length),
   screenshotId: browserIdSchema,
   width: z.number().int().positive().max(32_768),
-}).strict()
+}).strict().refine(ref => !(ref.clipped && ref.fullPage))
 
 export const browserObservedElementSchema = z.object({
   actions: observedStringListSchema,
   description: z.string().max(1_024).optional(),
   frameId: observedStringSchema,
-  inputMode: z.enum(['human', 'password']).optional(),
+  inputMode: z.enum(['human', 'password', 'otp']).optional(),
+  inViewport: z.boolean().optional(),
+  rect: z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() }).strict().optional(),
   level: z.number().int().positive().max(128).optional(),
   name: z.string().max(1_024),
   ref: browserElementRefSchema,
@@ -76,9 +85,11 @@ export const browserObservedElementSchema = z.object({
   valueState: z.enum(['empty', 'present', 'redacted']).optional(),
 }).strict().superRefine((element, context) => {
   if (element.inputMode) {
-    const validActions = element.inputMode === 'password'
-      ? element.role === 'textbox' && element.valueState === 'empty' && element.actions.length === 1 && element.actions[0] === 'fillPassword'
-      : element.actions.length === 0
+    const validActions = element.inputMode === 'human'
+      ? element.actions.length === 0
+      : element.valueState === 'empty' && element.actions.length === 1 && (element.inputMode === 'password'
+        ? element.role === 'textbox' && element.actions[0] === 'fillPassword'
+        : ['textbox', 'spin-button'].includes(element.role) && element.actions[0] === 'authenticate')
     if (!validActions) {
       context.addIssue({
         code: 'custom',
@@ -96,6 +107,10 @@ export const browserObservedElementSchema = z.object({
   }
   if (element.actions.includes('fillPassword') && element.inputMode !== 'password')
     context.addIssue({ code: 'custom', message: 'Password requests require a protected password field', path: ['actions'] })
+  if (element.actions.includes('authenticate') && element.inputMode !== 'otp')
+    context.addIssue({ code: 'custom', message: 'Authentication requires a protected code field', path: ['actions'] })
+  if (element.actions.includes('upload') && (element.actions.length !== 1 || element.role !== 'button' || element.valueState !== undefined))
+    context.addIssue({ code: 'custom', message: 'File inputs cannot expose values or ordinary actions', path: ['actions'] })
   if (element.valueState === 'redacted' && !element.inputMode) {
     context.addIssue({
       code: 'custom',
@@ -122,7 +137,17 @@ export const browserObservedElementSchema = z.object({
   }
 })
 
+const browserObservationDiffSchema = z.object({
+  baseObservationId: browserIdSchema,
+  added: z.array(browserElementRefSchema).max(BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT),
+  changed: z.array(browserElementRefSchema).max(BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT),
+  removed: z.number().int().nonnegative(),
+  partial: z.literal(true).optional(),
+}).strict()
+
 export const browserObservationSchema = z.object({
+  dialog: browserDialogSchema.optional(),
+  diff: browserObservationDiffSchema.optional(),
   documentRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   elements: z.array(browserObservedElementSchema).max(BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT),
   observationId: browserIdSchema,
@@ -138,6 +163,16 @@ export const browserObservationSchema = z.object({
   truncation: browserObservationTruncationSchema.optional(),
   url: z.union([z.literal('about:blank'), browserRuntimeUrlSchema]),
 }).strict().superRefine((observation, context) => {
+  if (observation.dialog && (observation.dialog.dialogId !== observation.observationId || observation.elements.length || observation.screenshot || observation.diff))
+    context.addIssue({ code: 'custom', message: 'A blocking dialog must have its own observation', path: ['dialog'] })
+  const refs = new Set(observation.elements.map(element => element.ref))
+  if (refs.size !== observation.elements.length)
+    context.addIssue({ code: 'custom', message: 'Observation refs must be unique', path: ['elements'] })
+  if (observation.diff) {
+    const changes = [...observation.diff.added, ...observation.diff.changed]
+    if (observation.mode === 'screenshot' || changes.some(ref => !refs.has(ref)) || new Set(changes).size !== changes.length)
+      context.addIssue({ code: 'custom', message: 'Diff refs must belong to the current semantic observation', path: ['diff'] })
+  }
   if (observation.truncated !== Boolean(observation.truncation)) {
     context.addIssue({
       code: 'custom',

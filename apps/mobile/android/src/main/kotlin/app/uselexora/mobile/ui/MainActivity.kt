@@ -41,6 +41,10 @@ import app.uselexora.mobile.notifications.NotificationSettings
 import app.uselexora.mobile.preview.PreviewPolicy
 import app.uselexora.mobile.preview.PreviewActivity
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import app.uselexora.mobile.network.ApprovalDocuments
 import app.uselexora.mobile.network.MobileFiles
 import app.uselexora.mobile.storage.TransferStore
@@ -147,6 +151,7 @@ class MainActivity : ComponentActivity() {
     private val readResults = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<Long, Triple<String, String, String>>>()
     private val suppressedReadResults = java.util.concurrent.ConcurrentHashMap.newKeySet<Triple<String, String, String>>()
     private lateinit var session: MobileConnectionSession
+    private var previewHold: Job? = null
     private val client get() = session.client
     private val subscription get() = session.subscription
     private val connectionGeneration get() = session.generation
@@ -169,6 +174,7 @@ class MainActivity : ComponentActivity() {
     private var scope: String
         get() = input.scope.target
         set(value) { input.select(input.scope.partition, value) }
+    private val historyKind get() = HistorySource.Kind.entries.firstOrNull { scope.startsWith("${it.key}:") }
     private var writingView = false
     private var selectedTask: JSONObject? = null
     private var model: JSONObject? = null
@@ -610,7 +616,11 @@ class MainActivity : ComponentActivity() {
         ui.membersSupported = client?.supports("conversations.listMembers") == true && client?.supports("buddies.list") == true
         ui.memberActions = mapOf(MobileAction.AddMember to "conversations.addMember", MobileAction.RemoveMember to "conversations.removeMember", MobileAction.SelectBuddy to "conversations.setBuddy").filterValues { client?.supports(it) == true }.keys
         ui.conversationReady = demo || (ui.connected && !ui.readingCached && (conversationTarget == null || (session.isSynchronized && readyContext == liveContext())))
-        ui.historyInput = scope.startsWith("message-edit:") || scope.startsWith("message-followup:")
+        ui.historyInputLabel = when (historyKind) {
+            HistorySource.Kind.Followup -> mobileText(R.string.mobile_continuing_a_previous_reply_sending_creates_a_new_branch)
+            HistorySource.Kind.Edit -> mobileText(R.string.mobile_editing_previous_input_sending_creates_a_new_branch)
+            null -> null
+        }
         ui.questionsSupported = client?.supports("questions.list") == true
         if (warmedTaskSource !== taskItems) {
             warmedTaskSource = taskItems
@@ -1021,12 +1031,6 @@ class MainActivity : ComponentActivity() {
                 ?: ui.selectedSpaceLabel.takeIf { spaceId != null && spaceId == ui.selectedSpaceId }
             renderSpace()
             renderExecution()
-            when (HistorySource.fromScope(DraftContext.target(target))?.kind) {
-                HistorySource.Kind.Followup -> ui.notice = mobileText(R.string.mobile_continuing_a_previous_reply_sending_creates_a_new_branch)
-                HistorySource.Kind.Edit -> ui.notice = mobileText(R.string.mobile_editing_previous_input_sending_creates_a_new_branch)
-                null -> Unit
-            }
-
         }, failed = { openingNewTaskDraft = false; saveFeedback(mobileText(R.string.mobile_could_not_open_the_draft_please_retry), false) })
     }
     private fun resumeConnection() = session.resume()
@@ -1392,7 +1396,7 @@ class MainActivity : ComponentActivity() {
         val snapshots = ui.attachments.associate { it.id to it.snapshot }
         val visibleRunIds = activeRuns(ui).mapTo(mutableSetOf()) { it.getString("id") }
         val sendingWhileWorking = method == "chat.startTurn" && scope.startsWith("conversation:") && visibleRunIds.isNotEmpty()
-        val echo = if (method == "chat.startTurn" && !sendingWhileWorking) {
+        val echo = if (method == "chat.startTurn" && historyKind == null && !sendingWhileWorking) {
             val text = reviewed?.value?.optJSONObject("content")?.let { MobileContentAdapter.text(it) } ?: composer.text.toString()
             val attachments = ui.attachments.filter { it.ready }
             if (text.isBlank() && attachments.isEmpty()) return
@@ -1480,6 +1484,7 @@ class MainActivity : ComponentActivity() {
             restoreInput(afterSend = true)
             return
         }
+        if (historyKind != null) ui.notice = ""
         val known = selectedTask?.takeIf { it.optString("id") == target.conversationId } ?: taskItems.firstOrNull { it.optString("id") == target.conversationId }
         openConversation(target, known, echo = echo)
     }
@@ -1545,7 +1550,7 @@ class MainActivity : ComponentActivity() {
         disk.execute { onUi { if (partition == owner && scope == target) model = null } }
     }
     private fun writingCurrentModel() = pendingModel() || modelWriting?.let { it.partition == partition && it.inputScope == scope } == true
-    private fun localModelScope() = demo || scope.startsWith("message-edit:") || scope.startsWith("message-followup:") || (selectedTask == null && conversationTarget == null && (scope == "global" || scope.startsWith("draft:") || scope.startsWith("space:")))
+    private fun localModelScope() = demo || historyKind != null || (selectedTask == null && conversationTarget == null && (scope == "global" || scope.startsWith("draft:") || scope.startsWith("space:")))
     private fun modelKey() = "$partition:$scope:${selectedTask?.optString("buddyId")}:${selectedTask?.optString("revision")}"
     private fun modelTarget() = TaskModelTarget.capture(selectedTask, conversationTarget, scope)
     private fun acceptTaskProjection(value: JSONObject) {
@@ -1889,11 +1894,22 @@ class MainActivity : ComponentActivity() {
         val source = ConversationTarget(task.getString("id"), message.getString("branchId")).history(message.getString("id"), kind)
         val target = source.localKey
         scope = target
-        val value = JSONObject().put("content", if (kind == HistorySource.Kind.Followup) MobileContentAdapter.textContent("") else message.getJSONObject("body").getJSONObject("content").getJSONObject("content"))
-            .put("modelSelection", task.opt("modelSelection") ?: JSONObject.NULL).put("executionConfig", ExecutionSettings.resolve(null, task))
-        disk.execute {
-            try { if (kind == HistorySource.Kind.Edit && store.draft(owner, target) == null) store.edit(owner, target, value) }
-            catch (_: Exception) { onUi { if (partition == owner && scope == target) ui.notice = mobileText(R.string.mobile_previous_input_could_not_be_saved_select_its_source) } }
+        if (kind == HistorySource.Kind.Edit) {
+            val content = message.getJSONObject("body").getJSONObject("content").getJSONObject("content")
+            val value = JSONObject().put("content", content).put("modelSelection", task.opt("modelSelection") ?: JSONObject.NULL)
+                .put("executionConfig", ExecutionSettings.resolve(null, task))
+            val resources = JSONObject()
+            val panel = content.panelIds()
+            message.optJSONArray("resources")?.let { items ->
+                for (item in objects(items)) {
+                    val binding = item.optString("bindingId")
+                    if (binding in panel && item.optString("kind") == "attachment") resources.put(binding, item)
+                }
+            }
+            disk.execute {
+                try { store.openHistoryEdit(owner, target, value, resources) }
+                catch (_: Exception) { onUi { if (partition == owner && scope == target) ui.notice = mobileText(R.string.mobile_previous_input_could_not_be_saved_select_its_source) } }
+            }
         }
         restoreInput()
     }
@@ -2366,7 +2382,7 @@ class MainActivity : ComponentActivity() {
             val upload = transfers.list(draft.partition).singleOrNull {
                 inputId.isNotBlank() && it.optString("kind") == "upload" && it.optString("inputId") == inputId && it.optString("resourceId") == binding
             }
-            val resource = if (upload != null) {
+            val resource = draft.historyResource(binding) ?: if (upload != null) {
                 val record = if (upload.isNull("attachmentId") || upload.isNull("contentVersion")) files.refreshPreviewBinding(online(), upload) else upload
                 JSONObject(record.getJSONObject("file").toString()).put("resourceId", "attachment:${record.getString("attachmentId")}")
                     .put("revision", record.getString("contentVersion")).put("bindingId", binding).put("localInputId", inputId).put("localScope", draft.scope)
@@ -2395,7 +2411,10 @@ class MainActivity : ComponentActivity() {
                 if (transferId != null) store.removePendingAttachment(draft, transferId, transfers)
                 else ComposerMemory(store, transfers).detach(original.partition, original.target, expectedInput, item.id)
                 onUi {
-                    if (input.scope == original) { refreshAttachments(); showNotice(mobileText(R.string.attachment_removed_from_input)) }
+                    if (input.scope == original) {
+                        if (sendIssue?.first == original) sendIssue = null
+                        refreshAttachments(); showNotice(mobileText(R.string.attachment_removed_from_input))
+                    }
                 }
                 if (transferId != null) attachmentWork.reconcile(original.partition, current)
             } catch (error: Exception) {
@@ -2412,7 +2431,7 @@ class MainActivity : ComponentActivity() {
         work {
             val names = transfers.list(draft.partition).filter { it.optString("kind") == "upload" && ownsTransfer(it, draft) }
                 .associate { it.optString("resourceId") to it.optJSONObject("file")?.optString("name") }
-            val labels = ids.map { names[it]?.takeIf(String::isNotBlank) ?: mobileText(R.string.mobile_file_attached) }
+            val labels = ids.map { draft.historyResource(it)?.getString("name") ?: names[it]?.takeIf(String::isNotBlank) ?: mobileText(R.string.mobile_file_attached) }
             onUi {
                 if (partition == draft.partition && scope == draft.scope && client === current) {
                     MobileDialog.showList(
@@ -2752,17 +2771,30 @@ class MainActivity : ComponentActivity() {
     private fun dp(value: Int) = (resources.displayMetrics.density * value).toInt()
     override fun onStart() {
         super.onStart()
-        session.start(!demo)
+        previewHold?.cancel()
+        previewHold = null
+        if (!session.foreground) session.start(!demo)
     }
     override fun onResume() { super.onResume(); readerResumed = true }
     override fun onPause() { readerResumed = false; super.onPause() }
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); readerFocused = hasFocus }
     override fun onStop() {
         input.flush(); readerBenchmark?.close(); readModel.flush(); rememberNavigation()
+        val preview = (application as MobileApplication).visiblePreviewTask
+        val task = taskId
+        if (!isFinishing && !isChangingConfigurations && preview.value == task) {
+            operations.closeReview()
+            previewHold = lifecycleScope.launch {
+                preview.first { it != task }
+                stopForegroundSession()
+            }
+        } else stopForegroundSession()
+        super.onStop()
+    }
+    private fun stopForegroundSession() {
         if (!demo) WatchRuntime.display.reportForeground(WatchStatus.Offline())
         session.stop()
         ui.connected = false; avatars.bind(partition, null)
-        super.onStop()
     }
     override fun onDestroy() {
         taskFeed?.close(); taskFeed = null

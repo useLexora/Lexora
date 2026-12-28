@@ -4,12 +4,11 @@ import type { BuddyFileQuote } from '@buddy-shared/conversation/buddyUserContent
 import type { TaskFileTarget } from '@buddy-shared/files/taskFileApi'
 import type { LocalSpaceFilePreview, SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { WorkbenchView } from '@/workbench/common/workbench'
-import type { DocumentReadingPosition } from '@/shared/ui/files/DesktopDocumentContent.vue'
 import { resolveBuiltinFileOpening } from '@buddy-shared/files/fileOpening'
 import { taskFileTargetSchema } from '@buddy-shared/files/taskFileApi'
 import { parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
-import { computed, onScopeDispose, shallowReactive, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import WorkbenchMenu from '@/shared/ui/contributions/WorkbenchMenu.vue'
 import DesktopDocumentContent from '@/shared/ui/files/DesktopDocumentContent.vue'
@@ -25,6 +24,7 @@ import { spaceFileImageResolver, taskFileImageResolver } from '../model/document
 import { fileOpeningHandler } from '../model/fileOpeningHandlers'
 import { useFileOpening } from '../state/fileOpeningContext'
 import { filePreviewRenderer } from './filePreviewRenderers'
+import { useFileReadingPosition } from './useFileReadingPosition'
 
 const props = withDefaults(defineProps<{ view: WorkbenchView, files: LocalChatApi['spaces'], taskFiles?: LocalChatApi['taskFiles'], language: 'zh-CN' | 'en-US', writeClipboardText: (text: string) => Promise<void>, toolbarTarget?: HTMLElement | null, visible?: boolean }>(), { visible: true })
 const emit = defineEmits<{ openLink: [document: SpaceFileTarget | TaskFileTarget, href: string] }>()
@@ -90,55 +90,7 @@ watch([identity, attempt], async (_, __, onCleanup) => {
   }
 }, { immediate: true })
 const document = useTemplateRef<InstanceType<typeof DesktopDocumentContent>>('document')
-const readingPosition = shallowReactive<DocumentReadingPosition>({
-  scrollTop: typeof props.view.state.previewScrollTop === 'number' ? props.view.state.previewScrollTop : undefined,
-  scrollLeft: typeof props.view.state.previewScrollLeft === 'number' ? props.view.state.previewScrollLeft : undefined,
-})
-let previewScrollSave: ReturnType<typeof setTimeout> | undefined
-let pendingReadingChange: Partial<DocumentReadingPosition> = {}
-function writeReadingPosition(change: Partial<DocumentReadingPosition>) {
-  const view = controller.layout.views[props.view.id] ?? controller.navigation.find(props.view.id)?.view
-  if (!view)
-    return
-  controller.updateView(view.id, {
-    state: {
-      ...view.state,
-      ...(change.scrollTop !== undefined ? { previewScrollTop: change.scrollTop } : {}),
-      ...(change.scrollLeft !== undefined ? { previewScrollLeft: change.scrollLeft } : {}),
-    },
-  })
-}
-function saveReadingPosition(change: Partial<DocumentReadingPosition>) {
-  Object.assign(readingPosition, change)
-  if (change.scrollTop !== undefined)
-    pendingReadingChange.scrollTop = change.scrollTop
-  if (change.scrollLeft !== undefined)
-    pendingReadingChange.scrollLeft = change.scrollLeft
-  if (change.scrollTop === undefined && change.scrollLeft === undefined)
-    return
-  clearTimeout(previewScrollSave)
-  previewScrollSave = setTimeout(() => {
-    const pending = pendingReadingChange
-    pendingReadingChange = {}
-    writeReadingPosition(pending)
-  }, 120)
-}
-onScopeDispose(() => {
-  clearTimeout(previewScrollSave)
-  const pending = pendingReadingChange
-  pendingReadingChange = {}
-  if (pending.scrollTop !== undefined || pending.scrollLeft !== undefined)
-    writeReadingPosition(pending)
-})
-watch(() => [props.view.id, props.view.state.previewScrollTop, props.view.state.previewScrollLeft] as const, ([id, top, left], previous) => {
-  const rebound = previous !== undefined && previous[0] !== id
-  readingPosition.scrollTop = typeof top === 'number' ? top : rebound ? undefined : readingPosition.scrollTop
-  readingPosition.scrollLeft = typeof left === 'number' ? left : rebound ? undefined : readingPosition.scrollLeft
-  if (rebound) {
-    readingPosition.source = undefined
-    readingPosition.media = undefined
-  }
-}, { immediate: true })
+const { readingPosition, saveReadingPosition } = useFileReadingPosition(() => props.view)
 useResourceQuoteReveal({
   viewId: () => props.view.id,
   identity: () => identity.value,

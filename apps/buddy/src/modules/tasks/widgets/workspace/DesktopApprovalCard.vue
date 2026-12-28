@@ -15,7 +15,7 @@ import { projectApprovalDecisions } from '../../model/approvals/approvalDecision
 import { translateSystemAction } from '../../model/approvals/systemActionPresentation'
 import { useExecutionTree } from '../../state/runs/chatExecutionContext'
 import DesktopBrowserPasswordRequest from '../context-panel/DesktopBrowserPasswordRequest.vue'
-import { useBrowserPasswordPanels } from '../context-panel/useBrowserPasswordPanels'
+import { browserPasswordTitle, useBrowserPasswordPanels } from '../context-panel/useBrowserPasswordPanels'
 import BuddyExecutionIdentity from '../executions/BuddyExecutionIdentity.vue'
 import { executionLabels } from '../executions/executionLabels'
 import DesktopApprovalDetails from './DesktopApprovalDetails.vue'
@@ -69,7 +69,7 @@ const approvalOperation = computed(() => (
 ))
 const approvalTitle = computed(() => {
   if (password.value)
-    return t('desktop.context.browserPasswordRequired')
+    return t(browserPasswordTitle(password.value.mode))
   if (interaction.value?.kind === 'certificate')
     return t('desktop.approval.browser.certificateTitle')
   return review.value?.card === 'sandbox-network'
@@ -128,6 +128,16 @@ const reuseOptions = computed<DropdownOption[]>(() => [
         children: reuseScopes.value.map(scope => ({ key: scope, label: scopeLabel(scope) })),
       }]
     : []),
+  ...(reuseScopes.value.includes('turn')
+    ? [{
+        type: 'render' as const,
+        key: 'turn-hint',
+        render: () => h('p', {
+          id: `${headingId.value}-turn-hint`,
+          class: 'm-0 box-border max-w-[19rem] px-3 py-1.5 text-muted text-[length:var(--buddy-chat-caption-font-size)] leading-normal whitespace-normal',
+        }, t('approvalAction.reuse.lifetime')),
+      }]
+    : []),
   ...(canPersist.value
     ? [{
         type: 'group' as const,
@@ -173,8 +183,8 @@ function renderScopeLabel(option: DropdownOption) {
   if (option.key !== 'turn')
     return option.label as string
   return h('span', {
-    class: 'desktop-approval-card__turn-option',
-    style: { color: 'var(--buddy-status-danger-text)', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' },
+    'class': 'desktop-approval-card__turn-option inline-flex items-center gap-[0.4rem] text-[color:var(--buddy-status-danger-text)]',
+    'aria-describedby': `${headingId.value}-turn-hint`,
   }, [
     h(DesktopIcon, { component: ShieldError20Regular }),
     option.label as string,
@@ -200,9 +210,6 @@ function renderScopeLabel(option: DropdownOption) {
         <span v-if="!password" class="text-muted text-[length:var(--buddy-chat-caption-font-size)] leading-[var(--buddy-chat-caption-line-height)]">
           {{ interaction?.kind === 'certificate' ? t('desktop.approval.browser.certificateRisk') : approvalDescription }}
         </span>
-        <span v-if="reuseScopes.length" class="text-muted text-[length:var(--buddy-chat-caption-font-size)] leading-[var(--buddy-chat-caption-line-height)]">
-          {{ t('approvalAction.reuse.lifetime') }}
-        </span>
       </div>
     </header>
     <p v-if="persistentNotice" class="text-muted text-[length:var(--buddy-chat-caption-font-size)] leading-[var(--buddy-chat-caption-line-height)]">
@@ -211,7 +218,8 @@ function renderScopeLabel(option: DropdownOption) {
     <DesktopBrowserPasswordRequest
       v-if="password && canFill"
       :key="password.requestId" :session-id="password.sessionId" :private-mode="password.privateMode"
-      :request="{ id: password.requestId, origin: password.origin }" :certificate="password.certificate" :language="language"
+      :request="{ id: password.requestId, origin: password.origin, mode: password.mode, submit: password.submit, allowReuse: password.allowReuse }"
+      :certificate="password.certificate" :language="language"
     />
     <DesktopApprovalDetails v-else-if="review && !password" :review="review" :language="language" :browser-effect="browserEffect" :system-effect="systemEffect" />
     <p v-if="!review || approval.review === null" class="text-muted text-[length:var(--buddy-chat-caption-font-size)]">

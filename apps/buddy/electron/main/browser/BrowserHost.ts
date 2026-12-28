@@ -2,6 +2,7 @@ import type { BrowserWindow, ContextMenuParams, DownloadItem, Event as ElectronE
 import type {
   BrowserAcquireControlParams,
   BrowserAction,
+  BrowserActionReceipt,
   BrowserActParams,
   BrowserControlLease,
   BrowserObservation,
@@ -26,6 +27,7 @@ import type {
 import type { BrowserDownloadAction } from '../../../shared/browser/browserDownloads'
 import type { BrowserInteractionHandler } from '../../../shared/browser/browserInteraction'
 import type { BrowserFindInput, BrowserFindResult, BrowserPageCommand } from '../../../shared/browser/browserPageTools'
+import type { BrowserPasswordAnswer } from '../../../shared/browser/browserPasswords'
 import type { BrowserLocateElementInput, BrowserPickResult } from '../../../shared/browser/browserSelection'
 import type { BrowserActionOutcome, BrowserTabSummary } from '../../../shared/browser/results'
 import type { BrowserWorkspaceParams } from '../../../shared/browser/session'
@@ -38,12 +40,13 @@ import type { BrowserPasswords } from './BrowserPasswords'
 import type { BrowserSessionTeardownReason } from './BrowserSessionRegistry'
 import type { SemanticBrowserDriver, SemanticBrowserScreenshot, SemanticBrowserScreenshotReference } from './SemanticBrowserDriver'
 import { randomUUID } from 'node:crypto'
-import { BROWSER_WAIT_DEFAULT_QUIET_MS, browserAgentTabId } from '../../../shared/browser'
+import { BROWSER_WAIT_DEFAULT_QUIET_MS, browserAgentTabId, getBrowserActionRef } from '../../../shared/browser'
 import { INCOGNITO_TAB_PREFIX } from '../../../shared/browser/browserDesktopApi'
 import { isBrowserDiagnosticMode } from '../../../shared/browser/reading'
 import { sameBrowserExecution } from '../../../shared/browser/session'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
+import { assertBrowserTargets, dialogObservation, executeBrowserBatch, settleBrowserReceipt } from './browserActionExecution'
 import { BrowserDownloads } from './BrowserDownloads'
 import { BrowserHostError } from './BrowserHostError'
 import { BrowserNavigation } from './BrowserNavigation'
@@ -101,6 +104,7 @@ export interface BrowserScreenshotReadInput extends SemanticBrowserScreenshotRef
 
 export interface BrowserHostActionResult {
   actionKind: BrowserAction['kind']
+  receipt: BrowserActionReceipt
   outcome?: BrowserActionOutcome
   observation: BrowserObservation
   state: DesktopBrowserState
@@ -412,6 +416,8 @@ export class BrowserHost {
   }
 
   #endWork(session: BrowserPageSession) {
+    session.passwordGrant.revoke()
+    session.dialogs?.clear()
     session.certificates.cancel()
     session.diagnostics.setRecording(false)
     session.networkAuthorization.endTurn()
@@ -844,7 +850,7 @@ export class BrowserHost {
     return this.#returnHumanControl(session)
   }
 
-  async respondToPassword(sessionId: string, requestId: string, password: string | null): Promise<boolean> {
+  async respondToPassword(sessionId: string, requestId: string, password: BrowserPasswordAnswer | null): Promise<boolean> {
     const session = this.#sessions.get(sessionId)
     if (!session || session.state.controller !== 'agent')
       return false
@@ -882,7 +888,7 @@ export class BrowserHost {
       throw new BrowserHostError('BROWSER_TARGET_STALE', 'Browser control changed while reading')
   }
 
-  async observe(input: BrowserObserveParams): Promise<BrowserObservation> {
+  async observe(input: BrowserObserveParams, actionTargetRef?: string): Promise<BrowserObservation> {
     this.assertOwner(input.sessionId, input.owner)
     const startedAt = performance.now()
     const session = this.#requireSession(input.sessionId)
@@ -905,6 +911,10 @@ export class BrowserHost {
     this.#markWorking(session)
     this.#sessions.touch(input.sessionId)
     await this.#waitForPage(session)
+    if (session.dialogs?.pending) {
+      this.#assertReadingControl(session, input, controlEpoch)
+      return dialogObservation(session)
+    }
     if (recoverablePageError)
       session.refreshPageState()
     const observation = await session.runWhileActive(async () => {
@@ -915,6 +925,10 @@ export class BrowserHost {
       this.#assertCurrentPage(session, input.pageId, 'before capturing observation')
       session.refreshPageState()
       return driver.observe({
+        actionTargetRef,
+        compact: input.compact,
+        includeDiff: input.includeDiff,
+        fullPage: input.fullPage,
         mode: input.mode,
         maxElements: input.maxElements,
         query: input.query,
@@ -951,18 +965,15 @@ export class BrowserHost {
       )
     }
     this.#sessions.touch(input.sessionId)
-    this.#requireSemanticDriver(session).validateAction({
-      action: input.action,
-      documentRevision: input.documentRevision,
-      ...(input.frameId ? { frameId: input.frameId } : {}),
-      observationId: input.observationId,
-    })
+    assertBrowserTargets(session, this.#requireSemanticDriver(session), input)
   }
 
   async read(input: BrowserReadParams): Promise<BrowserReadContent> {
     this.assertOwner(input.sessionId, input.owner)
     const session = this.#requireSession(input.sessionId)
     this.#assertCurrentPage(session, input.pageId, 'before reading content')
+    if (session.dialogs?.pending)
+      throw new BrowserHostError('BROWSER_DIALOG_PENDING', 'Resolve the current page dialog first')
     const diagnostic = isBrowserDiagnosticMode(input.mode)
     if (diagnostic && (!input.owner || session.state.profileMode !== 'default'))
       throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Tab diagnostics require an owned browser page')
@@ -991,13 +1002,13 @@ export class BrowserHost {
     return content
   }
 
-  async #fillPassword(session: BrowserPageSession, driver: SemanticBrowserDriver, input: BrowserActParams, signal?: AbortSignal) {
-    const { owner } = input
+  async #fillPassword(session: BrowserPageSession, driver: SemanticBrowserDriver, input: BrowserActParams, onDispatch: () => void, onSubmit: () => void, signal?: AbortSignal) {
+    const { owner, action } = input
     const { conversationId, documentVersion, locationRevision, certificateException } = session
     const page = session.requirePage()
     const source = URL.parse(page.getURL())
-    if (!source || !['https:', 'http:'].includes(source.protocol) || !owner?.turn || !conversationId
-      || !this.#turns.get(workspaceKey(conversationId, owner))?.allowUserTabs) {
+    const turn = conversationId && owner?.turn ? this.#turns.get(workspaceKey(conversationId, owner)) : undefined
+    if (!source || !['https:', 'http:'].includes(source.protocol) || !turn?.allowUserTabs) {
       throw new BrowserHostError('BROWSER_PASSWORD_UNAVAILABLE', 'Password entry requires an interactive browser tab')
     }
 
@@ -1016,17 +1027,40 @@ export class BrowserHost {
     const cancel = () => session.cancelPasswordRequest()
     signal?.addEventListener('abort', cancel, { once: true })
     try {
-      await session.runWhileActive(() => driver.fillPassword(
+      const receipt = await session.runWhileActive(() => driver.fillPassword(
         input,
         source.origin,
-        () => session.requestPassword(source.origin, this.#passwords),
+        (mode) => {
+          assertCurrent()
+          const options = action.kind === 'authenticate'
+            ? {
+                mode,
+                ...(action.submitRef && { submit: true }),
+                ...(mode === 'login' && source.protocol === 'https:' && !certificateException && session.state.profileMode === 'default' && { allowReuse: true }),
+              }
+            : undefined
+          return session.requestPassword(source.origin, this.#passwords, options, turn)
+        },
         assertCurrent,
+        onDispatch,
+        onSubmit,
       ), { timeoutMs: null })
       this.assertControl(input)
+      return receipt
     }
     finally {
       signal?.removeEventListener('abort', cancel)
       cancel()
+    }
+  }
+
+  async #runAgentInput(session: BrowserPageSession, execute: () => Promise<BrowserActionReceipt>) {
+    session.agentActionDepth += 1
+    try {
+      return await session.runWhileActive(execute)
+    }
+    finally {
+      session.agentActionDepth -= 1
     }
   }
 
@@ -1042,7 +1076,9 @@ export class BrowserHost {
     })
     await predecessor
     const identity = { operationId: randomUUID(), sessionId: input.sessionId, pageId: input.pageId, action: input.action.kind }
-    let effect: 'not-dispatched' | 'unknown' | 'confirmed' = 'not-dispatched'
+    let receipt: BrowserActionReceipt = { effect: 'not-dispatched' }
+    let dispatched = false
+    let finished = false
     try {
       this.#operations.assertCanMutate()
       const session = this.#requireSession(input.sessionId)
@@ -1059,86 +1095,120 @@ export class BrowserHost {
         )
       }
       await this.#waitForPage(session)
-      const assertControl = () => this.assertControl(input)
-      assertControl()
-      const semanticDriver = this.#requireSemanticDriver(session)
-      this.#sessions.touch(input.sessionId)
-      const reference = {
-        documentRevision: input.documentRevision,
-        observationId: input.observationId,
+      const assertControl = () => {
+        signal?.throwIfAborted()
+        if (finished)
+          throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser action has ended')
+        this.assertControl(input)
       }
-      let mayStartNavigation = false
-      effect = 'unknown'
-      session.interactions.beginAction(['click', 'clickAt', 'dblclick', 'press'].includes(input.action.kind))
-      this.#emit({ kind: 'action', ...identity, phase: 'dispatched', effect })
-      switch (input.action.kind) {
-        case 'navigate':
-          semanticDriver.assertObservation(reference)
-          await this.navigate(input.sessionId, input.action.url, 'document-ready', assertControl)
-          break
-        case 'back':
-          semanticDriver.assertObservation(reference)
-          this.goBack(input.sessionId)
-          break
-        case 'forward':
-          semanticDriver.assertObservation(reference)
-          this.goForward(input.sessionId)
-          break
-        case 'reload':
-          semanticDriver.assertObservation(reference)
-          await this.reload(input.sessionId, assertControl)
-          break
-        case 'stop':
-          semanticDriver.assertObservation(reference)
-          this.stop(input.sessionId)
-          break
-        case 'wait':
-          semanticDriver.assertObservation(reference)
-          await this.#waitForActionCondition(
-            session,
-            input.action,
-            input.controlEpoch,
-            reference,
-          )
-          break
-        case 'fillPassword':
-          await this.#fillPassword(session, semanticDriver, input, signal)
-          semanticDriver.invalidateDocument()
-          break
-        default:
-          mayStartNavigation = input.action.kind === 'click'
-            || input.action.kind === 'clickAt'
-            || input.action.kind === 'dblclick'
-            || input.action.kind === 'press'
-            || input.action.kind === 'select'
-          session.agentActionDepth += 1
-          try {
-            await session.runWhileActive(() => semanticDriver.executeAction({
-              action: input.action,
-              documentRevision: input.documentRevision,
-              ...(input.frameId ? { frameId: input.frameId } : {}),
-              observationId: input.observationId,
-            }, assertControl))
+      assertControl()
+      const driver = this.#requireSemanticDriver(session)
+      const { action } = input
+      const { documentVersion, locationRevision, mainFrameCommitSequence } = session
+      this.#sessions.touch(input.sessionId)
+      assertBrowserTargets(session, driver, input)
+      session.interactions.beginAction(['click', 'clickAt', 'dblclick', 'press'].includes(action.kind) || (action.kind === 'authenticate' && !!action.submitRef))
+      const onDispatch = () => {
+        assertControl()
+        if (dispatched)
+          return
+        dispatched = true
+        if (action.kind !== 'authenticate')
+          session.interactions.armPopup()
+        receipt.effect = 'unknown'
+        this.#emit({ kind: 'action', ...identity, phase: 'dispatched', effect: receipt.effect })
+      }
+      const execute = async (): Promise<BrowserActionReceipt> => {
+        switch (action.kind) {
+          case 'navigate':
+            await this.#navigation.navigate(input.sessionId, action.url, 'document-ready', assertControl, onDispatch)
+            return { effect: 'dispatched' }
+          case 'back':
+          case 'forward': {
+            const history = session.requirePage().navigationHistory
+            if (action.kind === 'back' ? !history.canGoBack() : !history.canGoForward())
+              return { effect: 'no-effect' }
+            onDispatch()
+            if (action.kind === 'back')
+              this.goBack(input.sessionId)
+            else
+              this.goForward(input.sessionId)
+            return { effect: 'dispatched' }
           }
-          finally {
-            session.agentActionDepth -= 1
-          }
-          semanticDriver.invalidateDocument()
-          session.refreshPageState()
-          this.#publish(session)
+          case 'reload':
+            if (session.state.url === 'about:blank')
+              return { effect: 'no-effect' }
+            onDispatch()
+            await this.reload(input.sessionId, assertControl)
+            return { effect: 'dispatched' }
+          case 'stop':
+            if (session.state.status !== 'loading')
+              return { effect: 'no-effect' }
+            onDispatch()
+            this.stop(input.sessionId)
+            return { effect: 'dispatched' }
+          case 'wait':
+            await this.#waitForActionCondition(session, action, input.controlEpoch, input)
+            return { effect: 'confirmed', evidence: ['wait-satisfied'] }
+          case 'dialog':
+            await session.dialogs!.respond(action, assertControl, onDispatch)
+            return { effect: 'confirmed', evidence: ['dialog'] }
+          case 'fillPassword':
+          case 'authenticate':
+            return this.#fillPassword(session, driver, input, onDispatch, () => {
+              assertControl()
+              session.interactions.armPopup()
+            }, signal)
+          case 'upload':
+          case 'download':
+            await session.interactions.transfer(action, input.transfer, session.networkAuthorization, assertControl, (files, origin, arm) => session.runWhileActive(() => driver.upload(input, files, origin, assertControl, () => {
+              arm()
+              onDispatch()
+            })), arm => this.#runAgentInput(session, () => driver.executeAction(input, assertControl, () => {
+              arm()
+              onDispatch()
+            })), input.bytes)
+            return { effect: 'confirmed', evidence: [action.kind === 'upload' ? 'files-selected' : 'download'] }
+          case 'batch':
+            return this.#runAgentInput(session, () => executeBrowserBatch(session, driver, input, assertControl, onDispatch, receipt))
+          default:
+            return this.#runAgentInput(session, () => driver.executeAction(input, assertControl, onDispatch))
+        }
       }
 
-      effect = 'confirmed'
-      this.#emit({ kind: 'action', ...identity, phase: 'confirmed', effect })
-      await this.#waitForPostActionSettlement(session, mayStartNavigation)
+      const result = action.kind === 'dialog' || !session.dialogs ? await execute() : await session.dialogs.race(execute())
+      if (result)
+        receipt = result
+      else
+        receipt = { ...receipt, effect: dispatched ? 'unknown' : 'not-dispatched', evidence: ['dialog'] }
+      assertControl()
+      if (dispatched && documentVersion === session.documentVersion)
+        driver.invalidateDocument(true)
+      if (receipt.effect === 'confirmed')
+        this.#emit({ kind: 'action', ...identity, phase: 'confirmed', effect: receipt.effect })
+      if (!session.dialogs?.pending) {
+        session.refreshPageState()
+        this.#publish(session)
+        await this.#waitForPostActionSettlement(session, dispatched && !['scroll', 'hover', 'stop'].includes(action.kind))
+      }
+      assertControl()
+      const navigated = mainFrameCommitSequence !== session.mainFrameCommitSequence || locationRevision !== session.locationRevision
+      settleBrowserReceipt(receipt, session, navigated)
+      if (navigated && ['navigate', 'back', 'forward', 'reload'].includes(action.kind))
+        receipt.effect = 'confirmed'
       const observation = await this.observe({
+        compact: true,
+        includeDiff: true,
         owner: input.owner,
         pageId: session.state.pageId,
         sessionId: session.state.sessionId,
-      })
-      this.#emit({ kind: 'action', ...identity, phase: 'verified', effect })
+      }, getBrowserActionRef(action))
+      assertControl()
+      if (receipt.effect === 'confirmed')
+        this.#emit({ kind: 'action', ...identity, phase: 'verified', effect: receipt.effect })
       return {
-        actionKind: input.action.kind,
+        actionKind: action.kind,
+        receipt,
         ...(session.interactions.outcome && { outcome: session.interactions.outcome }),
         observation,
         state: session.runtimeState(),
@@ -1146,10 +1216,13 @@ export class BrowserHost {
     }
     catch (error) {
       const errorCode = error instanceof BrowserHostError || error instanceof SemanticBrowserDriverError ? error.code : 'BROWSER_PAGE_FAILED'
-      this.#emit({ kind: 'action', ...identity, phase: 'failed', effect, errorCode })
-      throw error
+      if (error instanceof BrowserHostError && error.reason === 'WAIT_TIMEOUT')
+        receipt = { effect: input.action.kind === 'wait' ? 'no-effect' : receipt.effect, evidence: ['wait-timeout'] }
+      this.#emit({ kind: 'action', ...identity, phase: 'failed', effect: receipt.effect, errorCode })
+      throw Object.assign(error instanceof Error ? error : new BrowserHostError(errorCode, 'Browser action failed'), { receipt })
     }
     finally {
+      finished = true
       queuedSession.interactions.endAction()
       releaseQueue()
     }
@@ -1411,6 +1484,7 @@ export class BrowserHost {
     },
   ): Promise<boolean> {
     const initialUrl = session.state.url
+    const responseCursor = session.diagnostics.responseCursor
     const deadline = Date.now() + spec.timeoutMs
     const usesProbe = spec.condition === 'text-visible'
       || spec.condition === 'ref-visible'
@@ -1429,7 +1503,11 @@ export class BrowserHost {
           session.state.error.reason ?? null,
         )
       }
-      if (await this.#evaluateWaitCondition(session, spec, initialUrl, options.reference, stability))
+      if (session.dialogs?.pending)
+        throw new BrowserHostError('BROWSER_DIALOG_PENDING', 'A dialog is blocking this page')
+      if (spec.condition === 'network-response' && options.reference)
+        this.#requireSemanticDriver(session).assertDocumentRevision(options.reference.documentRevision)
+      if (await this.#evaluateWaitCondition(session, spec, initialUrl, options.reference, stability, responseCursor))
         return true
       const remainingMs = deadline - Date.now()
       if (remainingMs <= 0)
@@ -1447,8 +1525,11 @@ export class BrowserHost {
     initialUrl: string,
     reference: { documentRevision: number, observationId: string } | undefined,
     stability: { lastFingerprint: string | null, stableSince: number | null },
+    responseCursor: number,
   ): Promise<boolean> {
     switch (spec.condition) {
+      case 'network-response':
+        return session.diagnostics.hasResponse(spec.pattern, responseCursor)
       case 'page-ready':
         return session.state.status === 'ready'
       case 'url-changed':
@@ -1496,7 +1577,7 @@ export class BrowserHost {
     if (detectNavigation)
       await wait(BROWSER_ACTION_NAVIGATION_DETECTION_MS)
     const deadline = session.certificates.navigationTime + BROWSER_NAVIGATION_SETTLE_TIMEOUT_MS
-    while (session.state.status === 'loading' && session.documentReadySequence !== session.navigationSequence) {
+    while (!session.dialogs?.pending && session.state.status === 'loading' && session.documentReadySequence !== session.navigationSequence) {
       if (this.#sessions.get(session.state.sessionId) !== session)
         throw this.#sessionNotFound(session.state.sessionId)
       if (session.state.error) {
@@ -1724,8 +1805,11 @@ export class BrowserHost {
   ): DesktopBrowserState {
     this.#advanceControlEpoch(session)
     session.state.controller = 'human'
-    if (invalidateObservation)
+    if (invalidateObservation) {
+      session.passwordGrant.revoke()
+      session.dialogs?.clear()
       session.semanticDriver?.invalidateDocument()
+    }
     this.#sessions.setProtected(session.state.sessionId, 'runtime', false)
     this.#publish(session)
     this.#emit({ kind: 'control', sessionId: session.state.sessionId, pageId: session.state.pageId, controller: 'human', controlEpoch: session.state.controlEpoch })

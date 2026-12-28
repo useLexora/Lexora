@@ -11,6 +11,7 @@ export interface ProviderStateRecord {
 
 export interface ProviderStateRepository {
   getRequestHeaders: (providerId: string) => ProviderRequestHeader[]
+  listRequestHeaders: (providerIds: readonly string[]) => Map<string, ProviderRequestHeader[]>
   setRequestHeaders: (providerId: string, headers: readonly ProviderRequestHeader[]) => void
   findByProviderId: (providerId: string) => ProviderStateRecord | null
   list: () => ProviderStateRecord[]
@@ -41,6 +42,13 @@ export function createProviderStateRepository(database: DatabaseSync): ProviderS
     getRequestHeaders(providerId) {
       const row = database.prepare('SELECT request_headers_json FROM provider_states WHERE provider_id = ?').get(providerId) as { request_headers_json: string } | undefined
       return row ? providerRequestHeadersSchema.parse(JSON.parse(row.request_headers_json)) : []
+    },
+    listRequestHeaders(providerIds) {
+      const rows = database.prepare(`
+        SELECT provider_id, request_headers_json FROM provider_states
+        WHERE provider_id IN (SELECT value FROM json_each(?)) AND request_headers_json <> '[]'
+      `).all(JSON.stringify(providerIds)) as { provider_id: string, request_headers_json: string }[]
+      return new Map(rows.map(row => [row.provider_id, providerRequestHeadersSchema.parse(JSON.parse(row.request_headers_json))]))
     },
     setRequestHeaders(providerId, headers) {
       const result = database.prepare('UPDATE provider_states SET request_headers_json = ?, updated_at = ? WHERE provider_id = ?')

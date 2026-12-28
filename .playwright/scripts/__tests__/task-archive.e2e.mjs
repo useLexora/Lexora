@@ -21,7 +21,9 @@ async function archiveTask(page, id) {
 
 async function openDeletion(page, row) {
   await row.click({ button: 'right' })
-  await page.locator('.n-dropdown-menu:visible').getByText('删除', { exact: true }).click()
+  const menu = page.locator('.n-dropdown-menu:visible')
+  await menu.getByText('删除', { exact: true }).click()
+  await expect(menu).toHaveCount(0)
   return page.getByRole('dialog').filter({ hasText: '删除任务？' })
 }
 

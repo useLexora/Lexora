@@ -76,7 +76,7 @@ function mountNavigation() {
       isMutatingBranch: mutating,
       submissionRevision: shallowRef(0),
     },
-    status: { isClosing: closing, isLoading: shallowRef(false) },
+    status: { isClosing: closing, isLoading: shallowRef(false), conversationLoadFailed: shallowRef(false) },
     transcript: {
       branches: shallowRef([]),
       changeSets: shallowRef([]),

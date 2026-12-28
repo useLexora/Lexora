@@ -1,21 +1,20 @@
-import type { ResourceRef } from '@/workbench/common/workbench'
-import { shallowReactive } from 'vue'
+import { reactive } from 'vue'
 
-const pinnedDocuments = shallowReactive(new Set<string>())
-
-/** Anchors the outline pin state to the document, independent of its view, tab, or session. */
-export function outlineDocumentKey(resource: ResourceRef): string {
-  const data = resource.data as Readonly<Record<string, unknown>>
-  return [resource.scheme, String(data.spaceId ?? ''), String(data.directoryId ?? ''), String(data.path ?? resource.id)].join(':')
+export interface OutlinePanelState {
+  expanded: boolean
+  opacity: number
+  position?: { left: number, top: number }
 }
 
-export function isOutlineDocumentPinned(key: string): boolean {
-  return pinnedDocuments.has(key)
+const pinnedDocuments = reactive(new Map<string, OutlinePanelState>())
+
+export function pinnedOutline(key: string) {
+  return pinnedDocuments.get(key)
 }
 
-export function setOutlineDocumentPinned(key: string, pinned: boolean) {
-  if (pinned)
-    pinnedDocuments.add(key)
+export function setPinnedOutline(key: string, state: OutlinePanelState | null) {
+  if (state)
+    pinnedDocuments.set(key, state)
   else
     pinnedDocuments.delete(key)
 }

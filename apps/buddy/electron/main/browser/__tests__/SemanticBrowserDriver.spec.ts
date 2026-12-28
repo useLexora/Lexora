@@ -275,6 +275,13 @@ describe('semanticBrowserDriver', () => {
               role: 'RootWebArea',
             }),
             createAxNode({
+              backendDOMNodeId: 14,
+              name: 'Drag here',
+              nodeId: 'main-button',
+              parentId: 'main-root',
+              role: 'button',
+            }),
+            createAxNode({
               backendDOMNodeId: 20,
               frameId: 'checkout-frame',
               name: 'Payment form',
@@ -305,6 +312,14 @@ describe('semanticBrowserDriver', () => {
       .toMatchObject({ frameId: 'checkout-frame' })
     expect(observation.elements.filter(element => element.name === 'Pay now'))
       .toHaveLength(1)
+    const child = observation.elements.find(element => element.name === 'Pay now')!
+    const main = observation.elements.find(element => element.name === 'Drag here')!
+    await expect(driver.executeAction({
+      ...observation,
+      frameId: main.frameId,
+      action: { kind: 'drag', ref: main.ref, toRef: child.ref },
+    })).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
+    expect(fixture.sendCommand).not.toHaveBeenCalledWith('Input.dispatchMouseEvent', expect.anything())
     expect(fixture.sendCommand).toHaveBeenCalledWith(
       'Accessibility.getFullAXTree',
       { frameId: 'checkout-frame' },
@@ -603,10 +618,11 @@ describe('semanticBrowserDriver', () => {
       documentRevision: observation.documentRevision,
       frameId: 'main-frame',
       observationId: observation.observationId,
-    })).resolves.toBeUndefined()
+    })).resolves.toEqual({ effect: 'dispatched', evidence: ['input-events'] })
 
     expect(fixture.sendCommand).toHaveBeenCalledWith('DOM.resolveNode', {
       backendNodeId: 4,
+      executionContextId: 9,
       objectGroup: 'lexora-browser-action',
     })
     expect(fixture.sendCommand).toHaveBeenCalledWith(
@@ -616,8 +632,9 @@ describe('semanticBrowserDriver', () => {
         returnByValue: true,
       }),
     )
-    expect(fixture.sendCommand).toHaveBeenCalledWith('DOM.scrollIntoViewIfNeeded', {
-      backendNodeId: 4,
+    expect(fixture.sendCommand).toHaveBeenCalledWith('Page.createIsolatedWorld', {
+      frameId: 'main-frame',
+      worldName: 'lexora-browser-actions',
     })
     expect(fixture.sendCommand).toHaveBeenCalledWith('Input.dispatchMouseEvent', {
       button: 'left',
@@ -651,6 +668,133 @@ describe('semanticBrowserDriver', () => {
       observationId: observation.observationId,
     })).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE' })
     expect(fixture.sendCommand).not.toHaveBeenCalled()
+  })
+
+  it('only retries a moving original node before dispatch and does not replay failed clicks', async () => {
+    const fixture = createFixture()
+    const driver = new SemanticBrowserDriver({ page: fixture.page })
+    const observation = await driver.observe(createObservationInput())
+    configureActionCommands(fixture)
+    const respond = fixture.sendCommand.getMockImplementation()!
+    let moving = true
+    let failed = false
+    const events: string[] = []
+    fixture.sendCommand.mockImplementation(async (method, params) => {
+      if (method === 'Runtime.callFunctionOn' && moving) {
+        moving = false
+        const reply = await respond(method, params) as { result: { value: { stable: boolean } } }
+        reply.result.value.stable = false
+        return reply
+      }
+      if (method === 'Input.dispatchMouseEvent') {
+        events.push(String(params?.type))
+        if (params?.type === 'mousePressed' && failed)
+          throw new Error('Reply lost')
+      }
+      return respond(method, params)
+    })
+    const click = () => driver.executeAction({
+      ...observation,
+      action: { kind: 'click', ref: 'e1', button: 'right', modifiers: ['Control', 'Shift'], holdMs: 5 },
+      frameId: 'main-frame',
+    }, undefined, () => events.push('dispatch'))
+    await expect(click()).resolves.toMatchObject({ effect: 'dispatched' })
+    expect(events).toEqual(['mouseMoved', 'dispatch', 'mousePressed', 'mouseReleased'])
+    expect(fixture.sendCommand.mock.calls.filter(([method]) => method === 'DOM.resolveNode')).toHaveLength(1)
+    expect(fixture.sendCommand).toHaveBeenCalledWith('Input.dispatchMouseEvent', expect.objectContaining({
+      button: 'right',
+      modifiers: 10,
+      type: 'mousePressed',
+    }))
+    failed = true
+    events.length = 0
+    await expect(click()).rejects.toMatchObject({ code: 'BROWSER_PAGE_FAILED' })
+    expect(events).toEqual(['mouseMoved', 'dispatch', 'mousePressed'])
+    driver.dispose()
+  })
+
+  it('drags between two verified references with a held left button and a single dispatch boundary', async () => {
+    const fixture = createFixture()
+    const driver = new SemanticBrowserDriver({ page: fixture.page })
+    const observation = await driver.observe(createObservationInput())
+    configureActionCommands(fixture)
+    const respond = fixture.sendCommand.getMockImplementation()!
+    fixture.sendCommand.mockImplementation(async (method, params) => {
+      if (method === 'DOM.resolveNode')
+        return { object: { objectId: `target-${params?.backendNodeId}` } }
+      if (method === 'DOM.getBoxModel' && params?.backendNodeId === 5) {
+        const border = [110, 120, 230, 120, 230, 152, 110, 152]
+        return { model: { border, content: border } }
+      }
+      return respond(method, params)
+    })
+    const dispatch = vi.fn()
+    const ref = observation.elements.find(element => element.name === 'Continue')!.ref
+    const toRef = observation.elements.find(element => element.name === 'Email address')!.ref
+    await expect(driver.executeAction({ ...observation, frameId: 'main-frame', action: { kind: 'drag', ref, toRef } }, undefined, dispatch)).resolves.toMatchObject({ effect: 'dispatched' })
+    const mouse = fixture.sendCommand.mock.calls.filter(([method]) => method === 'Input.dispatchMouseEvent').map(([, params]) => params)
+    expect(mouse[1]).toMatchObject({ type: 'mousePressed', x: 70, y: 36, button: 'left' })
+    expect(mouse.filter(event => event?.buttons === 1).length).toBeGreaterThan(1)
+    expect(mouse.at(-1)).toMatchObject({ type: 'mouseReleased', x: 170, y: 136, button: 'left' })
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    driver.dispose()
+  })
+
+  it('rejects targetless key input with no real focus or with a protected live field', async () => {
+    const fixture = createFixture()
+    const driver = new SemanticBrowserDriver({ page: fixture.page })
+    const observation = await driver.observe(createObservationInput())
+    configureActionCommands(fixture, {
+      editable: true,
+      fieldMetadata: { type: 'password', id: '', name: '', autocomplete: '', ariaLabel: '', label: '', placeholder: '' },
+    })
+    let focus = false
+    const respond = fixture.sendCommand.getMockImplementation()!
+    fixture.sendCommand.mockImplementation(async (method, params) => {
+      if (method === 'Runtime.evaluate')
+        return { result: focus ? { objectId: 'focused' } : { value: null } }
+      if (method === 'DOM.describeNode')
+        return { node: { backendNodeId: 17 } }
+      return respond(method, params)
+    })
+    const press = () => driver.executeAction({ ...observation, action: { kind: 'press', key: 'Enter' } })
+    await expect(press()).rejects.toMatchObject({ code: 'BROWSER_TARGET_REQUIRED' })
+    focus = true
+    await expect(press()).rejects.toMatchObject({ code: 'BROWSER_HUMAN_INPUT_REQUIRED' })
+    expect(fixture.page.sendInputEvent).not.toHaveBeenCalled()
+    driver.dispose()
+  })
+
+  it('does not press when hover creates an overlay or a new document', async () => {
+    const fixture = createFixture()
+    const driver = new SemanticBrowserDriver({ page: fixture.page })
+    const observation = await driver.observe(createObservationInput())
+    const state = { covered: false }
+    configureActionCommands(fixture, state)
+    const respond = fixture.sendCommand.getMockImplementation()!
+    const dispatched = vi.fn()
+    let navigated = false
+    fixture.sendCommand.mockImplementation(async (method, params) => {
+      if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseMoved') {
+        if (navigated)
+          driver.invalidateDocument()
+        else
+          state.covered = true
+      }
+      return respond(method, params)
+    })
+    const click = () => driver.executeAction({
+      ...observation,
+      action: { kind: 'click', ref: 'e1' },
+      frameId: 'main-frame',
+    }, undefined, dispatched)
+    await expect(click()).rejects.toMatchObject({ reason: 'TARGET_COVERED' })
+    state.covered = false
+    navigated = true
+    await expect(click()).rejects.toMatchObject({ reason: 'DOCUMENT_CHANGED' })
+    expect(dispatched).not.toHaveBeenCalled()
+    expect(fixture.sendCommand).not.toHaveBeenCalledWith('Input.dispatchMouseEvent', expect.objectContaining({ type: 'mousePressed' }))
+    driver.dispose()
   })
 
   it('fails closed before input dispatch when the observed target is no longer actionable', async () => {
@@ -739,6 +883,80 @@ describe('semanticBrowserDriver', () => {
 
     expect(fixture.page.insertText).not.toHaveBeenCalled()
     expect(fixture.page.sendInputEvent).not.toHaveBeenCalled()
+  })
+
+  it('allows a login submit button disabled until fill but never treats an upload control as a submitter', async () => {
+    const fixture = createFixture(false, [
+      createAxNode({ backendDOMNodeId: 2, name: 'Password', nodeId: 'password', role: 'textbox', value: '' }),
+      createAxNode({ backendDOMNodeId: 3, name: 'Sign in', nodeId: 'login', role: 'button', properties: [createAxProperty('disabled', true, 'boolean')] }),
+      createAxNode({ backendDOMNodeId: 4, name: 'Choose file', nodeId: 'upload', role: 'button' }),
+    ], [
+      { backendDOMNodeId: 2, nodeName: 'INPUT', attributes: { type: 'password' }, bounds: [20, 10, 200, 30] },
+      { backendDOMNodeId: 3, nodeName: 'BUTTON', attributes: { type: 'submit', disabled: '' }, bounds: [20, 50, 200, 30] },
+      { backendDOMNodeId: 4, nodeName: 'INPUT', attributes: { type: 'file' }, bounds: [20, 90, 200, 30] },
+    ])
+    const driver = new SemanticBrowserDriver({ page: fixture.page })
+    const observation = await driver.observe(createObservationInput())
+    const { ref, frameId } = observation.elements.find(node => node.inputMode === 'password')!
+    const login = observation.elements.find(node => node.name === 'Sign in')!
+    const upload = observation.elements.find(node => node.actions.includes('upload'))!
+    const validate = (submitRef: string) => driver.validateAction({ ...observation, frameId, action: { kind: 'authenticate', ref, submitRef } })
+    expect(login.actions).toEqual([])
+    expect(validate(login.ref)).toMatchObject({ inputMode: 'password' })
+    expect(() => validate(upload.ref)).toThrowError(expect.objectContaining({ code: 'BROWSER_TARGET_STALE' }))
+    expect(() => validate(ref)).toThrowError(expect.objectContaining({ code: 'BROWSER_TARGET_STALE' }))
+    driver.dispose()
+  })
+
+  it('protects a fixed login pair across observation expiry but rejects navigation during approval', async () => {
+    const fixture = createFixture(false, [
+      createAxNode({ backendDOMNodeId: 2, name: 'Account', nodeId: 'user', role: 'textbox', value: '' }),
+      createAxNode({ backendDOMNodeId: 3, name: 'Password', nodeId: 'password', role: 'textbox', value: '' }),
+    ], [
+      { backendDOMNodeId: 2, nodeName: 'INPUT', attributes: { type: 'text', autocomplete: 'username' }, bounds: [20, 0, 200, 30] },
+      { backendDOMNodeId: 3, nodeName: 'INPUT', attributes: { type: 'password', autocomplete: 'current-password' }, bounds: [20, 40, 200, 30] },
+    ])
+    let now = 0
+    const driver = new SemanticBrowserDriver({ page: fixture.page, now: () => now })
+    const steps: string[] = []
+    fixture.sendCommand.mockImplementation(async (method, params) => {
+      if (method === 'Page.createIsolatedWorld')
+        return { executionContextId: 9 }
+      if (method === 'DOM.resolveNode')
+        return { object: { objectId: `field-${params?.backendNodeId}` } }
+      if (method === 'Runtime.callFunctionOn') {
+        if (params?.returnByValue === false)
+          return { result: { objectId: 'binding' } }
+        const phase = (params?.arguments as { value: string }[])[0].value
+        steps.push(phase)
+        return { result: { value: phase === 'ready' ? 'ready' : phase === 'verify' ? 'matched' : 'filled' } }
+      }
+      return fixture.respond(method, params)
+    })
+    const run = async (navigate: boolean) => {
+      const observation = await driver.observe(createObservationInput())
+      const { ref, frameId } = observation.elements.find(node => node.inputMode === 'password')!
+      const usernameRef = observation.elements.find(node => node.name === 'Account')!.ref
+      return driver.fillPassword({
+        ...observation,
+        frameId,
+        action: { kind: 'authenticate', ref, usernameRef },
+      }, 'https://example.com', async (mode) => {
+        steps.push(mode)
+        now += 121_000
+        if (navigate)
+          driver.invalidateDocument()
+        return { kind: 'login', username: 'test-user', password: 'test-string' }
+      }, () => {}, () => steps.push(driver.hasProtectedPassword ? 'protected' : 'exposed'))
+    }
+    await expect(run(true)).rejects.toMatchObject({ reason: 'DOCUMENT_CHANGED' })
+    expect(steps).toEqual(['ready', 'login'])
+    steps.length = 0
+    await expect(run(false)).resolves.toMatchObject({ effect: 'confirmed' })
+    expect(steps).toEqual(['ready', 'login', 'ready', 'protected', 'username', 'fill', 'verify', 'dispose'])
+    const next = await driver.observe(createObservationInput())
+    expect(next.elements.find(node => node.name === 'Account')).toMatchObject({ inputMode: 'human' })
+    driver.dispose()
   })
 
   it('invalidates every prior ref when the main document revision advances', async () => {
@@ -969,6 +1187,8 @@ describe('semanticBrowserDriver', () => {
         return { nodeId: 101 }
       if (method === 'DOM.describeNode')
         return { node: { backendNodeId: 10 } }
+      if (method === 'DOM.getNodeForLocation')
+        return { backendNodeId: 10, frameId: 'main-frame' }
       if (method === 'DOM.resolveNode')
         return { object: { objectId: 'obj-10' } }
       if (method === 'DOM.getBoxModel')
@@ -981,7 +1201,7 @@ describe('semanticBrowserDriver', () => {
               covered: false,
               disabled: false,
               editable: false,
-              fieldMetadata: { ariaLabel: '', autocomplete: '', id: 'player', label: '', name: '', placeholder: '', type: '' },
+              fieldMetadata: pointHitMetadata ?? { ariaLabel: '', autocomplete: '', id: 'player', label: '', name: '', placeholder: '', type: '' },
               focusable: true,
               readOnly: false,
               selectable: false,
@@ -993,8 +1213,6 @@ describe('semanticBrowserDriver', () => {
       }
       if (method === 'Page.createIsolatedWorld')
         return { executionContextId: 9 }
-      if (method === 'Runtime.evaluate')
-        return { result: { value: pointHitMetadata } }
       return baseRespond(method, params)
     })
 
@@ -1007,8 +1225,9 @@ describe('semanticBrowserDriver', () => {
     expect(fixture.capturePage).toHaveBeenCalledWith({ x: 20, y: 20, width: 300, height: 180 })
 
     const semantic = await driver.observe(createObservationInput())
+    const { ref } = semantic.elements.find(element => element.name === 'Play video')!
     await driver.executeAction({
-      action: { kind: 'hover', ref: 'e1' },
+      action: { kind: 'hover', ref },
       documentRevision: semantic.documentRevision,
       frameId: 'main-frame',
       observationId: semantic.observationId,
@@ -1016,7 +1235,7 @@ describe('semanticBrowserDriver', () => {
     expect(fixture.sendCommand).toHaveBeenCalledWith('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 170, y: 110 })
 
     await driver.executeAction({
-      action: { kind: 'dblclick', ref: 'e1' },
+      action: { kind: 'dblclick', ref },
       documentRevision: semantic.documentRevision,
       frameId: 'main-frame',
       observationId: semantic.observationId,
@@ -1233,9 +1452,9 @@ function configureActionCommands(
     visible: boolean
   }> = {},
 ): void {
-  fixture.sendCommand.mockImplementation(async (method, params) => {
-    if (method === 'Runtime.callFunctionOn' && String(params?.functionDeclaration).includes('this.getRootNode().activeElement'))
-      return { result: { value: true } }
+  fixture.sendCommand.mockImplementation(async (method) => {
+    if (method === 'Page.createIsolatedWorld')
+      return { executionContextId: 9 }
     if (method === 'DOM.resolveNode') {
       return {
         object: {

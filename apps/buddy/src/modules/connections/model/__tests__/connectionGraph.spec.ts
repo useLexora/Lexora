@@ -7,7 +7,7 @@ function branch(kind: 'ssh' | 'wsl' | 'mobile', count: number) {
     const id = `${kind}:${i}`
     const base = { id, name: id, description: '', status: 'idle' as const }
     if (kind === 'ssh')
-      return { ...base, kind, host: { alias: `host-${i}`, enabled: false, available: true } }
+      return { ...base, kind, host: { alias: `host-${i}`, binding: String(i).padStart(64, '0'), enabled: false, available: true } }
     if (kind === 'wsl')
       return { ...base, kind, distribution: { id, name: id } }
     return { ...base, kind, tablet: false, routeLabels: [], device: { deviceId: id, name: id, state: 'active', grantGeneration: '1', createdAt: '', confirmedAt: null, lastSeenAt: null, expiresAt: '', absoluteExpiresAt: '', routes: [] } }

@@ -33,6 +33,7 @@ import { useContextPanelWindows } from './useContextPanelWindows'
 import { useTaskBrowserSessions } from './useTaskBrowserSessions'
 import { useTaskContextPanel } from './useTaskContextPanel'
 import { useTaskTerminalSessions } from './useTaskTerminalSessions'
+import { useWorkspaceRuntimeGate } from './useWorkspaceRuntimeGate'
 
 function splitFileLink(href: string) {
   const match = /(?:#L|:)([1-9]\d{0,7})(?:(?:C|:)([1-9]\d{0,7}))?(?:-L?\d+)?$/i.exec(href)
@@ -85,7 +86,9 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     canOpenInGroup: (tab, groupId) => groupWindows.canOpenInGroup(tab, groupId),
   })
   groupWindows = useContextPanelWindows(taskContext, closeGroup, options.onError, options.prepareContextMove)
-  const terminals = useTaskTerminalSessions(options.terminal, taskContext)
+  const closingTabs = new Map<string, Promise<boolean>>()
+  const terminals = useTaskTerminalSessions({ ...options, context: taskContext, closingTabs })
+  const runtimeGate = useWorkspaceRuntimeGate(options.spaces, taskContext.allTabs)
   const groupOperations = new Map<string, number>()
   const fileSpacePickerOpen = shallowRef(false)
   const fileSpacePickerGroup = shallowRef('main')
@@ -121,7 +124,6 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
       actInGroup(targetGroup, () => taskContext.openFiles(entry.spaceId, undefined, targetGroup))
     }
   }
-  const closingTabs = new Map<string, Promise<boolean>>()
   let disposed = false
   const browserSessions = useTaskBrowserSessions({ ...options, context: taskContext, closingTabs })
   const { browserStates, updateBrowserState, retainBrowserSession, ensureBrowserSession } = browserSessions
@@ -621,11 +623,15 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
       }
     },
     addBrowser: (groupId = 'main') => actInGroup(groupId, () => taskContext.addBrowser(groupId)),
+    runtimeGate,
+    resumeTerminal: terminals.resume,
+    restartTerminal: terminals.restart,
+    isTerminalStarting: terminals.isStarting,
     terminalApi: options.terminal.api,
     addTerminal: async (groupId = 'main') => {
       if (!groupWindows.isGroupAvailable(groupId))
         return
-      return actInGroup(groupId, () => terminals.create(options.scopeSpaceIds.value.get(taskContext.scope.value) ?? null, currentOperationFor(groupId), groupId))
+      await actInGroup(groupId, () => terminals.create(currentOperationFor(groupId), groupId))
     },
     confirmTerminalDiscard: terminals.confirmDiscard,
     adoptDraft(id: string, conversationId: string) {

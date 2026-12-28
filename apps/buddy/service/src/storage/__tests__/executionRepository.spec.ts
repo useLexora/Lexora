@@ -71,6 +71,58 @@ describe('collaboration across profile updates', () => {
   })
 })
 
+describe('execution tree reads', () => {
+  it('keeps acceptance order, actor ownership, optional inputs and work on the same run', () => {
+    const f = createExecutionStorageFixture(':memory:', openBuddySqliteDatabase({ databasePath: ':memory:' }))
+    fixtures.push(f)
+    f.executions.admitChild(f.child('z-actor', f.actor.id))
+    f.executions.claimWorking(f.fence('z-actor'))
+    const nested = f.child('nested', f.npc.id, 'z-actor')
+    nested.initialInput.prompt = 'Review the nested task'
+    nested.initialInput.contextItems = [{ kind: 'file', value: 'example.txt' }]
+    nested.work = { contextMode: 'isolated', contextSourceIds: [], brief: { objective: 'Nested review', acceptance: [], constraints: [], deliverables: [] } }
+    f.executions.admitChild(rehash(nested))
+    f.executions.admitChild(f.child('a-sibling'))
+    const tree = f.executions.listTree('root')
+    expect(tree.map(record => record.run)).toEqual(f.runs.listTree('root'))
+    expect(tree).toMatchObject([
+      { run: { id: 'root' }, work: { runId: 'root' }, initialInput: null },
+      { run: { id: 'z-actor', buddyId: f.actor.id }, phase: 'working', work: { contextMode: 'conversation' } },
+      { run: { id: 'nested', parentRunId: 'z-actor', buddyId: f.npc.id }, initialInput: nested.initialInput, work: { runId: 'nested', brief: nested.work.brief } },
+      { run: { id: 'a-sibling', parentRunId: 'root' }, work: { runId: 'a-sibling', brief: null }, initialInput: { prompt: 'Delegated goal' } },
+    ])
+    expect(f.executions.listTree('missing')).toEqual([])
+    expect(f.executions.treeSummary('missing')).toEqual({ childAttempts: 0, degraded: false })
+    expect(f.executions.listChildren('root', 'root')).toEqual([tree[1], tree[3]])
+    expect(f.executions.listChildren('missing', 'root')).toEqual([])
+    f.executions.recordCleanup('nested', 'degraded', 'PROCESS_STOP_FAILED')
+    expect(f.executions.treeSummary('root')).toEqual({ childAttempts: 3, degraded: true })
+  })
+
+  it('fails closed on missing child state without dropping the run from admission accounting', () => {
+    const f = fixture()
+    f.executions.admitChild(f.child('broken'))
+    const next = f.child('next')
+    f.database.prepare('DELETE FROM execution_state WHERE run_id = ?').run('broken')
+    expect(f.executions.find('broken')).toBeNull()
+    expect(() => f.executions.listTree('root')).toThrow(expect.objectContaining({ code: 'stale' }))
+    expect(() => f.executions.listChildren('root', 'broken')).toThrow(expect.objectContaining({ code: 'stale' }))
+    expect(() => f.executions.admitChild(next)).toThrow(expect.objectContaining({ code: 'stale' }))
+    expect(f.runs.findById('next')).toBeNull()
+  })
+
+  it.each([
+    'UPDATE run_inputs SET context_items_json = \'[{}]\' WHERE run_id = ?',
+    'UPDATE execution_work_attempts SET brief_json = \'{}\' WHERE run_id = ?',
+  ])('rejects malformed execution data: %s', (sql) => {
+    const f = fixture()
+    f.executions.admitChild(f.child('broken'))
+    f.database.prepare(sql).run('broken')
+    expect(() => f.executions.listTree('root')).toThrow(expect.objectContaining({ name: 'ZodError' }))
+    expect(() => f.executions.find('broken')).toThrow(expect.objectContaining({ name: 'ZodError' }))
+  })
+})
+
 describe('execution admission and fences', () => {
   it.each(['removed', 'dependency', 'user'] as const)('rejects %s managed targets in the admission transaction and preserves accepted snapshots', (reason) => {
     const f = fixture()
