@@ -49,6 +49,9 @@ export const cdpFrameTreeNodeSchema = z.object({
   childFrames: z.array(z.unknown()).optional(),
   frame: z.object({
     id: z.string().min(1),
+    parentId: z.string().optional(),
+    securityOrigin: z.string().optional(),
+    url: z.string().optional(),
   }).passthrough(),
 }).passthrough()
 
@@ -63,6 +66,11 @@ export const cdpRectangleSchema = z.tuple([
   z.number(),
 ])
 
+const cdpRareStringsSchema = z.object({
+  index: z.array(z.number().int().nonnegative()),
+  value: z.array(z.number().int().min(-1)),
+})
+
 export const cdpDomSnapshotSchema = z.object({
   documents: z.array(z.object({
     frameId: z.number().int().nonnegative(),
@@ -74,6 +82,8 @@ export const cdpDomSnapshotSchema = z.object({
     nodes: z.object({
       attributes: z.array(z.array(z.number().int().min(-1))).optional(),
       backendNodeId: z.array(z.number().int().nonnegative()),
+      inputValue: cdpRareStringsSchema.optional(),
+      textValue: cdpRareStringsSchema.optional(),
       nodeName: z.array(z.number().int().nonnegative()).optional(),
       parentIndex: z.array(z.number().int()).optional(),
     }),
@@ -82,6 +92,7 @@ export const cdpDomSnapshotSchema = z.object({
 })
 
 export const cdpLayoutMetricsSchema = z.object({
+  cssContentSize: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).optional(),
   visualViewport: z.object({ clientHeight: z.number().nonnegative() }).optional(),
   cssVisualViewport: z.object({
     zoom: z.number().positive().optional(),

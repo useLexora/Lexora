@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { SkillEvent } from '../skillEvents'
 import * as fs from 'node:fs'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -256,6 +256,39 @@ describe('skillService', () => {
     expect(result.skills.every(skill => skill.enabled)).toBe(true)
     expect(result.paths).toHaveLength(5)
     expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'SKILL_NAME_COLLISION' }))
+  })
+
+  it('isolates discovery, inspection and removal from corrupt installation origins in other spaces', async () => {
+    const { builtin, database, repository, root, service, spaces } = await createFixture()
+    await writeSkill(builtin, 'bundled', 'application skill')
+    await writeSkill(root, 'writer', 'space skill')
+    for (const spaceId of ['current', 'other']) {
+      spaces.create({ id: spaceId, name: spaceId, primaryDirectory: null, additionalDirectories: [], memoryScope: 'personal_and_space', createdAt: now })
+      const preview = await service.preview({ spaceId, source: { kind: 'directory', location: join(root, 'writer') } })
+      await service.install({ previewId: preview.id, candidateIds: [preview.candidates[0]!.id] })
+    }
+    const other = (await service.list('other', true)).skills.find(skill => skill.spaceId === 'other')!
+    const corruptOrigin = database.prepare('UPDATE skill_installations SET origin_json = \'{\' WHERE space_id IS ?')
+    corruptOrigin.run('other')
+
+    const catalog = await service.list('current', true, true)
+    expect(catalog.skills.map(skill => skill.name)).toEqual(['bundled', 'writer'])
+    expect((await service.loadForSpace(null)).skills.map(skill => skill.name)).toEqual(['bundled'])
+    const writer = catalog.skills.find(skill => skill.name === 'writer')!
+    await service.setEnabled({ spaceId: 'current', id: writer.id, revision: writer.managementRevision!, enabled: false })
+    expect((await service.loadForSpace('current')).skills.map(skill => skill.name)).toEqual(['bundled'])
+    const detail = await service.get('current', writer.id)
+    expect(detail.body).toBe('# writer')
+    const result = await service.remove({ spaceId: 'current', id: writer.id, revision: detail.skill.managementRevision! })
+    expect(result.skills.map(skill => skill.name)).toEqual(['bundled'])
+    expect(repository.pendingCleanup()).toEqual([])
+    await expect(stat(writer.filePath)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await stat(other.filePath)).isFile()).toBe(true)
+    await expect(service.loadForSpace('other')).rejects.toThrow()
+    await expect(service.get('other', other.id)).rejects.toThrow()
+
+    corruptOrigin.run(null)
+    await expect(service.loadForSpace('current')).rejects.toThrow()
   })
 
   it('refreshes changed skill documents without accepting an older selection', async () => {
@@ -596,6 +629,7 @@ async function createFixture(onListenerError?: (error: unknown) => void) {
   const service = new SkillService({ agentDirectory, builtinSkillsDirectories: [builtin], spaces, repository, onListenerError, paths: new BuddyDataPaths(join(root, 'buddy')) })
   services.push(service)
   return {
+    database,
     repository,
     agentDirectory,
     builtin,

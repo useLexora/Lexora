@@ -243,14 +243,16 @@ test('10,000-task history pages ordinary tasks without hiding attention, searche
     expect(finalCalls.filter(call => call.error)).toEqual([])
 
     const spaceRow = await revealRow(scopeViewport(spaceIds[0]), `space:${spaceIds[0]}`)
-    const spaceToggle = spaceRow.getByRole('button', { name: '历史验收甲', exact: true })
+    const spaceToggle = spaceRow.getByRole('button', { name: /^历史验收甲/ })
     await expect(spaceToggle).toBeEnabled()
     await spaceToggle.click()
     await expect(spaceToggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(spaceToggle).toHaveAccessibleName('历史验收甲 有未读任务')
     expect(await collectTaskIds(viewport)).toEqual([...expectedIds].filter(id => Number(id.slice(-5)) % 3 !== 1).sort())
     await revealRow(scopeViewport(spaceIds[0]), `space:${spaceIds[0]}`)
     await spaceToggle.click()
     await expect(spaceToggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(spaceToggle).toHaveAccessibleName('历史验收甲')
     expect(await collectTaskIds(viewport)).toEqual([...expectedIds].sort())
 
     const taskViewport = sectionViewport('tasks')

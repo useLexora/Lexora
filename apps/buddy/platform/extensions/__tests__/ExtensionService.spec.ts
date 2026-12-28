@@ -318,6 +318,10 @@ it('binds every view to its token and resource, and acknowledges only persisted 
   service.closeView(first.id, first.generation, first.token)
   await expect(service.viewRequest(first.id, first.generation, first.token, 'bootstrap', null)).rejects.toThrow('EXTENSION_VIEW_EXPIRED')
   expect(await service.viewRequest(second.id, second.generation, second.token, 'bootstrap', null)).toMatchObject({ state: { position: 3 } })
+  const other = await service.store.grant('tests.reader', { ...target, path: 'other.md' })
+  expect(await service.viewRequest(second.id, second.generation, second.token, 'resources.readText', { id: resource.id })).toBe('Content of README.md')
+  expect(await hosts[0]!.broker('resources.readText', { id: other.id })).toBe('Content of other.md')
+  await expect(service.viewRequest(second.id, second.generation, second.token, 'resources.readText', { id: other.id })).rejects.toThrow('EXTENSION_RESOURCE_DENIED')
   await expect(service.viewRequest(second.id, second.generation, second.token, 'resources.readText', { id: randomUUID() })).rejects.toThrow('EXTENSION_RESOURCE_DENIED')
   await expect(service.viewRequest(second.id, second.generation, second.token, 'storage.get', null)).rejects.toThrow('EXTENSION_METHOD_DENIED')
   await service.viewRequest(second.id, second.generation, second.token, 'view.setState', { position: 9 })
@@ -953,6 +957,79 @@ it.each(['ready', 'checksum'] as const)('delivers resource progress before %s se
   expect(progress).toHaveLength(count)
 })
 
+it('preserves plugin and binding order across discovery failures and projects the right identity for each capability', async () => {
+  vi.spyOn(inferencePlatform, 'supportsInferenceRuntime').mockReturnValue(true)
+  const plugin = (id: string) => manifest({
+    id,
+    apiVersion: 4,
+    permissions: { inference: true },
+    contributes: { inference: {
+      providerName: 'Fixture',
+      runtimes: [{ id: 'local', entry: 'native/fixture.mjs', platforms: ['linux-x64'] }],
+      capabilities: (['speech.synthesize', 'speech.transcribe', 'chat.completion', 'image.generate', 'image.read'] as const).map(kind => ({ id: kind, kind, title: kind, runtime: 'local' })),
+    } },
+  })
+  const files = { 'native/fixture.mjs': 'export function initialize() {}' }
+  const { root, store, service } = await fixture({
+    inference: { dataRoot: '', bootstrap: '', executable: '', admit: async () => async () => {} },
+    createHost: ({ manifest }, broker) => ({
+      async call(method) {
+        if (method !== 'activate')
+          return null
+        if (manifest.id === 'tests.broken')
+          throw new Error('Cannot activate')
+        return broker('inference.bind', {
+          runtime: 'local',
+          resources: [],
+          models: ['second', 'first'].map(id => ({ id, title: id, capability: 'chat.completion', contextWindow: 8192, maxTokens: 512, tools: false })),
+          imageModels: [{ id: 'paint', title: 'Paint', capability: 'image.generate', support: { operations: ['generate'], maxReferenceImages: 0, sizes: ['auto'], qualities: ['auto'], backgrounds: ['auto'] } }],
+          imageReaders: [{ id: 'read', title: 'Read', capability: 'image.read', support: { operations: ['understand'] } }],
+        })
+      },
+      dispose: async () => {},
+      devtools: () => {},
+    }),
+  }, plugin('tests.z'), files)
+  for (const id of ['tests.broken', 'tests.disabled', 'tests.a'])
+    await store.install((await reviewPackage(root, store, plugin(id), files)).token)
+  await service.enable('tests.disabled', false)
+  const chat = await service.inferenceModels()
+  const images = await service.inferenceImageModels()
+  const readers = await service.inferenceImageReaders()
+  const speech = await service.inferenceSpeechModels()
+  const ids = ['tests.z', 'tests.a']
+  expect(chat.map(model => [model.extensionId, model.id])).toEqual(ids.flatMap(id => [[id, 'second'], [id, 'first']]))
+  const status = await service.list()
+  const owners = ids.map(id => ({ extensionId: id, providerName: 'Fixture', revision: store.installed[id]!.current.revision, managementPage: false }))
+  const active = owners.map(owner => ({ ...owner, generation: status.find(item => item.manifest.id === owner.extensionId)!.generation }))
+  expect(images).toMatchObject(active.map(owner => ({ ...owner, id: 'paint' })))
+  expect(readers).toMatchObject(active.map(owner => ({ ...owner, id: 'read' })))
+  expect(speech).toMatchObject(owners.flatMap(owner => ['speech.synthesize', 'speech.transcribe'].map(kind => ({ ...owner, kind, platforms: ['linux-x64'] }))))
+  expect(speech.every(model => !('generation' in model))).toBe(true)
+})
+
+it('drops an in-flight speech discovery after resource revocation and does not reuse the old binding', async () => {
+  vi.spyOn(inferencePlatform, 'supportsInferenceRuntime').mockReturnValue(true)
+  const { service, store, host } = await inferenceResourceFixture()
+  await host('inference.bind', { runtime: 'local', resources: [] })
+  expect(await service.inferenceSpeechModels()).toHaveLength(1)
+  const started = deferred<void>()
+  const release = deferred<void>()
+  const available = store.inference.available.bind(store.inference)
+  vi.spyOn(store.inference, 'available').mockImplementationOnce(async (...args) => {
+    const result = await available(...args)
+    started.resolve()
+    await release.promise
+    return result
+  })
+  const pending = service.inferenceSpeechModels()
+  await started.promise
+  await service.revokeResources('tests.reader')
+  release.resolve()
+  expect(await pending).toEqual([])
+  expect(await service.inferenceSpeechModels()).toEqual([])
+})
+
 it('publishes deployment metadata without replacing the active model binding or rejecting its original invocation identity', async () => {
   vi.spyOn(inferencePlatform, 'supportsInferenceRuntime').mockReturnValue(true)
   const f = await fixture({ inference: { dataRoot: '', bootstrap: '', executable: '', admit: async () => async () => {} } }, manifest({
@@ -1237,6 +1314,45 @@ it('does not deliver a pending clipboard read after the view is closed', async (
   service.closeView(session.id, session.generation, session.token)
   pending.resolve({ text: 'private' })
   await expect(reading).rejects.toThrow('EXTENSION_VIEW_EXPIRED')
+})
+it.each([
+  ['replace', 'EXTENSION_VIEW_EXPIRED'],
+  ['disable', 'EXTENSION_HOST_STOPPED'],
+] as const)('blocks a pending clipboard write before I/O after %s', async (operation, error) => {
+  const entered = deferred<void>()
+  const resume = deferred<void>()
+  const writes: unknown[] = []
+  const value = manifest({ apiVersion: 4, permissions: { clipboardWrite: true }, contributes: { views: [{ id: 'tests.reader.reader', title: 'Clipboard', entry: 'view.js', resource: 'none' }] } })
+  const { service } = await fixture({
+    clipboard: {
+      read: async () => ({}),
+      write: async (_session, data, check) => {
+        entered.resolve()
+        await resume.promise
+        check()
+        writes.push(data)
+      },
+    },
+  }, value)
+  const input = { viewId: randomUUID(), extensionId: value.id, viewType: 'tests.reader.reader', resource: null, state: {}, stateVersion: 1 }
+  const first = await service.openView(input)
+  const write = (view: typeof first, text: string) => service.viewRequest(view.id, view.generation, view.token, 'clipboard.write', { text })
+  const rejected = expect(write(first, 'stale')).rejects.toThrow(error)
+  await entered.promise
+  const current = operation === 'replace' ? await service.openView(input) : null
+  if (!current)
+    await service.enable(value.id, false)
+  resume.resolve()
+  await rejected
+  expect(writes).toEqual([])
+  if (current) {
+    expect(current.generation).toBe(first.generation)
+    expect(current.token).not.toBe(first.token)
+    await expect(service.viewRequest(current.id, current.generation, first.token, 'clipboard.write', {})).rejects.toThrow('EXTENSION_VIEW_EXPIRED')
+    await expect(service.viewRequest(current.id, randomUUID(), current.token, 'clipboard.write', {})).rejects.toThrow('EXTENSION_VIEW_EXPIRED')
+    await write(current, 'current')
+    expect(writes).toEqual([{ text: 'current' }])
+  }
 })
 it('limits header action requests to declared settings views and acknowledges the current renderer session', async () => {
   let accept = true

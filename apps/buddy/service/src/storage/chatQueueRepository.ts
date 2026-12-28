@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { BuddyUserMessageContentV1 } from '../../../shared/conversation/buddyUserContent'
 import type { LocalChatQueueItem, LocalChatQueueReceipt, LocalChatQueueScope, LocalChatQueueTarget } from '../../../shared/conversation/chatQueueApi'
 import type { BuddyExecutionProfile } from '../../../shared/permissions/executionProfile'
 import type { BuddyPermissionSettings } from '../../../shared/permissions/permissionMode'
@@ -24,6 +25,14 @@ interface QueueRow {
   created_at: string
 }
 
+type QueueHead = Pick<LocalChatQueueItem, 'id' | 'conversationId' | 'branchId' | 'buddyId' | 'state' | 'delivery'>
+
+interface SchedulingRow extends Pick<QueueRow, 'id' | 'prepared_json'> {
+  state: QueueHead['state']
+  currentBuddyId: string
+  missingAttachment: number
+}
+
 export type ChatQueueRepository = ReturnType<typeof createChatQueueRepository>
 
 export interface QueuedTurnRequestInput extends PrepareTurnRequestInput {
@@ -36,22 +45,53 @@ export function createChatQueueRepository(database: DatabaseSync) {
   const attachments = createAttachmentRepository(database)
   const commitDraft = createComposerDraftCommitter(database)
   const find = (id: string) => database.prepare('SELECT * FROM chat_queue WHERE id = ?').get(id) as QueueRow | undefined
-  const decode = (row: QueueRow) => JSON.parse(row.prepared_json) as QueuedTurnRequestInput
-  const routing = (input: QueuedTurnRequestInput): NonNullable<QueuedTurnRequestInput['queueRouting']> => {
+  const decode = (row: Pick<QueueRow, 'prepared_json'>) => JSON.parse(row.prepared_json) as QueuedTurnRequestInput
+  const routing = (input: QueuedTurnRequestInput, content?: BuddyUserMessageContentV1): NonNullable<QueuedTurnRequestInput['queueRouting']> => {
     if (input.delivery)
       return { mode: 'actor', actorId: input.delivery.actorId }
     if (input.queueRouting)
       return input.queueRouting
-    const content = buddyUserMessageContentV1Schema.parse(input.userMessageContent)
-    const ids = [...new Set(getBuddyUserContentActorReferences(content.userContent).map(reference => reference.actorId))]
+    const { userContent } = content ?? buddyUserMessageContentV1Schema.parse(input.userMessageContent)
+    const ids = [...new Set(getBuddyUserContentActorReferences(userContent).map(reference => reference.actorId))]
     return ids.length === 1 ? { mode: 'actor', actorId: ids[0]! } : { mode: 'current_actor' }
   }
-  const bindActor = (input: QueuedTurnRequestInput): QueuedTurnRequestInput => {
-    const current = database.prepare('SELECT buddy_id, updated_at, approval_policy AS approvalPolicy, execution_profile AS executionProfile FROM conversations WHERE id = ? AND deleted_at IS NULL').get(input.conversationId) as { buddy_id: string, updated_at: string } & BuddyPermissionSettings | undefined
+  const routedBuddyId = (route: NonNullable<QueuedTurnRequestInput['queueRouting']>, currentBuddyId: string) => route.mode === 'actor' ? route.actorId : currentBuddyId
+  const currentConversation = (conversationId: string) => {
+    const current = database.prepare('SELECT buddy_id, updated_at, approval_policy AS approvalPolicy, execution_profile AS executionProfile FROM conversations WHERE id = ? AND deleted_at IS NULL').get(conversationId) as { buddy_id: string, updated_at: string } & BuddyPermissionSettings | undefined
     if (!current)
       throw new BuddyServiceError('VALIDATION_FAILED')
+    return current
+  }
+  const schedulingRows = database.prepare(`
+    SELECT q.id, q.state, q.prepared_json, c.buddy_id AS currentBuddyId,
+      EXISTS (SELECT 1 FROM json_each(q.prepared_json, '$.runInput.attachmentIds') requested
+        WHERE NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = requested.value)) AS missingAttachment
+    FROM chat_queue q JOIN conversations c ON c.id = q.conversation_id
+    WHERE q.conversation_id = ? AND q.branch_id = ? AND c.deleted_at IS NULL AND q.state IN ('waiting', 'paused')
+    ORDER BY q.rowid`)
+  const readHeads = (scope: LocalChatQueueScope, actorId?: string) => {
+    const heads = new Map<string, QueueHead>()
+    for (const row of schedulingRows.iterate(scope.conversationId, scope.branchId) as unknown as Iterable<SchedulingRow>) {
+      const input = decode(row)
+      const currentBuddyId = input.conversationId === scope.conversationId ? row.currentBuddyId : currentConversation(input.conversationId).buddy_id
+      const content = buddyUserMessageContentV1Schema.parse(input.userMessageContent)
+      if (!Array.isArray(input.runInput.attachmentIds))
+        throw new TypeError('Invalid queued attachment IDs')
+      if (row.missingAttachment)
+        throw new TurnRequestAttachmentError()
+      const buddyId = routedBuddyId(routing(input, content), currentBuddyId)
+      if (typeof buddyId !== 'string')
+        throw new BuddyServiceError('VALIDATION_FAILED')
+      if ((actorId !== undefined && buddyId !== actorId) || heads.has(buddyId))
+        continue
+      heads.set(buddyId, { id: row.id, conversationId: scope.conversationId, branchId: scope.branchId, buddyId, state: row.state, ...(input.delivery ? { delivery: input.delivery } : {}) })
+    }
+    return heads
+  }
+  const bindActor = (input: QueuedTurnRequestInput): QueuedTurnRequestInput => {
+    const current = currentConversation(input.conversationId)
     const queueRouting = routing(input)
-    const buddyId = queueRouting.mode === 'actor' ? queueRouting.actorId : current.buddy_id
+    const buddyId = routedBuddyId(queueRouting, current.buddy_id)
     const member = database.prepare('SELECT model_selection_json FROM conversation_members WHERE conversation_id = ? AND actor_id = ?').get(input.conversationId, buddyId) as { model_selection_json: string | null } | undefined
     return { ...input, approvalPolicy: current.approvalPolicy, executionProfile: current.executionProfile, ...(buddyId !== input.buddyId && queueRouting.mode === 'current_actor' ? { modelOverride: undefined } : {}), actorSnapshot: undefined, buddyId, queueRouting, queueActorBinding: { ...(!input.delivery ? { currentBuddyId: current.buddy_id, updatedAt: current.updated_at } : {}), modelSelectionJson: member?.model_selection_json ?? null } }
   }
@@ -134,6 +174,13 @@ export function createChatQueueRepository(database: DatabaseSync) {
           return { id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes }
         }) }
       })
+    },
+    headForActor(scope: LocalChatQueueScope, actorId: string | undefined): QueueHead | undefined {
+      const heads = readHeads(scope, actorId)
+      return actorId === undefined ? undefined : heads.get(actorId)
+    },
+    headsByActor(scope: LocalChatQueueScope): QueueHead[] {
+      return [...readHeads(scope).values()]
     },
     hasPending(conversationId: string): boolean {
       return Boolean(database.prepare('SELECT 1 FROM chat_queue WHERE conversation_id = ? AND state IN (\'waiting\', \'paused\') LIMIT 1').get(conversationId))

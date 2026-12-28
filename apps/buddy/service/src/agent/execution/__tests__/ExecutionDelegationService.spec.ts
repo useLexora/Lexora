@@ -78,6 +78,20 @@ function validateInput(tool: ToolDefinition, input: ToolCall['arguments']) {
 }
 
 describe('execution delegation boundary', () => {
+  it('reports only direct children and caller peers in admission order with one shared root budget', () => {
+    const f = fixture()
+    f.executions.admitChild(f.child('z-actor', f.actor.id))
+    f.executions.claimWorking(f.fence('z-actor'))
+    f.executions.admitChild(f.child('nested', f.npc.id, 'z-actor'))
+    f.executions.admitChild(f.child('a-peer'))
+    const status = f.service.status('z-actor', 'z-actor')
+    expect(status.children).toMatchObject([{ runId: 'nested', actorId: f.npc.id }])
+    expect(status.peers).toMatchObject([{ runId: 'a-peer', questions: [] }])
+    expect(status.budget.remaining).toBe(status.budget.childAttempts - 3)
+    expect(f.service.status('z-actor', 'root').children.map(child => child.runId)).toEqual(['z-actor', 'a-peer'])
+    expect(() => f.service.status('a-peer', 'nested')).toThrow(expect.objectContaining({ code: 'unauthorized' }))
+  })
+
   it.each([undefined, null, '', 'unused', 'source-from-another-run'])('accepts an irrelevant inputSourceId=%s without changing discovery', async (inputSourceId) => {
     const f = fixture()
     const tool = delegationTool(f)
@@ -274,6 +288,17 @@ describe('execution delegation boundary', () => {
     expect(answer).toMatchObject({ runId: 'child', waitStatus: 'needs_answer', questionsForCaller: [{ runId: 'child', questionId: 'question', text: payload.text }], updates: [] })
     expect(mailbox.find('question')?.state).toBe('accepted')
     expect(f.executions.find('child')?.phase).toBe('working')
+  })
+
+  it('includes a message received while a wait is timing out', async () => {
+    const f = fixture()
+    f.executions.admitChild(f.child('child'))
+    f.wait.mockResolvedValue('timedout')
+    const waiting = f.service.execute(f.caller, 'wait', { operation: 'wait' }, f.controller.signal)
+    const payload = { messageId: 'late', sourceRunId: 'child', sourceSequence: 1, targetRunId: 'root', targetGeneration: 0, kind: 'supplement' as const, text: 'New finding' }
+    const message = executionMailboxMessageSchema.parse({ ...payload, payloadHash: hashExecutionMailboxMessage(payload) })
+    createMailboxRepository(f.database).project({ runId: 'child', sequence: 1, createdAt: '2026-10-26T00:00:00.000Z', type: 'execution.mailbox.sent', payload: message })
+    await expect(waiting).resolves.toMatchObject({ waitStatus: 'timedout', updates: [message] })
   })
 
   it('rejects a supplement with no explicit receiver or with a self receiver', async () => {

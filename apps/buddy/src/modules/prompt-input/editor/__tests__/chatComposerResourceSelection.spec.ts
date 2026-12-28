@@ -2,6 +2,7 @@
 import type { Editor } from '@tiptap/core'
 import { createBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
 import { Editor as TiptapEditor } from '@tiptap/core'
+import { undoDepth } from '@tiptap/pm/history'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -14,7 +15,8 @@ import {
   findAdjacentChatComposerResourceReference,
   insertChatComposerResources,
   moveChatComposerResourceSelection,
-  replaceChatComposerRangeWithResourceChip,
+  replaceChatComposerRangeWithResources,
+  restoreChatComposerState,
   skipChatComposerResourceSelection,
 } from '../../editor/chatComposerResourceEditing'
 import { ChatComposerSessionReference } from '../../editor/chatComposerSessionEditing'
@@ -100,20 +102,25 @@ describe('chatComposer resource re-edit actions', () => {
     expect(findAdjacentChatComposerResourceReference(editor, -1)).toBeNull()
   })
 
-  it('expands a chip into plain mention text at the caret end and replaces that range back with a chip', () => {
+  it('restores the original editor state before replacing a chip as a single undoable edit', () => {
     const editor = createEditor()
     editor.commands.insertContent('before ')
     insertChatComposerResources(editor, ['notes'], 'inline')
     editor.commands.insertContent(' after')
     const chipPos = 1 + 'before '.length
+    const initial = editor.state
     expect(expandChatComposerResourceReference(editor, chipPos, '@docs/notes.txt')).toBe(true)
+    expect(undoDepth(editor.state)).toBe(undoDepth(initial))
     expect(editor.getText()).toBe('before @docs/notes.txt after')
     expect(editor.state.selection.from).toBe(chipPos + '@docs/notes.txt'.length)
     expect(getChatComposerResourceIds(editor.getJSON())).toEqual([])
 
-    expect(replaceChatComposerRangeWithResourceChip(editor, { from: chipPos, to: chipPos + '@docs/notes.txt'.length }, 'notes')).toBe(true)
-    expect(editor.getText()).toBe('before @notes.txt after')
-    expect(getChatComposerResourceIds(editor.getJSON())).toEqual(['notes'])
-    expect(editor.state.selection.from).toBe(chipPos + 1)
+    restoreChatComposerState(editor, initial)
+    expect(replaceChatComposerRangeWithResources(editor, { from: chipPos, to: chipPos + 1 }, ['first', 'second'])).toBe(true)
+    expect(editor.getText()).toBe('before @first.txt@second.txt after')
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.state.doc.eq(initial.doc)).toBe(true)
+    expect(editor.commands.redo()).toBe(true)
+    expect(getChatComposerResourceIds(editor.getJSON())).toEqual(['first', 'second'])
   })
 })

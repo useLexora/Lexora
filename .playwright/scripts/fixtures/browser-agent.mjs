@@ -53,12 +53,14 @@ export async function certificateFixture() {
   }
 }
 
-export async function withBrowserAgent(instance, { get, launch, timeout }, run) {
+export async function withBrowserAgent(instance, { get, post, launch, timeout }, run) {
   let count = 0
   const calls = []
   const server = createServer(async (request, response) => {
     if (request.method === 'GET')
       return get ? get(request, response) : response.writeHead(404).end()
+    if (post && request.method === 'POST' && request.url.startsWith('http://browser.example.test/'))
+      return post(request, response)
     const chunks = []
     for await (const chunk of request)
       chunks.push(chunk)

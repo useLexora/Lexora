@@ -13,6 +13,8 @@ import { workspaceRuntimeArtifactName } from '../../shared/releases/workspaceRun
 import { downloadBytes, DownloadRouteError } from '../network/downloadBytes.ts'
 import { downloadReleaseAssetFromRoute, releaseAssetSchema, selectReleaseAsset, verifyReleaseAsset, writeVerifiedReleaseAsset } from '../network/releaseAssets.ts'
 
+export type RuntimeDownloadSettings = DownloadSettings | (() => Promise<DownloadSettings>)
+
 type Request = (url: string, init: { signal: AbortSignal, headers?: Record<string, string> }) => Promise<Response>
 
 export async function readCachedAsset(path: string, version: string, name: string) {
@@ -137,6 +139,7 @@ export async function importWorkspaceRuntimeArchive(options: {
   checksumDirectory: string
   getVerification?: Request
   archive: string
+  progress?: (percent: number) => void
   version: string
   target: WorkspaceRuntimeTarget
   signal: AbortSignal
@@ -167,6 +170,7 @@ export async function importWorkspaceRuntimeArchive(options: {
       destination,
       temporary: join(directory, `.${randomUUID()}.import`),
       update: asset.data,
+      progress: options.progress,
       signal,
     }, localArchiveBytes(archive, signal))
     await cacheAsset(directory, asset.data)
@@ -179,30 +183,51 @@ export async function importWorkspaceRuntimeArchive(options: {
   return { release: { version, target, sha256 }, size: info.size, getArchive: async () => destination }
 }
 
-export async function resolveWorkspaceRuntimeDownload(options: {
+interface RuntimeDownloadOptions {
   developmentDirectory?: string
   checksumDirectory?: string
   directory: string
   version: string
   target: WorkspaceRuntimeTarget
   signal: AbortSignal
-  settings?: DownloadSettings
+  settings?: RuntimeDownloadSettings
+  progress?: (percent: number) => void
   get?: Request
-}) {
+}
+
+export async function developmentRuntime(options: RuntimeDownloadOptions) {
+  const { developmentDirectory, version, target } = options
+  if (!developmentDirectory)
+    return
+  const name = workspaceRuntimeArtifactName(releaseVersionSchema.parse(version), target)
+  const archive = join(developmentDirectory, name)
+  const local = await lstat(archive).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT')
+      throw error
+  })
+  if (!local)
+    return
+  const sha256 = await readBundledDigest(developmentDirectory, name)
+  if (!sha256 || !local.isFile())
+    throw new Error('WSL_LOCAL_PACKAGE_INVALID')
+  return {
+    release: { version, target, sha256 },
+    size: local.size,
+    async getArchive() {
+      const cached = await importWorkspaceRuntimeArchive({ ...options, archive, checksumDirectory: developmentDirectory })
+      return cached.getArchive()
+    },
+  }
+}
+
+export async function resolveWorkspaceRuntimeDownload(options: RuntimeDownloadOptions) {
   const { directory, signal, target } = options
   signal.throwIfAborted()
   const version = releaseVersionSchema.parse(options.version)
   const name = workspaceRuntimeArtifactName(version, target)
-  if (options.developmentDirectory) {
-    const checksumDirectory = options.developmentDirectory
-    const archive = join(checksumDirectory, name)
-    const local = await lstat(archive).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT')
-        throw error
-    })
-    if (local)
-      return importWorkspaceRuntimeArchive({ ...options, archive, checksumDirectory })
-  }
+  const development = await developmentRuntime(options)
+  if (development)
+    return development
   const get: Request = options.get ?? ((url, init) => fetch(url, { ...init, redirect: 'manual' }))
   const expectedDigest = options.checksumDirectory && await readBundledDigest(options.checksumDirectory, name)
   const resolved = await resolveCachedAsset(directory, version, name, get, signal, expectedDigest).catch(rethrowCacheError)
@@ -211,12 +236,13 @@ export async function resolveWorkspaceRuntimeDownload(options: {
     const destination = join(directory, `${resolved.sha256}.tar.gz`)
     if (await verifyReleaseAsset(destination, resolved))
       return destination
-    const routes = options.settings ? downloadRoutes(resolved.url, options.settings) : [resolved.url]
+    const settings = typeof options.settings === 'function' ? await options.settings() : options.settings
+    const routes = settings ? downloadRoutes(resolved.url, settings) : [resolved.url]
     for (const [index, route] of routes.entries()) {
       const direct = index === routes.length - 1
       const temporary = join(directory, `.${randomUUID()}.download`)
       try {
-        return await downloadReleaseAssetFromRoute({ get, signal, destination, temporary, update: resolved, route, direct, resumeInterrupted: true })
+        return await downloadReleaseAssetFromRoute({ get, signal, destination, temporary, update: resolved, route, direct, resumeInterrupted: true, progress: options.progress })
       }
       catch (error) {
         signal.throwIfAborted()

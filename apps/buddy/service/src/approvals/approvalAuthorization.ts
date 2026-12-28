@@ -65,7 +65,7 @@ export function createApprovalAuthorizationKeys(input: ApprovalRequest, override
     const args = readRecord(input.arguments)
     const provider = args.provider ?? 'auto'
     if (input.toolName === 'lexora_web_search')
-      return keys(['search', provider, args.query], ['search', provider])
+      return keys(['search', provider, args.queries ?? args.query, args.domains, args.preferredDomains], ['search', provider])
     if (typeof args.url === 'string') {
       try {
         const url = new URL(args.url)

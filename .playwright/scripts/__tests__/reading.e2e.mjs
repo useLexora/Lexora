@@ -112,7 +112,7 @@ async function settleScroll(owner) {
   }))
 }
 
-test('reading retains history anchors, outline navigation and independent streaming panes', async ({ buddy }) => {
+test('reading retains history anchors, outline navigation and independent streaming panes', async ({ buddy }, testInfo) => {
   test.setTimeout(180000)
   let stream
   const finished = Promise.withResolvers()
@@ -154,7 +154,7 @@ test('reading retains history anchors, outline navigation and independent stream
       await api.setDefaultModel({ providerId: 'reading-fixture', modelId: 'reading-fixture', reasoning: null })
     }, `http://127.0.0.1:${server.address().port}/v1`)
     await app.evaluate(({ BrowserWindow }, databasePath) => {
-      BrowserWindow.getAllWindows()[0].setSize(1800, 1000)
+      BrowserWindow.getAllWindows()[0].setSize(1800, 1060)
       const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
       const db = new DatabaseSync(databasePath)
       try {
@@ -193,13 +193,23 @@ test('reading retains history anchors, outline navigation and independent stream
     await expect.poll(() => loadedRows(first)).toBeGreaterThan(originalRows)
     await expect(first.locator(`[data-message-id="${firstLoadedId}"]`)).toBeInViewport()
 
+    await settleScroll(first)
     await first.locator('.buddy-chat-outline__indicator-button').first().hover()
     const outline = first.locator('.buddy-chat-outline__item-button')
     await expect(outline.first()).toBeVisible()
+    const panel = first.locator('.buddy-chat-outline__panel')
     await outline.first().focus()
-    await page.keyboard.press('Home')
-    await expect(first.locator('[data-outline-index="0"]')).toBeFocused()
-    await page.keyboard.press('Enter')
+    await page.mouse.move(600, 60)
+    await expect.poll(() => panel.evaluate((element) => {
+      const row = element.querySelector('.buddy-chat-outline__item')
+      const list = element.querySelector('.v-vl')
+      const inset = element.offsetHeight - list.clientHeight
+      return list.clientHeight === Math.min(element.parentElement.clientHeight - inset, 20 * row.offsetHeight)
+    })).toBe(true)
+    await panel.screenshot({ path: testInfo.outputPath('outline-history.png') })
+    await page.keyboard.press('Escape')
+    await expect(panel).not.toBeAttached()
+    await navigateOutline(page, first, 0)
     await expect(first.locator('[data-message-id="a-0"]')).toBeInViewport()
     await first.locator('.buddy-chat-outline__indicator-button').first().click()
     await expect(first.locator('[data-message-id="a-0"]')).toBeInViewport()
@@ -285,6 +295,22 @@ test('reading retains history anchors, outline navigation and independent stream
     finished.resolve()
     await expect(second.getByRole('button', { name: '停止', exact: true })).toHaveCount(0)
     await expect(second.locator('.buddy-chat-markdown strong')).toHaveText(['「A」', '「B」'])
+    const lastIndicator = second.locator('.buddy-chat-outline__indicator-button').last()
+    await expect(lastIndicator).toHaveAccessibleName(/Streaming start/)
+    await lastIndicator.hover()
+    const question = second.locator('[data-outline-index="120"]')
+    const answer = second.locator('[data-outline-index="121"]')
+    await expect(question.locator('.buddy-chat-outline__number')).toHaveText('121')
+    await expect(question.locator('.buddy-chat-outline__summary')).toHaveText('Continue this reading example.')
+    await expect(answer.locator('.buddy-chat-outline__number')).toHaveText('122')
+    await expect(answer.locator('.buddy-chat-outline__summary')).toContainText('Streaming start.')
+    await answer.click()
+    await expect(second.locator('.is-outline-highlighted')).toContainText('Streaming start.')
+    await lastIndicator.hover()
+    await expect(answer).toHaveAttribute('aria-current', 'location')
+    await expect(question).not.toHaveAttribute('aria-current', 'location')
+    await question.click()
+    await expect(second.locator('.is-outline-highlighted')).toContainText('Continue this reading example.')
     expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
   }
   finally {

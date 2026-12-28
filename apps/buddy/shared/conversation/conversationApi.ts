@@ -226,6 +226,7 @@ export const conversationRequestSchemas = {
     anchorMessageId: idSchema.optional(),
     newerCursor: optionalCursorSchema,
     eventView: z.enum(['paged', 'reading']).optional(),
+    summarizeActive: z.boolean().optional(),
     branchId: idSchema.optional(),
     conversationId: idSchema,
     cursor: optionalCursorSchema,

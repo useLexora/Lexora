@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ConnectionNode, Point } from '../model/connectionGraph'
-import { Important16Filled } from '@vicons/fluent'
+import { ArrowUp16Filled, Important16Filled } from '@vicons/fluent'
 import { NTooltip } from 'naive-ui'
 import { computed } from 'vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
@@ -49,10 +49,13 @@ const hint = computed(() => props.item.kind === 'runtime' ? label.value : relayN
         </template>
         <img v-else class="art" :src="images[art]" alt="" draggable="false">
         <template v-if="item.kind === 'runtime'">
-          <span v-if="item.status === 'missing'" class="runtime-notice absolute -right-1 bottom-0 grid size-4 place-items-center rounded-full bg-warning text-warning-surface" data-testid="runtime-missing" aria-hidden="true">
+          <span v-if="item.status === 'update'" class="runtime-notice absolute -right-1 bottom-0 grid size-4 place-items-center rounded-full bg-accent text-on-accent" aria-hidden="true">
+            <DesktopIcon :component="ArrowUp16Filled" :size="14" />
+          </span>
+          <span v-else-if="item.status === 'error'" class="runtime-notice absolute -right-1 bottom-0 grid size-4 place-items-center rounded-full bg-warning text-warning-surface" aria-hidden="true">
             <DesktopIcon :component="Important16Filled" :size="14" />
           </span>
-          <span v-else class="dot absolute bottom-1 right-0" />
+          <span v-else class="dot absolute bottom-1 right-0" :data-testid="item.status === 'missing' ? 'runtime-missing' : undefined" />
         </template>
         <span
           v-if="item.kind === 'mobile' && item.status === 'active'"
@@ -66,6 +69,7 @@ const hint = computed(() => props.item.kind === 'runtime' ? label.value : relayN
         <span class="caption absolute flex items-center justify-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-micro">
           <span v-if="item.kind !== 'local' && item.kind !== 'runtime'" class="dot" />
           <span class="truncate">{{ item.name }}</span>
+          <span v-if="item.kind === 'runtime' && item.status === 'update'" class="absolute top-full text-accent-text text-xs">{{ item.description }}</span>
         </span>
       </button>
     </template>

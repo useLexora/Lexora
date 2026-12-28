@@ -7,7 +7,7 @@ import { DesktopTerminalSession } from '../DesktopTerminalSession'
 
 type SessionEvent = Parameters<ConstructorParameters<typeof DesktopTerminalSession>[1]>[0]
 
-async function openSession() {
+async function openSession(hello: object = { type: 'ready' }) {
   const stdin = new PassThrough()
   const stdout = new PassThrough()
   const stderr = new PassThrough()
@@ -18,8 +18,6 @@ async function openSession() {
     next.resolve(event)
     next = Promise.withResolvers<SessionEvent>()
   }, 1000)
-  helper.stdout.write('{"type":"ready"}\n')
-  await session.ready
   function output(text: string) {
     const applied = next.promise
     helper.stdout.write(`${JSON.stringify({ type: 'data', data: Buffer.from(text).toString('base64') })}\n`)
@@ -36,10 +34,22 @@ async function openSession() {
       await exit(0)
     await session.close()
   })
+  helper.stdout.write(`${JSON.stringify(hello)}\n`)
+  await session.ready
   return { session, output, exit }
 }
 
 describe('terminal screen projection', () => {
+  it('accepts optional terminal extensions without interpreting them as output', async () => {
+    const { session, output } = await openSession({ type: 'ready', extensions: ['future'], extra: true })
+    await output('started')
+    expect(session.readScreen().text).toBe('started')
+  })
+
+  it.each([{ type: 'ready', extensions: true }, { type: 'data', data: 'YQ==' }])('rejects invalid first frame %j', async (frame) => {
+    await expect(openSession(frame)).rejects.toThrow('TERMINAL_START_FAILED')
+  })
+
   it('versions applied output, resize and exit without gaps in renderer replay', async () => {
     const { session, output, exit } = await openSession()
     expect(session.readScreen()).toEqual({

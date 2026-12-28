@@ -10,6 +10,7 @@ import { CPU_ARCHITECTURE, OPERATING_SYSTEM } from '../../../apps/buddy/shared/p
 import { workspaceRuntimeArtifactName, workspaceRuntimeChecksumDirectory, workspaceRuntimeTargets } from '../../../apps/buddy/shared/releases/workspaceRuntime.ts'
 import { writeOutput } from '../../shared/cli-output.mjs'
 import { readBuddyReleaseMetadata } from './artifacts.mjs'
+import { verifyDockTile } from './macos-dock.mjs'
 import { assertNativeExecutable, verifyNativeHostFiles } from './native-host.mjs'
 import { desktopNativeVersions } from './native-version.mjs'
 import { builtinSkills } from './platform-definition.mjs'
@@ -26,6 +27,8 @@ export function verifyDesktopResources(directory, targetId, cwd = repoRoot, veri
   const platformId = platform.platform
   const executablePath = join(directory, platformId === OPERATING_SYSTEM.MacOS ? 'Contents/MacOS/lexora-buddy' : platformId === OPERATING_SYSTEM.Windows ? 'Lexora Buddy.exe' : 'lexora-buddy')
   assertNativeExecutable(readFileSync(executablePath), platform, executablePath)
+  if (platformId === OPERATING_SYSTEM.MacOS)
+    verifyDockTile(directory, platform)
   const resources = join(directory, platformId === OPERATING_SYSTEM.MacOS ? 'Contents/Resources' : 'resources')
   const serviceResources = join(resources, PACKAGED_SERVICE_RESOURCES)
   for (const path of ['native-host', 'native-image', 'native-pet', 'search-tools', 'service/resources/skills']) {
@@ -129,6 +132,9 @@ export function verifyDesktopDirectory(directory, targetId, cwd = repoRoot) {
   const packaged = JSON.parse(asar.extractFile(archive, 'package.json').toString('utf8'))
   const { version } = readBuddyReleaseMetadata(cwd)
   if (platform.platform === OPERATING_SYSTEM.Windows) {
+    const icon = 'resources/icons/tray-icon.ico'
+    if (!readFileSync(join(resources, 'app.asar.unpacked', icon)).equals(readFileSync(join(cwd, 'apps/buddy', icon))))
+      throw new Error('Windows tray icon does not match the source icon')
     for (const target of workspaceRuntimeTargets) {
       const entry = join(workspaceRuntimeChecksumDirectory, `${workspaceRuntimeArtifactName(version, target)}.sha256`)
       const source = join(cwd, 'apps/buddy', entry)

@@ -3,7 +3,6 @@ package app.uselexora.mobile.ui
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
-import android.widget.EditText
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -18,13 +17,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.uselexora.mobile.R
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.network.BrowserPrivateResponses
 import app.uselexora.mobile.protocol.ApprovalReview
-import app.uselexora.mobile.protocol.BrowserAccount
 import app.uselexora.mobile.protocol.BrowserInteraction
+import app.uselexora.mobile.protocol.BrowserPrivateReply
 import app.uselexora.mobile.protocol.BrowserPrivateRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -128,20 +128,26 @@ object ApprovalDialog {
             if (closed || !synchronizedState.value || invalidState.value != null || delivery != null) emptyList()
             else runCatching { ApprovalReview.decisions(snapshotState.value, now()) }.getOrDefault(emptyList())
 
+        private fun decideIfCurrent(decision: String) {
+            if (decision !in decisions()) return invalidate()
+            close()
+            decide(decision)
+        }
+
         private fun privateRequest(): BrowserPrivateRequest? {
             if (closed || !synchronizedState.value || invalidState.value != null || interaction !is BrowserInteraction.Password) return null
             return runCatching { ApprovalReview.privateRequest(snapshotState.value, now()) }.getOrNull()
         }
 
-        private fun submit(scope: CoroutineScope, request: BrowserPrivateRequest, account: BrowserAccount?, editor: EditText) {
+        private fun submit(scope: CoroutineScope, request: BrowserPrivateRequest, readReply: () -> BrowserPrivateReply, clear: () -> Unit) {
             val responses = privateResponses ?: return
             if (delivery != null || !responses.available || privateRequest() != request) return
             delivery = Delivery.Checking
             scope.launch {
                 try {
-                    val accepted = responses.respond(request, account, readPassword = { editor.text.toString() }) {
-                        check(dialog.isShowing && editor.isAttachedToWindow && privateRequest() == request)
-                        editor.text.clear()
+                    val accepted = responses.respond(request, readReply) {
+                        check(dialog.isShowing && privateRequest() == request)
+                        clear()
                         delivery = Delivery.Sending
                     }
                     delivery = if (accepted) Delivery.Accepted else Delivery.Refused
@@ -149,7 +155,7 @@ object ApprovalDialog {
                     throw e
                 } catch (_: Exception) {
                     delivery = if (delivery == Delivery.Sending) Delivery.Unknown else Delivery.Invalid
-                } finally { editor.text.clear() }
+                } finally { clear() }
                 if (!closed) refreshStatus()
             }
         }
@@ -186,7 +192,9 @@ object ApprovalDialog {
                 else -> null
             }
             val status = snapshot.optString("status")
+            val browser = snapshot.opt("kind") == "browser"
             val offered = decisions()
+            val browserScopes = if (browser && interaction == null) offered.filter { it.startsWith("approved_for_") } else emptyList()
             val request = privateRequest()
             val scope = rememberCoroutineScope()
             val warning = when (interaction) {
@@ -204,11 +212,16 @@ object ApprovalDialog {
             val argumentsLabel = mobileText(R.string.review_arguments)
             val desktopLabel = mobileText(R.string.review_requires_desktop_review)
 
-            SkinnedDialogSurface(skin = skin) {
+            SkinnedDialogSurface(skin = skin, maxHeightFraction = if (browser) 1f else 0.82f) {
                 Column(Modifier.fillMaxWidth()) {
                     SkinnedDialogHeader(
-                        title = snapshot.getString("summary"),
-                        subtitle = taskTitle?.takeIf { it.isNotBlank() },
+                        title = when {
+                            interaction is BrowserInteraction.Certificate -> mobileText(R.string.review_browser_certificate_title)
+                            interaction is BrowserInteraction.Password -> mobileText(R.string.review_browser_input_title)
+                            browser -> mobileText(R.string.review_browser_interaction)
+                            else -> snapshot.getString("summary")
+                        },
+                        subtitle = if (browser) interaction?.origin else taskTitle?.takeIf { it.isNotBlank() },
                         icon = when {
                             invalid != null || status == "denied" -> Icons.Outlined.GppBad
                             status == "approved" -> Icons.Outlined.VerifiedUser
@@ -292,7 +305,7 @@ object ApprovalDialog {
                                                         text = label,
                                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                                         color = colors.primary,
-                                                        modifier = Modifier.widthIn(min = 68.dp),
+                                                        modifier = Modifier.widthIn(min = 68.dp, max = if (browser) 124.dp else Dp.Unspecified),
                                                     )
                                                     Text(
                                                         text = value,
@@ -345,9 +358,13 @@ object ApprovalDialog {
                         if (request != null && (delivery == null || delivery == Delivery.Checking)) {
                             if (privateResponses?.available == true) {
                                 key(request) {
-                                    BrowserPasswordInput(request, privateResponses, busy = delivery != null,
+                                    BrowserPasswordInput(
+                                        request,
+                                        loadAccounts = if (privateResponses.canListAccounts) privateResponses::accounts else null,
+                                        busy = delivery != null,
                                         isCurrent = { privateRequest() == request && delivery == null },
-                                        onSubmit = { account, editor -> submit(scope, request, account, editor) })
+                                        onSubmit = { readReply, clear -> submit(scope, request, readReply, clear) },
+                                    )
                                 }
                             } else SkinnedDialogStatusBanner(mobileText(R.string.review_browser_unavailable), isError = true, skin = skin)
                         }
@@ -369,18 +386,11 @@ object ApprovalDialog {
                             )
                         }
                         if (offered.isNotEmpty()) {
-                            val approvals = offered.filter { it != "denied" }
+                            val approvals = offered.filter { it != "denied" && it !in browserScopes }
                             val deny = offered.firstOrNull { it == "denied" }
                             approvals.forEachIndexed { index, decision ->
-                                val label = ApprovalReview.decisionLabel(decision, interaction)
-                                val click = {
-                                    if (decision in decisions()) {
-                                        close()
-                                        decide(decision)
-                                    } else {
-                                        this@Session.invalidate()
-                                    }
-                                }
+                                val label = ApprovalReview.decisionLabel(decision, interaction, browser)
+                                val click = { decideIfCurrent(decision) }
                                 if (index == 0) {
                                     SkinnedPrimaryButton(label = label, onClick = click, modifier = Modifier.fillMaxWidth(), skin = skin)
                                 } else {
@@ -393,14 +403,7 @@ object ApprovalDialog {
                                     destructive = true,
                                     modifier = Modifier.fillMaxWidth(),
                                     skin = skin,
-                                    onClick = {
-                                        if (deny in decisions()) {
-                                            close()
-                                            decide(deny)
-                                        } else {
-                                            this@Session.invalidate()
-                                        }
-                                    },
+                                    onClick = { decideIfCurrent(deny) },
                                 )
                             }
                         }
@@ -409,6 +412,32 @@ object ApprovalDialog {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            if (browserScopes.isNotEmpty()) {
+                                var expanded by remember { mutableStateOf(false) }
+                                Box {
+                                    SkinnedTextButton(mobileText(R.string.review_browser_more), onClick = { expanded = true }, skin = skin)
+                                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                        browserScopes.forEach { decision ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    val label = ApprovalReview.decisionLabel(decision, null, browser = true)
+                                                    if (decision == "approved_for_turn") Text(label, color = MaterialTheme.colorScheme.error)
+                                                    else Text(label)
+                                                },
+                                                onClick = { expanded = false; decideIfCurrent(decision) },
+                                            )
+                                        }
+                                        if ("approved_for_turn" in browserScopes) {
+                                            Text(
+                                                text = mobileText(R.string.review_turn_hint),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.widthIn(max = 280.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             SkinnedTextButton(
                                 label = mobileText(R.string.review_technical),
                                 onClick = { showDetails() },

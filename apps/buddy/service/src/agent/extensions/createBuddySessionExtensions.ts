@@ -256,6 +256,8 @@ export async function createBuddySessionExtensions(
     }
     capabilities.push(codemode, ...await services.createCapabilities({
       toolResults: linux ? toolResults : undefined,
+      webResults: toolResults,
+      canUseTools: (names, context) => toolCapabilities?.canUse(names, context) ?? false,
       canUseImageReader: () => toolScope?.denial('lexora_image_read') === null,
       assertExecutionPermit,
       assertShellExecutionAllowed() {

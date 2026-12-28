@@ -87,7 +87,7 @@ export interface ChatTurnServiceOptions {
   >
   conversationLifecycle: Pick<ConversationLifecycleService, 'isDeleting'>
   conversations: Pick<ConversationRepository, 'findById'>
-    & Pick<ConversationHistoryRepository, 'listBranchMessages'>
+    & Pick<ConversationHistoryRepository, 'findMessageById' | 'findMessageWindow'>
   drafts: Pick<ComposerDraftRepository, 'findById'>
   spaces: Pick<SpaceRepository, 'findById'>
   providers: RuntimeModelProvider
@@ -155,7 +155,7 @@ export class ChatTurnService {
     await this.#options.inputValidation.validate({ actorId: owner.buddyId, threadId: owner.threadId, conversationId: conversation.id, branchId: request.branchId, modelId: selection.modelId, providerId: selection.providerId, contextWindow: selection.contextWindow, maxTokens: selection.maxTokens, prompt, attachments: [] })
     this.#stopping.signal.throwIfAborted()
     const source = this.#options.runs.findById(request.runId)
-    const ceiling = isReviewUserMessage(this.#options.conversations.listBranchMessages(conversation.id, request.branchId).find(message => message.id === owner.triggeringMessageId)?.content)
+    const ceiling = isReviewUserMessage(this.#options.conversations.findMessageById(owner.triggeringMessageId, { conversationId: conversation.id, branchId: request.branchId })?.content)
       ? 'read_only'
       : source?.executionProfile ?? owner.executionProfile
     const prepared = this.#options.turnRequests.prepare({
@@ -235,8 +235,7 @@ export class ChatTurnService {
     const branchId = followupScope ? randomUUID() : parentBranchId
     let followup: { parentBranchId: string, sourceMessageId: string, sourceRunId: string } | undefined
     if (followupScope) {
-      const history = this.#options.conversations.listBranchMessages(conversationId, followupScope.branchId)
-      const source = history.find(message => message.id === followupScope.assistantMessageId)
+      const source = this.#options.conversations.findMessageById(followupScope.assistantMessageId, { conversationId, branchId: followupScope.branchId })
       const sourceRun = source?.runId ? this.#options.runs.findById(source.runId) : null
       if (!source || source.role !== 'assistant' || source.branchId !== followupScope.branchId
         || !sourceRun || sourceRun.status !== 'completed') {
@@ -336,13 +335,8 @@ export class ChatTurnService {
     if (draft.scope.kind !== 'message_edit')
       throw new BuddyServiceError('VALIDATION_FAILED')
     const parentBranchId = draft.scope.branchId
-    const history = this.#options.conversations.listBranchMessages(
-      conversation.id,
-      parentBranchId,
-    )
-    const sourceIndex = history.findIndex(message => message.id === input.userMessageId)
-    const sourceMessage = sourceIndex >= 0 ? history[sourceIndex] : null
-    if (sourceMessage?.role !== 'user')
+    const source = this.#options.conversations.findMessageWindow(conversation.id, parentBranchId, input.userMessageId, { before: 1, after: 0 })
+    if (source?.message.role !== 'user')
       throw new BuddyServiceError('VALIDATION_FAILED')
     if ((
       draft.scope.kind !== 'message_edit'
@@ -354,7 +348,7 @@ export class ChatTurnService {
     )) {
       throw new BuddyServiceError('VALIDATION_FAILED')
     }
-    const forkedFromMessageId = history.slice(0, sourceIndex).findLast(message => message.role !== 'tool')?.id ?? null
+    const forkedFromMessageId = source.before.at(-1)?.id ?? null
     const space = this.#resolveConversationSpace(conversation)
     const executionContext = captureExecutionContext(space)
     const sessionReferences = resolveAuthorizedSessionReferences(draft.content.sessionReferences ?? [], this.#options.conversations)
@@ -399,13 +393,12 @@ export class ChatTurnService {
     if (!sourceRun || sourceRun.conversationId !== conversation.id || sourceRun.purpose === 'conversation.compaction')
       throw new BuddyServiceError('VALIDATION_FAILED')
     const parentBranchId = sourceRun.branchId
-    const history = this.#options.conversations.listBranchMessages(conversation.id, parentBranchId)
-    const triggerIndex = history.findIndex(message => message.id === sourceRun.triggeringMessageId)
-    if (triggerIndex < 0)
+    const trigger = this.#options.conversations.findMessageById(sourceRun.triggeringMessageId, { conversationId: conversation.id, branchId: parentBranchId })
+    if (!trigger)
       throw new BuddyServiceError('VALIDATION_FAILED')
 
     const storedInput = this.#requireRunInput(sourceRun.id)
-    const sourceContent = buddyUserMessageContentV1Schema.safeParse(history[triggerIndex]!.content)
+    const sourceContent = buddyUserMessageContentV1Schema.safeParse(trigger.content)
     assertInputResourceTargets(space, sourceContent.data?.resourceSnapshots)
     const actorIds = sourceContent.success ? [...new Set(getBuddyUserContentActorReferences(sourceContent.data.userContent).map(reference => reference.actorId))] : []
     const buddyId = actorIds.length === 1 ? actorIds[0]! : conversation.buddyId
@@ -445,7 +438,7 @@ export class ChatTurnService {
       reasoning: normalizeThinkingLevel(selectedModel.reasoning) ?? null,
       serviceTier: selectedModel.serviceTier,
       expectedModelSelection: conversation.modelSelection,
-      runExecutionProfile: isReviewUserMessage(history[triggerIndex]!.content) ? 'read_only' : undefined,
+      runExecutionProfile: isReviewUserMessage(trigger.content) ? 'read_only' : undefined,
       forkedFromMessageId: requireValue(sourceRun).triggeringMessageId,
       parentBranchId,
       requestFingerprint: createRegenerationFingerprint(input),

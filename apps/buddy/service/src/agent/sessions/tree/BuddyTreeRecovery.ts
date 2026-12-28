@@ -1,6 +1,5 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
 import type { FileEntry, SessionManager } from '@earendil-works/pi-coding-agent'
-import type { ConversationHistoryRepository } from '../../../storage/conversationHistoryRepository'
 import type { RunRecord } from '../../../storage/runRecord'
 import type { BuddySessionRecoveryService } from '../recovery/BuddySessionRecoveryService'
 import type { BuddyTreeJournal } from './BuddyTreeStore'
@@ -16,15 +15,12 @@ export class BuddyTreeRecovery {
 
   readonly #journal: BuddyTreeJournal
   readonly #model: Model<Api>
-  readonly #options: {
-    conversations: Pick<ConversationHistoryRepository, 'listBranchMessages'>
-    recovery: Pick<BuddySessionRecoveryService, 'create'>
-  }
+  readonly #recovery: Pick<BuddySessionRecoveryService, 'create'>
 
-  constructor(journal: BuddyTreeJournal, model: Model<Api>, options: { conversations: Pick<ConversationHistoryRepository, 'listBranchMessages'>, recovery: Pick<BuddySessionRecoveryService, 'create'> }) {
+  constructor(journal: BuddyTreeJournal, model: Model<Api>, options: { recovery: Pick<BuddySessionRecoveryService, 'create'> }) {
     this.#journal = journal
     this.#model = model
-    this.#options = options
+    this.#recovery = options.recovery
   }
 
   get recoveredFromProductHistory() { return this.#recoveredFromProductHistory }
@@ -34,17 +30,14 @@ export class BuddyTreeRecovery {
     const imported = await this.#importLegacy(run, position)
     if (imported)
       return imported
-    const history = this.#options.conversations.listBranchMessages(run.conversationId, run.branchId)
-    const index = history.findIndex(message => message.id === run.triggeringMessageId)
-    const next = history.slice(index + 1).find(message => message.role === 'user')
-    const recovered = await this.#options.recovery.create({
+    const recovered = await this.#recovery.create({
       branchId: run.branchId,
       conversationId: run.conversationId,
       fallbackModel: this.#model,
       threadId: this.#journal.threadId,
       point: position === 'before'
         ? { kind: 'before_message', messageId: run.triggeringMessageId }
-        : next ? { kind: 'before_message', messageId: next.id } : { kind: 'branch_head' },
+        : { kind: 'after_turn', messageId: run.triggeringMessageId },
     })
     const id = this.#journal.appendRecoveredMessages(run, position, recovered.messages, { missingAttachmentCount: recovered.missingAttachmentIds.length, recoveredImageCount: recovered.recoveredImageCount })
     this.#recoveredFromProductHistory = true

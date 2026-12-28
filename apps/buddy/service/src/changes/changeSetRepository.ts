@@ -86,6 +86,7 @@ export interface ChangeSetRepository {
   findVisibleSetById: (id: string) => ChangeSetRecord | null
   finalizeSet: (id: string, fileCount: number, updatedAt: string) => boolean
   listCaptures: (changeSetId: string) => FileChangeCaptureRecord[]
+  listCapturesForSets: (changeSetIds: readonly string[]) => FileChangeCaptureRecord[]
   snapshots?: ChangeSnapshotRepository
   listSetsForRuns: (runIds: readonly string[]) => ChangeSetRecord[]
   markPartial: (id: string, updatedAt: string, reason?: ChangeCoverageReason) => boolean
@@ -150,16 +151,19 @@ interface ChangeInvocationRow {
   completed_at: string | null
 }
 
-const CAPTURE_SELECT = `
+const CAPTURE_FIELDS = `
   SELECT captures.*, invocations.sequence AS invocation_sequence,
     invocations.run_id AS invocation_run_id, invocations.segment_id AS invocation_segment_id,
     invocations.status AS invocation_status, invocations.created_at AS invocation_created_at,
     invocations.completed_at AS invocation_completed_at, runs.buddy_id AS actor_id, buddies.name AS actor_name
-  FROM run_file_change_captures AS captures
+`
+const CAPTURE_JOINS = `
   LEFT JOIN run_change_invocations AS invocations ON invocations.id = captures.invocation_id
   LEFT JOIN runs ON runs.id = invocations.run_id
   LEFT JOIN buddies ON buddies.id = runs.buddy_id
 `
+
+const CAPTURE_SELECT = `${CAPTURE_FIELDS} FROM run_file_change_captures AS captures ${CAPTURE_JOINS}`
 
 export function createChangeSetRepository(database: DatabaseSync): ChangeSetRepository {
   const insertInvocation = database.prepare(`
@@ -336,6 +340,17 @@ export function createChangeSetRepository(database: DatabaseSync): ChangeSetRepo
     listCaptures(changeSetId) {
       return (listCaptures.all(changeSetId) as unknown as FileCaptureRow[]).map(toFileCapture)
     },
+    listCapturesForSets(changeSetIds) {
+      if (!changeSetIds.length)
+        return []
+      const query = database.prepare(`${CAPTURE_FIELDS}
+        FROM json_each(?) requested
+        CROSS JOIN run_file_change_captures AS captures ON captures.change_set_id = requested.value
+        ${CAPTURE_JOINS}
+        ORDER BY requested.key, captures.sequence
+      `)
+      return (query.all(JSON.stringify(changeSetIds)) as unknown as FileCaptureRow[]).map(toFileCapture)
+    },
     snapshots: createChangeSnapshotRepository(database),
     listSetsForRuns(runIds) {
       if (runIds.length === 0)
@@ -345,10 +360,10 @@ export function createChangeSetRepository(database: DatabaseSync): ChangeSetRepo
         FROM run_change_sets
         INNER JOIN conversations
           ON conversations.id = run_change_sets.conversation_id
-        WHERE run_id IN (${runIds.map(() => '?').join(', ')})
+        WHERE run_id IN (SELECT value FROM json_each(?))
           AND conversations.deleted_at IS NULL
         ORDER BY updated_at, id
-      `).all(...runIds) as unknown as ChangeSetRow[]
+      `).all(JSON.stringify(runIds)) as unknown as ChangeSetRow[]
       return rows.map(toChangeSet)
     },
     markPartial(id, updatedAt, reason = 'capture_failed') {

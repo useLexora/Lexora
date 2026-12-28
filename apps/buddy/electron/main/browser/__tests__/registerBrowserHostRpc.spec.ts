@@ -122,7 +122,7 @@ describe('registerBrowserHostRpc', () => {
 
   it('returns stale actions and leases as recoverable results with strict contexts', async () => {
     const fixture = createPeerFixture()
-    const staleTarget = Object.assign(new Error('private stale target diagnostic'), { code: 'BROWSER_TARGET_STALE' })
+    const staleTarget = Object.assign(new Error('private stale target diagnostic'), { code: 'BROWSER_TARGET_STALE', receipt: { effect: 'not-dispatched' } })
     const host = {
       act: vi.fn().mockRejectedValue(staleTarget),
       validateAction: vi.fn(() => { throw staleTarget }),
@@ -146,7 +146,7 @@ describe('registerBrowserHostRpc', () => {
       ['host.browser.releaseControl', { controlEpoch: 1, pageId: PAGE_ID, sessionId: SESSION_ID }, 'BROWSER_CONTROL_REQUIRED', 'list_tabs'],
     ] as const) {
       const stale = await fixture.invoke(method, params)
-      expect(stale).toEqual({ error: { code, reason: null, recovery }, ok: false })
+      expect(stale).toEqual({ error: { code, reason: null, recovery }, ok: false, ...(method === 'host.browser.act' && { receipt: { effect: 'not-dispatched' } }) })
       expect(JSON.stringify(stale)).not.toMatch(/private stale (?:target|lease) diagnostic/)
     }
 
@@ -168,7 +168,7 @@ describe('registerBrowserHostRpc', () => {
     const host = {
       act: vi.fn().mockRejectedValue(Object.assign(
         new Error('private sensitive target diagnostic'),
-        { code: 'BROWSER_HUMAN_INPUT_REQUIRED' },
+        { code: 'BROWSER_HUMAN_INPUT_REQUIRED', receipt: { effect: 'not-dispatched' } },
       )),
     } as unknown as BrowserHost
     registerBrowserHostRpc(fixture.peer, { getHost: () => host })
@@ -189,6 +189,7 @@ describe('registerBrowserHostRpc', () => {
         reason: null,
         recovery: 'request_human_input',
       },
+      receipt: { effect: 'not-dispatched' },
       ok: false,
     })
     expect(JSON.stringify(result)).not.toContain('private sensitive target diagnostic')

@@ -1,51 +1,25 @@
 import type { ChatPromptContextOption } from '@/modules/prompt-input'
 
-/**
- * Optional `@fo:` / `@fi:` mention type filters (R-15).
- * TODO: wire to desktop.chat settings UI (LexoraConfig) so users can disable this.
- */
-export const MENTION_TYPE_FILTER_ENABLED = true
+export const mentionTabs = ['all', 'files', 'actors', 'sessions', 'quotes'] as const
+export type MentionTab = typeof mentionTabs[number]
+export type MentionEntryKindFilter = NonNullable<ChatPromptContextOption['entryKind']>
 
-export type MentionEntryKindFilter = 'file' | 'directory'
-
-export interface ParsedMentionTypeFilter {
-  entryKind?: MentionEntryKindFilter
-  filterQuery: string
-}
-
-const MENTION_TYPE_PREFIX = /^(fo|fi):(.*)$/iu
-
-export function parseMentionTypeFilter(
-  query: string,
-  enabled = MENTION_TYPE_FILTER_ENABLED,
-): ParsedMentionTypeFilter {
-  if (!enabled)
-    return { filterQuery: query }
-  const match = MENTION_TYPE_PREFIX.exec(query)
-  if (!match)
+export function parseMentionTypeFilter(query: string): { entryKind?: MentionEntryKindFilter, filterQuery: string } {
+  const prefix = /^(fi|fo):/iu.exec(query)
+  if (!prefix)
     return { filterQuery: query }
   return {
-    entryKind: match[1]!.toLowerCase() === 'fo' ? 'directory' : 'file',
-    filterQuery: match[2]!,
+    entryKind: prefix[1]!.toLowerCase() === 'fo' ? 'directory' : 'file',
+    filterQuery: query.slice(prefix[0].length),
   }
 }
 
-export function matchesMentionEntryKind(
-  option: Pick<ChatPromptContextOption, 'kind' | 'entryKind'>,
-  entryKind?: MentionEntryKindFilter,
-): boolean {
-  if (!entryKind)
-    return true
-  if (option.kind !== 'file')
-    return false
-  return (option.entryKind ?? 'file') === entryKind
-}
-
-export function filterOptionsByMentionEntryKind<T extends Pick<ChatPromptContextOption, 'kind' | 'entryKind'>>(
-  options: ReadonlyArray<T>,
-  entryKind?: MentionEntryKindFilter,
-): T[] {
-  if (!entryKind)
-    return [...options]
-  return options.filter(option => matchesMentionEntryKind(option, entryKind))
+export function matchesMentionTab(option: ChatPromptContextOption, tab: MentionTab): boolean {
+  switch (tab) {
+    case 'all': return true
+    case 'files': return option.kind === 'file'
+    case 'actors': return option.kind === 'actorReference'
+    case 'sessions': return option.kind === 'sessionReference' || option.kind === 'sessionGroup'
+    case 'quotes': return option.kind === 'quoteReference'
+  }
 }

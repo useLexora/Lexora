@@ -12,6 +12,7 @@ import BuddyChatToolDiff from './BuddyChatToolDiff.vue'
 import BuddyChatToolRead from './BuddyChatToolRead.vue'
 import BuddyChatToolSearch from './BuddyChatToolSearch.vue'
 import BuddyChatToolToolbar from './BuddyChatToolToolbar.vue'
+import BuddyChatWebToolDetails from './BuddyChatWebToolDetails.vue'
 import { useChatContent } from './chatContentContext'
 
 const props = defineProps<{
@@ -63,9 +64,10 @@ const terminalNotice = computed(() => {
     return t('desktop.chat.processToolIncompleteOutput')
   return null
 })
+const web = computed(() => props.status !== 'denied' && props.presentation.card === 'web' ? props.presentation : null)
 const output = computed(() => {
   const p = props.presentation
-  return props.status !== 'denied' && p.card !== 'terminal' && 'output' in p && p.output !== null
+  return props.status !== 'denied' && !web.value?.result && p.card !== 'terminal' && 'output' in p && p.output !== null
     ? { content: p.output, truncated: p.truncated }
     : null
 })
@@ -80,6 +82,7 @@ const output = computed(() => {
     >
       {{ t('desktop.chat.processToolSourceTask') }}{{ session.title ? ` · ${session.title}` : '' }}
     </button>
+    <BuddyChatWebToolDetails v-if="web?.result" :language="language" :result="web.result" :truncated="web.truncated" />
     <BuddyChatImageToolDetails
       v-if="image"
       :language="language"

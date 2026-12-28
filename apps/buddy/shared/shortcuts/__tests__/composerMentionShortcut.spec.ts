@@ -25,6 +25,8 @@ describe('composer mention shortcut preferences', () => {
     expect(isComposerMentionShortcutAllowed('')).toBe(false)
     expect(isComposerMentionShortcutAllowed('M')).toBe(false)
     expect(isComposerMentionShortcutAllowed('Alt+ArrowLeft')).toBe(false)
+    expect(isComposerMentionShortcutAllowed('Alt+ArrowUp')).toBe(false)
+    expect(isComposerMentionShortcutAllowed('Alt+ArrowDown')).toBe(false)
   })
 
   it('reports input method and system conflicts without blocking them', () => {

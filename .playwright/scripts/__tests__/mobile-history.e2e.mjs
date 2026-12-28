@@ -59,7 +59,8 @@ test('Android historical followup, edit and regeneration preserve branches, rest
   let outcome
   let reversed = false
   const marker = stage => `files/history-${token}-${stage}.json`
-  const files = new Set([`files/history-${token}-branches.png`])
+  const screenshots = ['edited', 'branches']
+  const files = new Set(screenshots.map(stage => `files/history-${token}-${stage}.png`))
   const signal = async (stage) => {
     files.add(marker(stage))
     await adb('shell', 'run-as', appPackage, 'touch', marker(stage))
@@ -84,7 +85,7 @@ test('Android historical followup, edit and regeneration preserve branches, rest
     await page.evaluate(async (baseUrl) => {
       await window.lexoraDesktop.settings.update({ runtime: { codemode: 'off', modelRetryLimit: 0 } })
       const providers = window.lexoraDesktop.localChat.providers
-      await providers.upsertCustom({ id: 'history-fixture', displayName: 'History fixture', api: 'openai-completions', baseUrl, enabled: true, models: [{ id: 'fixture-model', name: 'History model', input: ['text'], reasoning: false, contextWindow: 128000, maxTokens: 1024 }] })
+      await providers.upsertCustom({ id: 'history-fixture', displayName: 'History fixture', api: 'openai-completions', baseUrl, enabled: true, models: [{ id: 'fixture-model', name: 'History model', input: ['text', 'image'], reasoning: false, contextWindow: 128000, maxTokens: 1024 }] })
       const stop = providers.onAuthChallenge((challenge) => {
         if (challenge.providerId === 'history-fixture' && challenge.type === 'secret')
           void providers.respondToAuth(challenge.challengeId, 'offline-fixture-key')
@@ -127,6 +128,11 @@ test('Android historical followup, edit and regeneration preserve branches, rest
       expect(input).not.toContain('历史回复 2')
     }
     expect(JSON.stringify(requests[2].messages)).toContain('从第一条回复继续')
+    const images = request => request.messages.flatMap(message => Array.isArray(message.content)
+      ? message.content.filter(block => block.type === 'image_url').map(block => block.image_url.url)
+      : [])
+    expect(images(requests[2])).toEqual([expect.stringMatching(/^data:image\/png;base64,./)])
+    expect(images(requests[3])).toEqual(images(requests[2]))
     expect(JSON.stringify(requests[3].messages)).toContain('编辑后的接续输入')
     expect(JSON.stringify(requests[4].messages)).toContain('编辑后的接续输入')
     const activate = branchId => page.evaluate(async ({ conversationId, branchId }) => {
@@ -165,8 +171,10 @@ test('Android historical followup, edit and regeneration preserve branches, rest
     expect(read(db => db.prepare('SELECT COUNT(*) AS count FROM runs').get().count)).toBe(0)
     expect(read(db => db.prepare('SELECT COUNT(*) AS count FROM messages').get().count)).toBe(0)
     expect(read(db => db.prepare('SELECT id FROM conversations WHERE id = ?').get(original.conversation_id))).toBeUndefined()
-    const capture = await execute(process.env.ADB ?? 'adb', ['-s', serial, 'exec-out', 'run-as', appPackage, 'cat', `files/history-${token}-branches.png`], { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024 })
-    await fs.writeFile(testInfo.outputPath('android-history-branches.png'), capture.stdout)
+    for (const stage of screenshots) {
+      const capture = await execute(process.env.ADB ?? 'adb', ['-s', serial, 'exec-out', 'run-as', appPackage, 'cat', `files/history-${token}-${stage}.png`], { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024 })
+      await fs.writeFile(testInfo.outputPath(`android-history-${stage}.png`), capture.stdout)
+    }
     await fs.writeFile(testInfo.outputPath('history-evidence.json'), JSON.stringify({ ...evidence, coreAdapter: serviceMode, modelRequests: requests.length, syntheticProvider: true, originalBranchPreservedBeforeDeletion: true, deletedTaskPurged: true, laterContextExcluded: true }, null, 2))
   }
   finally {

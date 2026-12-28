@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { RunEventProjector } from '../../events/RunEventProjector'
+import { createConversationPublicationRepository } from '../conversationPublicationRepository'
 import { createConversationRepository } from '../conversationRepository'
 import { openBuddyDatabase } from '../database'
 import { createRunRepository } from '../runRepository'
@@ -234,6 +235,83 @@ describe('conversation history repositories', () => {
       .toEqual(['fork-message', 'public-shared', 'public-old', null])
   })
 
+  it('keeps message windows inside the public lineage across tools, tied timestamps and repeated forks', () => {
+    const f = createExecutionStorageFixture()
+    databases.push(f.database)
+    const { conversations, database } = f
+    const conversationId = 'conversation'
+    const createdAt = '2026-10-12T00:00:10.000Z'
+    const add = (branchId: string, id: string, role: 'tool' | 'user' | 'assistant') =>
+      conversations.createMessage({ branchId, conversationId, id, role, createdAt, runId: null, content: { text: id } })
+    const fork = (id: string, parentBranchId: string, forkedFromMessageId: string) =>
+      conversations.createBranch({ id, conversationId, createdAt, activate: false, parentBranchId, forkedFromMessageId })
+    add('branch', 'a', 'user')
+    add('branch', 'c', 'assistant')
+    add('branch', 'd', 'user')
+    add('branch', 'b', 'tool')
+    f.executions.admitChild(f.child('private'))
+    database.prepare('INSERT INTO messages (id, conversation_id, branch_id, run_id, role, content_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run('bb', conversationId, 'branch', 'private', 'assistant', '{}', createdAt)
+    fork('child', 'branch', 'c')
+    add('child', '1', 'tool')
+    add('child', '2', 'user')
+    add('child', '3', 'assistant')
+    fork('leaf', 'child', '2')
+    add('leaf', '0', 'assistant')
+    const scope = { conversationId, branchId: 'leaf' }
+    const find = (id: string) => conversations.findMessageWindow(conversationId, 'leaf', id, { before: 2, after: 2 })
+    const visible = conversations.listBranchMessages(conversationId, 'leaf').filter(message => message.role !== 'tool')
+    expect(visible.map(item => item.id)).toEqual(['a', 'c', '2', '0'])
+    for (const [i, message] of visible.entries()) {
+      expect(find(message.id)).toEqual({ message, before: visible.slice(Math.max(0, i - 2), i), after: visible.slice(i + 1, i + 3) })
+      expect(conversations.findMessageById(message.id, scope)).toEqual(message)
+    }
+    for (const id of ['d', '3', 'bb', 'missing']) {
+      expect(find(id)).toBeNull()
+      expect(conversations.findVisibleMessageRole(conversationId, 'leaf', id)).toBeNull()
+      expect(() => fork('invalid', 'leaf', id)).toThrow('fork binding')
+    }
+    expect(find('b')).toBeNull()
+    expect(conversations.listMessages(conversationId, 'leaf', 3).map(item => item.id)).toEqual(['1', '2', '0'])
+    fork('earlier', 'leaf', 'a')
+    expect(conversations.findMessageWindow(conversationId, 'earlier', 'a', { before: 2, after: 2 })).toMatchObject({ before: [], after: [] })
+    const publications = createConversationPublicationRepository(database)
+    database.prepare('UPDATE conversation_publications SET author_actor_id = \'author\' WHERE message_id IN (\'c\', \'3\')').run()
+    expect(publications.findMessageAuthor(conversationId, 'leaf', 'c')).toBe('author')
+    expect(publications.findMessageAuthor(conversationId, 'leaf', '3')).toBeNull()
+    expect(publications.listPublications(conversationId, 'leaf').map(row => row.sourceId)).toEqual(['message:a', 'message:c', 'message:2', 'message:0'])
+    expect(publications.listPublications(conversationId, 'leaf', publications.getMessagePublicSequence(conversationId, 'c')).map(row => row.sourceId)).toEqual(['message:a', 'message:c'])
+  })
+
+  it('numbers visible user messages before selecting structured and legacy resource candidates across repeated forks', () => {
+    const { database, conversations } = createExecutionStorageFixture()
+    databases.push(database)
+    const conversationId = 'conversation'
+    const createdAt = '2026-10-12T00:00:10.000Z'
+    const add = (branchId: string, id: string, content: unknown, role: 'user' | 'assistant' = 'user') =>
+      conversations.createMessage({ branchId, conversationId, id, createdAt, role, runId: null, content })
+    const fork = (id: string, parentBranchId: string, forkedFromMessageId: string) =>
+      conversations.createBranch({ id, conversationId, createdAt, activate: false, parentBranchId, forkedFromMessageId })
+    const resource = { resourceSnapshots: [{ resourceId: 'ref', attachmentId: 'attachment' }] }
+    add('branch', 'a', { text: 'first' })
+    add('branch', 'b', resource, 'assistant')
+    add('branch', 'c', { text: 'legacy input' })
+    database.prepare(`INSERT INTO attachments (id, message_id, stored_path, name, mime_type, size_bytes, created_at)
+      VALUES ('attachment', 'c', 'historical.txt', 'historical.txt', 'text/plain', 3, ?)`).run(createdAt)
+    add('branch', 'd', resource)
+    fork('child', 'branch', 'c')
+    add('child', '0', { resourceSnapshots: [] })
+    add('child', '1', resource)
+    fork('leaf', 'child', '1')
+    add('leaf', '2', resource)
+    const inputs = (branch: string) => conversations.listResourceMessages(conversationId, branch).map(item => [item.id, item.messageNumber])
+    expect(inputs('leaf')).toEqual([['c', 2], ['1', 4], ['2', 5]])
+    fork('back', 'leaf', 'a')
+    expect(inputs('back')).toEqual([])
+    expect(conversations.hasBranch('other', 'leaf')).toBe(false)
+    expect(() => conversations.listResourceMessages('other', 'leaf')).toThrow()
+  })
+
   it('paginates messages and manual compactions through the visible branch lineage', () => {
     const database = openBuddyDatabase({ databasePath: ':memory:' })
     databases.push(database)
@@ -361,6 +439,9 @@ describe('conversation history repositories', () => {
     })
     expect(oldest.nextBefore).toBeNull()
     expect(oldest.items.some(item => item.id === 'compact-hidden')).toBe(false)
+    expect(conversations.listVisibleTreeRunIds('conversation-1', 'branch-root')).toEqual(['compact-visible'])
+    expect(conversations.listVisibleTreeRunIds('conversation-1', 'branch-child')).toEqual([])
+    expect(conversations.listVisibleRootIds('conversation-1', 'branch-root')).toEqual([])
   })
 
   it('extends a timeline page across branch lineage through the triggering user message', () => {

@@ -49,7 +49,7 @@ export function useContextResourceViews(panel: TaskResourcePanel, context: TaskC
     files: cache((id) => {
       const tab = computed(() => {
         const active = visible(id)
-        return active?.kind === 'files' ? active : null
+        return active?.kind === 'files' && panel.runtimeGate.canLoadFiles(active) ? active : null
       })
       return useWorkspaceFilePreview(tab, context.files, panel.hasTab)
     }),

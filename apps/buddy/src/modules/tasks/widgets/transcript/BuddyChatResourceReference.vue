@@ -17,7 +17,7 @@ const emit = defineEmits<{
 
 const { t } = useBuddyI18n(() => props.language)
 const displayName = () => props.imageLabel ?? props.attachment.name
-const fullPathTitle = () => {
+function fullPathTitle() {
   const path = props.attachment.path?.trim()
   return path || displayName()
 }

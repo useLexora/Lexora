@@ -1,5 +1,6 @@
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { BuddyToolOption } from '../../../../shared/buddies/buddyApi'
+import type { ExecutionMailboxMessage } from '../../../../shared/executions/executionApi'
 import type { BuddyPermissionSettings } from '../../../../shared/permissions/permissionMode'
 import type { ToolExecutionTarget } from '../../approvals/toolClassification'
 import type { BuddiesService } from '../../buddies/BuddiesService'
@@ -204,50 +205,59 @@ export class ExecutionDelegationService {
     if (input.operation === 'wait') {
       if (target.run.id !== source.run.id && target.run.parentRunId !== source.run.id)
         throw new ExecutionAdmissionError('unauthorized')
-      const questionsForCaller = this.#options.executions.listTree(source.run.rootRunId)
-        .filter(record => record.run.parentRunId === source.run.id)
-        .flatMap(record => this.#options.mailbox.listQuestions(record.run.id)
-          .flatMap(message => message.kind === 'question' && (message.audience ?? 'caller') === 'caller'
-            && message.targetRunId === source.run.id && this.#options.mailbox.findQuestion(message.questionId)?.open
-            ? [{ runId: record.run.id, questionId: message.questionId, text: message.text }]
-            : []))
+      const children = this.#options.executions.listChildren(source.run.rootRunId, source.run.id)
+      const questionsForCaller = children.flatMap(record => this.#options.mailbox.listQuestions(record.run.id)
+        .flatMap(message => message.kind === 'question' && (message.audience ?? 'caller') === 'caller'
+          && message.targetRunId === source.run.id && this.#options.mailbox.findQuestion(message.questionId)?.open
+          ? [{ runId: record.run.id, questionId: message.questionId, text: message.text }]
+          : []))
+      const { pending, delivered } = this.#readInbox(source, entries)
       if (questionsForCaller.length)
-        return { ...this.status(source.run.id, target.run.id, entries), waitStatus: 'needs_answer', questionsForCaller }
-      const pending = this.pending(source.run.id, entries)
+        return { ...this.#status(source, target, pending, children), waitStatus: 'needs_answer', questionsForCaller }
       const pendingResults = new Set(pending.filter(message => message.kind === 'result').map(message => message.sourceRunId))
       const targets = input.runId
         ? [target.run.id]
-        : this.#options.executions.listTree(source.run.rootRunId)
-            .filter(item => item.run.parentRunId === source.run.id && (item.phase !== 'closed' || pendingResults.has(item.run.id)))
+        : children
+            .filter(item => item.phase !== 'closed' || pendingResults.has(item.run.id))
             .map(item => item.run.id)
-      const unseen = new Set(pending.map(message => message.messageId))
-      const delivered = this.#options.mailbox.listUnconsumed(source.run.id).filter(message => !unseen.has(message.messageId)).map(message => message.messageId)
       const awaitingAnswer = this.#options.mailbox.listQuestions(source.run.id)
         .some(message => message.kind === 'question' && this.#options.mailbox.findQuestion(message.questionId)?.open)
-      if (targets.length || pending.length || awaitingAnswer) {
-        const waitStatus = await this.#options.coordinator.wait(source.run.id, targets, input.timeoutMs ?? 30000, signal, delivered)
-        if (waitStatus === 'timedout')
-          return { ...this.status(source.run.id, target.run.id, entries), waitStatus }
-      }
+      if (!targets.length && !pending.length && !awaitingAnswer)
+        return this.#status(source, target, pending, children)
+      const waitStatus = await this.#options.coordinator.wait(source.run.id, targets, input.timeoutMs ?? 30000, signal, delivered)
+      if (waitStatus === 'timedout')
+        return { ...this.status(source.run.id, target.run.id, entries), waitStatus }
     }
     return this.status(source.run.id, target.run.id, entries)
   }
 
   pending(callerId: string, entries: readonly SessionEntry[]) {
-    const source = this.#require(callerId)
-    const delivered = readExecutionMailboxEntries(entries, { runId: callerId, generation: source.run.generation })
-    const seen = new Map(delivered.map(entry => [entry.message.messageId, entry.message]))
-    return this.#options.mailbox.listUnconsumed(callerId).filter((message) => {
+    return this.#readInbox(this.#require(callerId), entries).pending
+  }
+
+  #readInbox(source: ExecutionStateRecord, entries: readonly SessionEntry[]) {
+    const journal = readExecutionMailboxEntries(entries, { runId: source.run.id, generation: source.run.generation })
+    const seen = new Map(journal.map(entry => [entry.message.messageId, entry.message]))
+    const delivered: string[] = []
+    const pending = this.#options.mailbox.listUnconsumed(source.run.id).filter((message) => {
       const previous = seen.get(message.messageId)
-      if (previous && JSON.stringify(previous) !== JSON.stringify(message))
+      if (!previous)
+        return true
+      if (JSON.stringify(previous) !== JSON.stringify(message))
         throw new BuddySessionStorageError()
-      return !previous
+      delivered.push(message.messageId)
+      return false
     })
+    return { pending, delivered }
   }
 
   status(callerId: string, targetId: string, entries: readonly SessionEntry[] = []) {
     const source = this.#require(callerId)
     const target = this.#requireRelated(source, targetId)
+    return this.#status(source, target, this.#readInbox(source, entries).pending)
+  }
+
+  #status(source: ExecutionStateRecord, target: ExecutionStateRecord, updates: ExecutionMailboxMessage[], sourceChildren?: readonly ExecutionStateRecord[]) {
     const summarize = (record: ExecutionStateRecord) => ({
       runId: record.run.id,
       workId: record.work.workId,
@@ -262,12 +272,19 @@ export class ExecutionDelegationService {
       cleanup: record.cleanupState,
       questions: (record.run.id === source.run.id || record.run.parentRunId === source.run.id ? this.#options.mailbox.listQuestions(record.run.id) : []).flatMap(question => question.kind === 'question' ? [{ questionId: question.questionId, text: question.text, audience: question.audience ?? 'caller', open: this.#options.mailbox.findQuestion(question.questionId)?.open ?? false }] : []),
     })
+    const { childAttempts } = this.#options.executions.treeSummary(source.run.rootRunId)
+    const children = sourceChildren && target.run.id === source.run.id
+      ? sourceChildren
+      : this.#options.executions.listChildren(target.run.rootRunId, target.run.id)
+    const siblings = source.run.parentRunId === null
+      ? []
+      : source.run.parentRunId === target.run.id ? children : this.#options.executions.listChildren(source.run.rootRunId, source.run.parentRunId)
     return {
       ...summarize(target),
-      budget: { childAttempts: MAX_CHILD_ATTEMPTS_PER_ROOT, remaining: Math.max(0, MAX_CHILD_ATTEMPTS_PER_ROOT - this.#options.executions.listTree(source.run.rootRunId).length + 1) },
-      children: this.#options.executions.listTree(target.run.rootRunId).filter(record => record.run.parentRunId === target.run.id).map(summarize),
-      peers: this.#options.executions.listTree(source.run.rootRunId).filter(record => record.run.id !== source.run.id && record.run.parentRunId !== null && record.run.parentRunId === source.run.parentRunId).map(summarize),
-      updates: this.pending(callerId, entries),
+      budget: { childAttempts: MAX_CHILD_ATTEMPTS_PER_ROOT, remaining: Math.max(0, MAX_CHILD_ATTEMPTS_PER_ROOT - childAttempts) },
+      children: children.map(summarize),
+      peers: siblings.filter(record => record.run.id !== source.run.id).map(summarize),
+      updates,
     }
   }
 
@@ -418,7 +435,7 @@ export class ExecutionDelegationService {
   }
 
   #requireRelated(source: ExecutionStateRecord, id: string): ExecutionStateRecord {
-    const target = this.#require(id)
+    const target = id === source.run.id ? source : this.#require(id)
     if (target.run.rootRunId !== source.run.rootRunId || (target.run.id !== source.run.id && target.run.parentRunId !== source.run.id
       && target.run.id !== source.run.parentRunId && !(source.run.parentRunId && target.run.parentRunId === source.run.parentRunId))) {
       throw new ExecutionAdmissionError('unauthorized')

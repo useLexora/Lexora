@@ -3,6 +3,7 @@ import type { SshHostUpdate } from '../../../../shared/spaces/linuxWorkspace'
 import type { DesktopRuntimeHost } from '../DesktopRuntimeHost'
 import { Buffer } from 'node:buffer'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { ipcMain } from 'electron'
@@ -16,6 +17,8 @@ import { registerSshWorkspaceIpc } from '../registerSshWorkspaceIpc'
 import { SshPasswords } from '../SshPasswords'
 
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn(), removeHandler: vi.fn() } }))
+const probeSshWorkspace = vi.hoisted(() => vi.fn())
+vi.mock('../../../../platform/ssh/sshTransport', () => ({ probeSshWorkspace }))
 
 const alias = `manual:${randomUUID()}`
 const workspace = { alias, identity: 'a'.repeat(64), uid: 1001, user: 'fixture', home: '/home/fixture' }
@@ -73,9 +76,14 @@ async function fixture() {
     connections.delete(alias)
   })
   const handle = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === DESKTOP_IPC_CHANNELS.sshUpdateHost)![1]
+  const testHandle = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === DESKTOP_IPC_CHANNELS.sshTest)![1]
+  const passwordHandle = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === DESKTOP_IPC_CHANNELS.sshPasswordChange)![1]
   return {
     remove: (passphrase = auth.passphrase) => handle(event, { alias, action: 'remove' }, { ...auth, passphrase }),
+    test: (secret?: string) => testHandle(event, alias, secret),
+    passwordChange: (input: unknown) => passwordHandle(event, input),
     fault,
+    imports: join(home, 'ssh-imports.json'),
     passwords,
     isActive: () => connections.has(alias) || ledger.includes(workspace.home, workspace),
     list: () => store.list(),
@@ -104,4 +112,26 @@ it('revokes a committed disable after a lost reply, then retries removal without
   f.fault.stage = 'remove-reply'
   expect(await f.remove()).toBeNull()
   expect(await f.list()).toEqual([])
+})
+
+it('leaves the imported host file untouched when testing, deleting or replacing credentials', async () => {
+  const f = await fixture()
+  const original = await readFile(f.imports, 'utf8')
+  const { ino } = await stat(f.imports)
+  probeSshWorkspace.mockResolvedValueOnce(workspace)
+  expect(await f.test()).toBeNull()
+  probeSshWorkspace.mockRejectedValueOnce(new Error('SSH_AUTHENTICATION_FAILED'))
+  expect(await f.test()).toBe('authentication')
+
+  expect(await f.passwordChange({ action: 'delete', alias, protection: auth })).toBeNull()
+  expect(await f.list()).toMatchObject([{ alias, passwordSaved: false }])
+  probeSshWorkspace.mockResolvedValueOnce(workspace)
+  expect(await f.test('session-only-secret')).toBeNull()
+  expect(await f.passwords.has(id)).toBe(false)
+
+  probeSshWorkspace.mockResolvedValueOnce(workspace)
+  expect(await f.passwordChange({ action: 'save', alias, password: 'updated-secret', protection: auth })).toBeNull()
+  expect(await f.passwords.read(id)).toBe('updated-secret')
+  expect(await readFile(f.imports, 'utf8')).toBe(original)
+  expect((await stat(f.imports)).ino).toBe(ino)
 })

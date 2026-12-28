@@ -57,7 +57,7 @@ export interface BuddyCapabilityServices {
   pluginAuthoring: PluginAuthoringHost
   pluginBuilder: PluginAuthoringService
   skillAuthoring: Omit<SkillAuthoringServices, 'conversations'>
-  artifactService: ImageGenerationServiceOptions['artifactService'] & Pick<ArtifactService, 'presentOutputs' | 'presentLinuxOutputs' | 'materializeConversationArtifact'> & SessionReferenceServices['artifacts']
+  artifactService: ImageGenerationServiceOptions['artifactService'] & Pick<ArtifactService, 'presentOutputs' | 'presentLinuxOutputs' | 'materializeConversationArtifact'> & ImageReferenceAccessOptions['artifacts'] & SessionReferenceServices['artifacts']
   attachmentService: ImageGenerationServiceOptions['attachmentService'] & SessionReferenceServices['attachments'] & Pick<AttachmentService, 'getInputMetadata' | 'readText' | 'readSnapshotBytes' | 'prepareSnapshotDelivery'>
   automationService: CreateAutomationToolOptions['service']
   browserHost: BrowserCapabilityHost
@@ -105,6 +105,7 @@ export function createBuddyCapabilityFactory(
       ...context.toolResults ? [createToolResultCapability(context, context.toolResults)] : [],
       createBrowserCapability({
         linuxWorkspace: context.linuxWorkspace,
+        getExecutionProfile: () => context.executionProfile,
         authorizeNetwork,
         interactionForTool: context.sessionMode === 'interactive'
           ? (toolCallId, toolName) => {
@@ -118,6 +119,7 @@ export function createBuddyCapabilityFactory(
         conversationId,
         getGrants: () => context.grants,
         getExecutionGrants: context.getExecutionGrants,
+        getExecutionInputFiles: context.getExecutionInputFiles,
         host: services.browserHost,
         getOwner: getBrowserOwner,
         getTurn: context.getTurn,
@@ -125,7 +127,15 @@ export function createBuddyCapabilityFactory(
           ? (owner, lookupOnly) => services.presentBrowser({ conversationId, ...owner, lookupOnly })
           : undefined,
       }),
-      createWebCapability({ authorizeNetwork, service: services.webService, conversationId, exposeCachePaths: !linux, toolResults: context.toolResults }),
+      createWebCapability({
+        authorizeNetwork,
+        service: services.webService,
+        conversationId,
+        getRunId,
+        canUseTools: context.canUseTools,
+        exposeCachePaths: !linux,
+        toolResults: context.webResults ?? context.toolResults,
+      }),
       createOutputPresentationCapability({ ...context, artifactService: services.artifactService }),
       createSessionReferenceCapability({
         conversationId,

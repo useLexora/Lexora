@@ -3,22 +3,86 @@ import type { PublicConversationMaterial } from '../conversations/publicConversa
 import type { BuddyRunEvent } from '../events/BuddyRunEvent'
 import { buddyRunOutputPayloadSchema } from '../../../shared/runs/runOutput'
 import { publicConversationMaterialSchema, readPublicMessageReferences, readPublicMessageText } from '../conversations/publicConversationContext'
-import { createConversationHistoryStore } from './conversationHistoryRepository'
+import { createConversationHistoryStore, isWithinMessageBoundary } from './conversationHistoryRepository'
 
 export function createConversationPublicationRepository(database: DatabaseSync) {
   const history = createConversationHistoryStore(database)
-  const rows = database.prepare(`SELECT publications.source_id AS sourceId, publications.sequence,
+  const select = `SELECT publications.source_id AS sourceId, publications.sequence,
     publications.branch_id AS branchId, publications.run_id AS runId,
     publications.source_sequence AS sourceSequence, publications.author_actor_id AS actorId,
-    publications.kind, publications.message_id AS messageId, messages.role, messages.content_json AS contentJson,
+    publications.kind, publications.message_id AS messageId, messages.role, messages.created_at AS createdAt, messages.content_json AS contentJson,
     run_events.payload_json AS outputJson
     FROM conversation_publications publications
-    LEFT JOIN messages ON messages.id = publications.message_id
+    LEFT JOIN messages ON messages.id = publications.message_id AND messages.conversation_id = publications.conversation_id
+      AND messages.branch_id = publications.branch_id AND publications.kind = 'message'
     LEFT JOIN run_events ON run_events.run_id = publications.run_id AND run_events.sequence = publications.source_sequence AND publications.kind = 'output'
-    WHERE publications.conversation_id = ? AND publications.sequence <= ? ORDER BY publications.sequence`)
+    WHERE publications.conversation_id = ? AND publications.sequence <= ?`
+  const rows = database.prepare(`${select} ORDER BY publications.sequence`)
+  const outputs = database.prepare(`${select} AND publications.kind = 'output' ORDER BY publications.sequence`)
+  const byMessage = database.prepare(`SELECT p.sequence, p.branch_id AS branchId, p.author_actor_id AS actorId,
+      p.message_id AS messageId, m.created_at AS createdAt
+    FROM conversation_publications p INDEXED BY conversation_publications_message
+    JOIN messages m ON m.id = p.message_id AND m.conversation_id = p.conversation_id AND m.branch_id = p.branch_id
+    WHERE p.conversation_id = ? AND p.sequence <= ? AND p.message_id = ? AND p.kind = 'message'
+      AND m.role IN ('user', 'assistant') ORDER BY p.sequence LIMIT 1`)
+  const boundary = database.prepare('SELECT sequence FROM conversation_publications WHERE message_id = ?')
+  const head = database.prepare('SELECT sequence FROM conversation_public_heads WHERE conversation_id = ?')
+
+  function visibleSegments(conversationId: string, branchId: string, throughSequence: number) {
+    return new Map(history.lineage.listVisibleSegments(conversationId, branchId).map(({ branchId, throughMessage }) => {
+      const ceiling = throughMessage ? Number(boundary.get(throughMessage.id)?.sequence ?? 0) : throughSequence
+      return [branchId, { throughMessage, ceiling }]
+    }))
+  }
+
+  function visibleRows(conversationId: string, branchId: string, throughSequence: number, query: typeof rows) {
+    const segments = visibleSegments(conversationId, branchId, throughSequence)
+    const candidates = query.all(conversationId, throughSequence) as unknown as PublicationRow[]
+    return candidates.filter((row) => {
+      const segment = segments.get(row.branchId)
+      if (!segment || row.sequence > segment.ceiling)
+        return false
+      return row.kind === 'output' || ((row.role === 'user' || row.role === 'assistant')
+        && isWithinMessageBoundary(row.createdAt!, row.messageId!, segment.throughMessage))
+    })
+  }
+
+  function projectMaterials(conversationId: string, visible: PublicationRow[]): PublicConversationMaterial[] {
+    const ids = new Set<string>()
+    const references = new Map<PublicationRow, string[]>()
+    for (const row of visible) {
+      if (!row.outputJson)
+        continue
+      const output = buddyRunOutputPayloadSchema.safeParse(JSON.parse(row.outputJson))
+      if (!output.success)
+        continue
+      const ordered = [...new Set(output.data.artifactIds)]
+      references.set(row, ordered)
+      for (const id of ordered)
+        ids.add(id)
+    }
+    const artifacts = new Map<string, { artifactId: string, kind: string, name: string }>()
+    if (ids.size) {
+      const query = database.prepare('SELECT id AS artifactId, name, kind FROM artifacts WHERE conversation_id = ? AND id IN (SELECT value FROM json_each(?))')
+      for (const row of query.iterate(conversationId, JSON.stringify([...ids]))) {
+        const { artifactId, kind, name } = row as { artifactId: string, kind: string, name: string }
+        artifacts.set(artifactId, { artifactId, kind, name })
+      }
+    }
+    return visible.flatMap((row) => {
+      const source = { sourceId: row.sourceId, sequence: row.sequence, branchId: row.branchId, runId: row.runId, sourceSequence: row.sourceSequence, actorId: row.actorId }
+      if (row.kind === 'message' && (row.role === 'user' || row.role === 'assistant')) {
+        const content = JSON.parse(row.contentJson!)
+        const resources = row.role === 'user' ? readPublicMessageReferences(content) : []
+        return [publicConversationMaterialSchema.parse({ ...source, kind: 'message', messageId: row.messageId, role: row.role, text: readPublicMessageText(content, row.role, row.messageId ?? undefined), ...(resources.length ? { references: resources } : {}) })]
+      }
+      const items = (references.get(row) ?? []).flatMap(id => artifacts.get(id) ?? [])
+      return items.length ? [publicConversationMaterialSchema.parse({ ...source, kind: 'output', artifacts: items })] : []
+    })
+  }
 
   function getPublicSequence(conversationId: string): number {
-    return Number((database.prepare('SELECT sequence FROM conversation_public_heads WHERE conversation_id = ?').get(conversationId) as { sequence: number } | undefined)?.sequence ?? 0)
+    return Number(head.get(conversationId)?.sequence ?? 0)
   }
 
   return {
@@ -45,33 +109,32 @@ export function createConversationPublicationRepository(database: DatabaseSync) 
         throw new Error('Execution public snapshot is missing')
       return position === 'before' ? row.inputSequence === null ? row.snapshot : Math.max(0, row.inputSequence - 1) : Math.max(row.snapshot, row.outputSequence ?? 0)
     },
-    listPublications(conversationId: string, branchId: string, throughSequence = getPublicSequence(conversationId)): PublicConversationMaterial[] {
-      const messages = new Set(history.repository.listBranchMessages(conversationId, branchId).map(message => message.id))
-      const segments = new Map(history.lineage.listVisibleSegments(conversationId, branchId).map(segment => [segment.branchId, segment.throughMessage
-        ? Number((database.prepare('SELECT sequence FROM conversation_publications WHERE message_id = ?').get(segment.throughMessage.id) as { sequence: number } | undefined)?.sequence ?? 0)
-        : throughSequence]))
-      return (rows.all(conversationId, throughSequence) as unknown as PublicationRow[]).flatMap((row) => {
-        const boundary = segments.get(row.branchId)
-        if (boundary === undefined || row.sequence > boundary || (row.kind === 'message' && !messages.has(row.messageId!)))
-          return []
-        const source = { sourceId: row.sourceId, sequence: row.sequence, branchId: row.branchId, runId: row.runId, sourceSequence: row.sourceSequence, actorId: row.actorId }
-        if (row.kind === 'message' && (row.role === 'user' || row.role === 'assistant')) {
-          const content = JSON.parse(row.contentJson!)
-          const references = row.role === 'user' ? readPublicMessageReferences(content) : []
-          return [publicConversationMaterialSchema.parse({ ...source, kind: 'message', messageId: row.messageId, role: row.role, text: readPublicMessageText(content, row.role, row.messageId ?? undefined), ...(references.length ? { references } : {}) })]
+    findMessageAuthor(conversationId: string, branchId: string, messageId: string): string | null {
+      const sequence = getPublicSequence(conversationId)
+      const segments = visibleSegments(conversationId, branchId, sequence)
+      const row = byMessage.get(conversationId, sequence, messageId) as { branchId: string, createdAt: string, sequence: number, actorId: string | null } | undefined
+      if (!row)
+        return null
+      const segment = segments.get(row.branchId)
+      if (!segment || row.sequence > segment.ceiling || !isWithinMessageBoundary(row.createdAt, messageId, segment.throughMessage))
+        return null
+      return row.actorId
+    },
+    listPublishedArtifactIds(conversationId: string, branchId: string): string[] {
+      const sequence = getPublicSequence(conversationId)
+      const visible = visibleRows(conversationId, branchId, sequence, outputs)
+      const ids = new Set<string>()
+      for (const material of projectMaterials(conversationId, visible)) {
+        if (material.kind === 'output') {
+          for (const item of material.artifacts)
+            ids.add(item.artifactId)
         }
-        if (!row.outputJson)
-          return []
-        const output = buddyRunOutputPayloadSchema.safeParse(JSON.parse(row.outputJson))
-        if (!output.success)
-          return []
-        const artifacts = [...new Set(output.data.artifactIds)].flatMap((id) => {
-          const artifact = database.prepare('SELECT id AS artifactId, name, kind FROM artifacts WHERE id = ? AND conversation_id = ?')
-            .get(id, conversationId)
-          return artifact ? [artifact] : []
-        })
-        return artifacts.length ? [publicConversationMaterialSchema.parse({ ...source, kind: 'output', artifacts })] : []
-      })
+      }
+      return [...ids]
+    },
+    listPublications(conversationId: string, branchId: string, throughSequence = getPublicSequence(conversationId)): PublicConversationMaterial[] {
+      const visible = visibleRows(conversationId, branchId, throughSequence, rows)
+      return projectMaterials(conversationId, visible)
     },
     reconcilePublicCursor(threadId: string, branchId: string, sequence: number, contextEntryId: string): void {
       database.prepare(`INSERT INTO actor_public_cursors (thread_id, branch_id, public_sequence, context_entry_id) VALUES (?, ?, ?, ?)
@@ -115,6 +178,7 @@ interface PublicationRow {
   kind: 'message' | 'output'
   messageId: string | null
   role: string | null
+  createdAt: string | null
   contentJson: string | null
   outputJson: string | null
 }

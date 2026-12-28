@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { EventSnapshot } from '../../../shared/events/eventTypes'
 import type { AppendBuddyRunEventInput, BuddyRunEvent } from './BuddyRunEvent'
 import { Emitter } from '../../../shared/events/Emitter'
@@ -19,6 +19,8 @@ export class SqliteRunEventWriter {
   readonly #committed: Emitter<EventSnapshot<BuddyRunEvent>>
   readonly #onObserverError: (error: unknown) => void
   readonly onDidCommit: Emitter<EventSnapshot<BuddyRunEvent>>['event']
+  #allocateSequence?: StatementSync
+  #markProjected?: StatementSync
   #disposed = false
 
   constructor(database: DatabaseSync, onObserverError: (error: unknown) => void = () => {}) {
@@ -43,12 +45,13 @@ export class SqliteRunEventWriter {
       const runId = inputs[0]!.runId
       if (inputs.some(input => input.runId !== runId))
         throw new Error('A run event batch must belong to one run')
-      const allocation = this.#database.prepare(`
+      this.#allocateSequence ??= this.#database.prepare(`
         UPDATE runs SET next_event_sequence = next_event_sequence + ?
         WHERE id = ? AND next_event_sequence <= ?
           AND NOT EXISTS (SELECT 1 FROM run_events WHERE run_id = runs.id AND sequence >= runs.next_event_sequence)
         RETURNING next_event_sequence - ? AS first_sequence
-      `).get(inputs.length, runId, Number.MAX_SAFE_INTEGER - inputs.length, inputs.length)
+      `)
+      const allocation = this.#allocateSequence.get(inputs.length, runId, Number.MAX_SAFE_INTEGER - inputs.length, inputs.length)
       if (!allocation || typeof allocation.first_sequence !== 'number')
         throw new Error('Run event sequence is missing, unverified, inconsistent or exhausted')
       const firstSequence = allocation.first_sequence
@@ -59,7 +62,8 @@ export class SqliteRunEventWriter {
         createdAt: input.createdAt ?? new Date().toISOString(),
       }))))
       this.#projector.append(events)
-      this.#database.prepare('UPDATE run_event_maintenance SET recovery_pending = 0, projection_version = ? WHERE run_id = ?').run(RUN_EVENT_PROJECTION_VERSION, runId)
+      this.#markProjected ??= this.#database.prepare('UPDATE run_event_maintenance SET recovery_pending = 0, projection_version = ? WHERE run_id = ?')
+      this.#markProjected.run(RUN_EVENT_PROJECTION_VERSION, runId)
       const snapshots = events.map(event => copyEventSnapshot(event))
       afterTransactionCommit(this.#database, () => this.#committed.fireBatch(snapshots), this.#onObserverError)
       return events

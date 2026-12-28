@@ -24,12 +24,16 @@ import { createConversationRepository } from '../../storage/conversationReposito
 import { openBuddyMigrationCandidate } from '../../storage/database'
 import { createTaskMarkRepository } from '../../storage/taskMarkRepository'
 import { withTransaction } from '../../storage/transaction'
+import { createWebToolPresentation } from '../../web/webToolPresentation'
 import { createProductCommandHandlers } from '../createProductCommandHandlers'
 import { createProductSynchronization } from '../createProductSynchronization'
+import { readActivityStepDetail } from '../ProductActivityStepDetail'
 import { ProductContentReferences } from '../ProductContentReferences'
 import { ProductQueries } from '../ProductQueries'
 import { ProductReadViews } from '../ProductReadViews'
 import { ProductSyncPublisher } from '../ProductSyncPublisher'
+import { ProductTurnWindow } from '../ProductTurnWindow'
+import { legacyWebPresentation } from '../productWebPresentation'
 import { projectCommandReceipt } from '../projectCommandReceipt'
 
 const directories: string[] = []
@@ -198,6 +202,140 @@ describe('product persistence projections', () => {
     expect(views.document('message:private-tool-message')).toBeNull()
     database.prepare('UPDATE conversations SET deleted_at = \'2026-01-02T00:00:00.000Z\' WHERE id = \'task-1\'').run()
     expect(views.document('message:tool-message')).toBeNull()
+  })
+
+  it('projects the same bounded web sources to the legacy transcript, saved tool resource and live step without changing the client schema', () => {
+    const { database } = fixture()
+    const scope = { conversationId: 'task-1', branchId: 'branch-task-1', runId: 'web-run' }
+    seedSqliteRun(database, scope.runId)
+    const views = new ProductReadViews(database, 'reader', new ProductContentReferences(database, 'reader'))
+    const turns = new ProductTurnWindow(database, 'instance', views)
+    const tool = { toolCallId: 'web-one', toolName: 'lexora_web_search', isError: false }
+    const input = { toolName: tool.toolName, arguments: { query: 'example' } }
+    const details = {
+      ok: true,
+      provider: 'google',
+      quality: 'weak',
+      reason: 'repeated',
+      attempts: [
+        { provider: 'google', code: null, quality: 'weak', reason: 'repeated' },
+        { provider: 'official', code: null, quality: 'weak', reason: 'navigation', hint: 'private hint' },
+        { provider: 'bing', code: 'WEB_EMPTY_CONTENT' },
+      ],
+      sources: [
+        { title: 'Guide', url: 'https://example.org/guide#intro', ref: 'src:private', snippet: 'private snippet' },
+        { title: 'CLI token=private', url: 'https://example.org/cli', cited: true },
+        { title: 'Private link', url: 'https://example.org/?token=private' },
+      ],
+      generatedSummary: 'not a source',
+    }
+    const presentation = createWebToolPresentation({ ...input, result: { details, content: [{ type: 'text', text: 'raw JSON' }] } })
+    const createdAt = '2026-01-01T00:00:00.000Z'
+    const insert = database.prepare('INSERT INTO run_events (run_id,sequence,event_type,payload_json,created_at) VALUES (?,?,?,?,?)')
+    insert.run(scope.runId, 1, 'tool.started', JSON.stringify({ ...tool, toolLabel: '搜索网页', presentation: createWebToolPresentation(input) }), createdAt)
+    insert.run(scope.runId, 2, 'tool.completed', JSON.stringify({ ...tool, presentation }), createdAt)
+    const group = { ...scope, groupId: turns.page(scope).groups[0]!.id }
+    const step = turns.steps(group, 'ordered').items[0]!
+    expect(step.summary).toBe('example')
+    expect(turns.steps(group).items[0]).not.toHaveProperty('summary')
+    const text = readActivityStepDetail(database, turns, { ...group, stepId: step.id }).text
+    expect(text).toBe('Guide\nhttps://example.org/guide#intro\n\nCLI token=[redacted]\nhttps://example.org/cli\n\nAnother search returned the same results.')
+    expect(text).not.toMatch(/not a source|raw JSON|private|src:|doc:|google|bing|WEB_/i)
+    const published = publicRunEventSchema.parse(views.transcriptEvent(scope.runId, '2'))
+    expect(published.payload.presentation).toEqual({ card: 'web', operation: 'search', target: 'example', provider: 'google', description: null, output: text, truncated: false })
+    const message = createConversationRepository(database).createMessage({ ...scope, id: 'web-message', role: 'tool', content: tool, createdAt })
+    expect(views.message(message).body).toMatchObject({ previewText: 'example' })
+    expect(views.document(`message:${message.id}`)?.bytes.toString()).toBe(text)
+  })
+
+  it('groups fetched sections under one mobile page heading and keeps each real link without exposing desktop metadata', () => {
+    const { database } = fixture()
+    const scope = { conversationId: 'task-1', branchId: 'branch-task-1', runId: 'web-fetch' }
+    seedSqliteRun(database, scope.runId)
+    const views = new ProductReadViews(database, 'reader', new ProductContentReferences(database, 'reader'))
+    const turns = new ProductTurnWindow(database, 'instance', views)
+    const tool = { toolCallId: 'fetch-one', toolName: 'lexora_web_fetch', isError: false }
+    const input = { toolName: tool.toolName, arguments: { refs: ['src:1', 'doc:2', 'src:3'] } }
+    const page = { ok: true, title: 'Guide', provider: 'local', mode: 'snapshot', excerpt: 'Desktop preview', found: true, outline: [{ section: 1, title: 'Guide' }] }
+    const details = { ok: true, results: [
+      { ...page, url: 'https://example.org/1#missing', anchorFound: false, hint: 'private hint' },
+      { ...page, url: 'https://example.org/1#guide', anchorFound: true, outputTruncated: true },
+      { ...page, title: 'Reference', url: 'https://docs.example.org/', attempts: [{ provider: 'tavily', code: 'WEB_EMPTY_CONTENT' }] },
+    ] }
+    const presentation = createWebToolPresentation({ ...input, result: { details } })
+    const createdAt = '2026-01-01T00:00:00.000Z'
+    const insert = database.prepare('INSERT INTO run_events (run_id,sequence,event_type,payload_json,created_at) VALUES (?,?,?,?,?)')
+    insert.run(scope.runId, 1, 'tool.started', JSON.stringify({ ...tool, presentation: { ...createWebToolPresentation(input), target: 'src:1 · doc:2 · src:3' } }), createdAt)
+    insert.run(scope.runId, 2, 'tool.completed', JSON.stringify({ ...tool, presentation }), createdAt)
+    const group = { ...scope, groupId: turns.page(scope).groups[0]!.id }
+    const step = turns.steps(group, 'ordered').items[0]!
+    const target = 'Guide, Reference · example.org, docs.example.org'
+    expect(step.summary).toBe(target)
+    expect(publicRunEventSchema.parse(views.transcriptEvent(scope.runId, '1')).payload.presentation).toMatchObject({ target: '' })
+    const text = readActivityStepDetail(database, turns, { ...group, stepId: step.id }).text
+    expect(text).toBe([
+      'Guide · example.org',
+      'https://example.org/1#missing',
+      'The requested section was not found on this page.',
+      'https://example.org/1#guide',
+      '',
+      'Reference · docs.example.org',
+      'https://docs.example.org/',
+    ].join('\n'))
+    expect(text).not.toMatch(/Desktop preview|src:|doc:|private|No match|snapshot|local|tavily|WEB_/)
+    const event = publicRunEventSchema.parse(views.transcriptEvent(scope.runId, '2'))
+    expect(event.payload.presentation).toEqual({ card: 'web', operation: 'fetch', target, provider: null, description: null, output: text, truncated: false })
+    const message = createConversationRepository(database).createMessage({ ...scope, id: 'fetch-message', role: 'tool', content: tool, createdAt })
+    expect(views.message(message).body).toMatchObject({ previewText: target })
+    expect(views.document(`message:${message.id}`)?.bytes.toString()).toBe(text)
+  })
+
+  it('keeps failed web items separate from successful reads and reports only the final search failure', () => {
+    const url = 'https://example.org/guide?v=2#start'
+    const page = { ok: true, url, title: 'Guide' }
+    const fetch = createWebToolPresentation({ toolName: 'lexora_web_fetch', arguments: { urls: [url, url, url] }, result: { details: { ok: true, partial: true, results: [
+      page,
+      { ...page, found: false },
+      { ok: false, url, code: 'WEB_ACCESS_DENIED' },
+    ] } } })
+    expect(legacyWebPresentation(fetch!).output).toBe(`Guide · example.org\n${url}\nNo matching text was found.\n\nexample.org\n${url}\nThe site denied access.`)
+    const search = createWebToolPresentation({ toolName: 'lexora_web_search', arguments: { queries: ['guide', 'docs'] }, result: { details: { ok: true, partial: true, results: [
+      { ok: true, sources: [{ title: 'Guide', url }] },
+      { ok: false, code: 'WEB_EMPTY_CONTENT', attempts: [{ provider: 'google', code: 'WEB_TIMEOUT' }] },
+    ] } } })
+    expect(legacyWebPresentation(search!)).toMatchObject({ target: 'guide, docs', output: `guide\n\nGuide\n${url}\n\ndocs\n\nNo search results.` })
+  })
+
+  it('keeps incomplete reads visible when a signed link cannot be shown on mobile', () => {
+    const url = 'https://example.org/page?sp=r&sig=private'
+    const read = createWebToolPresentation({ toolName: 'lexora_web_fetch', arguments: { url }, result: { details: {
+      ok: true,
+      url,
+      title: 'Private document',
+      excerpt: 'Private excerpt',
+      acquisitionIncomplete: true,
+    } } })
+    expect(read?.result?.items[0]).toMatchObject({ ok: true, url: null, acquisitionIncomplete: true })
+    expect(JSON.stringify(read)).not.toMatch(/private|sig=|https:/i)
+    const mobile = legacyWebPresentation(read!)
+    expect(mobile.output).toBe('No public link is available for this page.\nOnly part of the page was available.')
+    expect(JSON.stringify(mobile)).not.toMatch(/private|sig=|https:/i)
+  })
+
+  it('retains failed legacy web output without exposing references, credentials or generic tool metadata', () => {
+    const { database } = fixture()
+    const scope = { conversationId: 'task-1', branchId: 'branch-task-1', runId: 'web-legacy' }
+    seedSqliteRun(database, scope.runId)
+    const views = new ProductReadViews(database, 'reader', new ProductContentReferences(database, 'reader'))
+    const tool = { toolCallId: 'old-fetch', toolName: 'lexora_web_fetch', isError: true }
+    const presentation = { card: 'web', operation: 'fetch', target: 'src:1 · doc:2', provider: 'local', description: 'Guide', output: 'Authorization: Bearer fixture-private', truncated: false }
+    const createdAt = '2026-01-01T00:00:00.000Z'
+    database.prepare(`INSERT INTO run_events (run_id,sequence,event_type,payload_json,created_at) VALUES (?,1,'tool.completed',?,?)`)
+      .run(scope.runId, JSON.stringify({ ...tool, presentation }), createdAt)
+    const message = createConversationRepository(database).createMessage({ ...scope, id: 'old-fetch-message', role: 'tool', content: tool, createdAt })
+    expect(views.message(message).body).toMatchObject({ previewText: '' })
+    expect(views.document(`message:${message.id}`)?.bytes.toString()).toBe('The page could not be read.\n\nGuide\n\nAuthorization: Bearer [redacted]')
+    expect(publicRunEventSchema.parse(views.transcriptEvent(scope.runId, '1')).payload.presentation).toEqual({ ...presentation, target: '', output: 'Authorization: Bearer [redacted]' })
   })
 
   it('pages desktop transcript payloads while excluding private runs and raw credentials', () => {

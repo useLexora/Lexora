@@ -84,6 +84,41 @@ describe('web capability routing', () => {
     expect(requests).toHaveLength(1)
     expect(requests[0]).toContain('bing.com')
   })
+  it('rejects off-domain results and keeps looking only on automatic routes', async () => {
+    const { options, requests, service, settings } = await fixture()
+    settings.search = settings.search.filter(source => ['bing', 'duckduckgo'].includes(source.provider))
+    const bing = options.host.get
+    options.host.get = async (url, signal) => {
+      if (new URL(url).hostname !== 'html.duckduckgo.com')
+        return bing(url, signal)
+      requests.push(url)
+      const html = '<div id="links"><div class="web-result"><h2><a href="https://docs.example.org/a">A</a></h2></div><div class="web-result"><h2><a href="https://notexample.org/b">B</a></h2></div></div>'
+      return { url, status: 200, headers: new Headers(), bytes: new TextEncoder().encode(html) }
+    }
+    const input = { query: 'site:example.org docs' }
+    const auto = await service.search(input)
+    expect(auto).toMatchObject({ ok: true, provider: 'duckduckgo', filteredCount: 1, attempts: [{ provider: 'bing', code: 'WEB_DOMAIN_MISMATCH' }, { provider: 'duckduckgo', code: null }] })
+    expect(auto.ok && auto.sources).toEqual([{ title: 'A', url: 'https://docs.example.org/a' }])
+    const explicit = await service.search({ query: 'docs', domains: ['EXAMPLE.org'], provider: 'bing' })
+    expect(explicit).toMatchObject({ ok: false, code: 'WEB_DOMAIN_MISMATCH', provider: 'bing' })
+    expect(new URL(requests.at(-1)!).searchParams.get('q')).toBe('site:example.org docs')
+    expect(requests).toHaveLength(3)
+    expect(await service.search({ ...input, domains: ['other.example'] })).toMatchObject({ ok: false, code: 'WEB_DOMAIN_MISMATCH', attempts: [] })
+    expect(requests).toHaveLength(3)
+    await service.dispose()
+  })
+
+  it('does not send a query to the chat model when the selected search model is unavailable', async () => {
+    const { settings, service, requests } = await fixture()
+    settings.searchModel = { modelId: 'unavailable', providerId: 'private' }
+    const model = { api: 'openai-responses', provider: 'chat', id: 'main' } as const
+    const result = await service.search({ query: 'docs', model: model as never, provider: 'native' })
+    expect(result).toMatchObject({ ok: false, code: 'WEB_PROVIDER_UNAVAILABLE', attempts: [] })
+    expect(result.availableProviders).not.toContain('chat-native')
+    expect(requests).toEqual([])
+    await service.dispose()
+  })
+
   it('does not authorize remote extraction by enabling Tavily search', async () => {
     const { options, settings } = await fixture()
     settings.search = [

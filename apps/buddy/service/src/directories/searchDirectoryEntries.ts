@@ -30,6 +30,7 @@ interface DirectorySearchOptions {
   index: DirectorySearchIndex
   revision?: number
   continuation?: boolean
+  entryKind?: DirectorySearchEntry['kind']
   isCurrent: () => boolean
 }
 
@@ -59,7 +60,7 @@ export async function searchDirectoryEntries(grant: DirectoryGrant, path: string
     const identity = [metadata.dev, metadata.ino, metadata.mtimeMs, options.revision].join(':')
     snapshot = options.index.get(grant, start, identity)
     if (snapshot.state === 'complete' && !options.continuation && Date.now() - snapshot.started > 2_000) {
-      matches = rank(snapshot, key, true)
+      matches = rank(snapshot, key, true, options.entryKind)
       if (!matches.length) {
         snapshot = options.index.get(grant, start, identity, true)
         matches = undefined
@@ -75,7 +76,7 @@ export async function searchDirectoryEntries(grant: DirectoryGrant, path: string
   if (snapshot.state === 'failed')
     throw new Error('Directory search failed')
   const scan = snapshot.state === 'complete' ? undefined : snapshot.state
-  matches ??= rank(snapshot, key, recursive)
+  matches ??= rank(snapshot, key, recursive, options?.entryKind)
   async function validate({ relativePath, name, directory }: Match): Promise<DirectorySearchEntry | null> {
     const candidate = join(start, relativePath)
     if (sensitive.matches(candidate))
@@ -85,7 +86,10 @@ export async function searchDirectoryEntries(grant: DirectoryGrant, path: string
       if (sensitive.matches(canonical))
         return null
       const isDirectory = candidate === canonical ? directory : (await stat(canonical)).isDirectory()
-      return { name, path: canonical, kind: isDirectory ? 'directory' : 'file', relativePath }
+      const kind = isDirectory ? 'directory' : 'file'
+      if (options?.entryKind && options.entryKind !== kind)
+        return null
+      return { name, path: canonical, kind, relativePath }
     }
     catch { return null }
   }
@@ -112,12 +116,15 @@ function compare(a: Match, b: Match) {
     || a.name.localeCompare(b.name) || a.relativePath.localeCompare(b.relativePath)
 }
 
-function rank(snapshot: DirectorySnapshot, term: string, recursive: boolean) {
+function rank(snapshot: DirectorySnapshot, term: string, recursive: boolean, entryKind?: DirectorySearchEntry['kind']) {
+  const directory = entryKind === undefined ? undefined : entryKind === 'directory'
   const best: Match[] = []
   for (const folder of snapshot.folders.values()) {
     const fuzzy = recursive && (best[RANKED_CANDIDATES - 1]?.score ?? 0) < 5
     const pathMatch = fuzzy && folder.key.includes(term)
     for (const entry of folder.children) {
+      if (directory !== undefined && entry.directory !== directory)
+        continue
       const score = nameScore(entry.name, entry.key, term, fuzzy) || Number(pathMatch)
       if (!score)
         continue

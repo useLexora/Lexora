@@ -1,5 +1,7 @@
+import type { WebToolPresentation } from '@buddy-shared/runs/runEventPresentation'
 import type { ChatAgentToolNode } from './chatAgentTurn'
 import type { BuddyI18nKey, BuddyLocale, BuddyTranslate } from '@/i18n/buddyI18n'
+import { webToolHeading } from '@buddy-shared/runs/webToolDisplay'
 import { translateBuddy } from '@/i18n/buddyI18n'
 import { translateSystemAction, translateSystemToolStatus } from '../approvals/systemActionPresentation'
 import { chatToolInputOperation, chatToolInputStatus, isChatToolInputPhase } from './chatToolInput'
@@ -25,6 +27,8 @@ export function getChatToolWaitPhase(node: Pick<ChatAgentToolNode, 'status' | 'e
 
 export function isChatToolIssue(node: ChatAgentToolNode): boolean {
   return node.status === 'failed' || node.status === 'denied' || node.status === 'interrupted'
+    || (node.status === 'completed' && node.presentation.card === 'web'
+      && !!node.presentation.result?.items.some(item => !item.ok))
 }
 
 export function chatToolPreviewPath(node: Pick<ChatAgentToolNode, 'presentation' | 'status' | 'errorCode'>): string | undefined {
@@ -40,6 +44,7 @@ export function canExpandChatTool(node: ChatAgentToolNode, canPreviewFile?: (pat
   return !!node.deferred || p.card === 'terminal'
     || (p.card === 'directory-authorization' && Boolean(p.requestedRoot || p.selectedRoot))
     || (p.card === 'image' && Boolean(p.prompt || p.reference || p.artifactIds.length))
+    || (node.status !== 'denied' && p.card === 'web' && !!p.result)
     || (node.status !== 'denied' && 'output' in p && Boolean(p.output))
     || (node.status !== 'denied' && p.card === 'diff' && Boolean(p.diff))
     || (previewPath !== undefined && canPreviewFile?.(previewPath) === true)
@@ -65,16 +70,21 @@ export function describeChatTool(node: ChatAgentToolNode, language: BuddyLocale)
   else if (p.card === 'system')
     label = translateSystemAction(language, p.action)
 
-  const rawTarget = toolTarget(node, t)
-  const target = rawTarget === label ? '' : rawTarget
+  const heading = p.card === 'web'
+    ? webToolHeading(p)
+    : {
+        target: toolTarget(p, node.description, t),
+        context: p.card === 'search' && p.query ? p.path ?? '' : '',
+      }
+  const target = heading.target === label ? '' : heading.target
   const path = p.card === 'read' || p.card === 'diff' ? splitDisplayPath(target) : null
   const skillName = registration.icon === 'skill' && path ? splitDisplayPath(path.directory.slice(0, -1)).name : null
   return {
     label,
     icon: registration.icon,
     target: skillName ?? path?.name ?? target,
-    context: skillName ? '' : path?.directory ?? (p.card === 'search' && p.query ? p.path ?? '' : ''),
-    fullTarget: [target, p.card === 'search' && p.query ? p.path : null].filter(Boolean).join(' · '),
+    context: skillName ? '' : path?.directory ?? heading.context,
+    fullTarget: [target, heading.context].filter(Boolean).join(' · '),
     status: toolStatus(node, language, t),
   }
 }
@@ -86,15 +96,13 @@ function splitDisplayPath(value: string): { name: string, directory: string } {
     : { name: value.slice(index + 1), directory: value.slice(0, index + 1) }
 }
 
-function toolTarget(node: ChatAgentToolNode, t: BuddyTranslate): string {
-  const p = node.presentation
+function toolTarget(p: Exclude<ChatAgentToolNode['presentation'], WebToolPresentation>, description: string | null, t: BuddyTranslate): string {
   switch (p.card) {
     case 'session': return p.target ?? p.title ?? ''
     case 'terminal': return p.command
     case 'read':
     case 'diff': return p.path
     case 'search': return p.query || p.path || p.glob || ''
-    case 'web': return p.target
     case 'connector': return p.connector
     case 'browser': return p.origin ?? ''
     case 'pet': return p.macro
@@ -104,7 +112,38 @@ function toolTarget(node: ChatAgentToolNode, t: BuddyTranslate): string {
       ? ''
       : p.target ?? t('desktop.chat.processToolSystemTargetPending')
     case 'directory-authorization': return p.authorizedRoot ?? p.selectedRoot ?? p.requestedRoot ?? ''
-    case 'generic': return node.description ?? p.description ?? ''
+    case 'generic': return description ?? p.description ?? ''
+  }
+}
+
+export function webErrorLabel(code: string | undefined, operation: WebToolPresentation['operation'], t: BuddyTranslate): string {
+  switch (code) {
+    case 'WEB_DOMAIN_MISMATCH': return t('desktop.chat.web.domainMismatch')
+    case 'WEB_CURSOR_INVALID_OR_EXPIRED':
+    case 'WEB_REFERENCE_EXPIRED': return t('desktop.chat.web.expired')
+    case 'WEB_SECTION_INVALID': return t('desktop.chat.web.sectionInvalid')
+    case 'WEB_OFFSET_INVALID': return t('desktop.chat.web.offsetInvalid')
+    case 'WEB_PAGE_NOT_FOUND': return t('desktop.chat.web.pageNotFound')
+    case 'WEB_PAGE_SHELL': return t('desktop.chat.web.pageShell')
+    case 'WEB_QUEUE_TIMEOUT': return t('desktop.chat.web.queueTimeout')
+    case 'WEB_TIMEOUT': return t('desktop.chat.web.timeout')
+    case 'WEB_URL_BLOCKED': return t('desktop.chat.web.blocked')
+    case 'WEB_CHALLENGE': return t('desktop.chat.web.challenge')
+    case 'WEB_ACCESS_DENIED': return t('desktop.chat.web.denied')
+    case 'WEB_PROVIDER_UNAVAILABLE': return t('desktop.chat.web.unavailable')
+    case 'WEB_EMPTY_CONTENT': return t(operation === 'search' ? 'desktop.chat.web.emptySearch' : 'desktop.chat.web.empty')
+    case 'WEB_BUSY': return t('desktop.chat.web.busy')
+    case 'WEB_RATE_LIMITED': return t('desktop.chat.web.rateLimited')
+    case 'WEB_NATIVE_SEARCH_NOT_USED': return t('desktop.chat.web.noNativeSearch')
+    case 'WEB_NETWORK_ERROR': return t('desktop.chat.web.networkError')
+    case 'WEB_HTTP_ERROR': return t('desktop.chat.web.httpError')
+    case 'WEB_INVALID_RESPONSE': return t('desktop.chat.web.invalidResponse')
+    case 'WEB_UNSUPPORTED_CONTENT': return t('desktop.chat.web.unsupportedContent')
+    case 'WEB_RESPONSE_TOO_LARGE': return t('desktop.chat.web.tooLarge')
+    case 'WEB_RENDER_REQUIRED': return t('desktop.chat.web.renderRequired')
+    case 'WEB_CACHE_FAILED': return t('desktop.chat.web.cacheFailed')
+    case 'WEB_CANCELLED': return t('run.status.cancelled')
+    default: return t('desktop.chat.processToolFailed')
   }
 }
 
@@ -128,6 +167,8 @@ function toolStatus(node: ChatAgentToolNode, language: BuddyLocale, t: BuddyTran
     return t('desktop.chat.processToolInvalidPath')
   if (node.errorCode === 'VALIDATION_FAILED')
     return t('desktop.chat.processToolInvalidInput')
+  if (node.denialCode === 'NETWORK_PERMISSION_DENIED' && node.presentation.card === 'web')
+    return t('desktop.chat.web.networkDenied')
   if (node.denialCode === 'READ_ONLY_PROFILE')
     return t('desktop.chat.toolDeniedReadOnly')
   if (node.status === 'awaiting_approval')
@@ -149,6 +190,14 @@ function toolStatus(node: ChatAgentToolNode, language: BuddyLocale, t: BuddyTran
     return t(`images.result.${p.status as 'unknown' | 'partial' | 'blocked'}`)
   if (p.card === 'system')
     return translateSystemToolStatus(language, p.status)
+  if (p.card === 'web' && p.result) {
+    const { items, partial } = p.result
+    if (items.some(item => !item.ok)) {
+      if (partial || items.some(item => item.ok))
+        return t('desktop.chat.web.partial')
+      return items.length === 1 ? webErrorLabel(items[0]!.code, p.operation, t) : t('desktop.chat.processToolFailed')
+    }
+  }
   if (node.status === 'failed') {
     return p.card === 'terminal' && p.exitCode !== null
       ? t('desktop.chat.processToolExitCode', { code: p.exitCode })

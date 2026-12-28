@@ -4,10 +4,46 @@ import { afterEach, expect, it } from 'vitest'
 import { createApp, h, nextTick, provide, shallowRef } from 'vue'
 import { provideChatTranscriptPresentation } from '../../modules/tasks/reader'
 import ReaderActivityGroup from '../ReaderActivityGroup.vue'
+import ReaderActivityStepHeading from '../ReaderActivityStepHeading.vue'
 import { readerLanguageKey } from '../readerStrings'
 
 const cleanups: Array<() => void> = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
+
+it('displays a web action once on historical pages and retains a real query on new pages', () => {
+  const app = createApp({ setup() {
+    provide(readerLanguageKey, shallowRef('en'))
+    return () => [undefined, '搜索网页', 'Search the web', 'lexora_web_search', 'Vue API'].map((summary, index) => h(ReaderActivityStepHeading, {
+      step: { id: String(index), toolName: 'lexora_web_search', summary, status: 'completed', messageId: null },
+      language: 'en',
+      open: false,
+    }))
+  } })
+  const root = document.createElement('div')
+  app.mount(root)
+  cleanups.push(() => app.unmount())
+  expect([...root.querySelectorAll('.activity-step-action')].map(label => label.textContent)).toEqual(Array.from({ length: 5 }).fill('Search the web'))
+  expect([...root.querySelectorAll('.activity-step-target')].map(target => target.textContent)).toEqual(['Vue API'])
+})
+
+it('hides old web reference IDs without hiding a resolved domain', async () => {
+  const summary = shallowRef('src:17951f14-2538-4f06-9af5-8d0cf63e4625 · doc:2')
+  const app = createApp({ setup() {
+    provide(readerLanguageKey, shallowRef('zh'))
+    return () => h(ReaderActivityStepHeading, {
+      step: { id: 'fetch', toolName: 'lexora_web_fetch', summary: summary.value, status: 'completed', messageId: null },
+      language: 'zh',
+      open: false,
+    })
+  } })
+  const root = document.createElement('div')
+  app.mount(root)
+  cleanups.push(() => app.unmount())
+  expect(root.querySelector('button')?.textContent?.trim()).toBe('读取网页')
+  summary.value = 'docs.example.org · example.org'
+  await nextTick()
+  expect(root.querySelector('.activity-step-target')?.textContent).toBe(summary.value)
+})
 
 it('keeps a 200-call summary folded on arrival; discloses titles, a single saved message and subsequent pages separately', async () => {
   const group: NonNullable<ReaderWireEntry['activityGroup']> = { id: 'group:one', runId: 'run', afterMessageId: 'explanation', createdAt: '2026-11-11T05:00:00Z', runningCount: 1, activeToolName: 'bash', interruptedCount: 0, reasoningCount: 1, runningReasoningCount: 0, interruptedReasoningCount: 0, failedCount: 1, toolCount: 200, counts: [{ category: 'command', count: 200 }] }

@@ -260,12 +260,13 @@ describe('lexoraConfigStore', () => {
 
   it('preserves disabled runtime options and finite or unlimited limits across partial writes and restart', async () => {
     const { store, configPath } = await createConfigStore('[runtime]\ncache_warming="streaming"\ncodemode=false\nfuture=true\n')
-    expect((await store.read()).runtime).toMatchObject({ codemode: 'off', codemodeWorkerLimit: 8, codemodeOverflow: 'wait', modelRetryLimit: 3 })
+    expect((await store.read()).runtime).toMatchObject({ codemode: 'off', codemodeWorkerLimit: 8, codemodeOverflow: 'wait', modelRetryLimit: 3, modelSnapshotAutoSync: true })
+    await store.update({ runtime: { modelSnapshotAutoSync: false } })
     for (const [modelRetryLimit, codemodeWorkerLimit] of [[0, 1], [7, 16], ['unlimited', 'unlimited']] as const) {
       await store.update({ runtime: { modelRetryLimit, codemodeWorkerLimit, codemodeOverflow: 'reject' } })
       await store.update({ desktop: { language: 'en-US' } })
       expect((await new LexoraConfigStore({ configPath }).read()).runtime)
-        .toMatchObject({ cacheWarming: 'streaming', codemode: 'off', modelRetryLimit, codemodeWorkerLimit, codemodeOverflow: 'reject' })
+        .toMatchObject({ cacheWarming: 'streaming', codemode: 'off', modelRetryLimit, codemodeWorkerLimit, codemodeOverflow: 'reject', modelSnapshotAutoSync: false })
     }
     expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ runtime: { future: true, model_retry_limit: 'unlimited', codemode_worker_limit: 'unlimited', codemode_overflow: 'reject' } })
   })

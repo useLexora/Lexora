@@ -26,6 +26,13 @@ describe('public run event projection', () => {
     }
   })
 
+  it('publishes network denial without the blocked URL or raw approval payload', () => {
+    const tool = { toolCallId: 'tool-1', toolName: 'lexora_web_fetch' }
+    const denied = { ...tool, denialCode: 'NETWORK_PERMISSION_DENIED' }
+    expect(project('tool.denied', { ...denied, url: 'https://private.example.org/', arguments: { ref: 'src:private' } })).toEqual(denied)
+    expect(project('tool.denied', { ...tool, denialCode: 'NETWORK_PERMISSION_DENIED: private' })).toEqual(tool)
+  })
+
   it('publishes bounded panel operation records independently of tool presentations', () => {
     const published = toPublicRunEvent(event('desktop.panel.changed', { action: 'open', actor: 'harness', privateTarget: '/private/file' }))
     expect(published.payload).toEqual({ action: 'open', actor: 'harness' })

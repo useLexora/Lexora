@@ -4,10 +4,12 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { createInjectionState } from '@vueuse/core'
 
 export interface DesktopUiContext {
+  appIconUrl?: Readonly<Ref<string | undefined>>
   language: Readonly<Ref<BuddyLocale>>
   isDark: Readonly<Ref<boolean>>
   chat: Readonly<Ref<Readonly<DesktopChatPreferences>>>
   mentionMultiSelectShortcut?: Readonly<Ref<string>>
+  platform?: Readonly<Ref<string>>
   appSidebarCollapsed: Readonly<Ref<boolean>>
   userName: Readonly<Ref<string>>
 }

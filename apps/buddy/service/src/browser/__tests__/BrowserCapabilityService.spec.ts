@@ -410,6 +410,8 @@ describe('browserCapabilityService', () => {
     [{ kind: 'clickAt', x: 10, y: 20, clickCount: 2 }, { kind: 'clickAt', x: 10, y: 20 }],
     [{ kind: 'fill', ref: 'e1', text: 'private draft' }, { kind: 'fill', ref: 'e1', text: 'different draft' }],
     [{ kind: 'select', ref: 'e1', values: ['draft'] }, { kind: 'select', ref: 'e1', values: ['public'] }],
+    [{ kind: 'batch', actions: [{ kind: 'fill', ref: 'e1', text: 'private draft' }, { kind: 'select', ref: 'e2', values: ['internal'] }] }, { kind: 'batch', actions: [{ kind: 'fill', ref: 'e1', text: 'private draft' }, { kind: 'select', ref: 'e2', values: ['public'] }] }],
+    [{ kind: 'upload', ref: 'e3', paths: ['/workspace/first.txt'] }, { kind: 'upload', ref: 'e3', paths: ['/workspace/second.txt'] }],
     [{ kind: 'navigate', url: 'https://example.com/a' }, { kind: 'navigate', url: 'https://example.com/b' }],
   ] satisfies [BrowserCapabilityActInput['action'], BrowserCapabilityActInput['action']][])(
     'binds review approval to the complete action without storing input content',
@@ -422,7 +424,11 @@ describe('browserCapabilityService', () => {
         observation: {
           ...OBSERVATION,
           pageId: PAGE_ID,
-          elements: [{ actions: ['fill', 'select'], frameId: 'main-frame', ref: 'e1', role: 'textbox', name: 'Draft', states: ['editable'] }],
+          elements: [
+            { actions: ['fill', 'select'], frameId: 'main-frame', ref: 'e1', role: 'textbox', name: 'Draft', states: ['editable'] },
+            { actions: ['select'], frameId: 'main-frame', ref: 'e2', role: 'combobox', name: 'Visibility', states: [] },
+            { actions: ['upload'], frameId: 'main-frame', ref: 'e3', role: 'button', name: 'Attachment', states: [] },
+          ],
         },
       })
       const service = createService(host)
@@ -434,6 +440,10 @@ describe('browserCapabilityService', () => {
         throw new Error('Expected an action-bound review')
       if (action.kind === 'clickAt')
         expect(classification.approvalReview.action).toBe('dblclick')
+      if (action.kind === 'batch')
+        expect(classification.approvalReview.intent).toEqual({ kind: 'batch', fields: ['Draft', 'Visibility'] })
+      if (action.kind === 'upload')
+        expect(classification.approvalReview.intent).toEqual({ kind: 'upload', paths: ['/workspace/first.txt'] })
       expect(JSON.stringify(classification.approvalReview)).not.toContain('private draft')
       expect(classification.approvalReview).not.toHaveProperty('text')
       await expect(service.validateActionApproval({ ...input, action: changedAction }, classification.approvalReview))
@@ -518,7 +528,11 @@ describe('browserCapabilityService', () => {
       pageId: PAGE_ID,
     })).toEqual({ access: 'read' })
     await expect(service.act(ACTION_INPUT)).resolves.toEqual(actionFailure)
-    await expect(service.act(ACTION_INPUT)).rejects.toThrow('Runtime action request failed')
+    await expect(service.act(ACTION_INPUT)).resolves.toEqual({
+      ok: false,
+      receipt: { effect: 'unknown' },
+      error: { code: 'BROWSER_PAGE_FAILED', reason: 'HOST_UNAVAILABLE', recovery: 'read_again' },
+    })
 
     expect(host.acquireControl).toHaveBeenNthCalledWith(1, {
       owner: OWNER,

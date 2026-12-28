@@ -2,8 +2,7 @@
 import type { BuddyActorReference, BuddyMessageQuote } from '@buddy-shared/conversation/buddyUserContent'
 import type { TaskComposerHostProps } from './typing'
 import type { ChatComposerSubmitPayload } from '@/modules/prompt-input'
-import { DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
-import { computed, useTemplateRef } from 'vue'
+import { useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
@@ -15,8 +14,7 @@ import { useTaskComposer } from './useTaskComposer'
 const props = defineProps<TaskComposerHostProps>()
 defineSlots<{ leadingContext?: () => unknown, decoration?: () => unknown }>()
 const router = useRouter()
-const { chat, mentionMultiSelectShortcut: configuredMentionShortcut } = useDesktopUi()
-const mentionMultiSelectShortcut = computed(() => configuredMentionShortcut?.value ?? DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT)
+const { chat, mentionMultiSelectShortcut, platform } = useDesktopUi()
 const composerRef = useTemplateRef<InstanceType<typeof DesktopChatComposer>>('composerRef')
 defineExpose({
   focus: () => composerRef.value?.focus(),
@@ -59,6 +57,7 @@ function manageSkills() {
     :chinese-input-triggers="chat.chineseInputTriggers"
     :composer-reference-reedit="chat.composerReferenceReedit"
     :mention-multi-select-shortcut="mentionMultiSelectShortcut"
+    :mention-platform="platform"
     :deep-search="chat.deepSearch"
     :manage-skills="manageSkills"
     :has-queued-messages="execution.queuedMessages.value.length > 0"

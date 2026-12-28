@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { BuddyComposerDirectory } from '@buddy-shared/conversation/composerResource'
+import type { MentionTab } from '../../model/composer/mentionTypeFilter'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatComposerSessionScope, ChatPromptContextOption } from '@/modules/prompt-input'
 import { composerReferencePath } from '@buddy-shared/conversation/composerReferencePath'
-import { ArrowLeft20Regular, Chat20Regular, ChatMultiple20Regular, Checkmark16Regular, TextQuote20Regular } from '@vicons/fluent'
+import { ArrowLeft20Regular, Chat20Regular, ChatMultiple20Regular, CheckboxChecked16Regular, CheckboxUnchecked16Regular, TextQuote20Regular } from '@vicons/fluent'
 import { NButton, NSwitch } from 'naive-ui'
 import { computed, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -31,6 +32,9 @@ const props = withDefaults(defineProps<{
   sessionScope?: ChatComposerSessionScope
   hasMoreSessions?: boolean
   selectedKeys?: ReadonlySet<string>
+  shortcutLabel?: string
+  tab?: MentionTab
+  filtered?: boolean
 }>(), {
   activeIndex: -1,
   keyboardNavigation: undefined,
@@ -42,6 +46,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   select: [option: ChatPromptContextOption]
   enterDirectory: [option: ChatPromptContextOption]
+  toggleSelection: [option: ChatPromptContextOption]
+  confirmSelection: []
   highlight: [index: number]
   navigate: [path: string]
   leaveSessions: []
@@ -49,10 +55,12 @@ const emit = defineEmits<{
 }>()
 
 defineSlots<{
+  header?: (props: { panelId: string }) => unknown
   extra?: () => unknown
 }>()
 
 const { t } = useBuddyI18n(() => props.language)
+const panelId = useId()
 const deepSearchLabelId = useId()
 const list = useTemplateRef<HTMLElement>('list')
 let pointerHighlighted = false
@@ -62,7 +70,7 @@ watch(() => [props.activeIndex, props.options] as const, ([nextIndex, nextOption
   if (skipScroll)
     return
   const container = list.value
-  const active = container?.querySelector<HTMLElement>('[aria-selected="true"]')
+  const active = container?.querySelector<HTMLElement>('.is-active [role="option"]')
   if (!container || !active)
     return
   const offset = 6
@@ -77,10 +85,9 @@ const visibleOptions = computed(() => props.options.filter(option => (
 )))
 const keyboardNavigation = computed(() => props.keyboardNavigation ?? props.activeIndex >= 0)
 const canGoBack = computed(() => Boolean(props.sessionScope || (props.directory && composerParentDirectory(props.directory))))
-const activeOption = computed(() => props.options[props.activeIndex])
-const canEnter = computed(() => activeOption.value?.kind === 'sessionGroup' || (activeOption.value?.entryKind === 'directory' && activeOption.value.path))
-const showShortcuts = computed(() => keyboardNavigation.value && (visibleOptions.value.length > 0 || props.directory || props.sessionScope))
-const canMultiSelect = computed(() => Boolean(props.directory && visibleOptions.value.some(option => option.kind === 'file')))
+const showShortcuts = computed(() => keyboardNavigation.value && (visibleOptions.value.length > 0 || canGoBack.value))
+const selecting = computed(() => Boolean(props.selectedKeys?.size))
+const toggleLabel = computed(() => `${t('desktop.chat.sourcePickerToggleSelect')} · ${props.shortcutLabel}`)
 const selectionLabel = computed(() => t(visibleOptions.value.every(option => option.kind === 'file')
   ? 'desktop.chat.sourcePickerReference'
   : 'desktop.chat.sourcePickerChoose'))
@@ -138,7 +145,10 @@ function groupLabel(category: string): string {
 }
 
 function select(option: ChatPromptContextOption) {
-  emit('select', option)
+  if (selecting.value && option.kind === 'file')
+    emit('toggleSelection', option)
+  else
+    emit('select', option)
 }
 
 function highlight(index: number, fromPointer = false) {
@@ -150,7 +160,8 @@ function highlight(index: number, fromPointer = false) {
 </script>
 
 <template>
-  <div class="chat-composer-source-picker flex flex-col min-w-0 max-h-[min(18rem,_calc(100vh_-_10rem))] overflow-hidden border-1 border-solid border-border rounded-[0.55rem] bg-raised pt-[0.35rem]" :class="{ 'has-keyboard': keyboardNavigation }">
+  <div class="chat-composer-source-picker flex flex-col min-w-0 max-h-[min(18rem,_calc(100vh_-_10rem))] overflow-hidden border-1 border-solid border-border rounded-[0.55rem] bg-raised" :class="{ 'has-keyboard': keyboardNavigation, 'pt-[0.35rem]': !$slots.header }">
+    <slot name="header" :panel-id="panelId" />
     <div v-if="sessionScope" class="chat-composer-source-picker__group flex items-baseline gap-[0.65rem] text-muted text-[0.62rem] font-600 pt-[0.35rem] pr-[0.4rem] pb-[0.15rem] pl-[0.4rem]">
       <NButton quaternary size="tiny" :aria-label="t('desktop.chat.sourcePickerBack')" @mousedown.prevent @click="emit('leaveSessions')">
         <template #icon>
@@ -159,114 +170,126 @@ function highlight(index: number, fromPointer = false) {
         {{ sessionScope.title }}
       </NButton>
     </div>
-    <div ref="list" class="chat-composer-source-picker__list min-h-0 overflow-y-auto pt-[0.15rem] pr-[0.35rem] pb-[0.35rem] pl-[0.35rem]" role="listbox" :aria-label="accessibleLabel" :inert="stale" :aria-busy="loading || directory?.scan === 'scanning'">
-      <span v-if="loading && !directory && !visibleOptions.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
-        {{ loadingLabel }}
-      </span>
-      <template v-for="group in groupedOptions" :key="group.category">
-        <ChatComposerDirectoryHeader v-if="group.directory" :directory="group.directory" :language="language" @navigate="emit('navigate', $event)" />
-        <div v-else-if="group.category" class="chat-composer-source-picker__group flex items-baseline gap-[0.65rem] text-muted text-[0.62rem] font-600 pt-[0.35rem] pr-[0.4rem] pb-[0.15rem] pl-[0.4rem]">
-          <span>{{ groupLabel(group.category) }}</span>
-          <span v-if="group.root" class="chat-composer-source-picker__root overflow-hidden text-muted font-400 text-ellipsis whitespace-nowrap">{{ group.root }}</span>
-        </div>
-        <span v-if="group.directory?.status === 'unavailable'" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
-          {{ t('desktop.chat.sourcePickerDirectoryUnavailable') }}
-        </span>
-        <span v-else-if="group.directory && (loading || group.directory.scan === 'scanning') && !visibleOptions.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
+    <div :id="panelId" ref="list" class="chat-composer-source-picker__list min-h-0 overflow-y-auto pt-[0.15rem] pr-[0.35rem] pb-[0.35rem] pl-[0.35rem]" :role="tab ? 'tabpanel' : undefined" :aria-labelledby="tab ? `${panelId}-${tab}` : undefined" :inert="stale" :aria-busy="loading || directory?.scan === 'scanning'">
+      <div role="listbox" :aria-label="accessibleLabel" :aria-multiselectable="selecting || undefined">
+        <span v-if="loading && !directory && !visibleOptions.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
           {{ loadingLabel }}
         </span>
-        <span v-else-if="group.directory && !group.directory.scan && !loading && !group.rows.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
-          {{ t(group.directory.query ? 'desktop.chat.sourcePickerNoMatches' : 'desktop.chat.sourcePickerDirectoryEmpty') }}
-        </span>
-        <div
-          v-for="{ option, index, description } in group.rows"
-          :key="option.commandId ?? option.skill?.id ?? `${option.value}:${option.path ?? ''}`"
-          class="chat-composer-source-picker__row flex items-center rounded-[0.35rem] cursor-pointer"
-          :class="{
-            'is-active': index === activeIndex,
-            'is-checked': isOptionSelected(option),
-            'is-skill': option.kind === 'skill',
-          }"
-          role="presentation"
-          @pointermove="highlight(index, true)"
-          @mousedown.prevent
-          @click="select(option)"
-        >
-          <button
-            class="chat-composer-source-picker__option flex-1 min-w-0 min-h-[2.8rem] grid grid-cols-[1.4rem_minmax(0,_1fr)] items-center gap-[0.45rem] border-0 rounded-[0.35rem] bg-transparent text-strong cursor-pointer py-[0.35rem] px-[0.4rem] text-left ui-focus-ring"
-            role="option"
-            :aria-selected="index === activeIndex"
-            :aria-checked="isOptionSelected(option) || undefined"
-            :tabindex="keyboardNavigation ? -1 : 0"
-            type="button"
-            @focus="highlight(index)"
-          >
-            <span
-              class="chat-composer-source-picker__kind grid w-[1.35rem] h-[1.35rem] place-items-center rounded-micro bg-accent-surface text-accent-on-surface text-[0.75rem] font-700"
-              :class="{
-                'is-file': option.kind === 'file',
-                'is-skill': option.kind === 'skill',
-                'is-session': option.kind === 'sessionGroup' || option.kind === 'sessionReference',
-                'is-actor': option.kind === 'actorReference',
-              }"
-            >
-              <BuddyAvatar v-if="option.kind === 'actorReference'" :buddy-id="option.actorReference?.actorId" :src="option.avatar" class="w-[1.35rem] h-[1.35rem]" />
-              <DesktopIcon v-else-if="option.kind === 'sessionGroup' && option.sessionScope?.spaceId === null" :component="ChatMultiple20Regular" :size="18" />
-              <FolderIcon v-else-if="option.entryKind === 'directory' || option.kind === 'sessionGroup'" />
-              <FileIcon v-else-if="option.kind === 'file'" :name="option.fileName ?? option.label" />
-              <DesktopIcon v-else-if="option.kind === 'skill'" :component="SkillIcon" :size="14" />
-              <DesktopIcon v-else-if="option.kind === 'sessionReference'" :component="Chat20Regular" :size="18" />
-              <DesktopIcon v-else-if="option.kind === 'quoteReference'" :component="TextQuote20Regular" :size="18" />
-              <template v-else>{{ kindLabel(option) }}</template>
-            </span>
-            <span class="chat-composer-source-picker__copy grid min-w-0 gap-[0.12rem]">
-              <span class="flex items-center gap-[0.35rem] min-w-0">
-                <strong class="chat-composer-source-picker__label overflow-hidden text-ellipsis whitespace-nowrap text-[0.76rem] font-550 leading-[1.25]">{{ option.label }}</strong>
-                <span
-                  v-if="option.skillScope"
-                  class="chat-composer-source-picker__scope flex-none inline-flex items-center py-[0.04rem] px-[0.28rem] rounded-micro leading-[1.3] border-1 border-solid border-border"
-                  :class="`is-${option.skillScope}`"
-                >
-                  {{ option.skillPlugin ? t('desktop.skills.pluginSource', { name: option.skillPlugin.extensionName }) : skillScopeLabel(option.skillScope) }}
-                </span>
-              </span>
-              <small v-if="description">{{ description }}</small>
-            </span>
-          </button>
-          <span v-if="isOptionSelected(option)" class="chat-composer-source-picker__check flex-none inline-flex items-center pr-2 text-accent-text" aria-hidden="true">
-            <DesktopIcon :component="Checkmark16Regular" :size="14" />
-          </span>
-          <div v-if="keyboardNavigation" class="chat-composer-source-picker__actions flex flex-none items-center gap-[0.65rem] invisible pr-2 text-muted text-[0.62rem] whitespace-nowrap">
-            <NButton
-              v-if="(option.entryKind === 'directory' && option.path) || option.kind === 'sessionGroup'"
-              class="chat-composer-source-picker__enter"
-              quaternary
-              size="tiny"
-              :tabindex="-1"
-              @click.stop="emit('enterDirectory', option)"
-            >
-              <kbd>Tab</kbd><span>{{ t('desktop.chat.sourcePickerEnterDirectory') }}</span>
-            </NButton>
-            <span class="chat-composer-source-picker__confirm"><kbd>↵</kbd><span>{{ selectionLabel }}</span></span>
+        <template v-for="group in groupedOptions" :key="group.category">
+          <ChatComposerDirectoryHeader v-if="group.directory" :directory="group.directory" :language="language" @navigate="emit('navigate', $event)" />
+          <div v-else-if="group.category && (!tab || tab === 'all' || tab === 'files')" class="chat-composer-source-picker__group flex items-baseline gap-[0.65rem] text-muted text-[0.62rem] font-600 pt-[0.35rem] pr-[0.4rem] pb-[0.15rem] pl-[0.4rem]">
+            <span>{{ groupLabel(group.category) }}</span>
+            <span v-if="group.root" class="chat-composer-source-picker__root overflow-hidden text-muted font-400 text-ellipsis whitespace-nowrap">{{ group.root }}</span>
           </div>
-        </div>
-        <span v-if="group.directory?.scan === 'limited' || group.directory?.hasMore || (group.category === 'sessions' && hasMoreSessions)" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
-          {{ t('desktop.chat.sourcePickerMoreResults') }}
+          <span v-if="group.directory?.status === 'unavailable'" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
+            {{ t('desktop.chat.sourcePickerDirectoryUnavailable') }}
+          </span>
+          <span v-else-if="group.directory && (loading || group.directory.scan === 'scanning') && !visibleOptions.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
+            {{ loadingLabel }}
+          </span>
+          <span v-else-if="group.directory && !group.directory.scan && !loading && !group.rows.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
+            {{ t(group.directory.query || filtered ? 'desktop.chat.sourcePickerNoMatches' : 'desktop.chat.sourcePickerDirectoryEmpty') }}
+          </span>
+          <div
+            v-for="{ option, index, description } in group.rows"
+            :key="suggestionOptionKey(option)"
+            class="chat-composer-source-picker__row flex items-center rounded-[0.35rem] cursor-pointer"
+            :class="{
+              'is-active': index === activeIndex,
+              'is-checked': isOptionSelected(option),
+              'is-skill': option.kind === 'skill',
+            }"
+            role="presentation"
+            @pointermove="highlight(index, true)"
+            @mousedown.prevent
+            @click="select(option)"
+          >
+            <button
+              class="chat-composer-source-picker__option flex-1 min-w-0 min-h-[2.8rem] grid grid-cols-[1.4rem_minmax(0,_1fr)] items-center gap-[0.45rem] border-0 rounded-[0.35rem] bg-transparent text-strong cursor-pointer py-[0.35rem] px-[0.4rem] text-left ui-focus-ring"
+              role="option"
+              :aria-selected="selecting ? isOptionSelected(option) : index === activeIndex"
+              :title="option.kind === 'file' && option.path ? option.path : undefined"
+              :tabindex="keyboardNavigation ? -1 : 0"
+              type="button"
+              @focus="highlight(index)"
+            >
+              <span
+                class="chat-composer-source-picker__kind grid w-[1.35rem] h-[1.35rem] place-items-center rounded-micro bg-accent-surface text-accent-on-surface text-[0.75rem] font-700"
+                :class="{
+                  'is-file': option.kind === 'file',
+                  'is-skill': option.kind === 'skill',
+                  'is-session': option.kind === 'sessionGroup' || option.kind === 'sessionReference',
+                  'is-actor': option.kind === 'actorReference',
+                }"
+              >
+                <BuddyAvatar v-if="option.kind === 'actorReference'" :buddy-id="option.actorReference?.actorId" :src="option.avatar" class="w-[1.35rem] h-[1.35rem]" />
+                <DesktopIcon v-else-if="option.kind === 'sessionGroup' && option.sessionScope?.spaceId === null" :component="ChatMultiple20Regular" :size="18" />
+                <FolderIcon v-else-if="option.entryKind === 'directory' || option.kind === 'sessionGroup'" />
+                <FileIcon v-else-if="option.kind === 'file'" :name="option.fileName ?? option.label" />
+                <DesktopIcon v-else-if="option.kind === 'skill'" :component="SkillIcon" :size="14" />
+                <DesktopIcon v-else-if="option.kind === 'sessionReference'" :component="Chat20Regular" :size="18" />
+                <DesktopIcon v-else-if="option.kind === 'quoteReference'" :component="TextQuote20Regular" :size="18" />
+                <template v-else>{{ kindLabel(option) }}</template>
+              </span>
+              <span class="chat-composer-source-picker__copy grid min-w-0 gap-[0.12rem]">
+                <span class="flex items-center gap-[0.35rem] min-w-0">
+                  <strong class="chat-composer-source-picker__label overflow-hidden text-ellipsis whitespace-nowrap text-[0.76rem] font-550 leading-[1.25]">{{ option.label }}</strong>
+                  <span
+                    v-if="option.skillScope"
+                    class="chat-composer-source-picker__scope flex-none inline-flex items-center py-[0.04rem] px-[0.28rem] rounded-micro leading-[1.3] border-1 border-solid border-border"
+                    :class="`is-${option.skillScope}`"
+                  >
+                    {{ option.skillPlugin ? t('desktop.skills.pluginSource', { name: option.skillPlugin.extensionName }) : skillScopeLabel(option.skillScope) }}
+                  </span>
+                </span>
+                <small v-if="description">{{ description }}</small>
+              </span>
+            </button>
+            <button
+              v-if="selectedKeys && option.kind === 'file'"
+              class="chat-composer-source-picker__check grid place-items-center flex-none rounded-micro border-0 bg-transparent text-muted hover:text-strong cursor-pointer"
+              type="button" tabindex="-1" :aria-pressed="isOptionSelected(option)" :class="{ 'is-visible': selecting }"
+              :title="toggleLabel" :aria-label="`${toggleLabel} · ${option.label}`"
+              @click.stop="emit('toggleSelection', option)"
+            >
+              <DesktopIcon :component="isOptionSelected(option) ? CheckboxChecked16Regular : CheckboxUnchecked16Regular" :size="16" />
+            </button>
+            <div v-if="keyboardNavigation && !selecting" class="chat-composer-source-picker__actions flex flex-none items-center gap-[0.65rem] invisible pr-2 text-muted text-[0.62rem] whitespace-nowrap">
+              <NButton
+                v-if="(option.entryKind === 'directory' && option.path) || option.kind === 'sessionGroup'"
+                class="chat-composer-source-picker__enter"
+                quaternary
+                size="tiny"
+                :tabindex="-1"
+                @click.stop="emit('enterDirectory', option)"
+              >
+                <kbd>Tab</kbd><span>{{ t('desktop.chat.sourcePickerEnterDirectory') }}</span>
+              </NButton>
+              <span class="chat-composer-source-picker__confirm"><kbd>↵</kbd><span>{{ selectionLabel }}</span></span>
+            </div>
+          </div>
+          <span v-if="group.directory?.scan === 'limited' || group.directory?.hasMore || (group.category === 'sessions' && hasMoreSessions)" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
+            {{ t('desktop.chat.sourcePickerMoreResults') }}
+          </span>
+        </template>
+        <span v-if="!loading && !visibleOptions.length && !directory" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
+          {{ emptyLabel }}
         </span>
-      </template>
-      <span v-if="!loading && !visibleOptions.length && !directory" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
-        {{ emptyLabel }}
-      </span>
+      </div>
     </div>
-    <div v-if="showShortcuts || $slots.extra" class="chat-composer-source-picker__footer flex flex-none flex-wrap items-center justify-between border-t-1 border-t-solid border-t-border py-[0.35rem] px-[0.65rem] text-muted text-[0.6rem]" @mousedown.prevent>
+    <div v-if="showShortcuts || directory || $slots.extra" class="chat-composer-source-picker__footer flex flex-none flex-wrap items-center justify-between border-t-1 border-t-solid border-t-border py-[0.35rem] px-[0.65rem] text-muted text-[0.65rem]" @mousedown.prevent>
       <div v-if="showShortcuts" class="chat-composer-source-picker__shortcuts inline-flex flex-wrap items-center">
-        <span v-if="visibleOptions.length"><kbd>↑</kbd><kbd>↓</kbd>{{ t('desktop.chat.sourcePickerNavigate') }}</span>
-        <span v-if="visibleOptions.length"><kbd>Enter</kbd>{{ selectionLabel }}</span>
-        <span v-if="canMultiSelect"><kbd>Ctrl</kbd><kbd>Space</kbd>{{ t('desktop.chat.sourcePickerToggleSelect') }}</span>
-        <span v-if="canMultiSelect"><kbd>Shift</kbd><kbd>↑↓</kbd>{{ t('desktop.chat.sourcePickerRangeSelect') }}</span>
-        <span v-if="canEnter"><kbd>Tab</kbd>{{ t('desktop.chat.sourcePickerEnterDirectory') }}</span>
-        <span v-if="canGoBack"><kbd>Alt</kbd><kbd>←</kbd>{{ t('desktop.chat.sourcePickerBack') }}</span>
-        <span><kbd>Esc</kbd>{{ t('desktop.chat.sourcePickerClose') }}</span>
+        <template v-if="selecting">
+          <button class="chat-composer-source-picker__confirm text-accent-text bg-transparent border-0 p-0 cursor-pointer font-[inherit]" type="button" tabindex="-1" @click="emit('confirmSelection')">
+            <kbd>Enter</kbd>{{ t('desktop.chat.mentionConfirm', { count: selectedKeys?.size ?? 0 }) }}
+          </button>
+          <span><kbd>Shift</kbd><kbd>↑↓</kbd>{{ t('desktop.chat.sourcePickerRangeSelect') }}</span>
+        </template>
+        <template v-else>
+          <span v-if="visibleOptions.length"><kbd>↑ ↓</kbd>{{ t('desktop.chat.sourcePickerNavigate') }}</span>
+          <span v-if="canGoBack"><kbd>Alt</kbd><kbd>←</kbd>{{ t('desktop.chat.sourcePickerBack') }}</span>
+          <span v-if="!tab"><kbd>Esc</kbd>{{ t('desktop.chat.sourcePickerClose') }}</span>
+        </template>
       </div>
       <div v-if="directory || $slots.extra" class="inline-flex items-center gap-[0.65rem] ml-auto">
         <span v-if="directory" class="chat-composer-source-picker__deep-search inline-flex items-center gap-[0.4rem] ml-auto cursor-pointer whitespace-nowrap">
@@ -381,6 +404,16 @@ function highlight(index: number, fromPointer = false) {
   }
 }
 
+.chat-composer-source-picker__check {
+  width: 26px;
+  height: 26px;
+  visibility: hidden;
+
+  &[aria-pressed='true'] { color: var(--buddy-accent-text); }
+}
+
+.chat-composer-source-picker__row:hover .chat-composer-source-picker__check,
+.chat-composer-source-picker__check.is-visible,
 .chat-composer-source-picker__row.is-active .chat-composer-source-picker__actions {
   visibility: visible;
 }

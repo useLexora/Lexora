@@ -5,6 +5,7 @@ export { createDesktopDataSettingsCapability } from './state/desktopDataSettings
 export type { ApplicationSettingsStore } from './state/useApplicationSettingsStore'
 export { useApplicationSettingsStore } from './state/useApplicationSettingsStore'
 export { useCloudBackupFeedback } from './state/useCloudBackupFeedback'
+export { type AppIconDraft, useAppIconDraft } from './state/useDesktopAppIcon'
 export { useMcpSettingsCapability } from './state/useMcpSettingsCapability'
 export type { McpSettingsCapability } from './state/useMcpSettingsCapability'
 export { usePluginSettings } from './state/usePluginSettings'

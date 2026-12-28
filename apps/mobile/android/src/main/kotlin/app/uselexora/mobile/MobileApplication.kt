@@ -9,10 +9,13 @@ import android.os.Looper
 import app.uselexora.mobile.i18n.MobileStrings
 import app.uselexora.mobile.network.MobileConnection
 import app.uselexora.mobile.notifications.NotificationSettings
+import app.uselexora.mobile.preview.PreviewActivity
 import app.uselexora.mobile.protocol.ProtocolSchemas
 import app.uselexora.mobile.ui.MobileAppearance
 import app.uselexora.mobile.watch.MobileWatchService
 import app.uselexora.mobile.watch.WatchRuntime
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
 class MobileApplication : Application() {
@@ -20,6 +23,8 @@ class MobileApplication : Application() {
     internal val inForeground get() = startedActivities > 0
     private val handler = Handler(Looper.getMainLooper())
     private var startedActivities = 0
+    private val previewTask = MutableStateFlow<Int?>(null)
+    internal val visiblePreviewTask = previewTask.asStateFlow()
     private val resumeWatch = Runnable {
         if (!NotificationSettings(this).read().watchEnabled) {
             MobileWatchService.suspendForUi(this)
@@ -39,6 +44,7 @@ class MobileApplication : Application() {
 
     private inner class Foreground : Application.ActivityLifecycleCallbacks {
         override fun onActivityStarted(activity: Activity) {
+            if (activity is PreviewActivity) previewTask.value = activity.taskId
             handler.removeCallbacks(resumeWatch)
             startedActivities++
             if (startedActivities != 1) return
@@ -47,6 +53,7 @@ class MobileApplication : Application() {
         }
 
         override fun onActivityStopped(activity: Activity) {
+            if (activity is PreviewActivity && previewTask.value == activity.taskId) previewTask.value = null
             startedActivities = (startedActivities - 1).coerceAtLeast(0)
             if (startedActivities != 0) return
             handler.removeCallbacks(resumeWatch)

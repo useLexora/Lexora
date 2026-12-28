@@ -59,7 +59,6 @@ async function mount(kind: 'message' | 'narration' | 'question', language: 'zh-C
     conversationId: () => activeConversationId.value,
     language: () => language,
     writeClipboardText,
-    platform: () => 'linux',
   })
 
   const app = createApp({
@@ -97,9 +96,6 @@ async function mount(kind: 'message' | 'narration' | 'question', language: 'zh-C
   await vi.waitFor(() => expect(root.querySelector('a')).not.toBeNull())
 
   return {
-    root,
-    activeConversationId,
-    message,
     openWebLink,
     writeClipboardText,
     link: () => root.querySelector<HTMLAnchorElement>('a')!,
@@ -111,7 +107,7 @@ async function mount(kind: 'message' | 'narration' | 'question', language: 'zh-C
     },
     choose: async (text: string) => {
       const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-        .find(entry => entry.textContent?.includes(text))!
+        .find(entry => entry.textContent === text)!
       item.querySelector<HTMLElement>('.n-dropdown-option-body__label')!.click()
       await settle()
     },
@@ -135,51 +131,34 @@ it('wires web link routing, shortcuts, context menu, and clipboard copy in chat 
   expect(f.openWebLink).toHaveBeenLastCalledWith('https://docs.example.test/guide', expectedSource, 'system')
 
   await f.openMenu()
-  await f.choose('在应用内新标签打开')
-  expect(f.openWebLink).toHaveBeenLastCalledWith('https://docs.example.test/guide', expectedSource, 'in-app-new-tab')
-
-  await f.openMenu()
-  await f.choose('用系统浏览器打开')
-  expect(f.openWebLink).toHaveBeenLastCalledWith('https://docs.example.test/guide', expectedSource, 'system')
+  expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['在浏览器中打开', '复制链接'])
+  await f.choose('在浏览器中打开')
+  expect(f.openWebLink).toHaveBeenLastCalledWith('https://docs.example.test/guide', expectedSource, 'default')
 
   await f.openMenu()
   await f.choose('复制链接')
-  expect(f.writeClipboardText).toHaveBeenCalledWith('https://docs.example.test/guide')
+  expect(f.writeClipboardText).toHaveBeenLastCalledWith('https://docs.example.test/guide')
 })
 
-it.each(['narration', 'question'] as const)('supports web link one-off context menu in %s', async (kind) => {
+it.each(['narration', 'question'] as const)('uses the same configured open action in %s', async (kind) => {
   const f = await mount(kind, 'en-US')
   await f.openMenu()
-  await f.choose('Open in new in-app tab')
-  expect(f.openWebLink).toHaveBeenLastCalledWith('https://docs.example.test/guide', undefined, 'in-app-new-tab')
-
-  await f.openMenu()
-  await f.choose('Open in system browser')
-  expect(f.openWebLink).toHaveBeenLastCalledWith('https://docs.example.test/guide', undefined, 'system')
+  await f.choose('Open in browser')
+  expect(f.openWebLink).toHaveBeenLastCalledWith('https://docs.example.test/guide', undefined, 'default')
 })
 
 it('ignores a stale web link menu action if the active conversation changed', async () => {
   const openWebLink = vi.fn()
+  const writeClipboardText = vi.fn(async () => {})
   const menu = createWebLinkMenu({
     resources: { openWebLink },
     conversationId: () => 'conversation-2',
     language: () => 'en-US',
-    writeClipboardText: async () => {},
+    writeClipboardText,
   })
   const items = await menu('https://docs.example.test/guide', { conversationId: 'conversation-1', runId: 'run-1' })
   await items[0]!.run?.()
+  await items[1]!.run?.()
   expect(openWebLink).not.toHaveBeenCalled()
-})
-
-it('shows macOS shortcut labels when platform is darwin', async () => {
-  const menu = createWebLinkMenu({
-    resources: { openWebLink: vi.fn() },
-    conversationId: () => 'conversation-1',
-    language: () => 'en-US',
-    writeClipboardText: async () => {},
-    platform: () => 'darwin',
-  })
-  const items = await menu('https://docs.example.test/guide')
-  expect(items[0]!.shortcut).toBe('⌘+Click')
-  expect(items[1]!.shortcut).toBe('⌥+Click')
+  expect(writeClipboardText).not.toHaveBeenCalled()
 })

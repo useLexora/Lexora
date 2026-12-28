@@ -82,6 +82,8 @@ export function useTerminalViewport(host: Readonly<Ref<HTMLElement | null>>, api
       show(next) {
         state.value = next
         term.options.disableStdin = next.kind !== 'ready'
+        if (next.kind === 'exited')
+          term.write('\x1B[?25l')
         if (next.kind === 'ready' || next.kind === 'exited') {
           fit()
           if (next.kind === 'ready' && focusNew && doc.activeElement === doc.body)

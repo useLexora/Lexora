@@ -14,7 +14,10 @@ export interface ProviderConfigRecord {
   updatedAt: string
 }
 
+export type ProviderEndpoint = Pick<ProviderConfigRecord, 'api' | 'baseUrl'>
+
 export interface ProviderConfigRepository {
+  listEndpoints: (ids: readonly string[]) => Map<string, ProviderEndpoint>
   findById: (id: string) => ProviderConfigRecord | null
   list: () => ProviderConfigRecord[]
   remove: (id: string) => boolean
@@ -39,6 +42,10 @@ export function createProviderConfigRepository(
   database: DatabaseSync,
 ): ProviderConfigRepository {
   const find = database.prepare('SELECT * FROM provider_configs WHERE id = ?')
+  const endpoints = database.prepare(`
+    SELECT id, api, base_url AS baseUrl FROM provider_configs
+    WHERE id IN (SELECT value FROM json_each(?))
+  `)
   const list = database.prepare('SELECT * FROM provider_configs ORDER BY display_name, id')
   const remove = database.prepare('DELETE FROM provider_configs WHERE id = ?')
   const upsert = database.prepare(`
@@ -59,6 +66,10 @@ export function createProviderConfigRepository(
   `)
 
   return {
+    listEndpoints(ids) {
+      const rows = endpoints.all(JSON.stringify(ids)) as { id: string, api: string, baseUrl: string }[]
+      return new Map(rows.map(row => [row.id, row]))
+    },
     findById(id) {
       const row = find.get(id) as ProviderConfigRow | undefined
       return row ? toProviderConfig(row) : null

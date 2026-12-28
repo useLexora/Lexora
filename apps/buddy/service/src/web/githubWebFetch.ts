@@ -20,7 +20,7 @@ export async function githubWebFetch(get: PublicWebGet, url: URL, signal: AbortS
   const base = `https://api.github.com/repos/${owner}/${repo}`
   const getJson = async (path: string): Promise<unknown> => {
     const resource = await get(`${base}${path}`, signal, 8 * 1024 * 1024)
-    requireWebSuccess(resource.status)
+    requireWebSuccess(resource.status, resource.headers, resource.bytes)
     try {
       return JSON.parse(new TextDecoder().decode(resource.bytes)) as unknown
     }

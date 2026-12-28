@@ -1,3 +1,4 @@
+import type { BrowserWindow } from 'electron'
 import type { EventSnapshot } from '../../../shared/events/eventTypes'
 import type { LexoraConfig } from '../../shared/desktopApi'
 import type { BrowserIntegration } from '../browser/BrowserIntegration'
@@ -19,6 +20,7 @@ import { ThemeService } from '../../../platform/themes/ThemeService'
 import { artifactsRpc } from '../../../shared/artifacts/artifactApi'
 import { CONVERSATION_CHANGED, conversationSchema } from '../../../shared/conversation/conversationApi'
 import { conversationCleanupRpc } from '../../../shared/conversation/conversationCleanupApi'
+import { readDiagnosticError } from '../../../shared/diagnostics/applicationDiagnostic'
 import { extensionActionRpc } from '../../../shared/extensions/extensionActionApi'
 import { extensionAgentRpc } from '../../../shared/extensions/extensionAgent'
 import { extensionJsonSchema } from '../../../shared/extensions/extensionApi'
@@ -125,13 +127,13 @@ export class DesktopIntegrations {
   attachDesktop(): void {
     if (this.#tray)
       return
-    const { paths, trayIconPath } = this.#environment
+    const { paths, appIcon } = this.#environment
     const runtime = this.#runtime
     const windows = this.#windows
     this.#tray = createDesktopTray({
       appName: paths.appName,
-      iconPath: trayIconPath,
-      profile: paths.profile,
+      iconPath: appIcon.trayPath,
+      profile: appIcon.usesDefault ? paths.profile : undefined,
       language: runtime.language,
       onOpenDesktop: () => windows.show(),
       onQuit: this.#requestQuit,
@@ -150,6 +152,37 @@ export class DesktopIntegrations {
     const runtime = this.#runtime
     const windows = this.#windows
     const service = runtime.service
+    const { appIcon } = this.#environment
+    const iconError = (error: unknown) => diagnostics.record({ scope: 'desktop', level: 'warn', event: 'app_icon.unavailable', ...readDiagnosticError(error) })
+    await appIcon.initialize(this.#environment.isSmokeTest, iconError)
+    if (!appIcon.usesDefault && process.platform !== 'darwin') {
+      const applyWindowIcon = (_event: Electron.Event, window: BrowserWindow) => {
+        if (process.platform === 'win32' && appIcon.systemIcon) {
+          try {
+            window.setAppDetails({
+              appId: paths.desktopName,
+              appIconPath: appIcon.systemIcon,
+              appIconIndex: 0,
+              relaunchCommand: `"${process.execPath}"`,
+              relaunchDisplayName: paths.appName,
+            })
+          }
+          catch (error) { iconError(error) }
+        }
+        window.once('show', () => {
+          if (window !== windows.window && !window.isDestroyed()) {
+            try {
+              window.setIcon(appIcon.path)
+            }
+            catch (error) { iconError(error) }
+          }
+        })
+      }
+      app.on('browser-window-created', applyWindowIcon)
+      this.#subscriptions.push(() => {
+        app.off('browser-window-created', applyWindowIcon)
+      })
+    }
     const fileIcons = new FileIconThemeService(async (preference, guard) => {
       await runtime.configStore.update({ desktop: { fileIconTheme: preference } }, config => this.applyConfig(config), guard)
     }, this.#environment.events.publish)
@@ -366,7 +399,7 @@ export class DesktopIntegrations {
     }).dispose)
     const notifications = new DesktopNotificationService({
       createNotification(input) {
-        const notification = new Notification(input)
+        const notification = new Notification(appIcon.usesDefault ? input : { ...input, icon: appIcon.path })
         return { onClick: listener => notification.on('click', listener), onShow: listener => notification.once('show', listener), onFailed: listener => notification.once('failed', listener), show: () => notification.show() }
       },
       getSoundSelection: () => runtime.config!.desktop.notificationSound.selected,
@@ -427,6 +460,7 @@ export class DesktopIntegrations {
     this.#subscriptions.push(await registerSyncIpc(paths.lexoraHome, runtime.network, () => windows.window, backups, this.#environment.storage.privateDirectoriesExecutable))
     this.#subscriptions.push(registerStorageIpc(this.#environment, () => windows.window, backups, this.#requestRestart))
     registerDesktopIpc({
+      appIcon,
       getSandboxStatus: () => this.#runtime.getSandboxStatus(),
       setupSandbox: () => this.#runtime.setupSandbox(),
       checkForUpdates: updates.check,

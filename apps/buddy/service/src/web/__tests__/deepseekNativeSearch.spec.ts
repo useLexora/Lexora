@@ -68,8 +68,29 @@ describe('deepSeek hosted search', () => {
     expect(collector.modelUsage(model)?.cost.total).toBeCloseTo(0.000036, 10)
   })
 
+  it('joins terminal URL annotations with progress and final search metadata before applying the result limit', () => {
+    const rows = Array.from({ length: 45 }, (_, index) => ({ type: 'url', url: `${source.url}/${index + 1}`, title: `Page ${index + 1}`, snippet: `Snippet ${index + 1}` }))
+    const annotations = [rows[12]!, rows[44]!].map(({ url }) => ({ type: 'url_citation', url_citation: { url: `${url}#top`, title: url, start_index: 0, end_index: 7 } }))
+    const collector = collect(
+      progress({ ...call, sources: rows }),
+      choice({ delta: { content: 'Summary' } }),
+      choice({ finish_reason: 'stop', delta: {
+        annotations,
+        server_tool_calls: [{ calls: [{ ...call, sources: [{ url: rows[12]!.url }, rows[44]] }] }],
+      } }),
+    )
+    const result = collector.result()
+    expect(result.sources).toHaveLength(12)
+    expect(result.sources.slice(0, 2)).toEqual([
+      { url: `${rows[12]!.url}#top`, title: 'Page 13', snippet: 'Snippet 13', cited: true },
+      { url: `${rows[44]!.url}#top`, title: 'Page 45', snippet: 'Snippet 45', cited: true },
+    ])
+    expect(result.citationsTruncated).toBeUndefined()
+  })
+
   it.each([
     ['links, annotations and tool counts', [choice({ delta: { content: source.url, annotations: [{ type: 'url_citation', url_citation: source }] } }), stop(), { choices: [], usage: { server_tool_use: { tool_search: 1 } } }]],
+    ['terminal citations without a completed search', [choice({ finish_reason: 'stop', delta: { annotations: [{ type: 'url_citation', url_citation: source }] } })]],
     ['started but not completed', [choice({ server_tool_event: { type: 'call_started', call } }), stop()]],
     ['terminal metadata sent in a non-terminal chunk', [choice({ delta: { server_tool_calls: [{ calls: [call] }] } }), stop()]],
     ['failed search, page open, wrong tool', [stop({ ...call, status: 'failed' }, { ...call, action: { type: 'open_page' } }, { ...call, type: 'deepseek_read_url' })]],

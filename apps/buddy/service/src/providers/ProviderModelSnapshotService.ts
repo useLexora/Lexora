@@ -15,6 +15,7 @@ export interface ProviderModelSnapshotStatus {
   errorCount: number
   generatedAt: string | null
   lastAttemptAt: string | null
+  refreshing?: boolean
   modelCount: number
   providerCount: number
   source: 'builtin' | 'remote'
@@ -63,6 +64,7 @@ export class ProviderModelSnapshotService implements ModelMetadataCatalog {
   #errorCount = 0
   #checkedAt: string | null = null
   #lastAttemptAt: string | null = null
+  #refreshing = false
   #refreshRequest: Promise<ProviderModelSnapshotStatus> | null = null
 
   constructor(options: ProviderModelSnapshotServiceOptions = {}) {
@@ -121,6 +123,7 @@ export class ProviderModelSnapshotService implements ModelMetadataCatalog {
       errorCount: this.#errorCount,
       generatedAt: this.#generatedAt,
       lastAttemptAt: this.#lastAttemptAt,
+      refreshing: this.#refreshing,
       ...this.#counts(),
       source: this.#source,
       updatedAt: this.#updatedAt,
@@ -147,6 +150,7 @@ export class ProviderModelSnapshotService implements ModelMetadataCatalog {
   async #runRefresh(): Promise<ProviderModelSnapshotStatus> {
     this.#lastAttemptAt = this.#now().toISOString()
     const operationId = randomUUID()
+    this.#refreshing = true
     this.#publish('refresh-started', operationId)
     try {
       const response = await this.#fetch('https://models.dev/experimental/v2.0/api.json', {
@@ -200,9 +204,11 @@ export class ProviderModelSnapshotService implements ModelMetadataCatalog {
         this.#errorCount = 0
         this.#accept(catalog, snapshot.updatedAt, operationId)
       }
+      this.#refreshing = false
       this.#publish('refresh-completed', operationId)
     }
     catch {
+      this.#refreshing = false
       this.#errorCount = 1
       this.#publish(this.#stopped ? 'refresh-cancelled' : 'refresh-failed', operationId)
     }

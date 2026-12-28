@@ -128,6 +128,7 @@ describe('browserAdapterServer', () => {
     fixture.host.act.mockImplementationOnce((input: BrowserActParams) => new Promise((resolve) => {
       finishAction = () => resolve({
         actionKind: input.action.kind,
+        receipt: { effect: 'dispatched' },
         observation: createObservation(),
         state: fixture.host.getState(sessionId),
       })
@@ -268,6 +269,7 @@ async function createFixture(options: { now?: () => number } = {}) {
       calls.push('act')
       return {
         actionKind: input.action.kind,
+        receipt: { effect: 'dispatched' as const },
         observation,
         state: { ...state },
       }

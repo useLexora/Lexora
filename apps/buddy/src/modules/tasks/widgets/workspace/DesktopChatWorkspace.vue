@@ -125,9 +125,9 @@ watch(() => props.viewMode, (value) => {
   else nodeDetail.close()
 }, { immediate: true })
 const messageList = useTemplateRef<BuddyChatMessageListHandle>('messageList')
-const { isEmpty, isLoading, language, regenerateAssistant, transcriptBindings, viewport, welcomeVariant } = useChatWorkspace(props, messageList)
-watch([pageRef, isLoading], ([element, loading], _, cleanup) => {
-  if (!element || loading)
+const { contentUnavailable, isEmpty, isLoading, language, regenerateAssistant, transcriptBindings, viewport, welcomeVariant } = useChatWorkspace(props, messageList)
+watch([pageRef, contentUnavailable], ([element, unavailable], _, cleanup) => {
+  if (!element || unavailable)
     return
   let cancelled = false
   cleanup(() => cancelled = true)
@@ -143,7 +143,7 @@ useTaskResultRead({
   unseenRunIds: computed(() => props.unseenRunIds),
   conversationId: computed(() => props.workspace.session.activeConversationId.value),
   marks: () => props.workspace.marks,
-  disabled: computed(() => !props.active || isLoading.value || (!!props.resultIntent && props.viewMode === 'canvas')
+  disabled: computed(() => !props.active || contentUnavailable.value || (!!props.resultIntent && props.viewMode === 'canvas')
     || (!!props.resultIntent?.location?.viewId && props.resultIntent.location.viewId !== props.viewId)
     || (props.viewMode !== 'canvas' && (viewport.isPositioning.value || viewport.isRestoringPosition.value))
     || props.workspace.status.isClosing.value || props.workspace.status.runtimeState.value.status !== 'ready'),
@@ -200,7 +200,7 @@ const selectionReferences = useSelectionReferences()
 const selectionQuote = useResourceSelectionQuote({
   viewId: () => props.viewId ?? '',
   ownerKey: () => quoteOwnerKey.value,
-  visible: () => props.active && !isLoading.value && !!props.viewId,
+  visible: () => props.active && !contentUnavailable.value && !!props.viewId,
   language: () => language.value,
   deliver: (request, targetId) => {
     if (targetId !== props.viewId || !isBuddyMessageQuote(request.quote))
@@ -218,7 +218,7 @@ const selectionQuote = useResourceSelectionQuote({
 })
 useEventListener(pageRef, 'contextmenu', (event: MouseEvent) => {
   selectionQuote.close()
-  if (!pageRef.value || !props.viewId || isLoading.value || !selectionReferences?.targets().length)
+  if (!pageRef.value || !props.viewId || contentUnavailable.value || !selectionReferences?.targets().length)
     return
   const selection = pageRef.value.ownerDocument.getSelection()
   const selected = readChatQuoteSelection(pageRef.value, selection)
@@ -325,7 +325,13 @@ function openDetailChanges(id: string) {
 </script>
 
 <template>
-  <DesktopRuntimePane :loading="isLoading" :language="language" :animate="false">
+  <DesktopRuntimePane
+    :loading="isLoading"
+    :failed="workspace.status.conversationLoadFailed.value"
+    :language="language"
+    :animate="false"
+    @retry="workspace.status.retryConversation"
+  >
     <DesktopChatPageFrame ref="page" :class="{ 'is-loading': isLoading, 'is-empty': isEmpty && viewMode !== 'canvas', 'has-node-detail': detailVisible, 'is-foreign-detail': foreignDetail, 'is-canvas-floating-dock': canvasFloatingDock, 'is-detail-only': detailVisible && !dockVisible, 'is-resizing-detail': detailResize.dragging.value }" :style="detailVisible ? { '--conversation-detail-width': `${detailResize.width.value}px` } : undefined" :data-view-mode="viewMode">
       <template #content>
         <DesktopConversationCanvas
@@ -425,7 +431,7 @@ function openDetailChanges(id: string) {
               :inline-materials="(isEmpty && viewMode !== 'canvas') || hasInteractions"
               :welcome-layout="isEmpty && viewMode !== 'canvas' && workspace.welcomeEnabled.value"
               :skill-scope-id="workspace.session.spaceId.value"
-              :focus-ready="active && composerVisible && !isLoading && workspace.status.runtimeState.value.status === 'ready'"
+              :focus-ready="active && composerVisible && !contentUnavailable && workspace.status.runtimeState.value.status === 'ready'"
               :execution="workspace.execution"
               :language="language"
             >

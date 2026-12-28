@@ -65,7 +65,7 @@ export class DesktopWindowHost {
           appName: environment.paths.appName,
           colors: this.#colors,
           controls: this.#controls,
-          iconPath: environment.desktopIconPath,
+          iconPath: environment.appIcon.path,
           isQuitting: bindings.isQuitting,
           onHidden() {
             if (!handle.window.webContents.isDestroyed())

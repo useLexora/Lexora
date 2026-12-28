@@ -1,8 +1,9 @@
 import type { Api, JsonValue, Model } from '@earendil-works/pi-ai'
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { AgentSessionEvent, ToolDefinition, UsageRecord } from '@earendil-works/pi-coding-agent'
 import type { TSchema } from 'typebox'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_WEB_SETTINGS } from '../../../../shared/network/webProtocol'
+import { PiEventBridge } from '../../agent/events/PiEventBridge'
 import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { UsageService } from '../../usage/UsageService'
 import { NativeSearchResultCollector } from '../NativeWebSearch'
@@ -14,7 +15,9 @@ const model = { api: 'openai-responses', provider: 'fixture', id: 'fixture', bas
 describe('native search usage projection', () => {
   it.each(['sources', 'incomplete'] as const)('projects confirmed tokens even when native search returns %s', async (mode) => {
     const settings = structuredClone(DEFAULT_WEB_SETTINGS)
+    settings.searchModel = { providerId: model.provider, modelId: model.id }
     const service = new WebCapabilityService({
+      resolveSearchModel: async () => model,
       paths: new BuddyDataPaths('/tmp/buddy-web-usage-fixture'),
       models: {
         getAuth: async () => ({ auth: { apiKey: 'fixture-only-key' } }),
@@ -33,8 +36,6 @@ describe('native search usage projection', () => {
       },
     })
     const tools: ToolDefinition<TSchema, JsonValue>[] = []
-    await createWebExtension({ service, conversationId: 'fixture' }).factory({ registerTool: (tool: ToolDefinition<TSchema, JsonValue>) => tools.push(tool), on: () => {} } as never)
-    const result = await tools[0]!.execute('search-1', { query: 'fixture' }, new AbortController().signal, undefined, { model } as never)
     const events: unknown[] = []
     const usageService = new UsageService({
       repository: { recordInvocation: () => false, findBySource: () => null, listRecent: () => [], listForRun: () => [], listForConversation: () => [], summarizeForRuns: () => new Map(), summarize: () => { throw new Error('Unused') } },
@@ -43,19 +44,52 @@ describe('native search usage projection', () => {
         return event as never
       } },
     })
-    const projected = await usageService.recordMessage({
-      message: { ...result, role: 'toolResult', toolCallId: 'search-1', toolName: 'lexora_web_search', isError: false, timestamp: 0 },
-      createdAt: '2026-09-05T00:00:00.000Z',
+    const timestamp = () => '2026-09-05T00:00:00.000Z'
+    let publish: (event: AgentSessionEvent) => void
+    let sequence = 0
+    const channel = new PiEventBridge({
+      usage: usageService,
+      eventLog: { append: async () => { throw new Error('Unexpected event') }, appendBatch: async () => [] },
+    }).createTurn({
+      canonicalRoot: '/workspace',
       runId: 'run-1',
-      sourceMessageId: 'search-1',
-      fallbackModel: model.id,
-      fallbackProvider: model.provider,
+      model: 'chat',
+      provider: 'chat-backend',
+      timestamp,
+      session: { subscribe(listener) {
+        publish = listener
+        return () => {}
+      } },
     })
-    expect(result.details).toMatchObject({ ok: true, provider: mode === 'sources' ? 'fixture-native' : 'bing' })
-    expect(projected).toMatchObject({ purpose: 'tool', provider: 'fixture', model: 'fixture', inputTokens: 10, outputTokens: 8, cacheReadTokens: 2, reasoningTokens: 3, totalTokens: 20 })
-    expect(events).toEqual([expect.objectContaining({ type: 'usage.recorded' })])
-    expect(projected?.totalCost).toBeCloseTo(0.000027)
-    service.dispose()
+    const unsubscribe = channel.subscribe()
+    await createWebExtension({ service, conversationId: 'fixture' }).factory({
+      registerTool: (tool: ToolDefinition<TSchema, JsonValue>) => tools.push(tool),
+      on: () => {},
+      appendUsage: (entry: UsageRecord) => publish({ type: 'entry_appended', entry: { ...entry, type: 'usage', timestamp: timestamp(), id: `entry-${++sequence}`, parentId: null } }),
+    } as never)
+    const result = await tools[0]!.execute('search-1', { queries: ['first', 'second'] }, new AbortController().signal, undefined, { model: { ...model, id: 'chat', provider: 'chat-backend' } } as never)
+    await channel.flush()
+    const provider = mode === 'sources' ? 'fixture-native' : 'bing'
+    expect(result.details).toMatchObject({ ok: true, results: [{ provider }, { provider }] })
+    expect(result.usage).toBeUndefined()
+    expect(events).toHaveLength(2)
+    for (const [index, event] of events.entries()) {
+      expect(event).toMatchObject({ type: 'usage.recorded', payload: {
+        sourceEntryId: `entry-${index + 1}`,
+        purpose: 'tool',
+        provider: 'fixture',
+        model: 'fixture',
+        inputTokens: 10,
+        outputTokens: 8,
+        cacheReadTokens: 2,
+        reasoningTokens: 3,
+        totalTokens: 20,
+        totalCost: expect.closeTo(0.000027, 9),
+      } })
+    }
+    unsubscribe()
+    usageService.dispose()
+    await service.dispose()
   })
 
   it('preserves Anthropic cache usage across partial usage events', () => {

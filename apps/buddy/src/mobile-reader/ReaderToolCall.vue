@@ -3,7 +3,9 @@ import type { ReaderMessage } from './readerBridge'
 import type { ReaderActionInput, ReaderSend } from './readerProtocol'
 import { ChevronRight20Regular, Code20Regular, Copy20Regular, Document20Regular, Edit20Regular, Search20Regular, Toolbox20Regular } from '@vicons/fluent'
 import { computed, watch } from 'vue'
+import { BuddyChatToolIcon } from '../modules/tasks/reader'
 import { useReaderStrings } from './readerStrings'
+import { readerWebTool } from './readerWebTool'
 
 const props = defineProps<{
   message: ReaderMessage
@@ -13,6 +15,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ interact: [], toggle: [] }>()
 const labels = useReaderStrings()
+const web = computed(() => readerWebTool(props.message.toolName, props.message.toolSummary, props.language))
+const summary = computed(() => web.value?.target ?? props.message.toolSummary)
 const icon = computed(() => {
   switch (props.message.toolName) {
     case 'bash': case 'shell': case 'exec_command': case 'powershell': return Code20Regular
@@ -36,10 +40,11 @@ watch(() => props.expanded, (open) => {
 <template>
   <article class="reader-tool" :class="{ expanded, failed: message.toolError }" :data-message-id="message.id">
     <button class="tool-call-header" :aria-expanded="expanded" @click="emit('interact'); emit('toggle')">
-      <component :is="icon" class="reader-icon tool-call-icon" />
+      <BuddyChatToolIcon v-if="web" :icon="web.icon" class="reader-icon tool-call-icon" aria-hidden="true" />
+      <component :is="icon" v-else class="reader-icon tool-call-icon" />
       <span class="tool-call-heading">
-        <span class="tool-call-title">{{ message.toolTitle }}<span v-if="message.toolName" class="tool-call-name">{{ message.toolName }}</span></span>
-        <span v-if="message.toolSummary" class="tool-call-summary">{{ message.toolSummary }}</span>
+        <span class="tool-call-title">{{ web?.title ?? message.toolTitle }}<span v-if="!web && message.toolName" class="tool-call-name">{{ message.toolName }}</span></span>
+        <span v-if="summary" class="tool-call-summary">{{ summary }}</span>
       </span>
       <span class="tool-call-status">{{ message.toolError ? labels.failed : labels.done }}</span>
       <ChevronRight20Regular class="reader-icon tool-call-chevron" />

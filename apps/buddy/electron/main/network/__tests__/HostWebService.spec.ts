@@ -279,10 +279,10 @@ describe('host resource ownership', () => {
     const result = webRequestContext.run(new WebRequestContext(budget(100)), () => client.render('https://example.com', signal()))
     await vi.advanceTimersByTimeAsync(100)
     expect(facts.at(-1)?.phase).toBe('cleaning')
-    await vi.advanceTimersByTimeAsync(9900)
+    await vi.advanceTimersByTimeAsync(1900)
     expect(await result).toEqual({ ok: false, code: 'WEB_NETWORK_ERROR' })
     expect(service.snapshot.render.active).toBe(1)
-    expect(facts.at(-1)).toMatchObject({ phase: 'cleanup-failed', durationMs: 10_000 })
+    expect(facts.at(-1)).toMatchObject({ phase: 'cleanup-failed', durationMs: 2_000 })
     closed.resolve()
     await vi.advanceTimersByTimeAsync(0)
     expect(service.snapshot.render.active).toBe(0)
@@ -291,7 +291,18 @@ describe('host resource ownership', () => {
     await service.dispose()
   })
 
-  it('does not fabricate free capacity after cleanup fails', async () => {
+  it('bounds shutdown including cleanup of the shared HTTP session', async () => {
+    vi.useFakeTimers()
+    const { service, network } = fixture()
+    network.session.clearStorageData = () => new Promise<void>(() => {})
+    const stopping = service.dispose()
+    const failure = expect(stopping).rejects.toThrow('WEB_HOST_DRAIN_TIMEOUT')
+    expect(service.dispose()).toBe(stopping)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await failure
+  })
+
+  it('does not fabricate free capacity when resource closure itself is unconfirmed', async () => {
     const { service, connect, facts } = fixture()
     const { client, detach } = connect()
     rendering.mockImplementation(async (_network, _url, _signal, _authorize, track) => {

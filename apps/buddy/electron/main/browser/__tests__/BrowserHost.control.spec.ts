@@ -34,7 +34,7 @@ describe('browserHost control and semantic actions', () => {
     await fixture.host.whenIdle()
   })
 
-  it('preserves confirmed dispatch when the following observation fails', async () => {
+  it('preserves dispatch without claiming a click achieved its goal when observation fails', async () => {
     const fixture = createFixture()
     const session = fixture.host.ensureSession('conversation')
     configureSemanticObservation(fixture.webContents)
@@ -45,7 +45,7 @@ describe('browserHost control and semantic actions', () => {
     fixture.host.onDidChange(change => changes.push(change))
     vi.spyOn(fixture.host, 'observe').mockRejectedValueOnce(new Error('fixture observation failed'))
     await expect(fixture.host.act({ ...lease, action: { kind: 'click', ref: 'e1' }, frameId: 'main-frame', documentRevision: observation.documentRevision, observationId: observation.observationId })).rejects.toThrow('fixture observation failed')
-    expect(changes.filter(change => change.kind === 'action')).toMatchObject([{ phase: 'dispatched', effect: 'unknown' }, { phase: 'confirmed', effect: 'confirmed' }, { phase: 'failed', effect: 'confirmed' }])
+    expect(changes.filter(change => change.kind === 'action')).toMatchObject([{ phase: 'dispatched', effect: 'unknown' }, { phase: 'failed', effect: 'dispatched' }])
     fixture.host.dispose()
     await fixture.host.whenIdle()
   })
@@ -451,7 +451,7 @@ describe('browserHost control and semantic actions', () => {
       return sendCommand(method, params)
     })
     await expect(fixture.host.act({
-      action: { kind: 'click', ref: 'e1' },
+      action: { kind: 'click', ref: secondObservation.elements[0]!.ref },
       controlEpoch: secondLease.controlEpoch,
       documentRevision: secondObservation.documentRevision,
       frameId: 'main-frame',
@@ -560,6 +560,8 @@ describe('browserHost control and semantic actions', () => {
     }))
     const afterSpa = await fixture.host.observe(target)
     expect(afterSpa.url).toBe('https://example.com/app/reports')
+    expect(() => fixture.host.validateAction({ ...afterSpa, ...action })).toThrowError(expect.objectContaining({ code: 'BROWSER_TARGET_STALE' }))
+    const current = { ...action, action: { kind: 'click', ref: afterSpa.elements[0]!.ref } as const }
 
     fixture.webContents.emit(
       'did-frame-navigate',
@@ -569,9 +571,9 @@ describe('browserHost control and semantic actions', () => {
       'OK',
       false,
     )
-    expect(() => fixture.host.validateAction({ ...afterSpa, ...action })).not.toThrow()
+    expect(() => fixture.host.validateAction({ ...afterSpa, ...current })).not.toThrow()
     fixture.webContents.emit('did-navigate-in-page', {}, 'https://widgets.example.test/chart#quarter-2', false)
-    expect(() => fixture.host.validateAction({ ...afterSpa, ...action })).not.toThrow()
+    expect(() => fixture.host.validateAction({ ...afterSpa, ...current })).not.toThrow()
     expect(fixture.host.getState(session.sessionId).url).toBe(mainUrl)
     fixture.host.dispose()
     await fixture.host.whenIdle()

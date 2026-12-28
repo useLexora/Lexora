@@ -87,6 +87,7 @@ function createTask(id: string, loading: boolean) {
       restoration: { state: restorationState },
       status: {
         isLoading,
+        conversationLoadFailed: shallowRef(false),
         errorMessage: shallowRef<string | null>(null),
         dismissError: vi.fn(),
       },

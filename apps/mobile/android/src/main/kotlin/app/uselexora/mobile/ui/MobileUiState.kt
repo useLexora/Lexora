@@ -120,7 +120,7 @@ class MobileUiState {
     var historyPinned by mutableStateOf(false)
     var historyDetached by mutableStateOf(false)
     var readerRuns by mutableStateOf<List<JSONObject>>(emptyList())
-    var historyInput by mutableStateOf(false)
+    var historyInputLabel by mutableStateOf<String?>(null)
     var anchorMessageId by mutableStateOf<String?>(null)
     var anchorRequestId by mutableStateOf<String?>(null)
     var pairingPhase by mutableStateOf<String?>(null)

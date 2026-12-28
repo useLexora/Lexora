@@ -2,6 +2,7 @@ package app.uselexora.mobile.network
 
 import app.uselexora.mobile.protocol.ApprovalReview
 import app.uselexora.mobile.protocol.BrowserAccount
+import app.uselexora.mobile.protocol.BrowserPrivateReply
 import app.uselexora.mobile.protocol.BrowserPrivateRequest
 import app.uselexora.mobile.protocol.ProtocolFailure
 import app.uselexora.mobile.protocol.ProtocolSchemas
@@ -41,23 +42,21 @@ class BrowserPrivateResponses internal constructor(
 
     internal suspend fun respond(
         request: BrowserPrivateRequest,
-        account: BrowserAccount?,
-        readPassword: () -> String,
+        readReply: () -> BrowserPrivateReply,
         onSending: () -> Unit,
     ): Boolean {
         val latest = withContext(Dispatchers.IO) { refresh(request) }
         verify(request, latest)
-        return sendNow(request, account, readPassword, onSending).await()
+        return sendNow(request, readReply(), onSending).await()
     }
 
     private fun sendNow(
         request: BrowserPrivateRequest,
-        account: BrowserAccount?,
-        readPassword: () -> String,
+        reply: BrowserPrivateReply,
         onSending: () -> Unit,
     ): CompletableFuture<Boolean> {
-        if (account != null && !canListAccounts) throw ProtocolFailure("NOT_AUTHORIZED")
-        val params = if (account == null) request.passwordParams(readPassword()) else request.accountParams(account)
+        if (reply is BrowserPrivateReply.Account && !canListAccounts) throw ProtocolFailure("NOT_AUTHORIZED")
+        val params = request.params(reply)
         client.validateRequest(RESPOND, params)
         onSending()
         return client.exchangeAsync(RESPOND, params).thenApply { result ->

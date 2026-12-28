@@ -101,6 +101,20 @@ export class SpaceFileService {
     return engine
   }
 
+  async runtimeBinding(input: Omit<SpaceFileTarget, 'path'>, signal?: AbortSignal) {
+    const target = { ...input, path: '' }
+    const route = await this.resolve(target, 'existing', signal)
+    if (!route.workspace)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    return {
+      workspace: route.workspace,
+      detach: (engine: NativeFileEngine) => this.detach(engine),
+      validate: () => {
+        this.route(target, route)
+      },
+    }
+  }
+
   async linuxShellTarget(input: LinuxFileTarget) {
     const { workspace } = this.route(input)
     if (!workspace)

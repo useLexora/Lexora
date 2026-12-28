@@ -225,15 +225,20 @@ describe('browser approval policy', () => {
       }),
     })
 
-    await expect(activate(extension)({
+    const response = await activate(extension)({
       input: ACTION_INPUT,
       toolCallId: 'tool-act-stale',
       toolName: BROWSER_ACT_TOOL_NAME,
       type: 'tool_call',
-    })).resolves.toEqual({
-      block: true,
-      reason: 'BROWSER_TARGET_STALE',
-      terminate: false,
+    })
+    expect(response).toMatchObject({ block: true, terminate: false })
+    if (!response || typeof response !== 'object' || !('reason' in response) || typeof response.reason !== 'string')
+      throw new Error('Missing policy response')
+    expect(JSON.parse(response.reason)).toMatchObject({
+      code: 'BROWSER_TARGET_STALE',
+      recovery: 'read_again',
+      receipt: { effect: 'not-dispatched' },
+      hint: expect.stringContaining('without reloading'),
     })
 
     expect(requestApproval).toHaveBeenCalledTimes(approvalPolicy === 'manual' ? 1 : 0)

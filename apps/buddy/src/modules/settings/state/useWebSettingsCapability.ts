@@ -3,7 +3,8 @@ import type { WebSearchProvider, WebSettings, WebSettingsSnapshot } from '@buddy
 import type { ShallowRef } from 'vue'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { computed, getCurrentScope, onScopeDispose, readonly, shallowRef } from 'vue'
-import { resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
+import { translateBuddy } from '@/i18n/buddyI18n'
+import { readChatCommandFailure, resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
 
 export function useWebSettingsCapability(options: {
   api: LexoraDesktopApi['localChat']['web']
@@ -67,8 +68,11 @@ export function useWebSettingsCapability(options: {
       return true
     }
     catch (cause) {
-      if (!disposed)
-        error.value = resolveLocalChatErrorMessage(cause, options.language.value)
+      if (!disposed) {
+        error.value = readChatCommandFailure(cause)?.code === 'PROVIDER_UNAVAILABLE'
+          ? translateBuddy(options.language.value, 'desktop.web.searchModelRejected')
+          : resolveLocalChatErrorMessage(cause, options.language.value)
+      }
       return false
     }
     finally {
@@ -81,7 +85,12 @@ export function useWebSettingsCapability(options: {
     if (disposed || busy.value || !snapshot.value)
       return Promise.resolve(false)
     const previous = snapshot.value
-    const value = { search: settings.search.map(source => ({ provider: source.provider, enabled: source.enabled })), fetch: { render: settings.fetch.render, remote: settings.fetch.remote } }
+    const { searchModel } = settings
+    const value: WebSettings = {
+      ...(searchModel && { searchModel: { providerId: searchModel.providerId, modelId: searchModel.modelId } }),
+      search: settings.search.map(source => ({ provider: source.provider, enabled: source.enabled })),
+      fetch: { render: settings.fetch.render, remote: settings.fetch.remote },
+    }
     snapshot.value = { ...previous, settings: value }
     return execute(async () => {
       try {
@@ -92,6 +101,12 @@ export function useWebSettingsCapability(options: {
         throw cause
       }
     })
+  }
+
+  function setSearchModel(searchModel: WebSettings['searchModel']) {
+    const settings = snapshot.value?.settings
+    if (settings)
+      return save({ ...settings, searchModel })
   }
 
   function setSearchEnabled(provider: WebSearchProvider, enabled: boolean) {
@@ -127,6 +142,7 @@ export function useWebSettingsCapability(options: {
     searchSources: readonly(searchSources),
     language: options.language,
     load: () => execute(() => options.api.read()),
+    setSearchModel,
     setSearchEnabled,
     reorderSearch,
     setFetchEnabled,

@@ -250,11 +250,6 @@ interface RetryRunRow {
   triggering_message_id: string
 }
 
-interface MessageBindingRow {
-  conversation_id: string
-  role: string
-}
-
 interface RunModelSelectionRow {
   model_selection_json: string
 }
@@ -417,9 +412,6 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
   `)
   const commitDraft = createComposerDraftCommitter(database)
   const findRun = database.prepare('SELECT * FROM runs WHERE id = ?')
-  const findMessage = database.prepare(`
-    SELECT conversation_id, role FROM messages WHERE id = ?
-  `)
   const findPreviousCompletedSession = database.prepare(`
     SELECT pi_session_file FROM runs
     WHERE thread_id = ? AND branch_id = ?
@@ -467,10 +459,6 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
           return toRecord(existing, false)
         }
         const conversation = findConversation.get(input.conversationId) as ConversationBindingRow | undefined
-        const sourceMessage = findMessage.get(input.sourceUserMessageId) as MessageBindingRow | undefined
-        const forkMessage = input.forkedFromMessageId
-          ? findMessage.get(input.forkedFromMessageId) as MessageBindingRow | undefined
-          : null
         if (
           !conversation
           || conversation.space_id !== input.spaceId
@@ -479,12 +467,8 @@ export function createTurnRequestRepository(database: DatabaseSync): TurnRequest
           || conversation.approval_policy !== input.approvalPolicy
           || conversation.execution_profile !== input.executionProfile
           || conversation.deleted_at !== null
-          || !history.listBranchMessages(input.conversationId, input.parentBranchId).some(message => message.id === input.sourceUserMessageId)
-          || !sourceMessage
-          || sourceMessage.conversation_id !== input.conversationId
-          || sourceMessage.role !== 'user'
-          || (input.forkedFromMessageId && (forkMessage?.conversation_id !== input.conversationId
-            || !history.listBranchMessages(input.conversationId, input.parentBranchId).some(message => message.id === input.forkedFromMessageId)))
+          || history.findVisibleMessageRole(input.conversationId, input.parentBranchId, input.sourceUserMessageId) !== 'user'
+          || (input.forkedFromMessageId && !history.findVisibleMessageRole(input.conversationId, input.parentBranchId, input.forkedFromMessageId))
         ) {
           throw new TurnRequestConflictError()
         }

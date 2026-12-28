@@ -49,7 +49,13 @@ export class ProductOutboxStore {
     this.directory = directory
   }
 
-  async create(input: { identity: ProductIdentity, method: ProductCommandMethod, envelope: ProductOutboxEnvelope, recovery?: ProductRecoverySource }): Promise<ExistingAdmission | { status: 'created', record: ProductOutboxRecord }> {
+  async create(input: {
+    identity: ProductIdentity
+    method: ProductCommandMethod
+    envelope: ProductOutboxEnvelope
+    recovery?: ProductRecoverySource
+    initialState?: 'prepared' | 'uncertain'
+  }): Promise<ExistingAdmission | { status: 'created', record: ProductOutboxRecord }> {
     const method = getProductMethod(input.method)
     if (!method?.command)
       throw new Error('OUTBOX_INVALID_METHOD')
@@ -79,7 +85,7 @@ export class ProductOutboxStore {
       const existing = await prior()
       if (existing)
         return existing
-      const record = recordSchema.parse({ version: 1, owner, commandId: envelope.commandId, method: input.method, fingerprint, createdAt: new Date().toISOString(), state: 'prepared', envelope, recovery: recovery ?? null, receipt: null })
+      const record = recordSchema.parse({ version: 1, owner, commandId: envelope.commandId, method: input.method, fingerprint, createdAt: new Date().toISOString(), state: input.initialState ?? 'prepared', envelope, recovery: recovery ?? null, receipt: null })
       await this.#write(record)
       return { status: 'created', record }
     })

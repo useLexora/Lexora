@@ -35,6 +35,19 @@ object MobileUiTestDriver {
         if (!condition()) fail("Android did not reach the expected visible state")
     }
 
+    fun captureReview(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("captureScreenshots") != "true") return
+        automation.waitForIdle(300, 5000)
+        saveScreen(File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, name))
+    }
+
+    private fun saveScreen(file: File): Boolean {
+        val bitmap = automation.takeScreenshot() ?: return false
+        return try {
+            file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        } finally { bitmap.recycle() }
+    }
+
     fun fail(message: String): Nothing {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "mobile-ui-failure-${System.currentTimeMillis()}"
@@ -54,12 +67,7 @@ object MobileUiTestDriver {
             artifacts.add("$name.json")
         }
         runCatching {
-            automation.takeScreenshot()?.let { bitmap ->
-                try {
-                    File(context.filesDir, "$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
-                    artifacts.add("$name.png")
-                } finally { bitmap.recycle() }
-            }
+            if (saveScreen(File(context.filesDir, "$name.png"))) artifacts.add("$name.png")
         }
         val visible = (0 until nodes.length()).flatMap { index ->
             val node = nodes.getJSONObject(index)
@@ -300,6 +308,8 @@ object MobileUiTestDriver {
             false
         }
     }
+
+    fun scrollForward() = scrollable()?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
 
     fun scrollHistoryToStart() {
         waitUntil { reader() != null }

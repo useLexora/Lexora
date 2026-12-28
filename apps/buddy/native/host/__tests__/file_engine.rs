@@ -65,10 +65,11 @@ impl Engine {
             .output
             .recv_timeout(Duration::from_secs(10))
             .expect("File engine did not become ready");
-        assert_eq!(
-            ready,
-            json!({"event":"ready", "version":2, "search":true, "repository":true})
-        );
+        assert_eq!(ready["event"], "ready");
+        assert_eq!(ready["version"], 2);
+        let extensions = ready["extensions"].as_array().unwrap();
+        assert!(extensions.iter().any(|key| key == "search"));
+        assert!(extensions.iter().any(|key| key == "repository"));
         engine
     }
     fn send(&mut self, command: Value) -> u64 {

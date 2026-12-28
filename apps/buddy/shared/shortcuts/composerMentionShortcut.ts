@@ -6,8 +6,7 @@ export const DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT = 'Mod+Enter'
 export type ComposerMentionShortcutNotice = 'ime-hotkey' | 'ime-space' | 'window-menu' | 'macos-spotlight'
 
 export function isComposerMentionShortcutAllowed(binding: string): boolean {
-  // Alt+ArrowLeft navigates to the parent directory while the mention list is open.
-  return Boolean(binding) && isKeybinding(binding) && binding !== 'Alt+ArrowLeft'
+  return Boolean(binding) && isKeybinding(binding) && !['Alt+ArrowLeft', 'Alt+ArrowUp', 'Alt+ArrowDown'].includes(binding)
 }
 
 export function resolveComposerMentionShortcut(keybindings: Readonly<Record<string, string>> | undefined): string {

@@ -1,9 +1,11 @@
 import type { HandlerDetails } from 'electron'
 import type { DesktopBrowserChildTab, DesktopBrowserPageIdentity } from '../../../../shared/browser/browserDesktopApi'
+import type { BrowserSessionState } from '../BrowserPageSession'
 import type { BrowserWindowRequest } from '../BrowserSecurityPolicy'
 import { EventEmitter } from 'node:events'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { BrowserPageInteractions } from '../BrowserPageInteractions'
 import { configureSemanticObservation, createFixture } from './browserHostFixture'
 
 const origin = 'https://source.example'
@@ -181,6 +183,57 @@ describe('browser page actions', () => {
       expect(host.downloads.list(state.sessionId)).toEqual([])
     }
     finally { host.dispose() }
+  })
+
+  it('routes only one explicit unnamed same-origin GET popup to an Agent tab, never to a native window', () => {
+    const state = { url, controller: 'agent', controlEpoch: 1, visible: false } as BrowserSessionState
+    const opened: string[] = []
+    const interactions = new BrowserPageInteractions(state, {
+      openWindow: (request, agent) => {
+        if (agent)
+          opened.push(request.url)
+        return { action: 'deny' }
+      },
+    }, () => {})
+    const popup: HandlerDetails = { ...link, url: `${origin}/details`, disposition: 'new-window', features: 'popup' }
+    expect(interactions.open(popup)).toEqual({ action: 'deny' })
+    interactions.beginAction(true)
+    interactions.open(popup)
+    interactions.endAction()
+    interactions.beginAction(false)
+    interactions.armPopup()
+    interactions.open(popup)
+    interactions.endAction()
+    interactions.beginAction(true)
+    interactions.armPopup()
+    interactions.committed()
+    interactions.armPopup()
+    interactions.open(popup)
+    interactions.endAction()
+    expect(opened).toEqual([])
+    for (const request of [
+      { ...popup, url: target },
+      { ...popup, url: 'about:blank' },
+      { ...popup, frameName: 'auth' },
+      { ...popup, postBody: { data: [], contentType: 'text/plain', boundary: '' } },
+    ]) {
+      interactions.beginAction(true)
+      interactions.armPopup()
+      expect(interactions.open(request)).toEqual({ action: 'deny' })
+      expect(interactions.outcome).toMatchObject({ kind: 'blocked', reason: 'popup-blocked' })
+      interactions.endAction()
+    }
+    interactions.beginAction(true)
+    interactions.armPopup()
+    state.controlEpoch++
+    interactions.open(popup)
+    expect(opened).toEqual([])
+    interactions.beginAction(true)
+    interactions.armPopup()
+    expect(interactions.open(popup)).toEqual({ action: 'deny' })
+    interactions.armPopup()
+    interactions.open(popup)
+    expect(opened).toEqual([popup.url])
   })
 
   it('authorizes an Agent child independently and rejects traffic after its turn ends', async () => {

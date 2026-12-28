@@ -32,13 +32,13 @@ internal class ComposerAttachmentWork(
         if (draft == null) return emptyList()
         val ids = draft.value.getJSONObject("content").panelIds()
         val editable = !store.hasPendingDraftCommand(draft)
-        val attached = boundItems(draft.partition, draft.scope, draft.value.optString("inputId"), ids, editable)
+        val attached = boundItems(draft.partition, draft.scope, draft.value.optString("inputId"), ids, editable, draft)
         return attached + store.pendingAttachments(draft, transfers).map { record ->
             pendingAttachmentItem(record, editable, online, record.getString("id") in active)
         }
     }
 
-    fun boundItems(partition: String, scope: String, inputId: String, ids: List<String>, editable: Boolean): List<MobileAttachmentItem> {
+    fun boundItems(partition: String, scope: String, inputId: String, ids: List<String>, editable: Boolean, draft: LocalDraft? = null): List<MobileAttachmentItem> {
         if (ids.isEmpty()) return emptyList()
         val records = transfers.list(partition).filter { record ->
             val state = record.optString("state")
@@ -48,7 +48,7 @@ internal class ComposerAttachmentWork(
         }
         return ids.map { id ->
             val record = records.singleOrNull { it.optString("resourceId") == id }
-            val file = record?.optJSONObject("file")
+            val file = record?.optJSONObject("file") ?: draft?.historyResource(id)
             MobileAttachmentItem(id, file?.optString("name")?.takeIf(String::isNotBlank) ?: mobileText(R.string.mobile_file_attached),
                 file?.optString("mimeType").orEmpty(), mobileText(R.string.mobile_ready), editable, file = record?.let(InputFile::from))
         }

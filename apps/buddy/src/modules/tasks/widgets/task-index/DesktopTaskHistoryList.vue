@@ -165,6 +165,7 @@ async function loadMore(row: Extract<TaskHistoryRow, { kind: 'more' }>, event: M
               :dragging="controller.draggedPinnedItemKey.value === item.pinKey"
               :drop-position="item.pinnedTopLevel ? controller.getPinnedDropPosition(item.pinKey) : undefined"
               :expanded="controller.isSpaceExpanded(item.space.id)"
+              :show-unread="item.showUnread"
               :language="language"
               :pin-mode="item.pinnedTopLevel ? 'unpin' : 'pin'"
               :activity="controller.spaceActivities.value.get(item.space.id)"

@@ -26,7 +26,7 @@ export function useComposerContextOptions(options: ComposerContextOptions) {
   onScopeDispose(() => {
     scopeVersion += 1
   })
-  async function listContextOptions(fileQuery: string | null, deepSearch = false, sessionScope?: ChatComposerSessionScope): Promise<ChatComposerContextOptions> {
+  async function listContextOptions(fileQuery: string | null, deepSearch = false, sessionScope?: ChatComposerSessionScope, entryKind?: 'file' | 'directory'): Promise<ChatComposerContextOptions> {
     const current = scopeVersion
     const spaceId = options.spaceId.value
     const request = {
@@ -35,13 +35,14 @@ export function useComposerContextOptions(options: ComposerContextOptions) {
       draftId: options.draftId.value,
       query: fileQuery ?? '',
       deepSearch,
+      ...(entryKind ? { entryKind } : {}),
       spaceId,
     }
     const [catalog, sources, sessions, buddies] = await Promise.all([
       fileQuery === null ? options.listSkills(spaceId, true) : null,
       fileQuery === null || sessionScope ? null : options.listSources(request),
-      fileQuery === null ? [] : options.sessionOptions?.(fileQuery, sessionScope) ?? [],
-      fileQuery === null || sessionScope ? null : options.listBuddies(),
+      fileQuery === null || entryKind ? [] : options.sessionOptions?.(fileQuery, sessionScope) ?? [],
+      fileQuery === null || sessionScope || entryKind ? null : options.listBuddies(),
     ])
     if (current !== scopeVersion)
       return { files: [], skills: [] }

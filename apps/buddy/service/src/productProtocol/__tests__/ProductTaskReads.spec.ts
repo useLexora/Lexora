@@ -55,6 +55,31 @@ describe('product task reads', () => {
     expect(queries.turnMessage('window', 'branch-window', 'window-19')).toMatchObject({ body: { kind: 'text', text: big.text } })
   })
 
+  it('keeps message resources in their own read snapshot and rechecks live content and visibility', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'lexora-resource-read-'))
+    directories.push(directory)
+    const database = openBuddyMigrationCandidate({ databasePath: join(directory, 'buddy.sqlite3') })
+    databases.push(database)
+    database.exec('UPDATE storage_profile SET authority = \'sqlite\', migration_state = \'ready\'')
+    seedSqliteRun(database, 'resource-run')
+    const queries = new ProductQueries(database, 'desktop-local', 'instance')
+    const resourceId = 'message:input-resource-run'
+    const initial = queries.views.document(resourceId)!
+    const snapshot = queries.openSnapshot('taskIndex', (frozen) => {
+      database.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(JSON.stringify({ text: '更新' }), 'input-resource-run')
+      const updated = queries.views.document(resourceId)!
+      expect(updated.bytes.toString()).toBe('更新')
+      expect(updated.revision).not.toBe(initial.revision)
+      expect(queries.read('resources.get', { resourceId })).toMatchObject({ revision: updated.revision, sizeBytes: '6' })
+      database.prepare('UPDATE conversations SET deleted_at = ? WHERE id = ?').run('2026-11-01T00:00:00.000Z', 'task-1')
+      expect(queries.read('resources.get', { resourceId })).toBeNull()
+      expect(queries.views.document(resourceId)).toBeNull()
+      expect(frozen.views.document(resourceId)).toEqual(initial)
+      expect(frozen.views.resource(resourceId)).toMatchObject({ revision: initial.revision })
+    })
+    snapshot.close()
+  })
+
   it('keeps batched summaries pinned to one SQLite snapshot across pages', () => {
     const directory = mkdtempSync(join(tmpdir(), 'lexora-task-read-'))
     directories.push(directory)

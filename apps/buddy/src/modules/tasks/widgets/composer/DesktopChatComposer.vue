@@ -9,6 +9,7 @@ import type { ChatComposerSubmitPayload, ChatPromptContextOption } from '@/modul
 import type { WorkbenchMenuSelection } from '@/shared/ui/contributions/workbenchUiContext'
 import { getBuddyUserContentActorReferences } from '@buddy-shared/conversation/buddyUserContent'
 import { DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { formatKeybinding } from '@buddy-shared/shortcuts/keybinding'
 import { EditorContent } from '@tiptap/vue-3'
 import { useEventListener } from '@vueuse/core'
 import { computed, shallowRef, toRef, useTemplateRef, watch } from 'vue'
@@ -52,6 +53,9 @@ defineSlots<{
 }>()
 
 const deepSearch = defineModel<boolean>('deepSearch', { required: true })
+const mentionPlatform = computed(() => props.mentionPlatform ?? 'linux')
+const mentionMultiSelectShortcut = computed(() => props.mentionMultiSelectShortcut ?? DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT)
+const mentionShortcutLabel = computed(() => formatKeybinding(mentionMultiSelectShortcut.value, mentionPlatform.value))
 
 const { t } = useBuddyI18n(() => props.language)
 const resourceStrip = useTemplateRef('resourceStrip')
@@ -72,6 +76,7 @@ const {
   attachFiles,
   canSubmit,
   isLocalCommand,
+  isComposing,
   closeSuggestions,
   editor,
   isLoadingContext,
@@ -91,6 +96,13 @@ const {
   selectPanelSource: selectPanelResource,
   selectSuggestion,
   selectedSuggestionKeys,
+  toggleMentionSelection,
+  confirmMentionSelection,
+  mentionTab,
+  setMentionTab,
+  mentionFilter,
+  setMentionFilter,
+  isReediting,
   submit,
   sourceOptions,
   suggestions,
@@ -99,7 +111,8 @@ const {
   pasteTextAsAttachment: toRef(props, 'pasteTextAsAttachment'),
   chineseInputTriggers: toRef(props, 'chineseInputTriggers'),
   composerReferenceReedit: toRef(props, 'composerReferenceReedit'),
-  mentionMultiSelectShortcut: computed(() => props.mentionMultiSelectShortcut ?? DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT),
+  mentionMultiSelectShortcut,
+  mentionPlatform,
   deepSearch,
   canSend: computed(() => props.canSend && !speech.busy.value),
   composerContent: toRef(props, 'composerContent'),
@@ -114,12 +127,12 @@ const {
   isRunning: toRef(props, 'isRunning'),
   isSending: toRef(props, 'isSending'),
   language: toRef(props, 'language'),
-  loadContextOptions: (query, deepSearch, scope) => props.loadContextOptions(query, deepSearch, scope),
+  loadContextOptions: (...args) => props.loadContextOptions(...args),
   beginImport: (files, origin) => props.beginImport(files, origin),
   importPastedText: text => props.importPastedText(text),
   restoreHistoryInput: (source, isCurrent) => props.restoreHistoryInput?.(source, isCurrent) ?? Promise.resolve(null),
   readResourceText: id => props.readResourceText(id),
-  selectSource: source => props.selectSource(source),
+  selectSource: (...args) => props.selectSource(...args),
   onSend: payload => emit('send', payload),
   onUpdateContent: (content, value) => emit('updateContent', content, value),
   onLocateResource: resourceId => resourceStrip.value?.highlightResource(resourceId),
@@ -160,7 +173,7 @@ defineExpose({
 
 const sourceMenuOpen = shallowRef(false)
 const suggestionOptions = computed(() => suggestions.value.map(({ option }) => option))
-const chooserVisible = computed(() => !sourceMenuOpen.value && Boolean(
+const chooserVisible = computed(() => !sourceMenuOpen.value && !isComposing.value && Boolean(
   activeTrigger.value && (activeTrigger.value.kind === 'mention' || activeTrigger.value.kind === 'skill' || suggestions.value.length || isLoadingContext.value),
 ))
 const modelInputIssueMessage = computed(() => {
@@ -300,7 +313,10 @@ function captureDraft(): WorkbenchMenuSelection {
             v-model:active-index="activeSuggestionIndex" :language="language" :trigger="activeTrigger"
             :context-options="contextOptions" :suggestion-options="suggestionOptions" :loading="isLoadingContext"
             :context-load-failed="contextLoadFailed" :deep-search="deepSearch" :session-scope="sessionScope" :can-manage-skills="Boolean(manageSkills)"
-            :selected-keys="selectedSuggestionKeys"
+            :selected-keys="selectedSuggestionKeys" :shortcut-label="mentionShortcutLabel"
+            :mention-tab="mentionTab" :mention-filter="mentionFilter" :reediting="isReediting"
+            @change-tab="setMentionTab" @change-filter="setMentionFilter"
+            @toggle-selection="toggleMentionSelection" @confirm-selection="confirmMentionSelection"
             @leave-sessions="leaveSessions" @deep-search-change="deepSearch = $event" @navigate="navigateDirectory"
             @select="selectSuggestion" @manage-skills="manageSkills?.()"
           />

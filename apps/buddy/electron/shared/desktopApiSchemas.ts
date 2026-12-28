@@ -94,6 +94,7 @@ export const lexoraConfigPatchSchema: z.ZodType<LexoraConfigPatch> = z.object({
     featureDiscovery: featureDiscoverySchema.optional(),
     featureAnnouncementsEnabled: z.boolean().optional(),
     onboardingCompleted: z.boolean().optional(),
+    appIconGuideSeen: z.boolean().optional(),
     backgroundCloseNoticeShown: z.boolean().optional(),
     chat: z.object({
       followUpBehavior: z.enum(['queue', 'steer']).optional(),
