@@ -384,8 +384,8 @@ export function spawnLinuxShellSupervisor(target: LinuxShellTarget, cwd: string,
   return spawnRuntime(runtime, bootstrap, args)
 }
 
-export async function searchLinuxDirectory(runtime: PreparedLinuxRuntime, bootstrap: string, root: string, start: string, term: string, deep: boolean, signal?: AbortSignal) {
-  const args = ['search', runtime.release.version, runtime.release.sha256, String(runtime.uid), root, start, deep ? '32' : '1', ...(term ? [term] : [])]
+export async function searchLinuxDirectory(runtime: PreparedLinuxRuntime, bootstrap: string, root: string, start: string, term: string, deep: boolean, signal?: AbortSignal, entryKind?: 'file' | 'directory') {
+  const args = ['search', runtime.release.version, runtime.release.sha256, String(runtime.uid), root, start, deep ? '32' : '1', entryKind ?? 'all', ...(term ? [term] : [])]
   const stdout = await runProbe(runtime, bootstrap, args, signal, 512 * 1024, 20_000)
   return stdout.split('\0').filter(Boolean).map((entry) => {
     const directory = entry.endsWith('/')

@@ -254,19 +254,27 @@ case "$action" in
       esac
       exec "$release/search-tools/rg" "$@" --glob '!**/{.git,.ssh,.gnupg,.aws,.kube,.mozilla,.pi,.codex,.claude,.docker,.local,node_modules}/**' --glob '!**/{.netrc,.npmrc,.pgpass}' -- "$pattern" "$source_name"
     fi
+    kind=all
     if [ "$action" = find ]; then
       pattern=$7
       set -- --glob --exclude .git
       case "$pattern" in */*) set -- "$@" --full-path; pattern="**/${pattern#./}" ;; esac
     else
-      pattern=${8-}
+      kind=$8
+      pattern=${9-}
       set -- --max-depth "$7" --max-results 100 --exclude dist --exclude target --exclude out --fixed-strings --ignore-case
     fi
     case "$start" in
       /) set -- "$@" --exclude /proc --exclude /sys --exclude /dev --exclude /etc/shadow --exclude /etc/gshadow ;;
       /etc) set -- "$@" --exclude /shadow --exclude /gshadow ;;
     esac
-    exec "$release/search-tools/fd" --color=never --type f --type d --print0 --exclude node_modules "$@" -- "$pattern" .
+    case "$kind" in
+      file) set -- "$@" --type f ;;
+      directory) set -- "$@" --type d ;;
+      all) set -- "$@" --type f --type d ;;
+      *) exit 8 ;;
+    esac
+    exec "$release/search-tools/fd" --color=never --print0 --exclude node_modules "$@" -- "$pattern" .
     ;;
   stream)
     verify_release "$release" || fail WORKSPACE_INSTALL_INVALID

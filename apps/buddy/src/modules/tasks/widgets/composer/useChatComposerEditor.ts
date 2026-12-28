@@ -1,5 +1,6 @@
 import type { JSONContent } from '@tiptap/core'
 import type { ChatComposerEditorOptions } from './typing'
+import type { useComposerResourceReedit } from './useComposerResourceReedit'
 import type { BuddyI18nKey } from '@/i18n/buddyI18n'
 import { resolveBuddyQuoteReference } from '@buddy-shared/conversation/buddyInputMaterial'
 import { appendBuddyResourceQuote } from '@buddy-shared/conversation/buddyUserContent'
@@ -11,7 +12,7 @@ import { useEditor } from '@tiptap/vue-3'
 import { computed, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { chatComposerDocumentToUserContent, createChatComposerContentFromText, findChatComposerTrigger, getChatComposerResourceIds, serializeChatComposerContent, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
-import { CHAT_COMPOSER_CLIPBOARD_TYPE, ChatComposerActorReference, ChatComposerDocument, ChatComposerPromptDirective, ChatComposerQuoteReference, ChatComposerResourceClipboard, ChatComposerResourceReference, ChatComposerSessionReference, dispatchComposerEdit, moveChatComposerResourceSelection, replaceChatComposerDocument } from '@/modules/prompt-input/ui'
+import { CHAT_COMPOSER_CLIPBOARD_TYPE, ChatComposerActorReference, ChatComposerDocument, ChatComposerPromptDirective, ChatComposerQuoteReference, ChatComposerResourceClipboard, ChatComposerResourceReference, ChatComposerSessionReference, dispatchComposerEdit, findAdjacentChatComposerResourceReference, moveChatComposerResourceSelection, replaceChatComposerDocument, restoreChatComposerState, skipChatComposerResourceSelection } from '@/modules/prompt-input/ui'
 import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { resolveFileIcon } from '@/shared/ui/file-icon'
 import { readReferenceClipboard } from '@/shared/ui/selection/referenceClipboard'
@@ -20,8 +21,9 @@ import { shouldAttachPastedText } from '../../model/composer/pastedText'
 import { inputMaterialLabel } from '../../model/materials/inputMaterialView'
 import { parseSessionReferenceClipboard } from '../../model/sessionReferenceClipboard'
 import { useChatHistoryPaste } from './useChatHistoryPaste'
+import { composerResourcePath } from './useComposerResourceReedit'
 
-export function useChatComposerEditor(options: ChatComposerEditorOptions) {
+export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit: ReturnType<typeof useComposerResourceReedit>) {
   const { t } = useBuddyI18n(options.language)
   const contentJSON = shallowRef(resolveComposerContent(options.composerContent.value, options.draft.value))
   const serializedContent = computed(() => serializeChatComposerContent(contentJSON.value))
@@ -36,7 +38,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
   watch([options.draftId, options.editorKey], () => {
     pasteIssue.value = null
   }, { flush: 'sync' })
-  let isComposing = false
+  const isComposing = shallowRef(false)
   let isHydrating = false
 
   const { ownerDocument } = useContentWindowScope()
@@ -47,7 +49,10 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
       Extension.create({
         name: 'composerInputGuard',
         addProseMirrorPlugins: () => [new Plugin({
-          filterTransaction: transaction => !options.isSending.value || isHydrating || !transaction.docChanged,
+          filterTransaction(transaction) {
+            reedit.isolate(transaction)
+            return !options.isSending.value || isHydrating || !transaction.docChanged
+          },
         })],
       }),
       StarterKit.configure({
@@ -71,7 +76,8 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
       ChatComposerDocument,
       ChatComposerResourceReference.configure({
         resourcePresentation: (id) => {
-          const name = resourceById.value.get(id)?.name ?? 'file'
+          const resource = resourceById.value.get(id)
+          const name = resource?.name ?? 'file'
           const imageLabel = imageLabels.value.get(id)
           const iconName = resolveFileIcon(name)
           return {
@@ -80,6 +86,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
             isImage: Boolean(imageLabel),
             label: imageLabel ?? `@${name}`,
             text: imageLabel ?? `@${name}`,
+            title: resource && composerResourcePath(resource, options.isLinuxWorkspace?.value),
           }
         },
       }),
@@ -114,28 +121,53 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
         return false
       },
       handleDOMEvents: {
-        beforeinput: blockPendingInput,
+        beforeinput: (view, event) => {
+          if (reedit.current && (event.inputType === 'historyUndo' || event.inputType === 'historyRedo')) {
+            event.preventDefault()
+            reedit.cancel()
+            return true
+          }
+          return blockPendingInput(view, event)
+        },
         paste: (view, event) => {
           if (blockPendingInput(view, event))
             return true
           if (!view.editable || view.composing)
             return false
+          if (reedit.current) {
+            event.preventDefault()
+            const text = event.clipboardData?.getData('text/plain')
+            if (text && !/[\r\n]/u.test(text))
+              view.dispatch(view.state.tr.insertText(text))
+            return true
+          }
           return handleEditorPaste(event)
         },
-        drop: blockPendingInput,
+        drop: (view, event) => {
+          reedit.cancel()
+          return blockPendingInput(view, event)
+        },
         compositionend: () => {
-          isComposing = false
+          isComposing.value = false
           queueMicrotask(refreshActiveTrigger)
           return false
         },
         compositionstart: () => {
-          isComposing = true
-          options.onTrigger(null)
+          isComposing.value = true
           return false
         },
       },
     },
-    onBlur: () => { options.onTrigger(null) },
+    onBlur: () => {
+      isComposing.value = false
+      options.onTrigger(null)
+      reedit.cancel()
+    },
+    onTransaction: ({ transaction }) => {
+      reedit.track(transaction)
+      if (reedit.current && transaction.docChanged)
+        refreshActiveTrigger()
+    },
     onFocus: refreshActiveTrigger,
     onSelectionUpdate: refreshActiveTrigger,
     onUpdate: ({ editor }) => {
@@ -155,6 +187,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
     const current = editor.value
     if (!current)
       return
+    reedit.cancel()
     const version = ++migration
     if (!surface) {
       surface = current.view.dom.parentElement
@@ -174,6 +207,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
       current.view.updateState(current.state)
   })
   watch(() => [...options.rejectedResourceIds()], () => {
+    reedit.cancel()
     const current = editor.value
     if (current)
       current.view.dispatch(current.state.tr)
@@ -190,6 +224,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
         return
       }
 
+      reedit.cancel()
       const nextContent = resolveComposerContent(composerContent, draft)
       const current = editor.value
       if (current) {
@@ -222,9 +257,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
             .setDocAttribute('sessionReferences', document.attrs.sessionReferences)
           if (reset) {
             const nextState = EditorState.create({ doc: document, plugins: current.state.plugins })
-            current.emit('beforeTransaction', { editor: current, transaction, nextState })
-            current.view.updateState(nextState)
-            current.emit('transaction', { editor: current, transaction, appendedTransactions: [] })
+            restoreChatComposerState(current, nextState, transaction)
           }
           else if (isQuoteInsertion(current.getJSON(), nextContent)) {
             replaceChatComposerDocument(current, chatComposerDocumentToUserContent(nextContent))
@@ -249,6 +282,8 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
   }
 
   function handleEditorKeydown(event: KeyboardEvent) {
+    if (isComposing.value || event.isComposing || event.keyCode === 229)
+      return false
     if (options.isSending.value) {
       if (event.key === 'Enter') {
         event.preventDefault()
@@ -256,10 +291,18 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
       }
       return false
     }
+    if (reedit.handleKeydown(event))
+      return true
+    const selection = editor.value?.state.selection
     if (options.onSuggestionKeydown(event))
       return true
+    if (reedit.current) {
+      if (event.key !== 'Enter')
+        return false
+      event.preventDefault()
+      return true
+    }
 
-    const selection = editor.value?.state.selection
     if (selection instanceof NodeSelection && selection.node.type.name === 'chatResourceReference' && shouldSubmitChatComposerKey(event)) {
       event.preventDefault()
       options.onLocateResource?.(selection.node.attrs.resourceId)
@@ -274,19 +317,32 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
     if (
       (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
       && !event.altKey
-      && !event.ctrlKey
-      && !event.metaKey
       && !event.shiftKey
-      && moveChatComposerResourceSelection(
-        editor.value!,
-        event.key === 'ArrowLeft' ? -1 : 1,
-      )
+      && editor.value
     ) {
-      event.preventDefault()
-      return true
+      const direction = event.key === 'ArrowLeft' ? -1 as const : 1 as const
+      if (event.ctrlKey || event.metaKey) {
+        if (skipChatComposerResourceSelection(editor.value, direction)) {
+          event.preventDefault()
+          return true
+        }
+      }
+      else {
+        if (options.composerReferenceReedit?.value && !historyPaste.pending.value) {
+          const adjacent = findAdjacentChatComposerResourceReference(editor.value, direction)
+          if (adjacent && reedit.start(editor.value, adjacent.resourceId, adjacent.position)) {
+            event.preventDefault()
+            return true
+          }
+        }
+        if (moveChatComposerResourceSelection(editor.value, direction)) {
+          event.preventDefault()
+          return true
+        }
+      }
     }
 
-    if (event.key === 'Enter' && event.shiftKey && !event.isComposing) {
+    if (event.key === 'Enter' && event.shiftKey) {
       event.preventDefault()
       editor.value?.chain().focus().setHardBreak().scrollIntoView().run()
       return true
@@ -350,11 +406,12 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
   watch(options.chineseInputTriggers, refreshActiveTrigger)
 
   function refreshActiveTrigger() {
+    if (isComposing.value)
+      return
     const currentEditor = editor.value
     if (
       !currentEditor
       || options.isSending.value
-      || isComposing
       || !currentEditor.isFocused
       || !currentEditor.state.selection.empty
     ) {
@@ -362,6 +419,10 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
       return
     }
 
+    if (reedit.current) {
+      options.onTrigger(reedit.trigger())
+      return
+    }
     const { from } = currentEditor.state.selection
     options.onTrigger(findChatComposerTrigger(
       currentEditor.state.doc.textBetween(0, from, '\n', '\n'),
@@ -369,7 +430,11 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
     ))
   }
 
-  return { contentJSON, editor, imageLabels, serializedContent, pasteIssueMessage, historyPastePending: historyPaste.pending }
+  function showAttachmentIssue(issue: 'desktop.chat.attachmentLimit' | 'desktop.chat.attachmentImportFailed') {
+    pasteIssue.value = issue
+  }
+
+  return { contentJSON, editor, imageLabels, isComposing, serializedContent, pasteIssueMessage, showAttachmentIssue, historyPastePending: historyPaste.pending }
 }
 
 function resolveComposerContent(

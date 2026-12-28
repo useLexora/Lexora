@@ -215,8 +215,8 @@ export class ComposerResourceService {
     const parsed = buddyComposerSourceListSchema.parse(input)
     const scope = this.#resolveScope(parsed)
     const [directorySources, conversationFiles] = await Promise.all([
-      this.#directories.list(scope, parsed.draftId, parsed.query, parsed.deepSearch ?? false, parsed.directoryOnly),
-      parsed.directoryOnly ? [] : this.#listConversationSources(scope, parsed.query),
+      this.#directories.list(scope, parsed),
+      parsed.directoryOnly ? [] : this.#listConversationSources(scope, parsed),
     ])
     return { ...directorySources, files: [...directorySources.files.slice(0, 64), ...conversationFiles] }
   }
@@ -391,7 +391,7 @@ export class ComposerResourceService {
     return { branchId: input.branchId, conversationId: conversation.id, spaceId: conversation.spaceId }
   }
 
-  async #listConversationSources(scope: ComposerSourceScope, query: string): Promise<BuddyComposerSourceOption[]> {
+  async #listConversationSources(scope: ComposerSourceScope, input: BuddyComposerSourceList): Promise<BuddyComposerSourceOption[]> {
     if (!scope.conversationId || !scope.branchId)
       return []
     return conversationComposerSources({
@@ -399,7 +399,7 @@ export class ComposerResourceService {
       attachments: this.#attachments,
       publications: this.#publications,
       artifacts: this.#artifacts,
-    }, scope.conversationId, scope.branchId, scope.spaceId, query)
+    }, scope.conversationId, scope.branchId, scope.spaceId, input)
   }
 
   async #resolveSource(source: BuddyComposerSource): Promise<{

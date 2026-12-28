@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -7,8 +7,9 @@ import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { expect, it, vi } from 'vitest'
 import { REPOSITORY_URL } from '../../../shared/releases/repository'
 import { workspaceRuntimeArtifactName } from '../../../shared/releases/workspaceRuntime'
+import { resolveBuddySearchToolsDirectory } from '../../process/serviceEnvironment'
 import bootstrap from '../workspace-runtime.sh?raw'
-import { inspectLinuxInstallation, prepareReleasedLinuxRuntime } from '../workspaceRuntime'
+import { inspectLinuxInstallation, prepareReleasedLinuxRuntime, searchLinuxDirectory } from '../workspaceRuntime'
 import { cachedRuntime, inspectWorkspaceRuntimeCache } from '../workspaceRuntimeCache'
 import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from '../workspaceRuntimeDownload'
 
@@ -25,7 +26,7 @@ async function offline(): Promise<never> {
   throw new Error('Unexpected network access')
 }
 
-it.skipIf(process.platform !== 'linux')('discovers only eligible installations and falls back by protocol without a cache or network', async () => {
+async function runtimeFixture() {
   const home = await realpath(await createTemporaryDirectory('runtime-install-'))
   const workspace = { distributionId: randomUUID(), distributionName: home, uid: userInfo().uid, user: userInfo().username, home }
   const options = { workspace, directory: join(home, 'missing'), bootstrap, version, signal: AbortSignal.timeout(10000), get: offline }
@@ -40,6 +41,30 @@ it.skipIf(process.platform !== 'linux')('discovers only eligible installations a
     await writeFile(join(root, 'lexora-buddy-file-reader'), `#!/bin/sh\necho '{"event":"ready","version":${protocol},"search":true}'\necho '{"id":1,"result":null}'\n`, { mode: 0o700 })
     return root
   }
+  return { home, workspace, options, versions, install }
+}
+
+it.skipIf(process.platform !== 'linux')('filters Linux workspace entries in fd before its search limit', async () => {
+  const { home, options, install } = await runtimeFixture()
+  const installation = await install('a', version, 2)
+  const tools = resolveBuddySearchToolsDirectory({ appPath: join(import.meta.dirname, '../../..'), resourcesPath: '', isPackaged: false })
+  await copyFile(join(tools, 'fd'), join(installation, 'search-tools/fd'))
+  const runtime = await prepareReleasedLinuxRuntime(options)
+  const root = join(home, 'project')
+  await mkdir(root)
+  await Promise.all(Array.from({ length: 101 }, (_, index) => mkdir(join(root, `match-${index}`))))
+  await writeFile(join(root, 'match.txt'), '')
+  const search = (term: string, kind?: 'file' | 'directory') => searchLinuxDirectory(runtime, bootstrap, root, root, term, false, options.signal, kind)
+  expect(await search('', 'file')).toEqual([{ kind: 'file', relativePath: 'match.txt' }])
+  const folders = await search('match', 'directory')
+  expect(folders).toHaveLength(100)
+  expect(folders.every(entry => entry.kind === 'directory')).toBe(true)
+  expect(await search('match.txt', 'directory')).toEqual([])
+  expect(await search('match.txt')).toEqual([{ kind: 'file', relativePath: 'match.txt' }])
+})
+
+it.skipIf(process.platform !== 'linux')('discovers only eligible installations and falls back by protocol without a cache or network', async () => {
+  const { workspace, options, versions, install } = await runtimeFixture()
   const old = await install('a', '1.9.0', 2)
   await install('b', version, 1)
   await install('c', '2.0.1', 2)

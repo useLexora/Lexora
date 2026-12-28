@@ -123,6 +123,7 @@ export const buddyComposerSourceListSchema = z.object({
   query: z.string().trim().max(512),
   deepSearch: z.boolean().optional(),
   directoryOnly: z.boolean().optional(),
+  entryKind: z.enum(['file', 'directory']).optional(),
   spaceId: buddyResourceIdSchema.nullable(),
 }).strict()
 

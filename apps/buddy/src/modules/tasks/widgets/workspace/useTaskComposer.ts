@@ -4,7 +4,7 @@ import type { ChatComposerSubmitPayload } from '@/modules/prompt-input'
 import { computed } from 'vue'
 
 export function useTaskComposer(props: Readonly<TaskComposerHostProps>) {
-  const bindings = computed<Omit<DesktopChatComposerProps, 'pasteTextAsAttachment' | 'chineseInputTriggers'>>(() => {
+  const bindings = computed<Omit<DesktopChatComposerProps, 'pasteTextAsAttachment' | 'chineseInputTriggers' | 'composerReferenceReedit'>>(() => {
     const composer = props.composer
     const execution = props.execution
     return {

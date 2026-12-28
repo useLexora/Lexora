@@ -4,11 +4,14 @@ import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/convers
 import type { LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 import type { ShallowRef } from 'vue'
 import type { RestoreHistoryInput } from '../../../state/composer/restoreHistoryInput'
-import type { ComposerResourceView } from '../../../state/composer/typing'
+import type { ComposerResourcesState, ComposerResourceView } from '../../../state/composer/typing'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload, ChatPromptContextOption } from '@/modules/prompt-input'
 import type { WorkbenchCommandPort } from '@/shared/ui/contributions/workbenchCommands'
+import { BUDDY_ATTACHMENT_COUNT_LIMIT } from '@buddy-shared/conversation/attachmentPolicy'
 import { resourceQuoteText } from '@buddy-shared/conversation/buddyResourceQuoteText'
 import { deferred } from '@buddy-tests/deferred'
+import { undoDepth } from '@tiptap/pm/history'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { EditorContent } from '@tiptap/vue-3'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue'
@@ -38,6 +41,78 @@ function fileOption(name: string): ChatPromptContextOption {
   }
 }
 
+function testSourceId(source: BuddyComposerSource): string | null {
+  if (!('relativePath' in source))
+    return null
+  return source.relativePath === 'a.ts' ? 'res-a' : source.relativePath === 'folder' ? 'res-folder' : source.relativePath === 'b.ts' ? 'res-b' : null
+}
+
+function workspaceView(resourceId: string, name: string, path: string, kind: 'file' | 'directory' = 'file'): ComposerResourceView {
+  const directory = kind === 'directory'
+  const mimeType = directory ? 'inode/directory' : 'text/plain'
+  return {
+    accepted: true,
+    canRetry: false,
+    resource: {
+      draftId: 'draft-1',
+      kind: directory ? 'directory' : 'text',
+      mimeType,
+      name,
+      previewUrl: null,
+      resourceId,
+      sizeBytes: directory ? 0 : 10,
+      source: {
+        workspaceReference: {
+          kind,
+          mimeType,
+          name,
+          path,
+          sizeBytes: directory ? 0 : 10,
+          target: { directoryId: 'dir-1', path: name, revision: 1, spaceId: 'space-1' },
+        },
+      },
+      state: 'ready',
+    },
+  }
+}
+
+function externalView(resourceId: string, name: string, path: string): ComposerResourceView {
+  const localReference = { kind: 'file' as const, mimeType: 'text/plain', name, path, sizeBytes: 10 }
+  return {
+    accepted: true,
+    canRetry: false,
+    resource: {
+      draftId: 'draft-1',
+      kind: 'text',
+      localReference,
+      mimeType: 'text/plain',
+      name,
+      previewUrl: null,
+      resourceId,
+      sizeBytes: 10,
+      source: { localReference },
+      state: 'ready',
+    },
+  }
+}
+
+function workspaceOption(name: string, relativePath: string, entryKind: 'file' | 'directory' = 'file', path = `/work/${relativePath}`): ChatPromptContextOption {
+  return {
+    category: 'space',
+    description: null,
+    entryKind,
+    kind: 'file',
+    label: name,
+    path,
+    source: { bindingId: 'binding-1', relativePath, spaceId: 'space-1' },
+    value: `source:${relativePath}`,
+  }
+}
+
+function contextDirectory() {
+  return { hasMore: false, path: '/work', query: '', status: 'ready' as const, workingDirectory: '/work' }
+}
+
 function skillOption(name: string, description: string): ChatPromptContextOption {
   return {
     description,
@@ -52,13 +127,19 @@ function skillOption(name: string, description: string): ChatPromptContextOption
 async function mountComposer(options: {
   restoreHistoryInput?: RestoreHistoryInput
   loadContextOptions?: (query: string | null, deepSearch?: boolean, scope?: ChatComposerSessionScope) => Promise<ChatComposerContextOptions>
-  selectSource?: (source: BuddyComposerSource) => Promise<string | null>
+  selectSource?: ComposerResourcesState['selectSource']
+  isLinuxWorkspace?: boolean
+  rejectedResourceIds?: ReadonlySet<string>
   model?: LocalRuntimeModelOption
   commands?: WorkbenchCommandPort
+  mentionMultiSelectShortcut?: string
+  composerReferenceReedit?: boolean
   ownerDocument?: ShallowRef<Document>
 } = {}) {
   const deepSearch = shallowRef(false)
   const chineseInputTriggers = shallowRef(false)
+  const composerReferenceReedit = shallowRef(options.composerReferenceReedit ?? false)
+  const mentionMultiSelectShortcut = shallowRef(options.mentionMultiSelectShortcut ?? 'Mod+Enter')
   const canSend = shallowRef(true)
   const content = shallowRef(createChatComposerContentFromText(''))
   const draft = shallowRef('')
@@ -76,9 +157,12 @@ async function mountComposer(options: {
   const component = defineComponent({
     setup() {
       composer = useChatComposer({
+        isLinuxWorkspace: shallowRef(Boolean(options.isLinuxWorkspace)),
         restoreHistoryInput: options.restoreHistoryInput,
         pasteTextAsAttachment: shallowRef(true),
         chineseInputTriggers,
+        composerReferenceReedit,
+        mentionMultiSelectShortcut,
         deepSearch,
         canSend,
         composerContent: content,
@@ -86,7 +170,7 @@ async function mountComposer(options: {
         draftId,
         editorKey,
         resources,
-        rejectedResourceIds: () => new Set(),
+        rejectedResourceIds: () => options.rejectedResourceIds ?? new Set(),
         isRunning: shallowRef(false),
         isSending,
         language: shallowRef('zh-CN'),
@@ -128,8 +212,10 @@ async function mountComposer(options: {
   })
   const editor = composer.editor.value!
   editor.view.setProps({ handleScrollToSelection: () => true })
-  function keydown(key: string, init: KeyboardEventInit = {}) {
+  function keydown(key: string, init: KeyboardEventInit & { keyCode?: number } = {}) {
     const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...init })
+    if (init.keyCode !== undefined)
+      Object.defineProperty(event, 'keyCode', { value: init.keyCode })
     editor.view.dom.dispatchEvent(event)
     return event
   }
@@ -139,7 +225,7 @@ async function mountComposer(options: {
     editor.view.dom.dispatchEvent(event)
     return event
   }
-  return { root, deepSearch, chineseInputTriggers, canSend, composer, content, draft, draftId, editorKey, isSending, editor, keydown, paste, resources, selectedEffort, selectedServiceTier, sent, sentPayloads }
+  return { root, deepSearch, chineseInputTriggers, composerReferenceReedit, mentionMultiSelectShortcut, canSend, composer, content, draft, draftId, editorKey, isSending, editor, keydown, paste, resources, selectedEffort, selectedServiceTier, sent, sentPayloads }
 }
 
 describe('chat composer editing', () => {
@@ -690,9 +776,13 @@ describe('chat composer editing', () => {
     flow.editor.commands.insertContent('@doc')
     await nextTick()
     flow.keydown('ArrowDown')
+    flow.keydown('Enter', { ctrlKey: true, code: 'Enter' })
     await waiting.promise
     expect(flow.composer.activeSuggestionIndex.value).toBe(2)
+    flow.keydown('ArrowUp', { shiftKey: true })
+    expect([...flow.composer.selectedSuggestionKeys.value]).toEqual(['file:doc1:doc1', 'file:doc2:doc2'])
     flow.editor.commands.insertContent('s')
+    expect(flow.composer.selectedSuggestionKeys.value.size).toBe(0)
     await nextTick()
     next.resolve({ files: [fileOption('doc3')], skills: [] })
     await nextTick()
@@ -798,6 +888,205 @@ describe('chat composer editing', () => {
     await expect.poll(() => getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['folder-resource'])
     expect(flow.sent).toEqual([])
   })
+
+  it('checks directories and files with Ctrl+Space and inserts the checked set on Enter', async () => {
+    const folder = { ...fileOption('folder'), path: '/workspace/folder', entryKind: 'directory' as const }
+    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [fileOption('a.ts'), folder, fileOption('b.ts')], skills: [] }), selectSource: async source => testSourceId(source), mentionMultiSelectShortcut: 'Mod+Space' })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('@')
+    await expect.poll(() => flow.composer.suggestions.value.map(({ option }) => option.label)).toEqual(['a.ts', 'folder', 'b.ts'])
+
+    expect(flow.keydown(' ', { ctrlKey: true, code: 'Space' }).defaultPrevented).toBe(true)
+    expect([...flow.composer.selectedSuggestionKeys.value]).toEqual(['file:a.ts:a.ts'])
+    flow.keydown('ArrowDown')
+    flow.keydown(' ', { ctrlKey: true, code: 'Space' })
+    expect([...flow.composer.selectedSuggestionKeys.value]).toEqual(['file:a.ts:a.ts', 'file:folder:/workspace/folder'])
+    flow.keydown('Enter')
+    await expect.poll(() => getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-a', 'res-folder'])
+    expect(flow.composer.selectedSuggestionKeys.value.size).toBe(0)
+    expect(flow.sent).toEqual([])
+  })
+
+  it('keeps the entire selection out of the draft on failure, then inserts and undoes it as a unit', async () => {
+    const batches: [string | undefined, readonly string[] | undefined][] = []
+    const second = deferred<string | null>()
+    const flow = await mountComposer({
+      loadContextOptions: async () => ({ files: [fileOption('a.ts'), fileOption('b.ts')], skills: [] }),
+      selectSource: async (source, draftId, pending) => {
+        batches.push([draftId, pending])
+        return batches.length === 2 ? second.promise : testSourceId(source)
+      },
+    })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('read @')
+    const original = flow.content.value
+    await expect.poll(() => flow.composer.suggestions.value.length).toBe(2)
+    flow.keydown('ArrowDown', { shiftKey: true })
+    flow.keydown('Enter')
+    await expect.poll(() => batches).toEqual([['draft-1', []], ['draft-1', ['res-a']]])
+    expect(flow.content.value).toBe(original)
+    flow.keydown('Enter')
+    expect(flow.sent).toEqual([])
+    second.resolve(null)
+    await expect.poll(() => flow.composer.suggestions.value.length).toBe(2)
+    expect(flow.content.value).toBe(original)
+    expect(flow.editor.getText()).toBe('read @')
+    for (const { option } of flow.composer.suggestions.value)
+      flow.composer.toggleMentionSelection(option)
+    flow.composer.confirmMentionSelection()
+    await expect.poll(() => getChatComposerResourceIds(flow.content.value)).toEqual(['res-a', 'res-b'])
+    expect(flow.editor.commands.undo()).toBe(true)
+    expect(flow.editor.getText()).toBe('read @')
+    expect(getChatComposerResourceIds(flow.content.value)).toEqual([])
+    expect(flow.editor.commands.redo()).toBe(true)
+    expect(getChatComposerResourceIds(flow.content.value)).toEqual(['res-a', 'res-b'])
+  })
+
+  it.each(['editorKey', 'draftId'] as const)('abandons a batch after a round trip through another %s', async (field) => {
+    const last = deferred<string | null>()
+    const files = [fileOption('a.ts'), fileOption('b.ts')]
+    const requested: string[] = []
+    const flow = await mountComposer({
+      loadContextOptions: async () => ({ files, skills: [] }),
+      selectSource: async (source) => {
+        const id = testSourceId(source)!
+        requested.push(id)
+        return id === 'res-b' ? last.promise : id
+      },
+    })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('read @')
+    await expect.poll(() => flow.composer.suggestions.value.length).toBe(2)
+    flow.keydown('ArrowDown', { shiftKey: true })
+    flow.keydown('Enter')
+    await expect.poll(() => requested).toEqual(['res-a', 'res-b'])
+    const original = flow[field].value
+    flow[field].value = 'other'
+    flow[field].value = original
+    last.resolve('res-b')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(flow.editor.getText()).toBe('read @')
+    expect(getChatComposerResourceIds(flow.content.value)).toEqual([])
+  })
+
+  it('checks the combined attachment limit before committing a multi-selection', async () => {
+    const flow = await mountComposer({
+      loadContextOptions: async () => ({ files: [fileOption('a.ts'), fileOption('b.ts')], skills: [] }),
+      selectSource: async source => testSourceId(source),
+    })
+    flow.editor.view.dom.focus()
+    const initial = Array.from({ length: BUDDY_ATTACHMENT_COUNT_LIMIT - 1 }, (_, i) => `existing-${i}`)
+    insertChatComposerResources(flow.editor, initial, 'panel')
+    flow.editor.commands.insertContent('read @')
+    await expect.poll(() => flow.composer.suggestions.value.length).toBe(2)
+    flow.keydown('ArrowDown', { shiftKey: true })
+    flow.keydown('Enter')
+    await expect.poll(() => flow.composer.pasteIssueMessage.value).toContain(String(BUDDY_ATTACHMENT_COUNT_LIMIT))
+    expect(getChatComposerResourceIds(flow.content.value)).toEqual(initial)
+    expect(flow.editor.getText()).toBe('read @')
+  })
+
+  it('rejects a whole batch if a resolved ID would be removed by the editor guard', async () => {
+    const flow = await mountComposer({
+      loadContextOptions: async () => ({ files: [fileOption('a.ts'), fileOption('b.ts')], skills: [] }),
+      rejectedResourceIds: new Set(['res-b']),
+      selectSource: async source => testSourceId(source),
+    })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('read @')
+    const original = flow.content.value
+    await expect.poll(() => flow.composer.suggestions.value.length).toBe(2)
+    flow.keydown('ArrowDown', { shiftKey: true })
+    flow.keydown('Enter')
+    await expect.poll(() => flow.composer.pasteIssueMessage.value).toBeTruthy()
+    expect(flow.content.value).toBe(original)
+    expect(flow.editor.getText()).toBe('read @')
+  })
+
+  it('keeps the selected tab and filter through IME input and leaves plain arrows and spaces to the editor', async () => {
+    const flow = await mountComposer()
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('@')
+    expect(flow.keydown('ArrowRight').defaultPrevented).toBe(false)
+    expect(flow.keydown('ArrowUp', { altKey: true }).defaultPrevented).toBe(true)
+    expect(flow.composer.mentionTab.value).toBe('quotes')
+    expect(flow.keydown('ArrowDown', { altKey: true, keyCode: 229 }).defaultPrevented).toBe(false)
+    expect(flow.composer.mentionTab.value).toBe('quotes')
+    flow.composer.setMentionFilter('directory')
+    flow.editor.view.dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    flow.editor.commands.insertContent('文档')
+    expect(flow.composer.isComposing.value).toBe(true)
+    expect(flow.keydown('ArrowUp', { altKey: true, isComposing: true }).defaultPrevented).toBe(false)
+    flow.editor.view.dom.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    await nextTick()
+    expect(flow.composer.isComposing.value).toBe(false)
+    expect(flow.composer.activeTrigger.value?.query).toBe('文档')
+    expect(flow.composer.mentionTab.value).toBe('files')
+    expect(flow.composer.mentionFilter.value).toBe('directory')
+    expect(flow.keydown(' ', { code: 'Space' }).defaultPrevented).toBe(false)
+    flow.keydown('ArrowDown', { altKey: true })
+    expect(flow.composer.mentionTab.value).toBe('actors')
+    expect(flow.editor.getText()).toBe('@文档')
+  })
+
+  it('does not switch tabs when the mention caret is in the middle of a text node', async () => {
+    const flow = await mountComposer()
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('@suffix')
+    flow.editor.commands.setTextSelection(2)
+    expect(flow.composer.activeTrigger.value).toEqual({ kind: 'mention', query: '' })
+    expect(flow.keydown('ArrowRight').defaultPrevented).toBe(false)
+    expect(flow.composer.mentionTab.value).toBe('all')
+  })
+
+  it('leaves composition shortcuts and keyCode 229 to the IME', async () => {
+    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [fileOption('a.ts'), fileOption('b.ts')], skills: [] }), selectSource: async source => testSourceId(source), mentionMultiSelectShortcut: 'Mod+Space' })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('@')
+    await expect.poll(() => flow.composer.suggestions.value.map(({ option }) => option.label)).toEqual(['a.ts', 'b.ts'])
+
+    expect(flow.keydown(' ', { ctrlKey: true, code: 'Space', keyCode: 229 }).defaultPrevented).toBe(false)
+    expect(flow.keydown('Process', { ctrlKey: true, code: 'Space', keyCode: 229, isComposing: true }).defaultPrevented).toBe(false)
+    expect(flow.composer.selectedSuggestionKeys.value.size).toBe(0)
+    expect(flow.sent).toEqual([])
+  })
+
+  it('toggles with a custom shortcut and no longer reacts to Ctrl+Space', async () => {
+    const folder = { ...fileOption('folder'), path: '/workspace/folder', entryKind: 'directory' as const }
+    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [fileOption('a.ts'), folder], skills: [] }), selectSource: async source => testSourceId(source), mentionMultiSelectShortcut: 'Mod+Enter' })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('@')
+    await expect.poll(() => flow.composer.suggestions.value.map(({ option }) => option.label)).toEqual(['a.ts', 'folder'])
+
+    expect(flow.keydown(' ', { ctrlKey: true, code: 'Space' }).defaultPrevented).toBe(false)
+    expect(flow.composer.selectedSuggestionKeys.value.size).toBe(0)
+    expect(flow.keydown('Enter', { ctrlKey: true, code: 'Enter' }).defaultPrevented).toBe(true)
+    expect([...flow.composer.selectedSuggestionKeys.value]).toEqual(['file:a.ts:a.ts'])
+    flow.keydown('ArrowDown')
+    expect(flow.keydown('Process', { ctrlKey: true, code: 'Enter', keyCode: 229, isComposing: true }).defaultPrevented).toBe(false)
+    expect([...flow.composer.selectedSuggestionKeys.value]).toEqual(['file:a.ts:a.ts'])
+    flow.keydown('Enter', { ctrlKey: true, code: 'Enter' })
+    expect([...flow.composer.selectedSuggestionKeys.value]).toEqual(['file:a.ts:a.ts', 'file:folder:/workspace/folder'])
+    flow.keydown('Enter')
+    await expect.poll(() => getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-a', 'res-folder'])
+    expect(flow.composer.selectedSuggestionKeys.value.size).toBe(0)
+  })
+
+  it('includes directories in Shift+Arrow ranges and inserts them with the range', async () => {
+    const folder = { ...fileOption('folder'), path: '/workspace/folder', entryKind: 'directory' as const }
+    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [fileOption('a.ts'), folder, fileOption('b.ts')], skills: [] }), selectSource: async source => testSourceId(source) })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('@')
+    await expect.poll(() => flow.composer.suggestions.value.map(({ option }) => option.label)).toEqual(['a.ts', 'folder', 'b.ts'])
+
+    flow.keydown('ArrowDown', { shiftKey: true })
+    flow.keydown('ArrowDown', { shiftKey: true })
+    expect([...flow.composer.selectedSuggestionKeys.value]).toEqual(['file:a.ts:a.ts', 'file:folder:/workspace/folder', 'file:b.ts:b.ts'])
+    flow.keydown('Enter')
+    await expect.poll(() => getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-a', 'res-folder', 'res-b'])
+    expect(flow.sent).toEqual([])
+  })
+
   it('retains unsupported saved model settings and blocks submission until the user selects supported values', async () => {
     const flow = await mountComposer({
       model: {
@@ -1122,4 +1411,423 @@ it('browses session groups with Tab, returns with Alt Left, and inserts a refere
   expect(flow.editor.getText()).toBe('参考 @订单讨论 的决定继续。')
   expect(chatComposerDocumentToUserContent(flow.editor.getJSON()).sessionReferences).toEqual([reference.sessionReference])
   expect(flow.sentPayloads).toEqual([])
+})
+
+describe('composer reference chip arrow re-edit', () => {
+  async function openReedit(selectSource?: ComposerResourcesState['selectSource']) {
+    const flow = await mountComposer({
+      composerReferenceReedit: true,
+      loadContextOptions: async () => ({ directory: contextDirectory(), files: [workspaceOption('next.ts', 'next.ts')], skills: [] }),
+      selectSource,
+    })
+    flow.resources.value = [workspaceView('original', 'notes.txt', '/work/docs/notes.txt')]
+    flow.editor.view.dom.focus()
+    await flow.composer.loadContextOptions('')
+    flow.editor.commands.insertContent('read ')
+    insertChatComposerResources(flow.editor, ['original'], 'inline')
+    const saved = flow.content.value
+    const depth = undoDepth(flow.editor.state)
+    flow.keydown('ArrowLeft')
+    expect(flow.editor.getText()).toBe('read @docs/notes.txt')
+    flow.editor.commands.insertContent('x')
+    expect(flow.editor.getText()).toBe('read @docs/notes.txtx')
+    expect(flow.content.value).toBe(saved)
+    expect(undoDepth(flow.editor.state)).toBe(depth)
+    return { ...flow, saved, depth }
+  }
+
+  it.each(['Escape', 'blur', 'undo', 'shortcut', 'beforeinput', 'delete'] as const)('restores the original reference and history after %s', async (action) => {
+    const flow = await openReedit()
+    flow.composer.submit()
+    if (action === 'blur') {
+      flow.editor.view.dom.blur()
+    }
+    else if (action === 'shortcut') {
+      flow.keydown('z', { ctrlKey: true, code: 'KeyZ' })
+    }
+    else if (action === 'undo') {
+      flow.editor.commands.undo()
+    }
+    else if (action === 'beforeinput') {
+      flow.editor.view.dom.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', cancelable: true }))
+    }
+    else {
+      if (action === 'delete') {
+        flow.editor.commands.deleteRange({ from: 6, to: flow.editor.state.selection.to })
+        expect(flow.content.value).toBe(flow.saved)
+        flow.keydown('Enter')
+      }
+      flow.keydown('Escape')
+    }
+    expect(flow.sent).toEqual([])
+    expect(flow.composer.isReediting.value).toBe(false)
+    expect(flow.editor.getText()).toBe('read @notes.txt')
+    expect(flow.content.value).toBe(flow.saved)
+    expect(undoDepth(flow.editor.state)).toBe(flow.depth)
+    expect(flow.editor.commands.undo()).toBe(true)
+    expect(flow.editor.getText()).toBe('read ')
+    expect(flow.editor.commands.redo()).toBe(true)
+    expect(getChatComposerResourceIds(flow.content.value)).toEqual(['original'])
+  })
+
+  it.each(['failure', 'cancel', 'draft'] as const)('does not lose or retarget the pending replacement on %s', async (action) => {
+    const pending = deferred<string | null>()
+    const flow = await openReedit(() => pending.promise)
+    flow.composer.selectSuggestion(workspaceOption('next.ts', 'next.ts'))
+    flow.composer.submit()
+    expect(flow.sent).toEqual([])
+    expect(flow.content.value).toBe(flow.saved)
+    if (action === 'cancel')
+      flow.keydown('Escape')
+    if (action === 'draft') {
+      flow.draftId.value = 'draft-2'
+      flow.content.value = createChatComposerContentFromText('other draft')
+      flow.draft.value = 'other draft'
+      await nextTick()
+    }
+    pending.resolve(action === 'failure' ? null : 'next')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(flow.composer.isReediting.value).toBe(false)
+    if (action === 'draft') {
+      expect(flow.editor.getText()).toBe('other draft')
+      expect(flow.draft.value).toBe('other draft')
+      expect(undoDepth(flow.editor.state)).toBe(0)
+    }
+    else {
+      expect(flow.editor.getText()).toBe('read @notes.txt')
+      expect(flow.content.value).toBe(flow.saved)
+      expect(undoDepth(flow.editor.state)).toBe(flow.depth)
+    }
+  })
+
+  it('shows workspace titles without exposing hidden desktop paths in Linux workspaces', async () => {
+    const flow = await mountComposer({ isLinuxWorkspace: true, composerReferenceReedit: true })
+    flow.resources.value = [workspaceView('visible', 'notes.txt', '/work/docs/notes.txt'), externalView('hidden', 'ext.txt', '/desktop/private/ext.txt')]
+    flow.editor.view.dom.focus()
+    insertChatComposerResources(flow.editor, ['visible', 'hidden'], 'inline')
+    expect(flow.root.querySelector('[data-resource-id="visible"]')?.getAttribute('title')).toBe('/work/docs/notes.txt')
+    expect(flow.root.querySelector('[data-resource-id="hidden"]')?.hasAttribute('title')).toBe(false)
+    flow.keydown('ArrowLeft')
+    expect(flow.composer.isReediting.value).toBe(false)
+    expect(flow.editor.state.selection).toBeInstanceOf(NodeSelection)
+    expect(flow.root.innerHTML).not.toContain('/desktop/private')
+  })
+
+  it('expands an adjacent file chip to its full workspace path and confirms the original resource when unchanged', async () => {
+    const flow = await mountComposer({
+      composerReferenceReedit: true,
+      loadContextOptions: async query => ({
+        directory: contextDirectory(),
+        files: query === 'docs/notes.txt' ? [workspaceOption('notes.txt', 'docs/notes.txt')] : [],
+        skills: [],
+      }),
+    })
+    flow.resources.value = [workspaceView('res-notes', 'notes.txt', '/work/docs/notes.txt')]
+    flow.editor.view.dom.focus()
+    await flow.composer.loadContextOptions('')
+    flow.editor.commands.insertContent('see ')
+    insertChatComposerResources(flow.editor, ['res-notes'], 'inline')
+    flow.editor.commands.insertContent(' ')
+    const before = flow.editor.getJSON()
+    const saved = flow.content.value
+    const depth = undoDepth(flow.editor.state)
+
+    const expanded = flow.keydown('ArrowLeft')
+    expect(expanded.defaultPrevented).toBe(true)
+    expect(flow.composer.isReediting.value).toBe(true)
+    expect(flow.content.value).toBe(saved)
+    expect(undoDepth(flow.editor.state)).toBe(depth)
+    expect(flow.editor.getText()).toBe('see @docs/notes.txt ')
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual([])
+    expect(flow.composer.activeTrigger.value).toEqual({ kind: 'mention', query: 'docs/notes.txt' })
+    expect(flow.composer.canSubmit.value).toBe(false)
+    expect(flow.sent).toEqual([])
+
+    const confirmed = flow.keydown('Enter')
+    expect(confirmed.defaultPrevented).toBe(true)
+    expect(flow.sent).toEqual([])
+    expect(flow.editor.getText()).toBe('see @notes.txt ')
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-notes'])
+    expect(flow.composer.activeTrigger.value).toBeNull()
+    expect(flow.editor.getJSON()).toEqual(before)
+    expect(flow.content.value).toBe(saved)
+    expect(undoDepth(flow.editor.state)).toBe(depth)
+  })
+
+  it('replaces an edited chip with the newly chosen file resource', async () => {
+    const other = workspaceOption('other.ts', 'apps/other.ts', 'file', '/work/apps/other.ts')
+    const flow = await mountComposer({
+      composerReferenceReedit: true,
+      loadContextOptions: async query => ({
+        directory: contextDirectory(),
+        files: query === 'apps/other.ts' ? [other] : [],
+        skills: [],
+      }),
+      selectSource: async source => 'relativePath' in source && source.relativePath === 'apps/other.ts' ? 'res-other' : null,
+    })
+    flow.resources.value = [
+      workspaceView('res-notes', 'notes.txt', '/work/docs/notes.txt'),
+      workspaceView('res-other', 'other.ts', '/work/apps/other.ts'),
+    ]
+    flow.editor.view.dom.focus()
+    await flow.composer.loadContextOptions('')
+    flow.editor.commands.insertContent('see ')
+    insertChatComposerResources(flow.editor, ['res-notes'], 'inline')
+    flow.editor.commands.insertContent(' ')
+
+    flow.keydown('ArrowLeft')
+    const from = 1 + 'see '.length
+    flow.editor.chain().focus().setTextSelection({ from, to: from + '@docs/notes.txt'.length }).insertContent('@apps/other.ts').run()
+    await expect.poll(() => flow.composer.suggestions.value.map(({ option }) => option.label)).toEqual(['other.ts'])
+    expect(flow.composer.activeTrigger.value).toEqual({ kind: 'mention', query: 'apps/other.ts' })
+
+    const chosen = flow.keydown('Enter')
+    expect(chosen.defaultPrevented).toBe(true)
+    await expect.poll(() => getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-other'])
+    expect(flow.editor.getText()).toBe('see @other.ts ')
+    expect(flow.sent).toEqual([])
+    expect(flow.editor.commands.undo()).toBe(true)
+    expect(getChatComposerResourceIds(flow.content.value)).toEqual(['res-notes'])
+    expect(flow.editor.getText()).toBe('see @notes.txt ')
+    expect(flow.editor.commands.redo()).toBe(true)
+    expect(getChatComposerResourceIds(flow.content.value)).toEqual(['res-other'])
+  })
+
+  it('re-edits a directory chip with a trailing slash, restores it on unchanged confirm, and can switch to another directory', async () => {
+    const apps = workspaceOption('apps', 'apps', 'directory', '/work/apps')
+    const flow = await mountComposer({
+      composerReferenceReedit: true,
+      loadContextOptions: async query => ({
+        directory: contextDirectory(),
+        files: query === 'apps' ? [apps] : [],
+        skills: [],
+      }),
+      selectSource: async source => 'relativePath' in source && source.relativePath === 'apps' ? 'res-apps' : null,
+    })
+    flow.resources.value = [
+      workspaceView('res-docs', 'docs', '/work/docs', 'directory'),
+      workspaceView('res-apps', 'apps', '/work/apps', 'directory'),
+    ]
+    flow.editor.view.dom.focus()
+    await flow.composer.loadContextOptions('')
+    flow.editor.commands.insertContent('see ')
+    insertChatComposerResources(flow.editor, ['res-docs'], 'inline')
+    flow.editor.commands.insertContent(' ')
+
+    expect(flow.keydown('ArrowLeft').defaultPrevented).toBe(true)
+    expect(flow.editor.getText()).toBe('see @docs/ ')
+    expect(flow.composer.activeTrigger.value).toEqual({ kind: 'mention', query: 'docs/' })
+    expect(flow.keydown('Enter').defaultPrevented).toBe(true)
+    expect(flow.editor.getText()).toBe('see @docs ')
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-docs'])
+
+    flow.editor.commands.setTextSelection(7)
+    expect(flow.keydown('ArrowLeft').defaultPrevented).toBe(true)
+    const from = 1 + 'see '.length
+    flow.editor.chain().focus().setTextSelection({ from, to: from + '@docs/'.length }).insertContent('@apps').run()
+    await expect.poll(() => flow.composer.suggestions.value.map(({ option }) => option.label)).toEqual(['apps'])
+    expect(flow.keydown('Enter').defaultPrevented).toBe(true)
+    await expect.poll(() => getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-apps'])
+    expect(flow.editor.getText()).toBe('see @apps ')
+    expect(flow.sent).toEqual([])
+  })
+
+  it('keeps external local references absolute when expanding and quotes paths with spaces', async () => {
+    const flow = await mountComposer({
+      composerReferenceReedit: true,
+      loadContextOptions: async () => ({ directory: contextDirectory(), files: [], skills: [] }),
+    })
+    flow.resources.value = [
+      externalView('res-ext', 'notes.txt', '/outside/notes.txt'),
+      workspaceView('res-space', 'a b.txt', '/work/media folder/a b.txt'),
+    ]
+    flow.editor.view.dom.focus()
+    await flow.composer.loadContextOptions('')
+    flow.editor.commands.insertContent('see ')
+    insertChatComposerResources(flow.editor, ['res-ext'], 'inline')
+    flow.editor.commands.insertContent(' ')
+    flow.keydown('ArrowLeft')
+    expect(flow.editor.getText()).toBe('see @/outside/notes.txt ')
+    expect(flow.keydown('Escape').defaultPrevented).toBe(true)
+    expect(flow.editor.getText()).toBe('see @notes.txt ')
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-ext'])
+
+    flow.editor.commands.setContent(createChatComposerContentFromText(''))
+    flow.editor.commands.insertContent('see ')
+    insertChatComposerResources(flow.editor, ['res-space'], 'inline')
+    flow.editor.commands.insertContent(' ')
+    expect(flow.keydown('ArrowLeft').defaultPrevented).toBe(true)
+    await expect.poll(() => flow.editor.getText()).toBe('see @"media folder/a b.txt ')
+    await expect.poll(() => flow.composer.activeTrigger.value?.query).toBe('media folder/a b.txt')
+    expect(flow.keydown('Enter').defaultPrevented).toBe(true)
+    expect(flow.editor.getText()).toBe('see @a b.txt ')
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-space'])
+  })
+
+  it('blocks sending while an edited path has no candidate and restores the original chip on Escape', async () => {
+    const flow = await mountComposer({
+      composerReferenceReedit: true,
+      loadContextOptions: async () => ({ directory: contextDirectory(), files: [], skills: [] }),
+    })
+    flow.resources.value = [workspaceView('res-notes', 'notes.txt', '/work/docs/notes.txt')]
+    flow.editor.view.dom.focus()
+    await flow.composer.loadContextOptions('')
+    flow.editor.commands.insertContent('see ')
+    insertChatComposerResources(flow.editor, ['res-notes'], 'inline')
+    flow.editor.commands.insertContent(' ')
+    flow.keydown('ArrowLeft')
+    const from = 1 + 'see '.length
+    flow.editor.chain().focus().setTextSelection({ from, to: from + '@docs/notes.txt'.length }).insertContent('@apps/missing').run()
+    await expect.poll(() => flow.composer.suggestions.value).toEqual([])
+    expect(flow.keydown('Enter').defaultPrevented).toBe(true)
+    expect(flow.sent).toEqual([])
+    expect(flow.composer.canSubmit.value).toBe(false)
+    expect(flow.editor.getText()).toBe('see @apps/missing ')
+
+    expect(flow.keydown('Escape').defaultPrevented).toBe(true)
+    expect(flow.editor.getText()).toBe('see @notes.txt ')
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-notes'])
+    expect(flow.composer.activeTrigger.value).toBeNull()
+    expect(flow.sent).toEqual([])
+  })
+
+  it('skips adjacent chips with Ctrl+Arrow without opening re-edit', async () => {
+    const flow = await mountComposer({
+      composerReferenceReedit: true,
+      loadContextOptions: async () => ({ directory: contextDirectory(), files: [], skills: [] }),
+    })
+    flow.resources.value = [
+      workspaceView('res-a', 'a.ts', '/work/a.ts'),
+      workspaceView('res-b', 'b.ts', '/work/b.ts'),
+    ]
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('go ')
+    insertChatComposerResources(flow.editor, ['res-a', 'res-b'], 'inline')
+    flow.editor.commands.insertContent(' ')
+    const before = flow.editor.getJSON()
+    const beforeText = flow.editor.getText()
+
+    expect(flow.keydown('ArrowLeft', { ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(flow.editor.state.selection).toBeInstanceOf(TextSelection)
+    expect(flow.editor.state.selection.empty).toBe(true)
+    expect(flow.editor.state.selection.from).toBeLessThanOrEqual(5)
+    expect(flow.composer.activeTrigger.value).toBeNull()
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-a', 'res-b'])
+    expect(flow.editor.getJSON()).toEqual(before)
+
+    expect(flow.keydown('ArrowLeft', { ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(flow.editor.state.selection).toBeInstanceOf(TextSelection)
+    expect(flow.editor.state.selection.from).toBeLessThanOrEqual(4)
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-a', 'res-b'])
+
+    flow.editor.view.dispatch(flow.editor.state.tr.setSelection(TextSelection.create(flow.editor.state.doc, 4)))
+    expect(flow.keydown('ArrowRight', { ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(flow.editor.state.selection).toBeInstanceOf(TextSelection)
+    expect(flow.editor.state.selection.from).toBeGreaterThan(4)
+    expect(flow.editor.getText()).toBe(beforeText)
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-a', 'res-b'])
+    expect(flow.composer.activeTrigger.value).toBeNull()
+  })
+
+  it('restores an unchanged expanded reference when arrows leave its left or right edge', async () => {
+    const flow = await mountComposer({
+      composerReferenceReedit: true,
+      loadContextOptions: async query => ({
+        directory: contextDirectory(),
+        files: query === 'docs/notes.txt' ? [workspaceOption('notes.txt', 'docs/notes.txt')] : [],
+        skills: [],
+      }),
+    })
+    flow.resources.value = [workspaceView('res-notes', 'notes.txt', '/work/docs/notes.txt')]
+    flow.editor.view.dom.focus()
+    await flow.composer.loadContextOptions('')
+    flow.editor.commands.insertContent('see ')
+    insertChatComposerResources(flow.editor, ['res-notes'], 'inline')
+    flow.editor.commands.insertContent(' ')
+    const before = flow.editor.getJSON()
+    const chipPos = 1 + 'see '.length
+
+    expect(flow.keydown('ArrowLeft').defaultPrevented).toBe(true)
+    expect(flow.editor.getText()).toBe('see @docs/notes.txt ')
+    expect(flow.keydown('ArrowRight').defaultPrevented).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(before)
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-notes'])
+    expect(flow.composer.activeTrigger.value).toBeNull()
+    expect(flow.composer.canSubmit.value).toBe(true)
+
+    expect(flow.keydown('ArrowLeft').defaultPrevented).toBe(true)
+    await expect.poll(() => flow.editor.getText()).toBe('see @docs/notes.txt ')
+    flow.editor.commands.setTextSelection(chipPos)
+    expect(flow.keydown('ArrowLeft').defaultPrevented).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(before)
+    expect(flow.editor.state.selection.from).toBe(chipPos)
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-notes'])
+
+    expect(flow.keydown('ArrowRight').defaultPrevented).toBe(true)
+    await expect.poll(() => flow.editor.getText()).toBe('see @docs/notes.txt ')
+    flow.editor.commands.setTextSelection(1)
+    expect(flow.editor.getJSON()).toEqual(before)
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-notes'])
+    expect(flow.composer.activeTrigger.value).toBeNull()
+  })
+
+  it('restores the third of several adjacent references when arrowing out without changes', async () => {
+    const flow = await mountComposer({
+      composerReferenceReedit: true,
+      loadContextOptions: async () => ({ directory: contextDirectory(), files: [], skills: [] }),
+    })
+    flow.resources.value = [
+      workspaceView('res-a', 'a.txt', '/work/docs/a.txt'),
+      workspaceView('res-b', 'b.txt', '/work/docs/b.txt'),
+      workspaceView('res-c', 'c.txt', '/work/docs/c.txt'),
+    ]
+    flow.editor.view.dom.focus()
+    await flow.composer.loadContextOptions('')
+    flow.editor.commands.insertContent('go ')
+    insertChatComposerResources(flow.editor, ['res-a', 'res-b', 'res-c'], 'inline')
+    flow.editor.commands.insertContent(' ')
+    const before = flow.editor.getJSON()
+    const thirdFrom = 1 + 'go '.length + 2
+
+    expect(flow.keydown('ArrowLeft').defaultPrevented).toBe(true)
+    await expect.poll(() => flow.editor.getText()).toBe('go @a.txt@b.txt@docs/c.txt ')
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-a', 'res-b'])
+
+    flow.editor.commands.setTextSelection(thirdFrom)
+    expect(flow.keydown('ArrowLeft').defaultPrevented).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(before)
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-a', 'res-b', 'res-c'])
+    expect(flow.editor.getText()).toBe('go @a.txt@b.txt@c.txt ')
+
+    expect(flow.keydown('ArrowLeft').defaultPrevented).toBe(true)
+    await expect.poll(() => flow.editor.getText()).toBe('go @a.txt@docs/b.txt@c.txt ')
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-a', 'res-c'])
+    expect(flow.keydown('Escape').defaultPrevented).toBe(true)
+    expect(flow.editor.getJSON()).toEqual(before)
+
+    expect(flow.keydown('ArrowRight', { ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-a', 'res-b', 'res-c'])
+  })
+
+  it('keeps the existing arrow and Ctrl+Arrow behavior when re-edit is disabled', async () => {
+    const flow = await mountComposer({ composerReferenceReedit: false })
+    flow.resources.value = [workspaceView('res-notes', 'notes.txt', '/work/docs/notes.txt')]
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('see ')
+    insertChatComposerResources(flow.editor, ['res-notes'], 'inline')
+    flow.editor.commands.insertContent(' ')
+    const before = flow.editor.getJSON()
+
+    expect(flow.keydown('ArrowLeft').defaultPrevented).toBe(true)
+    expect(flow.editor.state.selection).toBeInstanceOf(NodeSelection)
+    expect((flow.editor.state.selection as NodeSelection).node.attrs.resourceId).toBe('res-notes')
+    expect(flow.editor.getText()).toBe('see @notes.txt ')
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-notes'])
+    expect(flow.editor.getJSON()).toEqual(before)
+
+    expect(flow.keydown('ArrowRight', { ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(flow.editor.state.selection).toBeInstanceOf(TextSelection)
+    expect(flow.editor.getText()).toBe('see @notes.txt ')
+    expect(getChatComposerResourceIds(flow.editor.getJSON())).toEqual(['res-notes'])
+  })
 })

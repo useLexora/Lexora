@@ -203,9 +203,9 @@ export class LinuxWorkspaceRuntime {
     return engine
   }
 
-  async search(workspace: LinuxWorkspace, root: string, start: string, term: string, deep: boolean) {
+  async search(workspace: LinuxWorkspace, root: string, start: string, term: string, deep: boolean, entryKind?: 'file' | 'directory') {
     const { runtime, connection } = await this.connect(workspace)
-    const entries = await searchLinuxDirectory(runtime, bootstrap, root, start, term, deep, connection.controller.signal)
+    const entries = await searchLinuxDirectory(runtime, bootstrap, root, start, term, deep, connection.controller.signal, entryKind)
     return entries.map(entry => ({ kind: entry.kind, path: posix.join(start, entry.relativePath), name: posix.basename(entry.relativePath) }))
   }
 

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import type { ShortcutEntry } from '@buddy-shared/shortcuts/keybinding'
+import type { BuddyI18nKey } from '@/i18n/buddyI18n'
+import { COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, composerMentionShortcutNotices, isComposerMentionShortcutAllowed } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { conflictingShortcuts, formatKeybinding, keybindingFromInput } from '@buddy-shared/shortcuts/keybinding'
 import { ArrowCounterclockwise20Regular } from '@vicons/fluent'
 import { NButton, NInput, NModal, NTag, NTooltip, useMessage } from 'naive-ui'
@@ -29,6 +31,11 @@ const showRestore = computed({ get: () => !!restoring.value, set: (value) => {
     restoring.value = null
 } })
 const conflicts = computed(() => editing.value ? conflictingShortcuts(shortcuts.entries.value, editing.value.id, candidate.value, shortcuts.platform.value) : [])
+const editingFixed = computed(() => editing.value?.id === COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID)
+const invalidCandidate = computed(() => editingFixed.value && !isComposerMentionShortcutAllowed(candidate.value))
+const candidateNote = computed(() => editingFixed.value
+  ? composerMentionShortcutNotices(candidate.value, shortcuts.platform.value).map(code => t(`desktop.shortcuts.composerMentionNotice.${code}` as BuddyI18nKey)).join(' ')
+  : '')
 const entries = computed(() => {
   const term = query.value.trim().toLocaleLowerCase().replaceAll(' ', '')
   return shortcuts.entries.value.filter(entry => [entry.label, entry.id, ...[entry.binding, ...entry.alternatives].map(binding => format(binding))].some(text => text.toLocaleLowerCase().replaceAll(' ', '').includes(term)))
@@ -73,7 +80,7 @@ function updateCandidate(value: string) {
   invalid.value = false
 }
 async function saveCandidate() {
-  if (!editing.value)
+  if (!editing.value || invalid.value || invalidCandidate.value || conflicts.value.length)
     return
   await save(editing.value.id, candidate.value)
 }
@@ -132,6 +139,9 @@ function confirmReset() {
                     {{ t('desktop.shortcuts.custom') }}
                   </NTag>
                 </div>
+                <p v-if="entry.note" class="shortcut-settings__note">
+                  {{ entry.note }}
+                </p>
               </td>
               <td>
                 <div class="flex flex-wrap items-center gap-[0.35rem]">
@@ -215,8 +225,14 @@ function confirmReset() {
         <p v-if="invalid" class="text-danger text-[0.8rem]" role="alert">
           {{ t('desktop.shortcuts.invalid') }}
         </p>
+        <p v-if="invalidCandidate" class="text-danger text-[0.8rem]" role="alert">
+          {{ t('desktop.shortcuts.composerMentionInvalid') }}
+        </p>
         <p v-if="conflicts.length" class="text-danger text-[0.8rem]" role="alert">
           {{ t('desktop.shortcuts.conflict', { names: conflicts.map(entry => entry.label).join('、') }) }}
+        </p>
+        <p v-if="candidateNote" class="m-0 text-muted text-[0.78rem] leading-[1.5]">
+          {{ candidateNote }}
         </p>
       </div>
       <template #footer>
@@ -224,7 +240,7 @@ function confirmReset() {
           <NButton :disabled="saving" @click="editing = null">
             {{ t('desktop.shortcuts.cancel') }}
           </NButton>
-          <NButton type="primary" :loading="saving" :disabled="invalid || !!conflicts.length" @click="saveCandidate">
+          <NButton type="primary" :loading="saving" :disabled="invalid || invalidCandidate || !!conflicts.length" @click="saveCandidate">
             {{ t('desktop.shortcuts.save') }}
           </NButton>
         </div>
@@ -240,6 +256,7 @@ th, td { border-bottom: 1px solid var(--buddy-border-subtle); padding: 0.8rem 0.
 th:first-child, td:first-child { padding-left: 0; }
 td strong { display: block; font-weight: 500; }
 .shortcut-settings__command strong { display: inline; }
+.shortcut-settings__note { margin: 0.25rem 0 0; color: var(--buddy-text-secondary); font-size: 0.72rem; line-height: 1.55; max-width: 42rem; }
 
 kbd { padding: 0.2rem 0.4rem; border: 1px solid var(--buddy-border-subtle); border-radius: 4px; font-family: inherit; font-size: 0.75rem; white-space: nowrap; }
 </style>

@@ -756,6 +756,39 @@ describe('isolated Linux inputs', () => {
 })
 
 describe('composer resource import', () => {
+  it('filters by kind before ranking and truncating both direct and indexed directory results', async () => {
+    const f = await setup()
+    const root = join(f.root, 'primary')
+    const folder = join(root, 'last-doc')
+    await mkdir(folder, { recursive: true })
+    await Promise.all(Array.from({ length: 67 }, async (_, index) => {
+      await mkdir(join(root, `node-${index}`))
+      await writeFile(join(root, `doc-${index}.txt`), '')
+    }))
+    await writeFile(join(root, 'last-node.txt'), '')
+    await writeFile(join(folder, 'nested-node.txt'), '')
+    f.spaces.create({ id: 'space', name: 'Space', memoryScope: 'space_only', createdAt: '2026-09-15T00:00:00.000Z', primaryDirectory: { id: 'primary', root, canonicalRoot: root, accessGrantedAt: 'now', resourcesTrustedAt: 'now' }, additionalDirectories: [] })
+    const scope = { draftId: 'draft', spaceId: 'space', conversationId: null, branchId: null, query: 'node' }
+    for (const [query, first, kind, name] of [['node', 'directory', 'file', 'last-node.txt'], ['doc', 'file', 'directory', 'last-doc']] as const) {
+      const ordinary = await f.service.listSources({ ...scope, query })
+      expect(ordinary.files).toHaveLength(50)
+      expect(ordinary.files.every(item => item.kind === first)).toBe(true)
+      expect(ordinary.directory?.hasMore).toBe(true)
+      expect(await f.service.listSources({ ...scope, query, entryKind: kind })).toMatchObject({ directory: { hasMore: false }, files: [{ kind, name }] })
+    }
+    const files = await f.service.listSources({ ...scope, query: '', entryKind: 'file' })
+    expect(files.files).toHaveLength(50)
+    expect(files.files.every(item => item.kind === 'file')).toBe(true)
+    expect(files.directory?.hasMore).toBe(true)
+    const mixed = await f.service.listSources({ ...scope, query: 'last' })
+    expect(mixed.files.map(item => item.name)).toEqual(['last-doc', 'last-node.txt'])
+    await expect.poll(async () => {
+      const indexed = await f.service.listSources({ ...scope, entryKind: 'file', deepSearch: true, directoryOnly: true })
+      return indexed.files.map(item => item.name)
+    }).toEqual(['last-node.txt', 'nested-node.txt'])
+    await f.service.dispose()
+  })
+
   it('distinguishes bound directories from owned execution storage and stale additional grants', async () => {
     const fixture = await setup()
     const primary = join(fixture.root, 'primary')
@@ -770,6 +803,8 @@ describe('composer resource import', () => {
     const catalog = await fixture.service.listSources(scope)
     expect(catalog.directory).toMatchObject({ workingDirectory: primary, path: primary, status: 'ready' })
     expect(catalog.files.map(file => [file.name, file.category])).toEqual([['root.txt', 'space'], ['extra', 'external']])
+    expect((await fixture.service.listSources({ ...scope, entryKind: 'file' })).files.map(file => file.name)).toEqual(['root.txt'])
+    expect((await fixture.service.listSources({ ...scope, entryKind: 'directory' })).files.map(file => file.name)).toEqual(['extra'])
     const externalRoot = catalog.files.find(file => file.category === 'external')!
     expect((await fixture.service.selectSource({ draftId: 'draft', resourceId: 'directory', source: externalRoot.source })).localReference?.path).toBe(extra)
     const external = await fixture.service.listSources({ ...scope, query: `${extra}/` })
@@ -1047,6 +1082,47 @@ describe('composer resource import', () => {
       await expect(fixture.service.selectSource({ draftId: scope.draftId, resourceId: 'revoked', source: option.source })).resolves.toMatchObject({ resourceId: 'old-result' })
       expect((await fixture.artifacts.readText(artifact!.id)).text).toBe('old output')
     }
+  })
+
+  it('filters history and published artifacts before applying their separate category limits', async () => {
+    const f = await setup()
+    const conversationId = 'conversation-1'
+    const branchId = 'branch-1'
+    const createdAt = '2026-09-06T00:00:00.000Z'
+    f.conversations.create({ id: conversationId, branchId, createdAt, approvalPolicy: 'policy', executionProfile: 'workspace_write', title: null, spaceId: null })
+    f.run()
+    const repository = createArtifactRepository(f.database)
+    const artifactIds: string[] = []
+    for (let i = 0; i <= 32; i++) {
+      const kind = i === 32 ? 'directory' : 'file'
+      const name = kind === 'directory' ? 'folder' : `item-${i}.txt`
+      const path = join(f.root, name)
+      if (kind === 'directory')
+        await mkdir(path)
+      else
+        await writeFile(path, '')
+      const mimeType = kind === 'directory' ? 'inode/directory' : 'text/plain'
+      const localReference = { kind, name, path, mimeType, sizeBytes: 0 } as const
+      const id = `output-${32 - i}`
+      artifactIds.push(id)
+      repository.save({ id, conversationId, directoryGrantId: conversationId, directoryRoot: f.root, name, currentPath: path, relativePath: name, kind, sizeBytes: 0, mimeType, createdAt, updatedAt: createdAt, sourceArtifactId: null })
+      f.conversations.createMessage({
+        id: `input-${String(i).padStart(2, '0')}`,
+        conversationId,
+        branchId,
+        createdAt,
+        role: 'user',
+        runId: null,
+        content: { userContent: { ...createBuddyUserContent(), panelResourceIds: [id] }, resourceSnapshots: [{ resourceId: id, localReference }] },
+      })
+    }
+    f.publish({ runId: 'run-1', createdAt, sequence: 1, type: 'output.produced', payload: { artifactIds, sourceToolCallId: 'call', sourceToolName: 'present' } })
+    const scope = { conversationId, branchId, spaceId: null, draftId: 'draft', query: '' }
+    const ordinary = await f.service.listSources(scope)
+    expect(ordinary.files).toHaveLength(64)
+    expect(ordinary.files.every(item => item.kind === 'file')).toBe(true)
+    const folders = await f.service.listSources({ ...scope, entryKind: 'directory' })
+    expect(folders.files.map(item => [item.category, item.name])).toEqual([['history', 'folder'], ['artifact', 'folder']])
   })
 
   it('fills the recent artifact window past missing paths without widening its catalogue or losing late matches', async () => {

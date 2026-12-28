@@ -198,11 +198,11 @@ export interface TaskComposer {
   readResourceText: (resourceId: string) => Promise<string>
   dismissInteraction: (id: string) => void
   setDeepSearch: (value: boolean) => Promise<void>
-  listContextOptions: (fileQuery: string | null, deepSearch?: boolean, sessionScope?: ChatComposerSessionScope) => Promise<ChatComposerContextOptions>
+  listContextOptions: (fileQuery: string | null, deepSearch?: boolean, sessionScope?: ChatComposerSessionScope, entryKind?: 'file' | 'directory') => Promise<ChatComposerContextOptions>
   retryResource: (resourceId: string) => Promise<void>
   selectAttachments: () => Promise<void>
   selectModel: (modelId: string) => Promise<void>
-  selectSource: (source: BuddyComposerSource, draftId?: string) => Promise<string | null>
+  selectSource: (source: BuddyComposerSource, draftId?: string, pending?: readonly string[]) => Promise<string | null>
   setSelectedEffort: (effort: BuddyThinkingLevel | null) => Promise<void>
   setSelectedServiceTier: (tier: BuddyServiceTier | null) => Promise<void>
   setPermissionMode: (mode: BuddyPermissionMode) => Promise<boolean>

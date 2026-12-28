@@ -1,4 +1,4 @@
-import type { BuddyComposerSourceOption } from '../../../shared/conversation/composerResource'
+import type { BuddyComposerSourceList, BuddyComposerSourceOption } from '../../../shared/conversation/composerResource'
 import type { ArtifactService, ConversationArtifactLocation } from '../artifacts/ArtifactService'
 import type { ConversationRepository } from '../storage/conversationRepository'
 import type { ConversationTreeRepository } from '../storage/conversationTreeRepository'
@@ -17,14 +17,15 @@ interface SourceServices {
   artifacts?: Pick<ArtifactService, 'listRecentArtifactLocations'>
 }
 
-export async function conversationComposerSources(services: SourceServices, conversationId: string, branchId: string, spaceId: string | null, query: string): Promise<BuddyComposerSourceOption[]> {
+export async function conversationComposerSources(services: SourceServices, conversationId: string, branchId: string, spaceId: string | null, { query, entryKind }: Pick<BuddyComposerSourceList, 'query' | 'entryKind'>): Promise<BuddyComposerSourceOption[]> {
   const messages = services.conversations.listResourceMessages(conversationId, branchId)
   const attachments = services.attachments.listForMessages(conversationId, messages.map(message => message.id))
   const term = query.toLowerCase()
+  const matches = (option: BuddyComposerSourceOption) => (!entryKind || entryKind === option.kind) && matchesSource(option, term)
   const historical: BuddyComposerSourceOption[] = []
   for (const { candidates } of historicalComposerSources(messages, attachments, conversationId, branchId, spaceId)) {
     for (const { option } of candidates) {
-      if (matchesSource(option, term))
+      if (matches(option))
         historical.push(option)
     }
     if (historical.length >= CATEGORY_LIMIT)
@@ -45,7 +46,7 @@ export async function conversationComposerSources(services: SourceServices, conv
     const batch = locations.slice(offset, offset + CATEGORY_LIMIT)
     const entries = await Promise.all(batch.map(location => inspectArtifactSource(location, branchId)))
     for (const entry of entries) {
-      if (entry && matchesSource(entry, term))
+      if (entry && matches(entry))
         result.push(entry)
       if (result.length === limit)
         return result

@@ -75,7 +75,7 @@ export async function startTaskResourceServices(host: ServiceHost, options: {
       conversations,
       drafts: options.drafts,
       linuxFiles: {
-        search: (space, query, deepSearch) => spaceService.searchLinuxDirectory(space, query, deepSearch),
+        search: (...args) => spaceService.searchLinuxDirectory(...args),
         inspect: target => spaceFiles.inspectLinuxResource(target),
       },
       publications: options.publications,
