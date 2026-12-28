@@ -17,7 +17,7 @@ export interface DesktopShellBindings {
   contextPanelGlobal: Readonly<Ref<boolean>>
   pages: { current: Readonly<Ref<string>>, navigation: Readonly<Ref<DesktopNavigationEntry[]>> }
   lifecycle: ReturnType<typeof useDesktopLifecycle>
-  navigation: Pick<DesktopNavigation, 'navigate' | 'openNotification'>
+  navigation: Pick<DesktopNavigation, 'navigate' | 'openNotification' | 'openSearchHit'>
   notifications: Pick<NotificationCenterStore, 'items' | 'isLoading' | 'unseenCount' | 'load' | 'markAllSeen'>
   userProfile: Readonly<Ref<ResolvedUserProfile>>
   resourceContext: TaskChatWorkspace['context']

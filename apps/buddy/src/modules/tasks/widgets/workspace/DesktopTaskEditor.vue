@@ -41,7 +41,7 @@ const {
   resources: contextActions,
   clipboard,
   tasks,
-  notificationTargetMessageId,
+  notificationTarget,
   resultIntent,
   unseenAutomationRuns,
   startTask: navigateDraft,
@@ -103,8 +103,8 @@ const unreadRunsOnBranch = computed(() => {
   return new Set(ids ? workspace.transcript.runs.value.filter(run => ids.has(run.id) && run.branchId === chatSession.activeBranchId.value).map(run => run.id) : [])
 })
 const taskResultIntent = computed(() => resultIntent.value?.conversationId === activeTaskId.value ? resultIntent.value : null)
-watch([notificationTargetMessageId, () => taskResultIntent.value?.location], ([messageId, location]) => {
-  if (messageId || (location && location.branchId === chatSession.activeBranchId.value && (!location.viewId || location.viewId === props.viewId)))
+watch([notificationTarget, () => taskResultIntent.value?.location], ([target, location]) => {
+  if (target || (location && location.branchId === chatSession.activeBranchId.value && (!location.viewId || location.viewId === props.viewId)))
     viewMode.value = 'chat'
 }, { flush: 'sync', immediate: true })
 useProvideChatContent({
@@ -170,7 +170,7 @@ useProvideChatContent({
       :view-mode="viewMode"
       :unseen-run-ids="unreadRunsOnBranch"
       :result-intent="taskResultIntent"
-      :reveal-message-id="notificationTargetMessageId"
+      :reveal-target="notificationTarget"
       :workspace="workspace"
       :workspace-unavailable="!!connectionError || checking"
       :check-workspace="binding ? checkWorkspace : undefined"

@@ -2,27 +2,15 @@
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Search20Regular } from '@vicons/fluent'
-import { NInput, NSelect } from 'naive-ui'
-import { computed } from 'vue'
+import { NInput } from 'naive-ui'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import DesktopTaskSpaceFilter from './DesktopTaskSpaceFilter.vue'
 
 const props = defineProps<{ spaces: readonly LocalSpace[], disabled: boolean, language: BuddyLocale }>()
 const query = defineModel<string>('query', { required: true })
 const spaceId = defineModel<string | null | undefined>('spaceId')
 const { t } = useBuddyI18n(() => props.language)
-const value = computed({
-  get: () => spaceId.value === undefined ? 'all' : spaceId.value === null ? 'unbound' : `space:${spaceId.value}`,
-  set: (value: string) => { spaceId.value = value === 'all' ? undefined : value === 'unbound' ? null : value.slice(6) },
-})
-const options = computed(() => [
-  { value: 'all', label: t('desktop.archive.allSpaces') },
-  ...[...props.spaces].sort((a, b) => a.name.localeCompare(b.name, props.language)).map(space => ({
-    value: `space:${space.id}`,
-    label: space.name,
-  })),
-  { value: 'unbound', label: t('desktop.archive.unbound') },
-])
 </script>
 
 <template>
@@ -32,7 +20,7 @@ const options = computed(() => [
         <DesktopIcon :component="Search20Regular" :size="18" class="text-muted" />
       </template>
     </NInput>
-    <NSelect v-model:value="value" :options="options" :disabled="disabled" :aria-label="t('desktop.archive.filterSpace')" class="min-w-0" data-testid="task-archive-space-filter" />
+    <DesktopTaskSpaceFilter v-model:space-id="spaceId" :spaces="spaces" :language="language" :disabled="disabled" data-testid="task-archive-space-filter" />
   </div>
 </template>
 

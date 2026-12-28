@@ -171,7 +171,7 @@ export function useTaskIndexController(options: UseTaskIndexControllerOptions) {
     return requestHistory(spaceId, state?.initialized ?? false)
   }
 
-  async function revealTask(task: LocalConversationSummary): Promise<boolean> {
+  async function revealTask(task: Pick<LocalConversationSummary, 'id' | 'spaceId'>): Promise<boolean> {
     const version = ++revealVersion
     try {
       await options.history().setActiveTask(task.id)

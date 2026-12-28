@@ -94,14 +94,17 @@
     <string name="mobile_filter_by_space">Filter by space: %1$s</string>
     <string name="mobile_show_archived_tasks">Show archived tasks</string>
     <string name="mobile_show_active_tasks">Show active tasks</string>
-    <string name="workbench_search_scope">Search titles and public history in the selected spaces, across all task categories</string>
     <string name="workbench_list_changed">The task list has changed. Retry to refresh it.</string>
     <string name="workbench_upgrade_required">Update the service to load the task overview and lists.</string>
-    <string name="mobile_search_cached_summaries">Searches only titles and summaries saved on this device</string>
-    <string name="mobile_search_partial">Results cover only part of the history. Load more to continue searching.</string>
-    <string name="mobile_load_more_results">Load more</string>
-    <string name="mobile_message_match">Message match</string>
-    <string name="mobile_task_match">Task title match</string>
+    <string name="mobile_search_local">On device</string>
+    <string name="mobile_search_local_empty">No matches in saved titles or summaries</string>
+    <string name="mobile_search_partial">Some long messages could not be searched.</string>
+    <string name="mobile_search_indexing">Some history is still being added to search.</string>
+    <string name="mobile_search_failed">Could not load search results.</string>
+    <plurals name="mobile_search_message_matches">
+        <item quantity="one">%1$d matching message</item>
+        <item quantity="other">%1$d matching messages</item>
+    </plurals>
     <string name="mobile_no_tasks_in_scope">No tasks in this scope</string>
     <string name="mobile_restore_task">Restore</string>
     <string name="mobile_restore_task_confirm">Restore this archived task? It will return to the task list. Nothing will be sent.</string>
@@ -205,8 +208,8 @@
     <string name="label_use_the_host_account_s_permissions_and_approve_actions_automatically">Use the host account\'s permissions and approve actions automatically.</string>
     <string name="label_queued_run">Queued run</string>
     <string name="label_describe_your_goal_let_lexora_handle_it">Describe your goal. Let Lexora handle it.</string>
-    <string name="label_search_tasks">Search tasks</string>
-    <string name="label_search_local_tasks">Search tasks on this device</string>
+    <string name="label_search_tasks">Search tasks and messages</string>
+    <string name="label_search_local_tasks">Search saved titles and summaries</string>
     <string name="label_search_models">Search models</string>
     <string name="label_count_unavailable">Count unavailable</string>
     <string name="label_disconnect">Disconnect</string>
@@ -242,7 +245,7 @@
     <string name="label_loading_tasks">Loading tasks</string>
     <string name="label_running">Running</string>
     <string name="label_no_matching_models">No matching models</string>
-    <string name="label_task_not_found">Task not found</string>
+    <string name="label_task_not_found">No matching tasks</string>
     <string name="label_light">Light</string>
     <string name="label_dark">Dark</string>
     <string name="label_add_to_input">Add to input</string>

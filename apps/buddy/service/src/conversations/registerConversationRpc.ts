@@ -12,8 +12,10 @@ import type { ConversationTimelineRepository } from '../storage/conversationTime
 import type { RunInputRepository } from '../storage/runInputRepository'
 import type { RunRepository } from '../storage/runRepository'
 import type { ConversationMetadataService } from './ConversationMetadataService'
+import { randomUUID } from 'node:crypto'
 import { conversationsRpc } from '../../../shared/conversation/conversationApi'
 import { conversationHistoryRpc } from '../../../shared/conversation/conversationHistoryApi'
+import { historySearchRpc } from '../../../shared/conversation/historySearchApi'
 
 import { PRODUCT_LIMITS } from '../../../shared/productProtocol/limits'
 import { toPublicRunEvent } from '../../../shared/runs/publicRunEvent'
@@ -32,6 +34,7 @@ import {
 import { projectRunOutputs } from './projectRunOutputs'
 
 import { readTimelineActivities } from './readTimelineActivities'
+import { searchHistory } from './searchHistory'
 import { readTimelineEventSnapshot } from './timelineEventSnapshot'
 
 type ConversationRpcRepository = Pick<
@@ -68,6 +71,8 @@ export function registerConversationRpc(options: RegisterConversationRpcOptions)
       ? options.conversations.listRecent(input.limit ?? 100, input.filter)
       : options.conversations.listRecent(input.limit ?? 100)
   }))
+  const searchInstance = randomUUID()
+  disposers.push(registerRuntimeRequest(options.rpc, historySearchRpc, input => searchHistory(options.database, input, searchInstance)))
   disposers.push(registerRuntimeRequest(options.rpc, conversationHistoryRpc.listHistory, input => options.conversations.listHistory(input)))
   disposers.push(registerRuntimeRequest(options.rpc, conversationHistoryRpc.getHistoryEntries, input => options.conversations.getHistoryEntries(input.ids)))
   disposers.push(registerRuntimeRequest(options.rpc, conversationsRpc.get, (input) => {

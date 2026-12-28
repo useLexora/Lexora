@@ -7,7 +7,7 @@ import type { ProductContentReferences } from './ProductContentReferences'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { MAX_BUDDY_MESSAGE_TEXT_LENGTH } from '../../../shared/conversation/buddyMessageContent'
-import { buddyUserContentToText, buddyUserMessageContentV1Schema } from '../../../shared/conversation/buddyUserContent'
+import { buddyUserMessageContentV1Schema } from '../../../shared/conversation/buddyUserContent'
 import { redactSensitiveText } from '../../../shared/permissions/approvalReviewPayload'
 import { productErrorCodeSchema, ProductProtocolError } from '../../../shared/productProtocol/errors'
 import { productByteLength } from '../../../shared/productProtocol/limits'
@@ -16,6 +16,7 @@ import { encodeProductRevision } from '../../../shared/productProtocol/scalars'
 import { productApprovalDecisionSchema, productApprovalSchema, productMessageSchema, productQueueItemSchema, productResourceSchema, productRunEventSchema } from '../../../shared/productProtocol/views'
 import { toPublicRunEvent } from '../../../shared/runs/publicRunEvent'
 import { buddyToolPresentationSchema, webToolPresentationSchema } from '../../../shared/runs/runEventPresentation'
+import { publicMessageText, visibleMessageText } from '../conversations/publicMessageText'
 import { createApprovalRepository } from '../storage/approvalRepository'
 import { createArtifactRepository } from '../storage/artifactRepository'
 import { createAttachmentRepository } from '../storage/attachmentRepository'
@@ -72,10 +73,7 @@ export class ProductReadViews {
   }
 
   messageText(message: Pick<MessageRecord, 'role' | 'content'>): string | null {
-    if (message.role !== 'user' && message.role !== 'assistant')
-      return null
-    const user = message.role === 'user' ? buddyUserMessageContentV1Schema.safeParse(message.content) : null
-    return user?.success ? buddyUserContentToText(user.data.userContent) : publicMessageText(message.content)
+    return visibleMessageText(message)
   }
 
   messagePreview(message: Pick<MessageRecord, 'role' | 'content'>): string {
@@ -429,14 +427,6 @@ export class ProductReadViews {
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
-}
-function publicMessageText(value: unknown): string | null {
-  if (typeof value === 'string')
-    return value
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    return null
-  const source = value as Record<string, unknown>
-  return typeof source.text === 'string' && Object.keys(source).every(key => ['text', 'attachmentIds', 'modelId', 'providerId', 'state', 'truncated'].includes(key)) ? source.text : null
 }
 function truncateText(value: string, limit: number): string {
   const end = value.charCodeAt(limit - 1)

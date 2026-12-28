@@ -48,6 +48,8 @@ function createViewport(loadOlderMessages: () => Promise<boolean>, initial: {
   isLoading?: boolean
   listMounted?: boolean
   revealMessageId?: string
+  onRevealed?: (found: boolean) => void
+  seekMessage?: (id: string, current: () => boolean) => Promise<boolean>
   readingPositions?: ChatReadingPositions
 } = {}) {
   const original = createList()
@@ -57,6 +59,8 @@ function createViewport(loadOlderMessages: () => Promise<boolean>, initial: {
     activeConversationId: shallowRef<string | null>('conversation-1'),
     resultIntent: shallowRef<TaskResultIntent | null>(null),
     revealMessageId: shallowRef<string | null>(initial.revealMessageId ?? null),
+    seekMessage: initial.seekMessage,
+    onRevealed: initial.onRevealed,
     hasOlderMessages: shallowRef(true),
     isLoading: shallowRef(initial.isLoading ?? false),
     isLoadingOlderMessages: shallowRef(false),
@@ -442,6 +446,30 @@ describe('chat viewport operations', () => {
     expect(fixture.original.metrics.scrollTop).toBe(250)
     expect(fixture.viewport.isPositioning.value).toBe(false)
     expect(fixture.viewport.showReturnToLatest.value).toBe(true)
+  })
+
+  it.each([true, false])('seeks a search result directly and only highlights the resolved virtual row (found: %s)', async (found) => {
+    const pending = deferred<boolean>()
+    const results: boolean[] = []
+    const sought: string[] = []
+    const fixture = createViewport(async () => false, {
+      seekMessage: (id) => {
+        sought.push(id)
+        return pending.promise
+      },
+      onRevealed: located => results.push(located),
+    })
+    if (!found)
+      fixture.original.handle.scrollToMessage = () => null
+    fixture.options.revealMessageId.value = 'old-target'
+    expect(sought).toEqual(['old-target'])
+    expect(results).toEqual([])
+    pending.resolve(found)
+    await pending.promise
+    await nextTick()
+    await nextTick()
+    expect(results).toEqual([found])
+    expect(fixture.original.highlights).toEqual(found ? ['old-target'] : [])
   })
 
   it('releases positioning when loading a notification target fails', async () => {

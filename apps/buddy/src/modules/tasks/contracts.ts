@@ -8,7 +8,6 @@ import type { BuddyComposerDraftScope } from '@buddy-shared/conversation/compose
 import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
 import type { LocalContextUsageSnapshotRequest } from '@buddy-shared/conversation/contextApi'
 import type { LocalConversation, LocalConversationBranch, LocalConversationSummary, LocalConversationTimelineItem, LocalMessage, LocalOutlineMessage } from '@buddy-shared/conversation/conversationApi'
-import type { LocalConversationHistoryPage } from '@buddy-shared/conversation/conversationHistoryApi'
 import type { LocalConversationTree } from '@buddy-shared/conversation/conversationTree'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { LocalTaskMark, LocalTaskMarkState, TaskMarkInput } from '@buddy-shared/conversation/taskMarkApi'
@@ -43,6 +42,14 @@ export interface TaskResultIntent {
   location?: { branchId: string, triggeringMessageId: string, viewId?: string }
   current: () => boolean
   cancel: () => void
+}
+
+export interface TaskMessageTarget {
+  conversationId: string
+  branchId: string
+  messageId: string
+  viewId?: string
+  onRevealed?: (found: boolean) => void
 }
 
 export interface TaskResultObservation {
@@ -83,7 +90,7 @@ export interface TaskHistory {
   ensureScope: (spaceId: string | null) => Promise<void>
   loadMore: (spaceId: string | null) => Promise<void>
   setActiveTask: (id: string | null) => Promise<void>
-  search: (query: string, cursor?: string) => Promise<LocalConversationHistoryPage>
+  search: LocalChatApi['conversations']['searchHistory']
   recordAnchor: (section: DesktopTaskSidebarSection, anchor: TaskHistoryAnchor | null) => void
 }
 

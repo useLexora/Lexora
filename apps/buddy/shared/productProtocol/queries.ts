@@ -4,6 +4,7 @@ import { buddyInputDeliverySchema } from '../conversation/chatApi'
 import { buddyComposerDraftModelSelectionSchema, buddyComposerDraftSchema, buddyComposerDraftScopeSchema } from '../conversation/composerDraft'
 import { conversationBranchSchema, conversationSchema, conversationSummarySchema, modelSelectionSchema } from '../conversation/conversationApi'
 import { conversationArchiveItemSchema, conversationArchivePolicySchema, conversationArchiveQuerySchema } from '../conversation/conversationArchiveApi'
+import { historySearchInputSchema, historySearchPageSchema } from '../conversation/historySearchApi'
 import { taskMarkSchema, taskMarkStateSchema } from '../conversation/taskMarkApi'
 import { executionPhaseSchema } from '../executions/executionApi'
 import { userQuestionRequestSchema } from '../questions/userQuestionApi'
@@ -92,6 +93,7 @@ export const PRODUCT_QUERY_METHODS = {
   'buddies.list': query(productPageInputSchema, productBuddyPageSchema),
   'conversations.listMembers': query(productPageInputSchema.extend({ conversationId: id }), productMemberPageSchema),
   'conversations.search': query(productSearchInputSchema, productSearchPageSchema),
+  'conversations.searchHistory': query(historySearchInputSchema, historySearchPageSchema),
   'conversations.getRecentWindow': query(z.object({ conversationId: id, branchId: id }).strict(), productRecentWindowSchema),
   'runs.getResultAnchor': query(z.object({ conversationId: id, branchId: id, runId: id }).strict(), z.object({ messageId: id, kind: z.enum(['final', 'status']) }).strict()),
   'conversations.getReplyTarget': query(z.object({ conversationId: id, branchId: id, messageId: id }).strict(), z.object({ resultRunId: id.nullable() }).strict()),

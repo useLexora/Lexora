@@ -431,7 +431,7 @@ class MainActivity : ComponentActivity() {
     internal fun handleAction(action: MobileAction, payload: JSONObject?) {
         when (action) {
             MobileAction.SearchTasks -> payload?.let { discoveryController.search(it.optString("query"), it.optBoolean("more")) }
-            MobileAction.ToggleArchives -> { ui.discovery.archived = !ui.discovery.archived; ui.discovery.results = emptyList(); loadTaskPage() }
+            MobileAction.ToggleArchives -> { ui.discovery.archived = !ui.discovery.archived; ui.discovery.search = null; loadTaskPage() }
             MobileAction.LoadTaskPage -> if (ui.screen == MobileScreen.Tasks) taskPager.next()
             MobileAction.RetryTaskPage -> if (ui.screen == MobileScreen.Tasks) taskPager.retry()
             MobileAction.OpenArchivedTask -> payload?.let { archived ->
@@ -611,7 +611,11 @@ class MainActivity : ComponentActivity() {
             discoveryOwner = partition; ui.discovery = TaskDiscoveryState(); ui.membersOpen = false; ui.members = null
             readModel.bindCatalogOwner(partition)
         }
-        ui.discovery.supported = client?.supports("conversations.search") == true
+        val searchSource = client?.let { TaskSearchSource.select(it::supports) }
+        if (ui.discovery.source != searchSource) {
+            ui.discovery.source = searchSource
+            ui.discovery.search = null
+        }
         ui.discovery.archiveSupported = client?.supports("conversations.listArchived") == true
         ui.membersSupported = client?.supports("conversations.listMembers") == true && client?.supports("buddies.list") == true
         ui.memberActions = mapOf(MobileAction.AddMember to "conversations.addMember", MobileAction.RemoveMember to "conversations.removeMember", MobileAction.SelectBuddy to "conversations.setBuddy").filterValues { client?.supports(it) == true }.keys

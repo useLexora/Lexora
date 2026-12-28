@@ -200,6 +200,7 @@ const navigation = useDesktopNavigation({
   notifications: stores.notifications,
   openUpdate: () => stores.updates.openDetails(false),
   getRun: api.localChat.runs.get,
+  onSearchMiss: () => message.warning(translateBuddy(stores.applicationSettings.language.value, 'desktop.search.unavailable')),
   activateRunBranch: async (run, signal) => {
     const task = workbench.focusedTask.value
     if (task?.session.activeTaskId.value !== run.conversationId)

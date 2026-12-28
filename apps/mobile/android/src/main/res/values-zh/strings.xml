@@ -93,14 +93,16 @@
     <string name="mobile_filter_by_space">空间筛选：%1$s</string>
     <string name="mobile_show_archived_tasks">查看已归档任务</string>
     <string name="mobile_show_active_tasks">返回未归档任务</string>
-    <string name="workbench_search_scope">在所选空间内搜索标题和公开历史，不限任务分类</string>
     <string name="workbench_list_changed">任务列表已变化，请重试以刷新。</string>
     <string name="workbench_upgrade_required">请升级服务以加载任务概览和列表。</string>
-    <string name="mobile_search_cached_summaries">仅搜本机已加载的标题和摘要</string>
-    <string name="mobile_search_partial">当前仅覆盖部分历史，可继续加载搜索结果。</string>
-    <string name="mobile_load_more_results">加载更多</string>
-    <string name="mobile_message_match">正文命中</string>
-    <string name="mobile_task_match">任务标题命中</string>
+    <string name="mobile_search_local">本机</string>
+    <string name="mobile_search_local_empty">本机标题和摘要中没有匹配项</string>
+    <string name="mobile_search_partial">部分过长的消息未能搜索</string>
+    <string name="mobile_search_indexing">正在整理历史消息，结果可能不全</string>
+    <string name="mobile_search_failed">无法加载搜索结果</string>
+    <plurals name="mobile_search_message_matches">
+        <item quantity="other">%1$d 条匹配消息</item>
+    </plurals>
     <string name="mobile_no_tasks_in_scope">此范围内没有任务</string>
     <string name="mobile_restore_task">恢复</string>
     <string name="mobile_restore_task_confirm">恢复此归档任务？恢复后将回到任务列表，不会发送消息。</string>
@@ -204,8 +206,8 @@
     <string name="label_use_the_host_account_s_permissions_and_approve_actions_automatically">按服务运行账户的权限访问文件和执行命令，自动批准操作。</string>
     <string name="label_queued_run">排队中的运行</string>
     <string name="label_describe_your_goal_let_lexora_handle_it">描述目标，交给 Lexora</string>
-    <string name="label_search_tasks">搜索任务</string>
-    <string name="label_search_local_tasks">搜索本机任务</string>
+    <string name="label_search_tasks">搜索任务和消息</string>
+    <string name="label_search_local_tasks">搜索本机标题和摘要</string>
     <string name="label_search_models">搜索模型</string>
     <string name="label_count_unavailable">数量尚未取得</string>
     <string name="label_disconnect">断开连接</string>
@@ -241,7 +243,7 @@
     <string name="label_loading_tasks">正在获取任务</string>
     <string name="label_running">运行中</string>
     <string name="label_no_matching_models">没有匹配的模型</string>
-    <string name="label_task_not_found">没有找到这个任务</string>
+    <string name="label_task_not_found">没有找到匹配的任务</string>
     <string name="label_light">浅色</string>
     <string name="label_dark">深色</string>
     <string name="label_add_to_input">添加到输入</string>

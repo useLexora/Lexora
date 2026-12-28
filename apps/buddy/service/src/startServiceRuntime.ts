@@ -19,6 +19,7 @@ import { RunEventLogFatalError } from './events/RunEventFailure'
 import { SqliteRunEventLog } from './events/SqliteRunEventLog'
 import { RuntimeNetwork } from './network/runtimeNetwork'
 import { openBuddyDatabase, openBuddySqliteDatabase, resolveBuddyDatabasePath } from './storage/database'
+import { registerHistorySearchCache } from './storage/historySearchCache'
 import { guardStorageDatabase, StorageIsolatedError } from './storage/StorageIsolation'
 import { startHistoryBackfill } from './storage/taskHistoryOrder'
 
@@ -87,6 +88,11 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
         ? openBuddySqliteDatabase({ databasePath, verifyForeignKeys: options.forceEventRecovery })
         : openBuddyDatabase({ databasePath })
       defer(closeDatabase)
+      if (options.storageAuthority === 'sqlite') {
+        defer(registerHistorySearchCache(database, join(dirname(buddyHome), 'cache', 'history-search'), () => {
+          record({ event: 'observer.failed', component: 'runtime.history_search', level: 'warn' })
+        }))
+      }
       const isolation = guardStorageDatabase(database)
       const subscription = isolation.onDidIsolate(error => options.onFatalFailure(error))
       defer(() => subscription.dispose())

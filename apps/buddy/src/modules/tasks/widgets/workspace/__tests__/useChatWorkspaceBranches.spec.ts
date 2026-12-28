@@ -102,7 +102,7 @@ function mountNavigation() {
         previewFile: () => {},
         writeClipboardText: async () => {},
       })
-      const { transcriptBindings } = useChatWorkspace({ workspace, revealMessageId: null }, shallowRef(null))
+      const { transcriptBindings } = useChatWorkspace({ workspace, revealTarget: null }, shallowRef(null))
       return () => {
         const bindings = transcriptBindings.value!
         const index = branchIds.indexOf(activeBranchId.value)

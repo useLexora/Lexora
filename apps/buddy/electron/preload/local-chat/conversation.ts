@@ -21,6 +21,7 @@ export function createConversationApi(): Pick<LocalChatApi, 'context' | 'workspa
       getNodeDetail: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.conversationsGetNodeDetail, input),
       getTree: (conversationId, branchId) => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.conversationsGetTree, { conversationId, ...(branchId !== undefined ? { branchId } : {}) }),
       list: (limit, filter) => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.conversationsList, { limit, filter: filter ? { spaceId: filter.spaceId, query: filter.query, excludeConversationId: filter.excludeConversationId } : undefined }),
+      searchHistory: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.conversationsSearchHistory, { ...input }),
       listHistory: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.conversationsListHistory, {
         ...input,
         ...(input.excludeIds ? { excludeIds: [...input.excludeIds] } : {}),

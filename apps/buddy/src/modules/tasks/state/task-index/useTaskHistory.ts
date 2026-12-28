@@ -37,7 +37,7 @@ function compareTasks(left: HistoryPosition, right: HistoryPosition) {
     || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0)
 }
 
-export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHistory' | 'getHistoryEntries'>) {
+export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHistory' | 'getHistoryEntries' | 'searchHistory'>) {
   const conversations = shallowRef<readonly LocalConversationSummary[]>([])
   const markStates = shallowRef<ReadonlyMap<string, LocalTaskMarkState>>(new Map())
   const scopes = shallowRef<ReadonlyMap<string, TaskHistoryScopeState>>(new Map())
@@ -560,10 +560,7 @@ export function useTaskHistory(api: Pick<LocalChatApi['conversations'], 'listHis
     ensureScope: spaceId => ensureHistoryScope(spaceId),
     loadMore: spaceId => ensureHistoryScope(spaceId, true),
     setActiveTask,
-    async search(query, cursor) {
-      const page = await api.listHistory({ kind: 'search', query, limit: 50, ...(cursor ? { cursor } : {}) })
-      return { ...page, items: page.items.filter(item => !item.conversation.archivedAt && !item.conversation.deletedAt) }
-    },
+    search: input => api.searchHistory(input),
     recordAnchor: (section, value) => anchors.value = { ...anchors.value, [section]: value },
   }
   return { history, onDidReceiveFirstGlobalPage: firstGlobalPageReceived.event, conversations: readonly(conversations), markStates: readonly(markStates), dispose, applyConversation, refreshChanged, applyMarkState, ensureConversation, refreshAttention, refreshConversations, setPinnedIds, updateConversationBranch }
