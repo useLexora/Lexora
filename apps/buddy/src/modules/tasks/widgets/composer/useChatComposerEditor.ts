@@ -11,11 +11,12 @@ import { useEditor } from '@tiptap/vue-3'
 import { computed, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { chatComposerDocumentToUserContent, createChatComposerContentFromText, findChatComposerTrigger, getChatComposerResourceIds, serializeChatComposerContent, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
-import { CHAT_COMPOSER_CLIPBOARD_TYPE, ChatComposerActorReference, ChatComposerDocument, ChatComposerPromptDirective, ChatComposerQuoteReference, ChatComposerResourceClipboard, ChatComposerResourceReference, ChatComposerSessionReference, dispatchComposerEdit, moveChatComposerResourceSelection, replaceChatComposerDocument } from '@/modules/prompt-input/ui'
+import { CHAT_COMPOSER_CLIPBOARD_TYPE, ChatComposerActorReference, ChatComposerDocument, ChatComposerPromptDirective, ChatComposerQuoteReference, ChatComposerResourceClipboard, ChatComposerResourceReference, ChatComposerSessionReference, dispatchComposerEdit, findAdjacentChatComposerResourceReference, moveChatComposerResourceSelection, replaceChatComposerDocument, skipChatComposerResourceSelection } from '@/modules/prompt-input/ui'
 import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { resolveFileIcon } from '@/shared/ui/file-icon'
 import { readReferenceClipboard } from '@/shared/ui/selection/referenceClipboard'
 import { getChatImageLabels } from '../../model/attachments/chatAttachmentView'
+import { COMPOSER_AT_KEYBOARD_ENHANCED } from '../../model/composer/composerAtKeyboard'
 import { shouldAttachPastedText } from '../../model/composer/pastedText'
 import { inputMaterialLabel } from '../../model/materials/inputMaterialView'
 import { parseSessionReferenceClipboard } from '../../model/sessionReferenceClipboard'
@@ -135,7 +136,10 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
         },
       },
     },
-    onBlur: () => { options.onTrigger(null) },
+    onBlur: () => {
+      options.onTrigger(null)
+      options.onResourceReeditBlur?.()
+    },
     onFocus: refreshActiveTrigger,
     onSelectionUpdate: refreshActiveTrigger,
     onUpdate: ({ editor }) => {
@@ -256,6 +260,8 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
       }
       return false
     }
+    if (options.onResourceReeditKeydown?.(event))
+      return true
     if (options.onSuggestionKeydown(event))
       return true
 
@@ -274,16 +280,29 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions) {
     if (
       (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
       && !event.altKey
-      && !event.ctrlKey
-      && !event.metaKey
       && !event.shiftKey
-      && moveChatComposerResourceSelection(
-        editor.value!,
-        event.key === 'ArrowLeft' ? -1 : 1,
-      )
+      && editor.value
     ) {
-      event.preventDefault()
-      return true
+      const direction = event.key === 'ArrowLeft' ? -1 as const : 1 as const
+      if (COMPOSER_AT_KEYBOARD_ENHANCED && (event.ctrlKey || event.metaKey)) {
+        if (skipChatComposerResourceSelection(editor.value, direction)) {
+          event.preventDefault()
+          return true
+        }
+      }
+      else if (!event.ctrlKey && !event.metaKey) {
+        if (options.composerReferenceReedit?.value && options.onResourceReedit) {
+          const adjacent = findAdjacentChatComposerResourceReference(editor.value, direction)
+          if (adjacent && options.onResourceReedit(adjacent.resourceId, adjacent.position)) {
+            event.preventDefault()
+            return true
+          }
+        }
+        if (moveChatComposerResourceSelection(editor.value, direction)) {
+          event.preventDefault()
+          return true
+        }
+      }
     }
 
     if (event.key === 'Enter' && event.shiftKey && !event.isComposing) {

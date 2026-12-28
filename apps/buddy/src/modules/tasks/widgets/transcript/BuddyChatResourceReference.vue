@@ -5,7 +5,7 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 
 const props = defineProps<{
-  attachment: Pick<LocalAttachment, 'name'>
+  attachment: Pick<LocalAttachment, 'name'> & { path?: string | null }
   imageLabel?: string
   language: BuddyLocale
   resourceId: string
@@ -16,13 +16,19 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useBuddyI18n(() => props.language)
+const displayName = () => props.imageLabel ?? props.attachment.name
+const fullPathTitle = () => {
+  const path = props.attachment.path?.trim()
+  return path || displayName()
+}
 </script>
 
 <template>
   <a
     class="buddy-chat-resource-reference decoration-none"
     :href="`#buddy-resource-${resourceId}`"
-    :aria-label="t('desktop.chat.locateAttachment', { name: imageLabel ?? attachment.name })"
+    :title="fullPathTitle()"
+    :aria-label="t('desktop.chat.locateAttachment', { name: displayName() })"
     :data-resource-id="resourceId"
     @click.prevent="emit('locate', resourceId)"
   >{{ imageLabel ?? `@${attachment.name}` }}</a>

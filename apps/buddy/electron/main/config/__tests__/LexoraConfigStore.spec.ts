@@ -49,6 +49,19 @@ describe('lexoraConfigStore', () => {
     })
   })
 
+  it('defaults reference re-edit off and persists the opt-in choice across unrelated updates and restarts', async () => {
+    const content = '[desktop.chat]\nfuture=true\n'
+    const { store, configPath } = await createConfigStore(content)
+    expect((await store.read()).desktop.chat).toMatchObject({ composerReferenceReedit: false })
+    expect(await readFile(configPath, 'utf8')).toBe(content)
+    await store.update({ desktop: { chat: { composerReferenceReedit: true } } })
+    await store.update({ desktop: { language: 'en-US' } })
+    expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat).toMatchObject({ composerReferenceReedit: true })
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({
+      desktop: { chat: { composer_reference_reedit: true, future: true } },
+    })
+  })
+
   it.each(['', '[desktop]\nlanguage="en-US"\n', '[desktop.chat]\noutline_position="bottom-left"\n'])('defaults missing reading width without rewriting existing configuration: %s', async (content) => {
     const { store, configPath } = await createConfigStore(content)
     expect((await store.read()).desktop.chat.readingWidth).toBe('standard')

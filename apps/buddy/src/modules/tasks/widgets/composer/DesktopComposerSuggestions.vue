@@ -16,6 +16,7 @@ const props = defineProps<{
   deepSearch: boolean
   sessionScope?: ChatComposerSessionScope
   canManageSkills: boolean
+  selectedKeys?: ReadonlySet<string>
 }>()
 const emit = defineEmits<{
   select: [option: ChatPromptContextOption, action?: 'complete' | 'select']
@@ -75,6 +76,7 @@ const suggestionEmptyLabel = computed(() => {
     :deep-search="deepSearch"
     :session-scope="sessionScope"
     :has-more-sessions="contextOptions.hasMoreSessions"
+    :selected-keys="selectedKeys"
     @leave-sessions="emit('leaveSessions')"
     @deep-search-change="emit('deepSearchChange', $event)"
     @navigate="emit('navigate', $event)"

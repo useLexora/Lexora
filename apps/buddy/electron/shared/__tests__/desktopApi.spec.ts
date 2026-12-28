@@ -111,6 +111,14 @@ describe('desktop Preload API contract', () => {
     })).toThrow()
   })
 
+  it('accepts the reference re-edit switch and rejects non-boolean values', () => {
+    expect(lexoraConfigPatchSchema.parse({ desktop: { chat: { composerReferenceReedit: true } } }))
+      .toEqual({ desktop: { chat: { composerReferenceReedit: true } } })
+    expect(lexoraConfigPatchSchema.parse({ desktop: { chat: { composerReferenceReedit: false } } }))
+      .toEqual({ desktop: { chat: { composerReferenceReedit: false } } })
+    expect(() => lexoraConfigPatchSchema.parse({ desktop: { chat: { composerReferenceReedit: 'yes' } } })).toThrow()
+  })
+
   it('rejects unknown, secret-like, and lifecycle-breaking settings', () => {
     expect(() => lexoraConfigPatchSchema.parse({
       agent: {

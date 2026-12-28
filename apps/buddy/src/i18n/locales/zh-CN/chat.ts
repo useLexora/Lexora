@@ -319,6 +319,8 @@ export default {
   'desktop.chat.sourcePickerReference': '引用',
   'desktop.chat.sourcePickerChoose': '选择',
   'desktop.chat.sourcePickerNavigate': '移动',
+  'desktop.chat.sourcePickerToggleSelect': '勾选',
+  'desktop.chat.sourcePickerRangeSelect': '范围',
   'desktop.chat.sourcePickerClose': '关闭',
   'desktop.chat.sourcePickerDirectory': '目录',
   'desktop.chat.sourcePickerDeepSearch': '深层搜索',

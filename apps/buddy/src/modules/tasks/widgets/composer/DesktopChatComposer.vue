@@ -8,6 +8,7 @@ import type { DesktopChatComposerProps } from './typing'
 import type { ChatComposerSubmitPayload, ChatPromptContextOption } from '@/modules/prompt-input'
 import type { WorkbenchMenuSelection } from '@/shared/ui/contributions/workbenchUiContext'
 import { getBuddyUserContentActorReferences } from '@buddy-shared/conversation/buddyUserContent'
+import { DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { EditorContent } from '@tiptap/vue-3'
 import { useEventListener } from '@vueuse/core'
 import { computed, shallowRef, toRef, useTemplateRef, watch } from 'vue'
@@ -89,6 +90,7 @@ const {
   addQuote,
   selectPanelSource: selectPanelResource,
   selectSuggestion,
+  selectedSuggestionKeys,
   submit,
   sourceOptions,
   suggestions,
@@ -96,6 +98,8 @@ const {
   isLinuxWorkspace: computed(() => Boolean(props.isLinuxWorkspace)),
   pasteTextAsAttachment: toRef(props, 'pasteTextAsAttachment'),
   chineseInputTriggers: toRef(props, 'chineseInputTriggers'),
+  composerReferenceReedit: toRef(props, 'composerReferenceReedit'),
+  mentionMultiSelectShortcut: computed(() => props.mentionMultiSelectShortcut ?? DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT),
   deepSearch,
   canSend: computed(() => props.canSend && !speech.busy.value),
   composerContent: toRef(props, 'composerContent'),
@@ -296,6 +300,7 @@ function captureDraft(): WorkbenchMenuSelection {
             v-model:active-index="activeSuggestionIndex" :language="language" :trigger="activeTrigger"
             :context-options="contextOptions" :suggestion-options="suggestionOptions" :loading="isLoadingContext"
             :context-load-failed="contextLoadFailed" :deep-search="deepSearch" :session-scope="sessionScope" :can-manage-skills="Boolean(manageSkills)"
+            :selected-keys="selectedSuggestionKeys"
             @leave-sessions="leaveSessions" @deep-search-change="deepSearch = $event" @navigate="navigateDirectory"
             @select="selectSuggestion" @manage-skills="manageSkills?.()"
           />

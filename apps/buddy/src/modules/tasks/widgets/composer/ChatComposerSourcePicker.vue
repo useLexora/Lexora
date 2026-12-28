@@ -3,7 +3,7 @@ import type { BuddyComposerDirectory } from '@buddy-shared/conversation/composer
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatComposerSessionScope, ChatPromptContextOption } from '@/modules/prompt-input'
 import { composerReferencePath } from '@buddy-shared/conversation/composerReferencePath'
-import { ArrowLeft20Regular, Chat20Regular, ChatMultiple20Regular, TextQuote20Regular } from '@vicons/fluent'
+import { ArrowLeft20Regular, Chat20Regular, ChatMultiple20Regular, Checkmark16Regular, TextQuote20Regular } from '@vicons/fluent'
 import { NButton, NSwitch } from 'naive-ui'
 import { computed, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -11,6 +11,7 @@ import { BuddyAvatar } from '@/modules/buddies/ui'
 import { FileIcon, FolderIcon } from '@/shared/ui/file-icon'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import SkillIcon from '@/shared/ui/icon/SkillIcon.vue'
+import { suggestionOptionKey } from '../../model/composer/composerMentionMultiSelect'
 import ChatComposerDirectoryHeader from './ChatComposerDirectoryHeader.vue'
 import { composerParentDirectory, describeChatComposerSource, getChatComposerSourceRoot } from './chatComposerSourcePresentation'
 
@@ -29,6 +30,7 @@ const props = withDefaults(defineProps<{
   deepSearch?: boolean
   sessionScope?: ChatComposerSessionScope
   hasMoreSessions?: boolean
+  selectedKeys?: ReadonlySet<string>
 }>(), {
   activeIndex: -1,
   keyboardNavigation: undefined,
@@ -78,9 +80,13 @@ const canGoBack = computed(() => Boolean(props.sessionScope || (props.directory 
 const activeOption = computed(() => props.options[props.activeIndex])
 const canEnter = computed(() => activeOption.value?.kind === 'sessionGroup' || (activeOption.value?.entryKind === 'directory' && activeOption.value.path))
 const showShortcuts = computed(() => keyboardNavigation.value && (visibleOptions.value.length > 0 || props.directory || props.sessionScope))
+const canMultiSelect = computed(() => Boolean(props.directory && visibleOptions.value.some(option => option.kind === 'file')))
 const selectionLabel = computed(() => t(visibleOptions.value.every(option => option.kind === 'file')
   ? 'desktop.chat.sourcePickerReference'
   : 'desktop.chat.sourcePickerChoose'))
+function isOptionSelected(option: ChatPromptContextOption): boolean {
+  return Boolean(props.selectedKeys?.has(suggestionOptionKey(option)))
+}
 const directoryCategory = computed(() => props.directory && composerReferencePath(props.directory.path, props.directory.workingDirectory) === props.directory.path ? 'external' : 'space')
 const groupedOptions = computed(() => ['actors', 'current', 'space', 'external', 'history', 'artifact', 'sessions', ''].flatMap((category) => {
   const options = visibleOptions.value.filter(option => (option.category ?? '') === category)
@@ -178,6 +184,7 @@ function highlight(index: number, fromPointer = false) {
           class="chat-composer-source-picker__row flex items-center rounded-[0.35rem] cursor-pointer"
           :class="{
             'is-active': index === activeIndex,
+            'is-checked': isOptionSelected(option),
             'is-skill': option.kind === 'skill',
           }"
           role="presentation"
@@ -189,6 +196,7 @@ function highlight(index: number, fromPointer = false) {
             class="chat-composer-source-picker__option flex-1 min-w-0 min-h-[2.8rem] grid grid-cols-[1.4rem_minmax(0,_1fr)] items-center gap-[0.45rem] border-0 rounded-[0.35rem] bg-transparent text-strong cursor-pointer py-[0.35rem] px-[0.4rem] text-left ui-focus-ring"
             role="option"
             :aria-selected="index === activeIndex"
+            :aria-checked="isOptionSelected(option) || undefined"
             :tabindex="keyboardNavigation ? -1 : 0"
             type="button"
             @focus="highlight(index)"
@@ -225,6 +233,9 @@ function highlight(index: number, fromPointer = false) {
               <small v-if="description">{{ description }}</small>
             </span>
           </button>
+          <span v-if="isOptionSelected(option)" class="chat-composer-source-picker__check flex-none inline-flex items-center pr-2 text-accent-text" aria-hidden="true">
+            <DesktopIcon :component="Checkmark16Regular" :size="14" />
+          </span>
           <div v-if="keyboardNavigation" class="chat-composer-source-picker__actions flex flex-none items-center gap-[0.65rem] invisible pr-2 text-muted text-[0.62rem] whitespace-nowrap">
             <NButton
               v-if="(option.entryKind === 'directory' && option.path) || option.kind === 'sessionGroup'"
@@ -251,6 +262,8 @@ function highlight(index: number, fromPointer = false) {
       <div v-if="showShortcuts" class="chat-composer-source-picker__shortcuts inline-flex flex-wrap items-center">
         <span v-if="visibleOptions.length"><kbd>↑</kbd><kbd>↓</kbd>{{ t('desktop.chat.sourcePickerNavigate') }}</span>
         <span v-if="visibleOptions.length"><kbd>Enter</kbd>{{ selectionLabel }}</span>
+        <span v-if="canMultiSelect"><kbd>Ctrl</kbd><kbd>Space</kbd>{{ t('desktop.chat.sourcePickerToggleSelect') }}</span>
+        <span v-if="canMultiSelect"><kbd>Shift</kbd><kbd>↑↓</kbd>{{ t('desktop.chat.sourcePickerRangeSelect') }}</span>
         <span v-if="canEnter"><kbd>Tab</kbd>{{ t('desktop.chat.sourcePickerEnterDirectory') }}</span>
         <span v-if="canGoBack"><kbd>Alt</kbd><kbd>←</kbd>{{ t('desktop.chat.sourcePickerBack') }}</span>
         <span><kbd>Esc</kbd>{{ t('desktop.chat.sourcePickerClose') }}</span>
@@ -283,6 +296,16 @@ function highlight(index: number, fromPointer = false) {
 .chat-composer-source-picker__row {
   &.is-active,
   &:focus-within {
+    background: var(--buddy-state-hover);
+  }
+
+  &.is-checked {
+    outline: 1px solid var(--buddy-accent-border);
+    outline-offset: -1px;
+    background: var(--buddy-accent-surface-subtle);
+  }
+
+  &.is-checked.is-active {
     background: var(--buddy-state-hover);
   }
 }

@@ -4,6 +4,7 @@ import type { DesktopShellBindings } from '../shell/desktopShellBindings'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { DEFAULT_DESKTOP_CHAT_PREFERENCES } from '@buddy-electron/shared/desktopApi'
 import { executionTargetSchema } from '@buddy-shared/executions/executionPresentationApi'
+import { resolveComposerMentionShortcut } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { terminalLaunchFailureSchema } from '@buddy-shared/terminal/desktopTerminal'
 import { useMessage } from 'naive-ui'
 import { computed, nextTick, onMounted, onScopeDispose, provide, ref, useTemplateRef, watch } from 'vue'
@@ -532,6 +533,7 @@ useProvideConnections({
 const desktopUi = useProvideDesktopUi({
   isDark: desktopTheme.isDark,
   chat: computed(() => stores.applicationSettings.config.value?.desktop.chat ?? DEFAULT_DESKTOP_CHAT_PREFERENCES),
+  mentionMultiSelectShortcut: computed(() => resolveComposerMentionShortcut(stores.applicationSettings.config.value?.desktop.keybindings)),
   language: stores.applicationSettings.language,
   appSidebarCollapsed: shell.appSidebarCollapsed,
   userName: computed(() => userProfile.value.userName),

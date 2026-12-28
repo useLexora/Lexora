@@ -252,6 +252,8 @@ export interface DesktopChatPreferences {
   readingWidth: DesktopChatReadingWidth
   pasteTextAsAttachment: boolean
   chineseInputTriggers: boolean
+  /** When true, ←/→ beside a resource chip reopens its full path for editing. */
+  composerReferenceReedit: boolean
   deepSearch: boolean
   permissionMode: import('../../shared/permissions/permissionMode').BuddyPermissionMode
   welcome: DesktopChatWelcomePreference
@@ -269,6 +271,7 @@ export const DEFAULT_DESKTOP_CHAT_PREFERENCES: Readonly<DesktopChatPreferences> 
   readingWidth: 'standard',
   pasteTextAsAttachment: true,
   chineseInputTriggers: false,
+  composerReferenceReedit: false,
   deepSearch: false,
   permissionMode: BUDDY_DEFAULT_PERMISSION_MODE,
   welcome: 'random',

@@ -244,10 +244,10 @@ export function insertChatComposerResources(
   return dispatchComposerEdit(editor, transaction)
 }
 
-export async function insertResolvedChatComposerResource(
+export async function insertResolvedChatComposerResources(
   editor: Editor,
   range: { from: number, to: number },
-  resolveResource: () => Promise<string | null>,
+  resolveResources: () => Promise<readonly string[]>,
   trailingSpace = true,
 ): Promise<boolean> {
   const original = editor.state.doc.slice(range.from, range.to)
@@ -265,12 +265,13 @@ export async function insertResolvedChatComposerResource(
   }
   editor.on('transaction', track)
   try {
-    const resourceId = await resolveResource()
-    if (!resourceId || !valid || editor.isDestroyed || !editor.isEditable)
+    const resourceIds = [...new Set((await resolveResources()).map(id => buddyResourceIdSchema.parse(id)))]
+    if (!resourceIds.length || !valid || editor.isDestroyed || !editor.isEditable)
       return false
+    const nodeType = editor.schema.nodes[CHAT_RESOURCE_REFERENCE_NODE_NAME]!
     const transaction = closeHistory(editor.state.tr)
       .replaceWith(currentRange.from, currentRange.to, [
-        editor.schema.nodes[CHAT_RESOURCE_REFERENCE_NODE_NAME]!.create({ resourceId }),
+        ...resourceIds.map(resourceId => nodeType.create({ resourceId })),
         ...(trailingSpace ? [editor.schema.text(' ')] : []),
       ])
       .setMeta(RESOURCE_EDIT_META, true)
@@ -280,6 +281,18 @@ export async function insertResolvedChatComposerResource(
   finally {
     editor.off('transaction', track)
   }
+}
+
+export async function insertResolvedChatComposerResource(
+  editor: Editor,
+  range: { from: number, to: number },
+  resolveResource: () => Promise<string | null>,
+  trailingSpace = true,
+): Promise<boolean> {
+  return insertResolvedChatComposerResources(editor, range, async () => {
+    const resourceId = await resolveResource()
+    return resourceId ? [resourceId] : []
+  }, trailingSpace)
 }
 
 export function pasteChatComposerText(editor: Editor, text: string, resolveResource: () => Promise<string | null>): Promise<boolean> {
@@ -395,6 +408,79 @@ export function moveChatComposerResourceSelection(editor: Editor, direction: -1 
     return false
   editor.view.dispatch(editor.state.tr
     .setSelection(NodeSelection.create(editor.state.doc, resourcePosition))
+    .scrollIntoView())
+  return true
+}
+
+/** Jump past an adjacent (or currently selected) material chip without selecting it (R-13 Ctrl+Arrow). */
+export function findAdjacentChatComposerResourceReference(
+  editor: Editor,
+  direction: -1 | 1,
+): { position: number, resourceId: string } | null {
+  if (!editor.state.selection.empty)
+    return null
+  const position = findAdjacentChatComposerResource(editor, direction)
+  if (position === null)
+    return null
+  const node = editor.state.doc.nodeAt(position)
+  if (!node || node.type.name !== CHAT_RESOURCE_REFERENCE_NODE_NAME)
+    return null
+  const resourceId = node.attrs.resourceId
+  return typeof resourceId === 'string' && resourceId ? { position, resourceId } : null
+}
+
+/** Replace a resource chip with editable mention text and put the caret at its end. */
+export function expandChatComposerResourceReference(editor: Editor, resourcePosition: number, text: string): boolean {
+  if (editor.isDestroyed || !editor.isEditable || !text)
+    return false
+  const node = editor.state.doc.nodeAt(resourcePosition)
+  if (!node || node.type.name !== CHAT_RESOURCE_REFERENCE_NODE_NAME)
+    return false
+  const transaction = editor.state.tr
+    .replaceWith(resourcePosition, resourcePosition + node.nodeSize, editor.schema.text(text))
+  transaction.setSelection(TextSelection.create(transaction.doc, resourcePosition + text.length))
+  return dispatchComposerEdit(editor, transaction)
+}
+
+export function replaceChatComposerRangeWithResourceChip(
+  editor: Editor,
+  range: { from: number, to: number },
+  resourceId: string,
+  caret: 'before' | 'after' = 'after',
+): boolean {
+  if (editor.isDestroyed || !editor.isEditable || range.from < 0 || range.from >= range.to || range.to > editor.state.doc.content.size)
+    return false
+  const nodeType = editor.schema.nodes[CHAT_RESOURCE_REFERENCE_NODE_NAME]
+  if (!nodeType)
+    return false
+  const node = nodeType.create({ resourceId })
+  const transaction = editor.state.tr.replaceWith(range.from, range.to, node)
+  const position = caret === 'before' ? range.from : range.from + node.nodeSize
+  transaction.setSelection(TextSelection.near(transaction.doc.resolve(position), caret === 'before' ? -1 : 1))
+  return dispatchComposerEdit(editor, transaction)
+}
+
+export function skipChatComposerResourceSelection(editor: Editor, direction: -1 | 1): boolean {
+  const { selection } = editor.state
+  if (selection instanceof NodeSelection && isMaterialNode(selection.node.type.name)) {
+    const position = direction < 0 ? selection.from : selection.to
+    editor.view.dispatch(editor.state.tr
+      .setSelection(TextSelection.near(editor.state.doc.resolve(position), direction))
+      .scrollIntoView())
+    return true
+  }
+  if (!selection.empty)
+    return false
+
+  const resourcePosition = findAdjacentChatComposerResource(editor, direction)
+  if (resourcePosition === null)
+    return false
+  const node = editor.state.doc.nodeAt(resourcePosition)
+  if (!node)
+    return false
+  const jumpTo = direction < 0 ? resourcePosition : resourcePosition + node.nodeSize
+  editor.view.dispatch(editor.state.tr
+    .setSelection(TextSelection.near(editor.state.doc.resolve(jumpTo), direction))
     .scrollIntoView())
   return true
 }

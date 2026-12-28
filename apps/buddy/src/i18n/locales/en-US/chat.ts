@@ -321,6 +321,8 @@ export default {
   'desktop.chat.sourcePickerReference': 'Reference',
   'desktop.chat.sourcePickerChoose': 'Select',
   'desktop.chat.sourcePickerNavigate': 'Navigate',
+  'desktop.chat.sourcePickerToggleSelect': 'Toggle',
+  'desktop.chat.sourcePickerRangeSelect': 'Range',
   'desktop.chat.sourcePickerClose': 'Close',
   'desktop.chat.sourcePickerDirectory': 'Directory',
   'desktop.chat.sourcePickerDeepSearch': 'Deep search',
