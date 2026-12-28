@@ -8,12 +8,25 @@ import { loadDesktopMonaco, observeDesktopMonacoTheme } from '@/shared/ui/monaco
 import { monacoFileLanguage } from '@/shared/ui/monaco/monacoFileLanguage'
 import { revealMonacoQuote } from '@/shared/ui/selection/revealMonacoQuote'
 import { registerMonacoResourceQuote } from '@/shared/ui/selection/useMonacoResourceQuote'
+import { monacoReadingLine, restoreReadingLine } from './monacoReadingLine'
 
 const props = defineProps<{ text: string, path: string, wrap: boolean, viewState?: Monaco.editor.ICodeEditorViewState | null, language: 'zh-CN' | 'en-US', quoteSource?: BuddyTextQuote['source'], prepareQuote?: PrepareResourceQuote }>()
-const emit = defineEmits<{ viewState: [state: Monaco.editor.ICodeEditorViewState | null] }>()
+const emit = defineEmits<{ viewState: [state: Monaco.editor.ICodeEditorViewState | null], line: [line: number] }>()
 const { t } = useBuddyI18n(() => props.language)
 const activeEditor = shallowRef<Monaco.editor.IStandaloneCodeEditor>()
-defineExpose({ ready: computed(() => !!activeEditor.value), reveal: (quote: BuddyTextQuote) => !!activeEditor.value && revealMonacoQuote(activeEditor.value, quote) })
+function revealLine(line: number) {
+  const current = activeEditor.value
+  if (!current)
+    return false
+  restoreReadingLine(current, line)
+  emit('line', line)
+  return true
+}
+defineExpose({
+  ready: computed(() => !!activeEditor.value),
+  reveal: (quote: BuddyTextQuote) => !!activeEditor.value && revealMonacoQuote(activeEditor.value, quote),
+  revealLine,
+})
 const container = useTemplateRef<HTMLElement>('container')
 const failed = shallowRef(false)
 watch(container, async (element, _previous, onCleanup) => {
@@ -22,7 +35,11 @@ watch(container, async (element, _previous, onCleanup) => {
   let model: Monaco.editor.ITextModel | undefined
   let stopTheme: (() => void) | undefined
   let stopUpdates: (() => void) | undefined
+  let stopCursor: { dispose: () => void } | undefined
+  let stopScroll: { dispose: () => void } | undefined
   function dispose() {
+    stopCursor?.dispose()
+    stopScroll?.dispose()
     stopUpdates?.()
     stopTheme?.()
     if (activeEditor.value === editor)
@@ -61,6 +78,10 @@ watch(container, async (element, _previous, onCleanup) => {
     if (props.quoteSource && props.prepareQuote)
       registerMonacoResourceQuote(editor, { label: () => t('desktop.chat.quoteSelection'), source: () => props.quoteSource!, prepare: (...args) => props.prepareQuote?.(...args) ?? null })
     activeEditor.value = editor
+    const createdEditor = editor
+    const updateLine = () => emit('line', monacoReadingLine(createdEditor))
+    stopCursor = editor.onDidChangeCursorPosition(updateLine)
+    stopScroll = editor.onDidScrollChange(updateLine)
     stopTheme = observeDesktopMonacoTheme(monaco, editor)
     stopUpdates = watch(() => [props.text, props.path, props.wrap] as const, ([text, path, wrap], previous) => {
       if (!editor || !model)
@@ -74,6 +95,7 @@ watch(container, async (element, _previous, onCleanup) => {
     }, { immediate: true })
     if (props.viewState)
       editor.restoreViewState(props.viewState)
+    updateLine()
   }
   catch {
     dispose()

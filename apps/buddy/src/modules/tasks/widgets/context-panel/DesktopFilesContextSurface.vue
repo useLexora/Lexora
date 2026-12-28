@@ -64,7 +64,7 @@ function contextTarget() {
 const { actions, launch } = useWorkbenchLaunchers(controller, contextTarget, 'files.sidebar')
 const views = computed(() => Object.values(layout.value.views).filter(view => view.state.contextTabId === props.tab.id))
 const outline = useTemplateRef<InstanceType<typeof DesktopFileOutline>>('outline')
-const activeFile = computed(() => hasOutline(props.tab.target.path) ? views.value.find(view => view.resource.scheme === 'file' && view.resource.data.path === props.tab.target.path)?.resource : undefined)
+const activeView = computed(() => hasOutline(props.tab.target.path) ? views.value.find(view => view.resource.scheme === 'file' && view.resource.data.path === props.tab.target.path) : undefined)
 const sidebarView = computed(() => views.value.find(view => view.state.sidebar === fileView.value?.sidebar))
 const sidebarGate = props.panel.runtimeGate.useFeatureGate(() => props.tab.target, () => {
   if (!expanded.value)
@@ -114,6 +114,11 @@ async function closeDocuments(items: FileDocument[]) {
   const comparisons = items.filter(item => typeof item !== 'string')
   if (comparisons.length)
     props.panel.removeComparisons(id, comparisons)
+}
+function jumpToOutline(location: { line: number, column: number, length: number }) {
+  const view = activeView.value
+  if (view)
+    controller.updateView(view.id, { state: { ...view.state, fileSelection: { ...location } } })
 }
 function select(path: string, selection?: FileSelection) {
   if (fileView.value?.sidebar === 'files')
@@ -197,13 +202,13 @@ function shortcut(event: KeyboardEvent) {
 <template>
   <div v-if="fileView" ref="root" :class="{ 'is-browsing': compact && (!active || fileView.sidebar === 'search') && expanded }" class="file-workbench flex min-h-0 min-w-0 flex-1 overflow-hidden" @keydown.capture="shortcut">
     <DesktopContextSplit v-model:width="fileView.treeWidth" :tree-visible="expanded">
-      <div ref="content" class="flex flex-1 min-w-0 min-h-0 flex-col">
+      <div ref="content" class="relative flex flex-1 min-w-0 min-h-0 flex-col">
         <DesktopFileTabs
           v-if="active" ref="tabs" v-model:wrap="fileView.wrap" :documents="documents" :root-name="tab.rootName" :active="active" :dirty="dirty" :language="language"
           @select="selectDocument" @close="closeDocuments" @open-in-tab="openInTab" @reveal="reveal" @copy="files.copyFilePath({ ...tab.target, path: $event }).catch(() => message.error(t('desktop.artifacts.copyPathFailed')))"
         >
           <template #outline>
-            <DesktopFileOutline v-if="!comparison && activeFile" :key="activeFile.id" ref="outline" :resource="activeFile" :language="language" @jump="select(tab.target.path, $event)" />
+            <DesktopFileOutline v-if="!comparison && activeView" :key="activeView.id" ref="outline" :resource="activeView.resource" :view-key="activeView.id" :host="content" :language="language" @jump="jumpToOutline" />
           </template>
           <template v-if="comparison">
             <DesktopFileAction :icon="sideBySide ? TextColumnTwo20Regular : TextColumnOne20Regular" :label="t(sideBySide ? 'desktop.context.inlineDiff' : 'desktop.context.splitDiff')" @click="split = !sideBySide" />
