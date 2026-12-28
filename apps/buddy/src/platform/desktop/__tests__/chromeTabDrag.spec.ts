@@ -44,11 +44,12 @@ function fixture() {
   drag.configure(hosts, api)
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   let captured = false
-  handle.setPointerCapture = () => {
+  const captureRoot = document.documentElement
+  captureRoot.setPointerCapture = () => {
     captured = true
   }
-  handle.hasPointerCapture = () => captured
-  handle.releasePointerCapture = () => {
+  captureRoot.hasPointerCapture = () => captured
+  captureRoot.releasePointerCapture = () => {
     captured = false
   }
   let callback: FrameRequestCallback | undefined
@@ -196,6 +197,23 @@ it('floats away, then hides the preview on re-entry and drops only in the origin
   expect(api.endDragPreview.mock.calls).toEqual([['ticket']])
 })
 
+it('releases the native preview when the release is only observed on the window after capture is lost', async () => {
+  const { start, send, tick, api, source, pointer } = fixture()
+  const addWindow = vi.spyOn(window, 'addEventListener')
+  start()
+  send('pointermove', 1100, 700)
+  tick()
+  await flush()
+  tick()
+  expect(api.beginDragPreview).toHaveBeenCalledTimes(1)
+  document.documentElement.releasePointerCapture(11)
+  const call = addWindow.mock.calls.findLast(([event]) => event === 'pointerup')
+  expect(call).toBeDefined()
+  ;(call![1] as EventListener)(pointer('pointerup', -75, 50))
+  await flush()
+  expect(api.endDragPreview.mock.calls).toEqual([['ticket']])
+  expect(source.move).not.toHaveBeenCalled()
+})
 it('keeps the last slot in the pinned partition and rejects the opposite partition', async () => {
   const { start, send, tick, source, first, second, handle } = fixture()
   handle.dataset.resourceTab = 'source'
@@ -590,11 +608,12 @@ it('returns a detached task to the sidebar on a history drop, showing only a tit
   const handle = child.document.createElement('button')
   child.document.body.appendChild(handle)
   let captured = false
-  handle.setPointerCapture = () => {
+  const captureRoot = child.document.documentElement
+  captureRoot.setPointerCapture = () => {
     captured = true
   }
-  handle.hasPointerCapture = () => captured
-  handle.releasePointerCapture = () => {
+  captureRoot.hasPointerCapture = () => captured
+  captureRoot.releasePointerCapture = () => {
     captured = false
   }
   vi.spyOn(child.document, 'hasFocus').mockReturnValue(true)

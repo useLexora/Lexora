@@ -181,8 +181,10 @@ class TaskDragPreview {
 
   dispose() {
     this.#disposed = true
-    if (this.#window && !this.#window.isDestroyed())
+    if (this.#window && !this.#window.isDestroyed()) {
+      this.#window.setAlwaysOnTop(false)
       this.#window.destroy()
+    }
   }
 }
 
@@ -280,6 +282,19 @@ export function installContentWindowDragPreview(
     }
   }
 
+  // Windows can promote a host window to topmost while a topmost drag preview is open;
+  // clear that leftover state for hosts that were not topmost when the session started.
+  const restoreHostTopmost = (hosts: readonly ContentWindowDragHost[]) => {
+    const current = new Map(getWindows())
+    for (const host of hosts) {
+      if (host.alwaysOnTop)
+        continue
+      const win = current.get(host.name)
+      if (win && !win.isDestroyed() && win.isAlwaysOnTop())
+        win.setAlwaysOnTop(false)
+    }
+  }
+
   const dispose = (restoreAttached = true) => {
     const session = active
     if (!session)
@@ -290,6 +305,7 @@ export function installContentWindowDragPreview(
     previewOwner = undefined
     session.cursor?.lifetime.abort()
     session.preview?.dispose()
+    restoreHostTopmost(session.hosts)
   }
 
   const matches = (event: IpcMainInvokeEvent, ticket: unknown) => {

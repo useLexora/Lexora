@@ -98,6 +98,22 @@ describe('content drag preview tickets', () => {
     expect(f.end(next.ticket, { x: 999, y: 760 })).not.toBeNull()
   })
 
+  it('clears a host that became always-on-top while the preview was active', () => {
+    const f = fixture()
+    const s = f.begin(undefined, 'task')!
+    f.a.isAlwaysOnTop = () => true
+    expect(f.end(s.ticket)).toBeNull()
+    expect(f.a.setAlwaysOnTop).toHaveBeenLastCalledWith(false)
+  })
+
+  it('keeps a host that was already always-on-top when the preview started', () => {
+    const f = fixture()
+    f.a.isAlwaysOnTop = () => true
+    const s = f.begin(undefined, 'task')!
+    expect(f.end(s.ticket)).toBeNull()
+    expect(f.a.setAlwaysOnTop).not.toHaveBeenCalled()
+  })
+
   it('moves only the reusable task window at its original grab point, retaining its size and position on a non-target release', () => {
     const f = fixture()
     f.a.isFocused = () => false

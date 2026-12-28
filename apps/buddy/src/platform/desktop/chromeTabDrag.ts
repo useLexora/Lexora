@@ -127,7 +127,8 @@ export function createChromeTabDrag() {
       || !down.isTrusted || !pointerStart || down.pointerType !== 'mouse' || !down.isPrimary || down.buttons !== 1 || down.altKey || down.ctrlKey || down.metaKey || down.shiftKey) {
       return false
     }
-    let captureHost: Element = handle
+    // Capture on the document root: sidebar rows live inside a virtual list that may recycle the row element mid-drag.
+    let captureHost: Element = doc.documentElement
     disposeGesture?.()
     try {
       captureHost.setPointerCapture(down.pointerId)
@@ -422,9 +423,9 @@ export function createChromeTabDrag() {
       }
     }
 
-    const matches = (e: PointerEvent) => e.isTrusted && e.pointerId === down.pointerId && e.pointerType === 'mouse' && e.view === owner
+    const matches = (e: PointerEvent) => e.isTrusted && e.pointerId === down.pointerId && e.pointerType === 'mouse' && (!e.view || e.view === owner)
     function captured() {
-      return captureHost.isConnected && doc!.hasFocus() && (captureHost.hasPointerCapture(down.pointerId) || handle!.hasPointerCapture(down.pointerId))
+      return captureHost.isConnected && doc!.hasFocus() && captureHost.hasPointerCapture(down.pointerId)
     }
     function move(e: PointerEvent) {
       if (!matches(e) || ending)
@@ -605,6 +606,19 @@ export function createChromeTabDrag() {
       else
         close()
     }
+    function windowEnd(e: PointerEvent) {
+      if (closed || ending || e.pointerId !== down.pointerId)
+        return
+      if (e.type === 'pointercancel') {
+        close()
+        return
+      }
+      if (!matches(e)) {
+        close()
+        return
+      }
+      up(e)
+    }
     doc.addEventListener('pointermove', move, options)
     doc.addEventListener('pointerup', up, options)
     doc.addEventListener('pointercancel', (e) => {
@@ -612,7 +626,7 @@ export function createChromeTabDrag() {
         close()
     }, options)
     doc.addEventListener('lostpointercapture', (e) => {
-      if (!ending && e.pointerId === down.pointerId && !captureHost.hasPointerCapture(down.pointerId) && !handle!.hasPointerCapture(down.pointerId))
+      if (!ending && e.pointerId === down.pointerId && !captureHost.hasPointerCapture(down.pointerId))
         close()
     }, options)
     doc.addEventListener('dragstart', (event) => {
@@ -625,6 +639,8 @@ export function createChromeTabDrag() {
         close()
       }
     }, options)
+    owner.addEventListener('pointerup', windowEnd, options)
+    owner.addEventListener('pointercancel', windowEnd, options)
     owner.addEventListener('blur', () => {
       if (!ending)
         close()
