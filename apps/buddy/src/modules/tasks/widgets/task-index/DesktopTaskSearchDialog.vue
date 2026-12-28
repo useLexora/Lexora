@@ -4,6 +4,7 @@ import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { TaskIndex } from '../../contracts'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Dismiss20Regular } from '@vicons/fluent'
+import { useIntersectionObserver } from '@vueuse/core'
 import { NButton, NInput, NModal } from 'naive-ui'
 import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -26,6 +27,7 @@ const emit = defineEmits<{
 const { t } = useBuddyI18n(() => props.language)
 const input = useTemplateRef('input')
 const results = useTemplateRef<HTMLElement>('results')
+const endOfResults = useTemplateRef<HTMLElement>('endOfResults')
 const listId = useId()
 const { query, spaceId, normalizedQuery, items, total, loading, failed, indexing, nextCursor, loadMore } = useTaskHistorySearch({
   show: () => props.show,
@@ -47,6 +49,11 @@ watch([normalizedQuery, spaceId], () => {
   selectedId.value = null
   results.value?.scrollTo(0, 0)
 })
+
+useIntersectionObserver(endOfResults, ([entry]) => {
+  if (entry?.isIntersecting && entry.target === endOfResults.value && !failed.value)
+    void loadMore()
+}, { root: results, rootMargin: '0px 0px 160px 0px' })
 
 function select(index: number) {
   selectedId.value = items.value[index]?.conversationId ?? null
@@ -125,7 +132,7 @@ function keydown(event: KeyboardEvent) {
           <span v-if="indexing && !failed">{{ t('desktop.search.indexing') }}</span>
         </div>
         <div
-          v-if="items.length" :id="listId" ref="results" class="desktop-task-search-dialog__results max-h-[54vh] overflow-y-auto"
+          v-if="items.length" :id="listId" ref="results" class="desktop-task-search-dialog__results max-h-[54vh] overflow-x-hidden overflow-y-auto overscroll-contain"
           role="listbox" :aria-label="t('desktop.search.title')" :aria-busy="loading"
         >
           <DesktopTaskSearchResult
@@ -134,14 +141,15 @@ function keydown(event: KeyboardEvent) {
             :space="hit.spaceId === null ? t('desktop.archive.unbound') : spaceNames.get(hit.spaceId) ?? t('desktop.archive.unknownSpace')"
             :selected="index === selected" @mousemove="selectedId = hit.conversationId" @mousedown.prevent @click="emit('openTask', hit)"
           />
+          <div v-if="nextCursor && !failed" :key="nextCursor" ref="endOfResults" aria-hidden="true" class="h-px" />
         </div>
         <div v-else-if="!indexing && !failed" role="status" class="px-3 py-2">
           {{ loading ? t('common.loading') : t('desktop.search.noResults') }}
         </div>
-        <div v-if="failed || nextCursor" class="flex items-center justify-center gap-2 pt-1">
-          <span v-if="failed" role="alert">{{ t('desktop.search.failed') }}</span>
-          <NButton size="small" quaternary :loading="loading" :disabled="loading" @click="more">
-            {{ failed ? t('desktop.tasks.retryHistory') : t('desktop.search.moreResults') }}
+        <div v-if="failed" class="flex items-center justify-center gap-2 pt-1">
+          <span role="alert">{{ t('desktop.search.failed') }}</span>
+          <NButton size="small" quaternary @click="more">
+            {{ t('desktop.tasks.retryHistory') }}
           </NButton>
         </div>
       </div>

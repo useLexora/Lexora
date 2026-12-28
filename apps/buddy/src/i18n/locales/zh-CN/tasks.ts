@@ -143,7 +143,6 @@ export default {
   'desktop.tasks.retryHistory': '重试加载',
   'desktop.tasks.historyLoadFailed': '无法加载任务历史，请重试。',
   'desktop.search.failed': '搜索失败，请重试。',
-  'desktop.search.moreResults': '更多搜索结果',
   'desktop.tasks.spacesSection': '空间',
   'desktop.tasks.newTask': '新任务',
   'desktop.tasks.pin': '置顶',

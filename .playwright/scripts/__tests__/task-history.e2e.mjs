@@ -104,7 +104,7 @@ test('10,000-task history pages ordinary tasks without hiding attention, searche
         const timestamp = new Date(Date.UTC(2025, 0, 1) - index * 3_600_000).toISOString()
         const spaceId = index % 3 === 0 ? null : input.spaceIds[index % 3 - 1]
         const title = index === 9999 ? input.searchTitle : `合成历史任务 ${String(index).padStart(5, '0')}`
-        insertTask.run(id, title, spaceId, `branch-${id}`, timestamp, timestamp)
+        insertTask.run(id, index === 0 ? `${title} ${'long-identifier'.repeat(12)}` : title, spaceId, `branch-${id}`, timestamp, timestamp)
         insertBranch.run(`branch-${id}`, id, timestamp)
         if (input.markedIndexes.includes(index) || input.unreadIndexes.includes(index))
           insertAttention.run(id, input.markedIndexes.includes(index) ? input.markId : null, Number(input.unreadIndexes.includes(index)))
@@ -242,9 +242,21 @@ test('10,000-task history pages ordinary tasks without hiding attention, searche
     await expect.poll(async () => (await calls()).filter(call => call.operation === 'search-history' && call.input.query === searchTitle && call.indexing === false).map(call => call.ids), { timeout: 30_000 }).toEqual([[taskId(9999)]])
     await query.fill('合成历史任务')
     await expect(search.getByRole('option')).toHaveCount(20)
-    await search.getByRole('button', { name: '更多搜索结果' }).click()
-    await expect(search.getByRole('option')).toHaveCount(40)
-    await expect(search.getByRole('option').nth(20)).toHaveAttribute('aria-selected', 'true')
+    const list = search.getByRole('listbox')
+    await expect(list.getByRole('option').first()).toContainText('long-identifier')
+    expect(await list.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+    await query.press('ArrowDown')
+    for (const count of [40, 60]) {
+      const top = await list.evaluate((element) => {
+        element.scrollTop = element.scrollHeight - element.clientHeight - 32
+        return element.scrollTop
+      })
+      expect(top).toBeGreaterThan(0)
+      await expect(list.getByRole('option')).toHaveCount(count)
+      expect(await list.evaluate(element => element.scrollTop)).toBe(top)
+      await expect(list.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true')
+    }
+    await expect(search.getByRole('button', { name: '更多搜索结果' })).toHaveCount(0)
     await expect(query).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(search).toBeHidden()

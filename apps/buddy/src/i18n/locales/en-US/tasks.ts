@@ -145,7 +145,6 @@ export default {
   'desktop.tasks.retryHistory': 'Retry loading',
   'desktop.tasks.historyLoadFailed': 'Could not load task history. Please try again.',
   'desktop.search.failed': 'Search failed. Please try again.',
-  'desktop.search.moreResults': 'More search results',
   'desktop.tasks.spacesSection': 'Spaces',
   'desktop.tasks.newTask': 'New task',
   'desktop.tasks.pin': 'Pin',
