@@ -176,6 +176,8 @@ async function mountViewport() {
   scrollport.scrollTop = 234
   let viewport!: ReturnType<typeof useChatTranscriptViewport>
   const observations: ChatMessageScrollMetrics[] = []
+  const intents: boolean[] = []
+  const userScrolls: boolean[] = []
   const app = createApp({
     setup() {
       viewport = useChatTranscriptViewport(shallowRef(host), shallowRef(content), {
@@ -187,8 +189,11 @@ async function mountViewport() {
       }, {
         onActiveMessageChange: () => {},
         onContentResize: metrics => observations.push(metrics),
-        onReaderScrollIntent: () => {},
-        onScroll: metrics => observations.push(metrics),
+        onReaderScrollIntent: towardTail => intents.push(towardTail),
+        onScroll: (metrics, { userInitiated }) => {
+          observations.push(metrics)
+          userScrolls.push(userInitiated)
+        },
       })
       return () => null
     },
@@ -206,6 +211,8 @@ async function mountViewport() {
     rows,
     instance: currentVirtualizer,
     observations,
+    intents,
+    userScrolls,
     report() {
       viewport.handleScroll()
       runFrame()
@@ -242,6 +249,49 @@ it('seeks the failed run row and then its actual failure below the process trace
   expect(f.scrollport.scrollTop).toBe(524)
   f.report()
   expect(f.scrollport.scrollTop).toBe(599)
+})
+
+it('attributes a long keyboard scroll to the reader until scrollend or window blur', async () => {
+  const f = await mountViewport()
+  const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+  try {
+    f.scrollport.dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }))
+    f.scrollport.scrollTop = 410
+    f.report()
+    now.mockReturnValue(1300)
+    f.scrollport.scrollTop = 838
+    f.report()
+    f.scrollport.scrollTop = 840
+    f.scrollport.dispatchEvent(new Event('scrollend'))
+    expect(f.observations.at(-1)?.scrollTop).toBe(840)
+    f.report()
+    f.scrollport.dispatchEvent(new WheelEvent('wheel', { deltaY: -12 }))
+    f.scrollport.scrollTop -= 12
+    f.report()
+    window.dispatchEvent(new Event('blur'))
+    f.report()
+    expect(f.userScrolls).toEqual([true, true, true, false, true, false])
+  }
+  finally {
+    now.mockRestore()
+  }
+})
+
+it('recognizes downward input on the transcript but not inside a scrollable tool output', async () => {
+  const { content, scrollport, intents } = await mountViewport()
+  const tool = document.createElement('pre')
+  tool.style.overflowY = 'auto'
+  Object.defineProperties(tool, { scrollHeight: { value: 320 }, clientHeight: { value: 100 } })
+  content.append(tool)
+  tool.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, bubbles: true }))
+  tool.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+  scrollport.dispatchEvent(new WheelEvent('wheel', { deltaX: 100 }))
+  scrollport.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, ctrlKey: true }))
+  expect(intents).toEqual([])
+  scrollport.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
+  scrollport.dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }))
+  scrollport.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', shiftKey: true }))
+  expect(intents).toEqual([true, true, false])
 })
 
 it('does not interpret a hidden viewport as a measured empty transcript', async () => {
@@ -402,7 +452,7 @@ describe('transcript resize and explicit navigation ordering', () => {
       messageOffsetTop: -11,
       metrics: { scrollTop: f.scrollport.scrollTop },
     })
-    f.scrollport.dispatchEvent(new WheelEvent('wheel'))
+    f.scrollport.dispatchEvent(new WheelEvent('wheel', { deltaY: -1 }))
     expect(f.handle.captureScrollAnchor()?.messageOffsetTop).toBeCloseTo(-11 - 1 / 3)
   })
 

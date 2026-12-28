@@ -134,6 +134,8 @@ async function installObservations(page) {
         const content = anchor ? contentAnchor(element, anchor) : null
         state.samples.push({
           at: performance.now(),
+          focused: document.hasFocus(),
+          visibility: document.visibilityState,
           mountedRows: element.querySelectorAll('[data-virtual-row-key]').length,
           nodes: element.querySelectorAll('*').length,
           rows: Number(element.querySelector('[data-transcript-row-count]')?.dataset.transcriptRowCount),
@@ -1021,6 +1023,147 @@ test('keeps text fixed while following successive tool calls and settling the re
     await stream.close()
   }
 })
+
+for (const scenario of ['exact', 'one pixel short', 'clamped', 'background append', 'following']) {
+  test(`background tool collapse preserves scroll intent: ${scenario}`, async ({ history }, testInfo) => {
+    const { page, app } = history
+    const stream = await localResponses(3)
+    const following = scenario === 'following'
+    const appendInBackground = following || scenario === 'background append'
+    const minimize = process.platform === 'win32' && (appendInBackground || scenario === 'exact')
+    try {
+      await configureProvider(history, stream.baseUrl, 'openai-responses')
+      const owner = await select(history)
+      const view = scrollport(owner)
+      const latest = owner.getByRole('button', { name: '回到最新', exact: true })
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false })
+      const main = await app.browserWindow(page)
+      await main.evaluate(win => win.focus())
+      await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
+      await owner.locator('.desktop-chat-composer__prosemirror').fill('分批核对这些记录。')
+      await owner.getByRole('button', { name: '发送消息', exact: true }).click()
+      await expect.poll(() => stream.requests).toBe(1)
+
+      function prepareTool(id, index) {
+        const item = { type: 'function_call', id: `fc_${id}`, call_id: `call_${id}`, name: 'codemode', arguments: JSON.stringify({ code: `text(${id})` }) }
+        stream.start(index, { ...item, arguments: '' })
+        const append = delta => stream.send('response.function_call_arguments.delta', { item_id: item.id, output_index: index, delta })
+        append(item.arguments.slice(0, -2))
+        return () => {
+          append(item.arguments.slice(-2))
+          stream.end(index, item)
+          return item
+        }
+      }
+      stream.complete([prepareTool(1, 0)()])
+      await expect.poll(() => stream.requests).toBe(2)
+      const second = prepareTool(2, 0)
+      const tools = view.locator('.buddy-chat-activity-group').last().locator('.buddy-chat-tool')
+      await expect(tools).toHaveCount(1)
+      await expect(tools.first()).toHaveClass(/is-tool_input_generating/)
+      await settle(owner)
+      const single = await snapshot(owner)
+      const batch = [second(), prepareTool(3, 1)()]
+      const fourth = prepareTool(4, 2)
+      await expect(tools).toHaveCount(3)
+      await settle(owner)
+      const expanded = await snapshot(owner)
+      const shrink = expanded.height - single.height
+      expect(shrink).toBeGreaterThan(12)
+      const distance = following ? 0 : scenario === 'clamped' ? 12 : shrink + Number(scenario === 'one pixel short')
+      if (distance) {
+        await view.hover()
+        await page.mouse.wheel(0, -distance)
+        await expect(latest).toBeVisible()
+        await settle(owner)
+      }
+      const before = await snapshot(owner)
+      expect(before.height - before.viewport - before.top).toBe(distance)
+      const anchor = requireAnchor(history, 'before tool collapse', before)
+      await beginObservation(owner, anchor)
+      const reference = await app.evaluateHandle(async ({ BrowserWindow }) => {
+        const other = new BrowserWindow({ width: 460, height: 320, show: false, webPreferences: { sandbox: true } })
+        await other.loadURL('about:blank')
+        other.show()
+        other.focus()
+        return other
+      })
+      if (minimize) {
+        await main.evaluate(win => win.minimize())
+        await expect.poll(() => main.evaluate(win => win.isMinimized())).toBe(true)
+      }
+      await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false)
+      stream.complete([...batch, fourth()])
+      await expect.poll(() => stream.requests).toBe(3)
+      const lead = '核对完成。\n\n后台记录 1。\n\n后台记录 2。\n\n后台记录 3。'
+      const more = Array.from({ length: 6 }, (_, i) => `\n\n追加记录 ${i + 1}。`).join('')
+      const result = responseText('msg_result', 'final_answer', lead + more)
+      function startAnswer() {
+        stream.start(0, { ...result, content: [] })
+        stream.append(0, result, lead)
+      }
+      if (appendInBackground) {
+        startAnswer()
+        await waitForChunk(history, '后台记录 3。')
+      }
+      const background = await page.evaluate(() => ({ visibility: document.visibilityState, frames: window.__transcriptHistory.samples.length }))
+      await reference.evaluate(win => win.destroy())
+      await main.evaluate((win) => {
+        if (win.isMinimized())
+          win.restore()
+        win.focus()
+      })
+      await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
+      await expect(tools).toHaveCount(0)
+      if (appendInBackground)
+        await expect(view).toContainText('后台记录 3。')
+      await settle(owner)
+      const resumed = await snapshot(owner, anchor)
+      if (!appendInBackground) {
+        expect(resumed.height).toBe(single.height)
+        expect(resumed.height - resumed.viewport - resumed.top).toBe(Number(scenario === 'one pixel short'))
+        expect(resumed.detached).toBe(true)
+        compare(history, 'passive shrink', before, resumed, Math.max(0, shrink - distance))
+        if (scenario === 'clamped') {
+          await page.mouse.wheel(0, 80)
+          await expect(latest).toHaveCount(0)
+        }
+        startAnswer()
+      }
+      stream.append(0, result, more)
+      await expect(view).toContainText('追加记录 6。')
+      await settle(owner)
+      const after = await snapshot(owner, anchor)
+      const { samples } = await endObservation(history, 'tool collapse and answer growth')
+      expect(after.height).toBeGreaterThan(resumed.height)
+      if (following || scenario === 'clamped') {
+        expect(after.detached).toBe(false)
+        expect(after.height - after.viewport - after.top).toBeLessThan(2)
+      }
+      else {
+        compare(history, 'growth after passive shrink', before, after)
+        expect(samples.every(sample => sample.anchor?.visible && Math.abs(sample.drift) < contentTolerance && !sample.wheelDistance)).toBe(true)
+        await expect(latest).toBeVisible()
+        await view.focus()
+        await page.keyboard.press('End')
+        await expect(latest).toHaveCount(0)
+        await settle(owner)
+        const returned = await snapshot(owner)
+        expect(returned.height - returned.viewport - returned.top).toBeLessThan(2)
+      }
+      const firstResumedFrame = samples.slice(background.frames).find(frame => frame.focused && frame.visibility === 'visible')
+      expect(firstResumedFrame).toBeDefined()
+      await testInfo.attach('background reading', { contentType: 'application/json', body: JSON.stringify({ scenario, minimize, shrink, distance, before, background, firstResumedFrame, resumed, after }) })
+      stream.end(0, result)
+      stream.complete([result])
+      await expect(view.locator('.buddy-chat-run-activity')).toHaveCount(0)
+    }
+    finally {
+      await stream.close()
+    }
+  })
+}
 
 test.describe('long transcript reading', () => {
   test.use({ historyShape: 'long' })

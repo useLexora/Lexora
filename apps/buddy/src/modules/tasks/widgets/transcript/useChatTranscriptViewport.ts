@@ -13,11 +13,13 @@ import { chatProjectionViewportKey, projectedTranscriptKey } from './taskTranscr
 import { useChatTranscriptRetention } from './useChatTranscriptRetention'
 
 const OPENING_LAYOUT_TIMEOUT_MS = 800
+// TanStack still pins resized rows at distance zero when followOnAppend is off.
+const DISABLED_END_THRESHOLD = -1
 
 interface TranscriptViewportEvents {
   onActiveMessageChange: (messageId: string | null) => void
   onContentResize: (metrics: ChatMessageScrollMetrics) => void
-  onReaderScrollIntent: () => void
+  onReaderScrollIntent: (towardTail: boolean) => void
   onScroll: (metrics: ChatMessageScrollMetrics, options: { userInitiated: boolean }) => void
 }
 
@@ -111,7 +113,8 @@ export function useChatTranscriptViewport(
   let width = 0
   let generation = 0
   let disposed = false
-  let interactingUntil = 0
+  let readerIntentUntil = 0
+  let lastReaderTop: number | null = null
   let pointerDragging = false
   let programmaticTop: number | null = null
 
@@ -147,7 +150,7 @@ export function useChatTranscriptViewport(
     rangeExtractor: navigationRange.value,
     anchorTo: 'end' as const,
     followOnAppend: options.following(),
-    scrollEndThreshold: options.following() ? 48 : 0,
+    scrollEndThreshold: options.following() ? 48 : DISABLED_END_THRESHOLD,
     onChange: () => report.schedule(),
     scrollToFn: (offset, scrollOptions, instance) => {
       commitContentHeight(instance)
@@ -527,15 +530,15 @@ export function useChatTranscriptViewport(
     return readScrollMetrics()
   }
 
-  function readerIntent() {
+  function readerIntent(towardTail = false) {
     resultPosition = null
     generation++
     programmaticTop = null
     requestedAnchor.value = null
     layoutAnchor = null
     virtualizer.value.cancelScroll()
-    interactingUntil = performance.now() + 160
-    events.onReaderScrollIntent()
+    readerIntentUntil = performance.now() + 160
+    events.onReaderScrollIntent(towardTail)
   }
 
   function handleScroll() {
@@ -544,28 +547,73 @@ export function useChatTranscriptViewport(
       const reachableTop = programmaticTop === null ? null : Math.max(0, Math.min(programmaticTop, metrics.scrollHeight - metrics.clientHeight))
       const programmatic = reachableTop !== null && Math.abs(reachableTop - metrics.scrollTop) < 1
       programmaticTop = null
-      events.onScroll(metrics, { userInitiated: !programmatic && (pointerDragging || performance.now() < interactingUntil) })
+      const userInitiated = !programmatic && (lastReaderTop !== null || pointerDragging || performance.now() < readerIntentUntil)
+      lastReaderTop = userInitiated ? metrics.scrollTop : null
+      events.onScroll(metrics, { userInitiated })
     }
     report.schedule()
   }
 
-  useEventListener(viewport, ['wheel', 'touchmove'], readerIntent, { passive: true })
+  function nestedScrollTarget(target: EventTarget | null) {
+    const view = viewport.value
+    for (let node = target as Element | null; node && node !== view; node = node.parentElement) {
+      if (node.getAttribute('data-scrollable') === 'true'
+        || (node.scrollHeight > node.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)))
+        return true
+    }
+    return false
+  }
+
+  useEventListener(viewport, 'wheel', (event: WheelEvent) => {
+    if (event.defaultPrevented || event.ctrlKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY) || nestedScrollTarget(event.target))
+      return
+    readerIntent(event.deltaY > 0)
+  }, { passive: true })
+  let touchY: number | undefined
+  useEventListener(viewport, 'touchstart', (event: TouchEvent) => {
+    touchY = event.touches.length === 1 && !nestedScrollTarget(event.target) ? event.touches[0]?.clientY : undefined
+  }, { passive: true })
+  useEventListener(viewport, 'touchmove', (event: TouchEvent) => {
+    const previous = touchY
+    if (previous === undefined)
+      return
+    touchY = event.touches.length === 1 ? event.touches[0]?.clientY : undefined
+    if (touchY !== undefined && touchY !== previous && !event.defaultPrevented)
+      readerIntent(touchY < previous)
+  }, { passive: true })
   useEventListener(viewport, 'keydown', (event: KeyboardEvent) => {
     const target = event.target as Element | null
-    if (event.defaultPrevented || (target?.closest?.('input, textarea, [contenteditable="true"]')
-      || (event.key === ' ' && target?.closest?.('button, a')))) {
+    if (event.defaultPrevented || target?.closest('input, textarea, [contenteditable="true"]')
+      || (event.key === ' ' && target?.closest('button, a')) || nestedScrollTarget(target)) {
       return
     }
-    if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(event.key))
+    if (['PageDown', 'End', 'ArrowDown', ' '].includes(event.key))
+      readerIntent(event.key !== ' ' || !event.shiftKey)
+    else if (['PageUp', 'Home', 'ArrowUp'].includes(event.key))
       readerIntent()
   })
   useEventListener(root, 'pointerdown', (event: PointerEvent) => {
-    if (event.button !== 0 || (event.target as Element | null)?.closest?.('button, a, input, textarea, [contenteditable="true"]'))
+    if (event.button !== 0 || (event.target as Element | null)?.closest?.('button, a, input, textarea, [contenteditable="true"]') || nestedScrollTarget(event.target))
       return
     pointerDragging = true
     readerIntent()
   })
-  useEventListener(() => ownerDocument.value.defaultView, ['pointerup', 'pointercancel', 'blur'], () => pointerDragging = false)
+  function finishReaderScroll() {
+    lastReaderTop = null
+    readerIntentUntil = 0
+  }
+  useEventListener(viewport, 'scrollend', () => {
+    // Chromium can dispatch scrollend before the final keyboard scroll event.
+    if (lastReaderTop !== null && viewport.value?.scrollTop !== lastReaderTop)
+      handleScroll()
+    finishReaderScroll()
+  })
+  useEventListener(() => ownerDocument.value.defaultView, ['pointerup', 'pointercancel'], () => pointerDragging = false)
+  useEventListener(() => ownerDocument.value.defaultView, 'blur', () => {
+    finishReaderScroll()
+    pointerDragging = false
+    touchY = undefined
+  })
 
   function measureRow(component: Element | ComponentPublicInstance | null) {
     const element = component && '$el' in component ? component.$el : component as HTMLElement | null
@@ -589,7 +637,7 @@ export function useChatTranscriptViewport(
     readScrollMetrics,
     restoreScrollAnchor,
     scrollBy: (deltaY) => {
-      readerIntent()
+      readerIntent(deltaY > 0)
       virtualizer.value.scrollBy(deltaY)
       const metrics = readScrollMetrics()
       if (metrics)

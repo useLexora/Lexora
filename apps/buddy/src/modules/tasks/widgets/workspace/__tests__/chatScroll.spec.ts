@@ -82,7 +82,7 @@ describe('desktopChatScroll', () => {
     })
   })
 
-  it('returns to follow ownership when a floor clamp leaves the position at the tail', () => {
+  it('keeps reader ownership when a browser clamp moves the position to the tail', () => {
     const clamped = observeChatScroll({
       observedTop: 700,
       ownership: 'detached',
@@ -96,30 +96,29 @@ describe('desktopChatScroll', () => {
       movedByReader: false,
       state: {
         observedTop: 400,
-        ownership: 'following',
+        ownership: 'detached',
       },
     })
   })
 
-  it('reconciles a reader left at the tail by shrinking content', () => {
-    const detached = {
-      observedTop: 700,
-      ownership: 'detached',
-    } as const
+  it.each([12, 56, 57, 751])('keeps the reader detached when shrinking by 56px at a %ipx gap', (gap) => {
+    const before = { observedTop: 751 - gap, ownership: 'detached' } as const
+    const metrics = { clientHeight: 602, scrollHeight: 1297, scrollTop: Math.min(before.observedTop, 695) }
+    const expected = { observedTop: metrics.scrollTop, ownership: 'detached' }
+    const resized = reconcileChatScrollOwnership(before, metrics)
+    expect(resized).toEqual(expected)
+    expect(recordProgrammaticChatScroll(before, metrics)).toEqual(expected)
+    expect(observeChatScroll(resized, metrics, { userInitiated: false }).state).toEqual(expected)
+    expect(reconcileChatScrollOwnership(resized, { ...metrics, scrollHeight: 1467 })).toBe(resized)
+  })
 
-    expect(reconcileChatScrollOwnership(detached, {
-      clientHeight: 600,
-      scrollHeight: 600,
-      scrollTop: 0,
-    })).toEqual({
-      observedTop: 0,
-      ownership: 'following',
+  it('does not resume following when the content fits or a layout correction moves down to the tail', () => {
+    const reader = reconcileChatScrollOwnership({ ownership: 'detached', observedTop: 700 }, {
+      clientHeight: 600, scrollHeight: 600, scrollTop: 0,
     })
-    expect(reconcileChatScrollOwnership(detached, {
-      clientHeight: 600,
-      scrollHeight: 1_600,
-      scrollTop: 700,
-    })).toBe(detached)
+    expect(reader).toEqual({ observedTop: 0, ownership: 'detached' })
+    const metrics = { clientHeight: 600, scrollHeight: 800, scrollTop: 200 }
+    expect(observeChatScroll(reader, metrics, { userInitiated: false }).state.ownership).toBe('detached')
   })
 
   it('lets reverse reader movement interrupt a return to the tail', () => {
@@ -142,6 +141,9 @@ describe('desktopChatScroll', () => {
       scrollTop: 1_000,
     })
     expect(completed.ownership).toBe('following')
+    const resized = reconcileChatScrollOwnership(returning, { clientHeight: 600, scrollHeight: 1600, scrollTop: 1000 })
+    expect(resized).toEqual(completed)
+    expect(observeChatScroll(resized, { clientHeight: 600, scrollHeight: 1600, scrollTop: 999 }, { userInitiated: true }).state.ownership).toBe('detached')
   })
 
   it('keeps following ownership when scroll occurs without user initiation (e.g. window resize or split layout changes)', () => {
@@ -224,7 +226,9 @@ describe('desktopChatScroll', () => {
       expect(state.ownership).toBe('detached')
     }
     expect(observeChatScroll(state, { clientHeight: 600, scrollHeight: 1600, scrollTop: 976 }, { userInitiated: false }).state.ownership).toBe('detached')
-    expect(observeChatScroll(state, { clientHeight: 600, scrollHeight: 1600, scrollTop: 976 }, { userInitiated: true }).state.ownership).toBe('following')
+    const near = observeChatScroll(state, { clientHeight: 600, scrollHeight: 1600, scrollTop: 976 }, { userInitiated: true })
+    expect(near.state.ownership).toBe('detached')
+    expect(observeChatScroll(near.state, { clientHeight: 600, scrollHeight: 1600, scrollTop: 1000 }, { userInitiated: true }).state.ownership).toBe('following')
   })
 
   it('allows a small reverse gesture to cancel returning without mistaking programmatic corrections for a gesture', () => {

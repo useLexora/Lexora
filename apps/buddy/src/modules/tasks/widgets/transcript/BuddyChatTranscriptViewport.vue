@@ -24,7 +24,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   activeMessageChange: [messageId: string | null]
   contentResize: [metrics: ChatMessageScrollMetrics]
-  readerScrollIntent: []
+  readerScrollIntent: [towardTail: boolean]
   returnToLatest: []
   scroll: [metrics: ChatMessageScrollMetrics, options?: { userInitiated?: boolean }]
 }>()
@@ -41,7 +41,7 @@ const { handle, handleScroll, preparing, measureRow, virtualRows, totalHeight, t
 }, {
   onActiveMessageChange: messageId => emit('activeMessageChange', messageId),
   onContentResize: metrics => emit('contentResize', metrics),
-  onReaderScrollIntent: () => emit('readerScrollIntent'),
+  onReaderScrollIntent: towardTail => emit('readerScrollIntent', towardTail),
   onScroll: (metrics, options) => emit('scroll', metrics, options),
 })
 const showLoading = useDelayedLoading(() => preparing.value && !props.restoring, 180)

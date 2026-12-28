@@ -76,7 +76,7 @@ const emit = defineEmits<{
   openChanges: [changeSetId: string]
   prepareOutline: []
   readerLayoutIntent: []
-  readerScrollIntent: []
+  readerScrollIntent: [towardTail: boolean]
   regenerateAssistant: [sourceRunId: string]
   followupAssistant: [assistantMessageId: string, branchId: string]
   returnToLatest: []
@@ -299,7 +299,7 @@ onBeforeUnmount(clearOutlineHighlight)
       :show-return-to-latest="showReturnToLatest ?? false"
       @active-message-change="activeOutlineMessageId = $event"
       @content-resize="emit('contentResize', $event)"
-      @reader-scroll-intent="emit('readerScrollIntent')"
+      @reader-scroll-intent="emit('readerScrollIntent', $event)"
       @return-to-latest="emit('returnToLatest')"
       @scroll="(metrics, options) => emit('scroll', metrics, options)"
     >
