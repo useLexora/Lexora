@@ -10,7 +10,7 @@ import { linuxWorkspaceOf } from '../../../shared/spaces/linuxWorkspace'
 import { DirectorySearchIndex } from '../directories/DirectorySearchIndex'
 import { parseDirectorySearch, searchDirectoryEntries } from '../directories/searchDirectoryEntries'
 import { requireActiveSpace } from '../spaces/requireActiveSpace'
-import { inspectLocalResource } from './localResource'
+import { describeLocalResource, inspectLocalResource } from './localResource'
 
 interface SourceRoot extends DirectoryGrant {
   revision?: number
@@ -32,8 +32,8 @@ export class ComposerDirectorySources {
     this.#index.dispose()
   }
 
-  async list(scope: ComposerSourceScope, input: BuddyComposerSourceList): Promise<BuddyComposerSourceListResponse> {
-    const { draftId, query, deepSearch = false, directoryOnly: continuation, entryKind } = input
+  async list(scope: ComposerSourceScope, input: BuddyComposerSourceList, signal: AbortSignal): Promise<BuddyComposerSourceListResponse> {
+    const { draftId, query, deepSearch = false, continuation, entryKind } = input
     const space = scope.spaceId ? requireActiveSpace(this.options.spaces?.findById(scope.spaceId) ?? null) : null
     if (space && linuxWorkspaceOf(space))
       return this.#listLinux(space, query, deepSearch, entryKind)
@@ -46,7 +46,7 @@ export class ComposerDirectorySources {
     const roots: SourceRoot[] = space
       ? [space.primaryDirectory, ...space.additionalDirectories].filter(directory => directory && !directory.revokedAt).map((directory) => {
           const binding = directory!
-          return { root: binding.root, canonicalRoot: binding.canonicalRoot, grantId: binding.id, revision: binding.revision, kind: binding.id === space.primaryDirectory?.id ? 'workspace' : 'granted', owned: false, source: path => ({ bindingId: binding.id, relativePath: relative(binding.canonicalRoot, path) || '.', spaceId: space.id }) }
+          return { root: binding.root, canonicalRoot: binding.canonicalRoot, grantId: binding.id, revision: binding.revision, kind: binding.id === space.primaryDirectory?.id ? 'workspace' : 'granted', owned: false, source: path => ({ bindingId: binding.id, bindingRevision: binding.revision, relativePath: relative(binding.canonicalRoot, path) || '.', spaceId: space.id }) }
         })
       : (scope.conversationId ? this.options.conversationGrants?.listActive(scope.conversationId) ?? [] : []).map(directory => ({ root: directory.root, canonicalRoot: directory.canonicalRoot, grantId: directory.id, kind: 'granted', owned: false, source: localPath => ({ localPath }) }))
     const boundDirectory = roots.find(root => root.kind === 'workspace')
@@ -69,6 +69,8 @@ export class ComposerDirectorySources {
           selected.canonicalRoot = canonicalRoot
         }
         const isCurrent = () => {
+          if (signal.aborted)
+            return false
           if (selected.owned)
             return true
           if (space) {
@@ -77,12 +79,13 @@ export class ComposerDirectorySources {
           }
           return Boolean(scope.conversationId && this.options.conversationGrants?.listActive(scope.conversationId).some(grant => grant.id === selected.grantId && grant.canonicalRoot === selected.canonicalRoot))
         }
-        const result = await searchDirectoryEntries(selected, parsed.path, parsed.term, deepSearch, { index: this.#index, revision: selected.revision, isCurrent, continuation, entryKind })
+        const result = await searchDirectoryEntries(selected, parsed.path, parsed.term, deepSearch, { index: this.#index, revision: selected.revision, isCurrent, continuation, entryKind, signal })
+        signal.throwIfAborted()
         const candidates = await Promise.all(result.entries.map(async (entry): Promise<BuddyComposerSourceOption | null> => {
           try {
-            const metadata = await inspectLocalResource(entry.path)
-            if (metadata.path !== entry.path || (entryKind && metadata.kind !== entryKind))
+            if (await realpath(entry.path) !== entry.path)
               return null
+            const metadata = describeLocalResource(entry.path, entry.kind, entry.sizeBytes)
             return { ...metadata, label: metadata.name, description: null, category: directory.workingDirectory && containsCanonicalPath(directory.workingDirectory, metadata.path) ? 'space' : 'external', source: selected.source(metadata.path) }
           }
           catch { return null }
@@ -98,6 +101,7 @@ export class ComposerDirectorySources {
         directory.status = selected?.owned && parsed.path === selected.root && error instanceof Error && 'code' in error && error.code === 'ENOENT' ? 'missing' : 'unavailable'
       }
     }
+    signal.throwIfAborted()
     if (entryKind !== 'file' && !isAbsolute(query) && parsed.path === primary.canonicalRoot) {
       const others = await Promise.all(roots.filter(root => root !== primary && !root.owned).map(async (root): Promise<BuddyComposerSourceOption | null> => {
         try {

@@ -29,7 +29,7 @@ export async function startTaskResourceServices(host: ServiceHost, options: {
   database: DatabaseSync
   paths: BuddyDataPaths
   eventLog: Pick<RunEventReader, 'listForConversation'>
-  conversations: Pick<ConversationRepository, 'filterLiveIds' | 'findById' | 'findMessageById' | 'hasBranch' | 'listResourceMessages'>
+  conversations: Pick<ConversationRepository, 'filterLiveIds' | 'findById' | 'findMessageById' | 'hasBranch' | 'listResourceMessages' | 'resourceHistoryRevision'>
   conversationGrants: Pick<ConversationDirectoryGrantRepository, 'listActive'>
   drafts: Pick<ComposerDraftRepository, 'findById'>
   publications: Pick<ConversationTreeRepository, 'listPublishedArtifactIds'>
@@ -83,7 +83,13 @@ export async function startTaskResourceServices(host: ServiceHost, options: {
       repository: createComposerResourceRepository(options.database),
       spaces,
     })
-    service.onDidChange(event => notify(composerResourcesChanged.method, { revision: event.revision, draftIds: [...new Set(event.resources.map(resource => resource.draftId))] }))
+    service.onDidChange(event => notify(composerResourcesChanged.method, {
+      revision: event.revision,
+      draftIds: [...new Set(event.resources.map(resource => resource.draftId))],
+      ...event.reason === 'selection' && event.resources.every(resource => resource.kind === 'created')
+        ? { createdResourceIds: event.resources.map(resource => resource.resourceId) }
+        : {},
+    }))
     service.onDidChange(event => record({ event: 'composer.resources.committed', level: 'info', operationId: event.operationId, revision: event.revision, count: event.resources.length }))
     defer(() => service.dispose())
     return service

@@ -16,6 +16,7 @@ import type {
   BuddyComposerSourceList,
   BuddyComposerSourceListResponse,
   BuddyComposerSourceSelect,
+  BuddyComposerSourcesSelect,
   BuddyComposerSpaceFileSelect,
 } from '../../shared/conversation/composerResource'
 import type { LocalContextUsageSnapshot, LocalContextUsageSnapshotRequest } from '../../shared/conversation/contextApi'
@@ -154,6 +155,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   composerResourcesRetry: 'lexora:buddy:composer-resources:retry',
   composerResourcesSelectFiles: 'lexora:buddy:composer-resources:select-files',
   composerResourcesSelectSource: 'lexora:buddy:composer-resources:select-source',
+  composerResourcesSelectSources: 'lexora:buddy:composer-resources:select-sources',
   composerResourcesSelectSpaceFile: 'lexora:buddy:composer-resources:select-space-file',
   composerDraftsList: 'lexora:buddy:composer-drafts:list',
   composerDraftsLookupBranch: 'lexora:buddy:composer-drafts:lookup-branch',
@@ -650,6 +652,7 @@ export interface LocalChatApi {
     retry: (input: BuddyComposerResourceTarget) => Promise<BuddyComposerResource>
     selectFiles: (draftId: string, referencedResourceIds?: readonly string[]) => Promise<readonly BuddyComposerResource[]>
     selectSource: (input: BuddyComposerSourceSelect, referencedResourceIds?: readonly string[]) => Promise<BuddyComposerResource>
+    selectSources: (input: BuddyComposerSourcesSelect, referencedResourceIds: readonly string[]) => Promise<readonly BuddyComposerResource[]>
     selectSpaceFile: (input: BuddyComposerSpaceFileSelect, referencedResourceIds?: readonly string[]) => Promise<BuddyComposerResource>
   }
   usage: {

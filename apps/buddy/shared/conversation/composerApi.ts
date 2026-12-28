@@ -5,7 +5,7 @@ import { sessionIdentitySchema } from '../runtime/apiValidation'
 import { attachmentsResponseSchemas } from './attachmentApi'
 import { BUDDY_ATTACHMENT_COUNT_LIMIT, BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT } from './attachmentPolicy'
 import { buddyComposerDraftDiscardSchema, buddyComposerDraftOpenSchema, buddyComposerDraftSaveSchema, buddyComposerDraftSchema, buddyComposerDraftTargetSchema } from './composerDraft'
-import { buddyComposerResourceAcceptSchema, buddyComposerResourceCompleteSchema, buddyComposerResourceSchema, buddyComposerResourceTargetSchema, buddyComposerSourceListResponseSchema, buddyComposerSourceListSchema, buddyComposerSourceSelectSchema, buddyComposerSpaceFileSelectSchema } from './composerResource'
+import { buddyComposerResourceAcceptSchema, buddyComposerResourceCompleteSchema, buddyComposerResourceSchema, buddyComposerResourceTargetSchema, buddyComposerSourceListResponseSchema, buddyComposerSourceListSchema, buddyComposerSourceSelectSchema, buddyComposerSourcesSelectSchema, buddyComposerSpaceFileSelectSchema } from './composerResource'
 
 export const composerResourceIdsSchema = z.array(sessionIdentitySchema)
   .max(BUDDY_ATTACHMENT_COUNT_LIMIT)
@@ -35,6 +35,9 @@ export const composerRequestSchemas = {
   composerSourceSelect: buddyComposerSourceSelectSchema.extend({
     referencedResourceIds: composerResourceIdsSchema.default([]),
   }).strict(),
+  composerSourcesSelect: buddyComposerSourcesSelectSchema.extend({
+    referencedResourceIds: composerResourceIdsSchema.default([]),
+  }).strict(),
   composerSpaceFileSelect: buddyComposerSpaceFileSelectSchema.extend({
     referencedResourceIds: composerResourceIdsSchema.default([]),
   }).strict(),
@@ -58,6 +61,7 @@ export const composerResourcesRpc = {
   listSources: { method: 'composerResources.listSources', input: buddyComposerSourceListSchema, response: composerResponseSchemas.composerSourceList },
   selectSpaceFile: { method: 'composerResources.selectSpaceFile', input: composerRequestSchemas.composerSpaceFileSelect, response: composerResponseSchemas.composerResource },
   selectSource: { method: 'composerResources.selectSource', input: composerRequestSchemas.composerSourceSelect, response: composerResponseSchemas.composerResource },
+  selectSources: { method: 'composerResources.selectSources', input: composerRequestSchemas.composerSourcesSelect, response: composerResponseSchemas.composerResources },
   registerFiles: { method: 'composerResources.registerFiles', input: composerRequestSchemas.composerResourceFileSelect.extend({ paths: z.array(z.string().min(1)).max(BUDDY_ATTACHMENT_COUNT_LIMIT) }).strict(), response: composerResponseSchemas.composerResources },
 } as const satisfies Record<string, RuntimeRequestContract>
 
@@ -71,5 +75,12 @@ export const composerDraftsRpc = {
   save: { method: 'composerDrafts.save', input: composerRequestSchemas.composerDraftSave, response: composerResponseSchemas.composerDraft },
 } as const satisfies Record<string, RuntimeRequestContract>
 
-export const composerResourcesChanged = { method: 'composerResources.changed', params: z.object({ revision: z.number().int().nonnegative(), draftIds: z.array(sessionIdentitySchema) }).strict() } as const
+export const composerResourcesChanged = {
+  method: 'composerResources.changed',
+  params: z.object({
+    revision: z.number().int().nonnegative(),
+    draftIds: z.array(sessionIdentitySchema),
+    createdResourceIds: composerResourceIdsSchema.optional(),
+  }).strict(),
+} as const
 export type ComposerResourcesChanged = z.infer<typeof composerResourcesChanged.params>

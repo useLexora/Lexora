@@ -346,14 +346,30 @@ export function useChatComposer(options: UseChatComposerOptions) {
     const isCurrent = () => pendingSelection.value === request && current === editor.value && !current.isDestroyed && current.isEditable
       && !options.isSending.value && draftId === options.draftId.value && (!edit || (edit === reedit.current && doc === current.state.doc))
     const resolve = async () => {
-      const ids: string[] = []
+      const ids: Array<string | null> = []
+      const sources = []
       for (const option of fileOptions) {
-        const id = reedit.originalId(option) ?? await resolveOption(option, draftId, [...ids])
+        const existing = reedit.originalId(option)
+        if (!existing && !option.resourceId && option.source) {
+          sources.push(option.source)
+          ids.push(null)
+          continue
+        }
+        const id = existing ?? await resolveOption(option, draftId, [])
         if (!id || !isCurrent())
           return []
         ids.push(id)
       }
-      return ids
+      if (!sources.length)
+        return ids.filter(id => id !== null)
+      const pending = ids.filter(id => id !== null)
+      const selected = sources.length === 1
+        ? [await options.selectSource(sources[0]!, draftId, pending)]
+        : await options.selectSources(sources, draftId, pending)
+      if (!isCurrent() || selected.length !== sources.length || selected.some(id => !id))
+        return []
+      let next = 0
+      return ids.map(id => id ?? selected[next++]!)
     }
 
     try {

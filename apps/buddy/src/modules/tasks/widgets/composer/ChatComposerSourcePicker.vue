@@ -6,7 +6,7 @@ import type { ChatComposerSessionScope, ChatPromptContextOption } from '@/module
 import { composerReferencePath } from '@buddy-shared/conversation/composerReferencePath'
 import { ArrowLeft20Regular, Chat20Regular, ChatMultiple20Regular, CheckboxChecked16Regular, CheckboxUnchecked16Regular, TextQuote20Regular } from '@vicons/fluent'
 import { NButton, NSwitch } from 'naive-ui'
-import { computed, useId, useTemplateRef, watch } from 'vue'
+import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { BuddyAvatar } from '@/modules/buddies/ui'
 import { FileIcon, FolderIcon } from '@/shared/ui/file-icon'
@@ -63,6 +63,53 @@ const { t } = useBuddyI18n(() => props.language)
 const panelId = useId()
 const deepSearchLabelId = useId()
 const list = useTemplateRef<HTMLElement>('list')
+const visibleOptions = computed(() => props.options.filter(option => (
+  (!props.filesOnly || option.kind === 'file') && (!props.filesOnly || option.source || option.resourceId)
+)))
+const categories = ['actors', 'current', 'space', 'external', 'history', 'artifact', 'sessions', '']
+const groups = computed(() => {
+  const byCategory = new Map<string, ChatPromptContextOption[]>()
+  for (const option of visibleOptions.value) {
+    const category = option.category ?? ''
+    const group = byCategory.get(category)
+    if (group)
+      group.push(option)
+    else
+      byCategory.set(category, [option])
+  }
+  return categories.map(category => ({ category, options: byCategory.get(category) ?? [] }))
+})
+const activePosition = computed(() => {
+  const option = props.options[props.activeIndex]
+  if (!option)
+    return -1
+  let offset = 0
+  for (const group of groups.value) {
+    if (group.category === (option.category ?? ''))
+      return offset + group.options.indexOf(option)
+    offset += group.options.length
+  }
+  return -1
+})
+const initialRows = 8
+const rowLimit = shallowRef(initialRows)
+watch([() => props.stale, () => props.tab, () => props.directory?.path, () => props.directory?.query], () => {
+  rowLimit.value = Math.max(initialRows, activePosition.value + 1)
+})
+watch(activePosition, (position) => {
+  if (position >= rowLimit.value - 1)
+    rowLimit.value = position + initialRows
+}, { immediate: true })
+
+function showScrolledRows() {
+  const container = list.value
+  if (!container || rowLimit.value >= visibleOptions.value.length)
+    return
+  const height = container.querySelector<HTMLElement>('.chat-composer-source-picker__row')?.offsetHeight
+  if (height)
+    rowLimit.value = Math.max(rowLimit.value, Math.ceil((container.scrollTop + container.clientHeight) / height) + initialRows)
+}
+
 let pointerHighlighted = false
 watch(() => [props.activeIndex, props.options] as const, ([nextIndex, nextOptions], [prevIndex, prevOptions]) => {
   const skipScroll = pointerHighlighted && nextOptions === prevOptions && nextIndex !== prevIndex
@@ -80,9 +127,6 @@ watch(() => [props.activeIndex, props.options] as const, ([nextIndex, nextOption
   else if (top + active.offsetHeight + offset > container.scrollTop + container.clientHeight)
     container.scrollTop = top + active.offsetHeight + offset - container.clientHeight
 }, { flush: 'post' })
-const visibleOptions = computed(() => props.options.filter(option => (
-  (!props.filesOnly || option.kind === 'file') && (!props.filesOnly || option.source || option.resourceId)
-)))
 const keyboardNavigation = computed(() => props.keyboardNavigation ?? props.activeIndex >= 0)
 const canGoBack = computed(() => Boolean(props.sessionScope || (props.directory && composerParentDirectory(props.directory))))
 const showShortcuts = computed(() => keyboardNavigation.value && (visibleOptions.value.length > 0 || canGoBack.value))
@@ -95,24 +139,26 @@ function isOptionSelected(option: ChatPromptContextOption): boolean {
   return Boolean(props.selectedKeys?.has(suggestionOptionKey(option)))
 }
 const directoryCategory = computed(() => props.directory && composerReferencePath(props.directory.path, props.directory.workingDirectory) === props.directory.path ? 'external' : 'space')
-const groupedOptions = computed(() => ['actors', 'current', 'space', 'external', 'history', 'artifact', 'sessions', ''].flatMap((category) => {
-  const options = visibleOptions.value.filter(option => (option.category ?? '') === category)
-  const directory = category === directoryCategory.value ? props.directory : undefined
-  if (!options.length && !directory)
-    return []
-  const roots = new Set(options.map(getChatComposerSourceRoot))
-  const root = roots.size === 1 ? [...roots][0] ?? null : null
-  return [{
-    category,
-    root,
-    directory,
-    rows: options.map(option => ({
+const groupedOptions = computed(() => {
+  const indices = new Map(props.options.map((option, index) => [option, index]))
+  let offset = 0
+  return groups.value.flatMap(({ category, options }) => {
+    const directory = category === directoryCategory.value ? props.directory : undefined
+    if (!options.length && !directory)
+      return []
+    const roots = new Set(options.map(getChatComposerSourceRoot))
+    const root = roots.size === 1 ? [...roots][0] ?? null : null
+    const count = props.keyboardNavigation ? Math.max(0, rowLimit.value - offset) : options.length
+    const rows = options.slice(0, count).map((option, position) => ({
       option,
-      index: props.options.indexOf(option),
+      index: indices.get(option)!,
+      position: offset + position + 1,
       description: describeChatComposerSource(option, props.language, t, props.directory?.workingDirectory ?? root, props.directory?.path, props.deepSearch),
-    })),
-  }]
-}))
+    }))
+    offset += options.length
+    return [{ category, root, directory, rows, remaining: options.length - rows.length }]
+  })
+})
 
 function kindLabel(option: ChatPromptContextOption): string {
   return option.kind === 'skill' ? '$' : '/'
@@ -170,7 +216,7 @@ function highlight(index: number, fromPointer = false) {
         {{ sessionScope.title }}
       </NButton>
     </div>
-    <div :id="panelId" ref="list" class="chat-composer-source-picker__list min-h-0 overflow-y-auto pt-[0.15rem] pr-[0.35rem] pb-[0.35rem] pl-[0.35rem]" :role="tab ? 'tabpanel' : undefined" :aria-labelledby="tab ? `${panelId}-${tab}` : undefined" :inert="stale" :aria-busy="loading || directory?.scan === 'scanning'">
+    <div :id="panelId" ref="list" class="chat-composer-source-picker__list min-h-0 overflow-y-auto pt-[0.15rem] pr-[0.35rem] pb-[0.35rem] pl-[0.35rem]" :role="tab ? 'tabpanel' : undefined" :aria-labelledby="tab ? `${panelId}-${tab}` : undefined" :inert="stale" :aria-busy="loading || directory?.scan === 'scanning'" @scroll.passive="showScrolledRows">
       <div role="listbox" :aria-label="accessibleLabel" :aria-multiselectable="selecting || undefined">
         <span v-if="loading && !directory && !visibleOptions.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
           {{ loadingLabel }}
@@ -187,11 +233,11 @@ function highlight(index: number, fromPointer = false) {
           <span v-else-if="group.directory && (loading || group.directory.scan === 'scanning') && !visibleOptions.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
             {{ loadingLabel }}
           </span>
-          <span v-else-if="group.directory && !group.directory.scan && !loading && !group.rows.length" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
+          <span v-else-if="group.directory && !group.directory.scan && !loading && !group.rows.length && !group.remaining" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
             {{ t(group.directory.query || filtered ? 'desktop.chat.sourcePickerNoMatches' : 'desktop.chat.sourcePickerDirectoryEmpty') }}
           </span>
           <div
-            v-for="{ option, index, description } in group.rows"
+            v-for="{ option, index, position, description } in group.rows"
             :key="suggestionOptionKey(option)"
             class="chat-composer-source-picker__row flex items-center rounded-[0.35rem] cursor-pointer"
             :class="{
@@ -207,6 +253,7 @@ function highlight(index: number, fromPointer = false) {
             <button
               class="chat-composer-source-picker__option flex-1 min-w-0 min-h-[2.8rem] grid grid-cols-[1.4rem_minmax(0,_1fr)] items-center gap-[0.45rem] border-0 rounded-[0.35rem] bg-transparent text-strong cursor-pointer py-[0.35rem] px-[0.4rem] text-left ui-focus-ring"
               role="option"
+              :aria-posinset="position" :aria-setsize="visibleOptions.length"
               :aria-selected="selecting ? isOptionSelected(option) : index === activeIndex"
               :title="option.kind === 'file' && option.path ? option.path : undefined"
               :tabindex="keyboardNavigation ? -1 : 0"
@@ -268,6 +315,7 @@ function highlight(index: number, fromPointer = false) {
               <span class="chat-composer-source-picker__confirm"><kbd>↵</kbd><span>{{ selectionLabel }}</span></span>
             </div>
           </div>
+          <div v-if="group.remaining" aria-hidden="true" :style="{ height: `${group.remaining * 2.8}rem` }" />
           <span v-if="group.directory?.scan === 'limited' || group.directory?.hasMore || (group.category === 'sessions' && hasMoreSessions)" class="chat-composer-source-picker__empty block text-muted text-[0.7rem] py-[0.55rem] px-[0.4rem]">
             {{ t('desktop.chat.sourcePickerMoreResults') }}
           </span>

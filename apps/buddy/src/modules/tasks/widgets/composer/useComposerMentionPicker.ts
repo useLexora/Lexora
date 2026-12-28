@@ -44,6 +44,7 @@ export function useComposerMentionPicker(options: MentionPickerOptions) {
     if (trigger?.kind !== 'mention' || options.sessionScope.value || isReediting.value)
       return
     const previous = mentionFilter.value
+    const previousTab = mentionTab.value
     const prefixLength = trigger.query.length - query.value.filterQuery.length
     tab.value = next
     filter.value = kind
@@ -55,7 +56,7 @@ export function useComposerMentionPicker(options: MentionPickerOptions) {
         editor.commands.deleteRange({ from, to: from + prefixLength })
       }
     }
-    else if (previous !== kind) {
+    else if (previous !== kind || previousTab !== next) {
       options.reload(trigger.query)
     }
   }

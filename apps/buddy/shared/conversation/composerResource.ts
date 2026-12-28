@@ -122,13 +122,20 @@ export const buddyComposerSourceListSchema = z.object({
   draftId: buddyResourceIdSchema,
   query: z.string().trim().max(512),
   deepSearch: z.boolean().optional(),
-  directoryOnly: z.boolean().optional(),
+  section: z.enum(['directory', 'history', 'artifacts']).optional(),
+  continuation: z.boolean().optional(),
+  searchSession: z.uuid().optional(),
   entryKind: z.enum(['file', 'directory']).optional(),
   spaceId: buddyResourceIdSchema.nullable(),
 }).strict()
 
 export const buddyComposerSourceSelectSchema = buddyComposerResourceTargetSchema.extend({
   source: buddyComposerSourceSchema,
+}).strict()
+
+export const buddyComposerSourcesSelectSchema = z.object({
+  draftId: buddyResourceIdSchema,
+  sources: z.array(buddyComposerSourceSelectSchema.omit({ draftId: true })).min(1).max(BUDDY_ATTACHMENT_COUNT_LIMIT).refine(items => new Set(items.map(item => item.resourceId)).size === items.length),
 }).strict()
 
 export const buddyComposerSourceOptionSchema = z.object({
@@ -185,6 +192,7 @@ export type BuddyComposerSource = z.infer<typeof buddyComposerSourceSchema>
 export type BuddyComposerSourceOrigin = z.infer<typeof buddyComposerSourceOriginSchema>
 export type BuddyComposerSourceList = z.infer<typeof buddyComposerSourceListSchema>
 export type BuddyComposerSourceSelect = z.infer<typeof buddyComposerSourceSelectSchema>
+export type BuddyComposerSourcesSelect = z.infer<typeof buddyComposerSourcesSelectSchema>
 export type BuddyComposerSourceOption = z.infer<typeof buddyComposerSourceOptionSchema>
 export type BuddyComposerSourceListResponse = z.infer<typeof buddyComposerSourceListResponseSchema>
 export type BuddyComposerSpaceFileSelect = z.infer<typeof buddyComposerSpaceFileSelectSchema>

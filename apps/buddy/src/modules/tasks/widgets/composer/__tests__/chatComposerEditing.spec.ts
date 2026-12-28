@@ -128,6 +128,7 @@ async function mountComposer(options: {
   restoreHistoryInput?: RestoreHistoryInput
   loadContextOptions?: (query: string | null, deepSearch?: boolean, scope?: ChatComposerSessionScope) => Promise<ChatComposerContextOptions>
   selectSource?: ComposerResourcesState['selectSource']
+  selectSources?: ComposerResourcesState['selectSources']
   isLinuxWorkspace?: boolean
   rejectedResourceIds?: ReadonlySet<string>
   model?: LocalRuntimeModelOption
@@ -182,6 +183,7 @@ async function mountComposer(options: {
         importPastedText: async () => null,
         readResourceText: async () => '',
         selectSource: options.selectSource ?? (async () => null),
+        selectSources: options.selectSources ?? (async sources => sources.map(source => testSourceId(source)!)),
         onSend: (payload) => {
           sent.push(payload.content)
           sentPayloads.push(payload)
@@ -908,13 +910,14 @@ describe('chat composer editing', () => {
   })
 
   it('keeps the entire selection out of the draft on failure, then inserts and undoes it as a unit', async () => {
-    const batches: [string | undefined, readonly string[] | undefined][] = []
-    const second = deferred<string | null>()
+    const batches: string[][] = []
+    const first = deferred<string[]>()
     const flow = await mountComposer({
       loadContextOptions: async () => ({ files: [fileOption('a.ts'), fileOption('b.ts')], skills: [] }),
-      selectSource: async (source, draftId, pending) => {
-        batches.push([draftId, pending])
-        return batches.length === 2 ? second.promise : testSourceId(source)
+      selectSources: async (sources) => {
+        const ids = sources.map(source => testSourceId(source)!)
+        batches.push(ids)
+        return batches.length === 1 ? first.promise : ids
       },
     })
     flow.editor.view.dom.focus()
@@ -923,11 +926,11 @@ describe('chat composer editing', () => {
     await expect.poll(() => flow.composer.suggestions.value.length).toBe(2)
     flow.keydown('ArrowDown', { shiftKey: true })
     flow.keydown('Enter')
-    await expect.poll(() => batches).toEqual([['draft-1', []], ['draft-1', ['res-a']]])
+    await expect.poll(() => batches).toEqual([['res-a', 'res-b']])
     expect(flow.content.value).toBe(original)
     flow.keydown('Enter')
     expect(flow.sent).toEqual([])
-    second.resolve(null)
+    first.resolve([])
     await expect.poll(() => flow.composer.suggestions.value.length).toBe(2)
     expect(flow.content.value).toBe(original)
     expect(flow.editor.getText()).toBe('read @')
@@ -943,15 +946,14 @@ describe('chat composer editing', () => {
   })
 
   it.each(['editorKey', 'draftId'] as const)('abandons a batch after a round trip through another %s', async (field) => {
-    const last = deferred<string | null>()
+    const last = deferred<string[]>()
     const files = [fileOption('a.ts'), fileOption('b.ts')]
     const requested: string[] = []
     const flow = await mountComposer({
       loadContextOptions: async () => ({ files, skills: [] }),
-      selectSource: async (source) => {
-        const id = testSourceId(source)!
-        requested.push(id)
-        return id === 'res-b' ? last.promise : id
+      selectSources: async (sources) => {
+        requested.push(...sources.map(source => testSourceId(source)!))
+        return last.promise
       },
     })
     flow.editor.view.dom.focus()
@@ -963,7 +965,7 @@ describe('chat composer editing', () => {
     const original = flow[field].value
     flow[field].value = 'other'
     flow[field].value = original
-    last.resolve('res-b')
+    last.resolve(['res-a', 'res-b'])
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(flow.editor.getText()).toBe('read @')
     expect(getChatComposerResourceIds(flow.content.value)).toEqual([])

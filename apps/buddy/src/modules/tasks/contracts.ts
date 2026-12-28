@@ -5,7 +5,6 @@ import type { BuddyUserContentV1 } from '@buddy-shared/conversation/buddyUserCon
 import type { BuddyInputDelivery, LocalTurnStart } from '@buddy-shared/conversation/chatApi'
 import type { LocalChatQueueItem } from '@buddy-shared/conversation/chatQueueApi'
 import type { BuddyComposerDraftScope } from '@buddy-shared/conversation/composerDraft'
-import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
 import type { LocalContextUsageSnapshotRequest } from '@buddy-shared/conversation/contextApi'
 import type { LocalConversation, LocalConversationBranch, LocalConversationSummary, LocalConversationTimelineItem, LocalMessage, LocalOutlineMessage } from '@buddy-shared/conversation/conversationApi'
 import type { LocalConversationTree } from '@buddy-shared/conversation/conversationTree'
@@ -26,12 +25,12 @@ import type { ExecutionGroups } from './model/executions/executionGroups'
 import type { ChatApprovalDecision, ChatContextUsage, ChatRunEventBuckets } from './model/runs/typing'
 import type { ChatBlocker } from './model/status/typing'
 import type { RestoreHistoryInput } from './state/composer/restoreHistoryInput'
-import type { ChatComposerInteraction, ComposerResourceView } from './state/composer/typing'
+import type { ChatComposerInteraction, ComposerContextLoader, ComposerResourcesState, ComposerResourceView } from './state/composer/typing'
 import type { DraftRestorationChoice, DraftRestorationConflict, DraftRestorationState } from './state/drafts/typing'
 import type { UserQuestionsController } from './state/runs/useUserQuestions'
 import type { TaskSpaceInput } from './state/task-index/typing'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload } from '@/modules/prompt-input'
+import type { ChatComposerSubmitPayload } from '@/modules/prompt-input'
 
 type State<T> = Readonly<Ref<DeepReadonly<T>>>
 
@@ -205,11 +204,12 @@ export interface TaskComposer {
   readResourceText: (resourceId: string) => Promise<string>
   dismissInteraction: (id: string) => void
   setDeepSearch: (value: boolean) => Promise<void>
-  listContextOptions: (fileQuery: string | null, deepSearch?: boolean, sessionScope?: ChatComposerSessionScope, entryKind?: 'file' | 'directory') => Promise<ChatComposerContextOptions>
+  listContextOptions: ComposerContextLoader
   retryResource: (resourceId: string) => Promise<void>
   selectAttachments: () => Promise<void>
   selectModel: (modelId: string) => Promise<void>
-  selectSource: (source: BuddyComposerSource, draftId?: string, pending?: readonly string[]) => Promise<string | null>
+  selectSource: ComposerResourcesState['selectSource']
+  selectSources: ComposerResourcesState['selectSources']
   setSelectedEffort: (effort: BuddyThinkingLevel | null) => Promise<void>
   setSelectedServiceTier: (tier: BuddyServiceTier | null) => Promise<void>
   setPermissionMode: (mode: BuddyPermissionMode) => Promise<boolean>
