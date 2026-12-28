@@ -28,6 +28,7 @@ const props = defineProps<{
   dragging?: boolean
   dropPosition?: DesktopTaskPinnedDropPosition
   expanded: boolean
+  showUnread: boolean
   language: BuddyLocale
   locationHint?: string
   pinMode: 'pin' | 'unpin'
@@ -161,13 +162,13 @@ useTaskHistoryDrag({
         class="desktop-task-space-row__chevron"
         :component="expanded ? ChevronDown16Regular : ChevronRight16Regular"
       />
-      <DesktopSpaceIcon
-        class="desktop-task-space-row__folder"
-        :icon="space.icon"
-        :icon-color="space.iconColor"
-      />
+      <span class="desktop-task-space-row__folder relative flex flex-none mr-[0.0625rem] text-[16px]" aria-hidden="true">
+        <DesktopSpaceIcon :icon="space.icon" :icon-color="space.iconColor" />
+        <span v-if="showUnread" class="pointer-events-none absolute top-0 right-0 size-[6px] rounded-full bg-accent-text ring-1 ring-workspace-sidebar" />
+      </span>
       <DesktopOverflowingLabel :paused="dragging" :text="space.name" />
       <small v-if="locationHint" class="max-w-2/5 truncate text-[11px] text-muted" :title="locationHint">{{ locationHint }}</small>
+      <span v-if="showUnread" class="sr-only">{{ t('desktop.tasks.spaceHasUnread') }}</span>
     </button>
     <div class="desktop-task-space-row__actions flex flex-none items-center gap-[var(--buddy-task-sidebar-action-gap)] opacity-0 pr-[var(--buddy-task-sidebar-action-inset)] pointer-events-none">
       <NDropdown
@@ -252,18 +253,9 @@ button {
   }
 }
 
-.desktop-task-space-row__chevron,
-.desktop-task-space-row__folder {
-  flex: none;
-}
-
 .desktop-task-space-row__chevron {
+  flex: none;
   font-size: 14px;
-}
-
-.desktop-task-space-row__folder {
-  font-size: 16px;
-  margin-right: 0.0625rem;
 }
 
 .desktop-task-space-row:hover .desktop-task-space-row__actions,

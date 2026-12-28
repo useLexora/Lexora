@@ -7,6 +7,7 @@ export type TaskIndexRow
   = | {
     key: string
     kind: 'space'
+    showUnread: boolean
     pinKey?: string
     pinnedTopLevel?: boolean
     space: LocalSpace
@@ -84,6 +85,24 @@ export function resolveTaskIndexProjection(input: {
     .filter(item => item.kind === 'conversation')
     .map(item => item.id))
 
+  function createSpaceRows(space: LocalSpace, pinKey?: string): TaskIndexRow[] {
+    const tasks = tasksBySpace.get(space.id) ?? []
+    const expanded = input.expandedSpaceIds.has(space.id)
+    const rows: TaskIndexRow[] = [{
+      key: `space:${space.id}`,
+      kind: 'space',
+      pinKey,
+      pinnedTopLevel: !!pinKey,
+      showUnread: !expanded && tasks.some(task => input.unreadTaskIds.has(task.id)),
+      space,
+    }]
+    if (expanded) {
+      for (const task of tasks)
+        rows.push({ key: `conversation:${task.id}`, kind: 'task', pinKey, spaceTask: true, task })
+    }
+    return rows
+  }
+
   return {
     pinnedItems,
     pinnedRows: pinnedItems.flatMap((item) => {
@@ -98,32 +117,11 @@ export function resolveTaskIndexProjection(input: {
         }]
       }
 
-      const space = spacesById.get(item.id)!
-      const rows: TaskIndexRow[] = [{
-        key: `space:${space.id}`,
-        kind: 'space',
-        pinKey,
-        pinnedTopLevel: true,
-        space,
-      }]
-      if (!input.expandedSpaceIds.has(space.id))
-        return rows
-      const spaceTasks = tasksBySpace.get(space.id) ?? []
-      return rows.concat(spaceTasks.map(task => ({
-        task,
-        key: `conversation:${task.id}`,
-        kind: 'task' as const,
-        pinKey,
-        spaceTask: true,
-      })))
+      return createSpaceRows(spacesById.get(item.id)!, pinKey)
     }),
     spaceRows: activeSpaces
       .filter(space => !pinnedSpaceIds.has(space.id))
-      .flatMap(space => createSpaceRows(
-        space,
-        tasksBySpace.get(space.id) ?? [],
-        input.expandedSpaceIds.has(space.id),
-      )),
+      .flatMap(space => createSpaceRows(space)),
     globalTasks: globalTasks.filter(task => !pinnedConversationIds.has(task.id)),
   }
 }
@@ -239,26 +237,6 @@ export function resolveSpaceActivities(
       activities.set(task.spaceId, activity)
   }
   return activities
-}
-
-function createSpaceRows(
-  space: LocalSpace,
-  tasks: ReadonlyArray<LocalConversationSummary>,
-  expanded: boolean,
-): TaskIndexRow[] {
-  const rows: TaskIndexRow[] = [{
-    key: `space:${space.id}`,
-    kind: 'space',
-    space,
-  }]
-  if (!expanded)
-    return rows
-  return rows.concat(tasks.map(task => ({
-    task,
-    key: `conversation:${task.id}`,
-    kind: 'task' as const,
-    spaceTask: true,
-  })))
 }
 
 function resolveVisiblePinnedItems(input: {

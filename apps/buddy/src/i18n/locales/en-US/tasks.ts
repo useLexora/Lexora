@@ -177,6 +177,7 @@ export default {
   'desktop.tasks.spaceAppearanceReset': 'Restore defaults',
   'desktop.tasks.spaceIconLinear': 'Outline',
   'desktop.tasks.spaceIconFilled': 'Filled',
+  'desktop.tasks.spaceHasUnread': 'Contains unread tasks',
   'desktop.tasks.spaceName': 'Space name',
   'desktop.tasks.spaceNamePlaceholder': 'Enter a space name',
   'desktop.tasks.spaceActiveRunDirectoryWarning': 'This space has active tasks. Its working directory cannot be changed yet.',

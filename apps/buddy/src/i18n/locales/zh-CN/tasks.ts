@@ -175,6 +175,7 @@ export default {
   'desktop.tasks.spaceAppearanceReset': '恢复默认',
   'desktop.tasks.spaceIconLinear': '线性',
   'desktop.tasks.spaceIconFilled': '填充',
+  'desktop.tasks.spaceHasUnread': '有未读任务',
   'desktop.tasks.spaceName': '空间名',
   'desktop.tasks.spaceNamePlaceholder': '输入空间名称',
   'desktop.tasks.spaceActiveRunDirectoryWarning': '当前空间有正在运行的任务，暂不能更改工作目录。',
