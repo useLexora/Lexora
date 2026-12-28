@@ -63,25 +63,26 @@ export class DirectorySnapshot {
 }
 
 interface IndexEntry {
+  identity: string
   snapshot: DirectorySnapshot
   expiry: NodeJS.Timeout
-  idle: NodeJS.Timeout
+  idle?: NodeJS.Timeout
 }
 
 export class DirectorySearchIndex {
   readonly #indexes = new Map<string, IndexEntry>()
   #disposed = false
 
-  get(grant: DirectoryGrant, start: string, identity: string, refresh = false) {
+  get(grant: DirectoryGrant, start: string, identity: string, recursive: boolean, refresh = false) {
     if (this.#disposed)
       throw new Error('Directory index is closed')
-    const key = JSON.stringify([grant.grantId, grant.canonicalRoot, start, identity])
+    const key = JSON.stringify([grant.grantId, grant.canonicalRoot, start, recursive])
     const cached = this.#indexes.get(key)
-    if (cached && !refresh && cached.snapshot.state !== 'failed') {
+    if (cached && cached.identity === identity && !refresh && cached.snapshot.state !== 'failed') {
       this.#indexes.delete(key)
       this.#indexes.set(key, cached)
       if (cached.snapshot.state === 'scanning')
-        cached.idle.refresh()
+        cached.idle?.refresh()
       return cached.snapshot
     }
 
@@ -89,11 +90,12 @@ export class DirectorySearchIndex {
     if (this.#indexes.size >= MAX_INDEXES)
       this.#remove(this.#indexes.keys().next().value!)
 
-    const snapshot = new DirectorySnapshot(grant, start, true)
+    const snapshot = new DirectorySnapshot(grant, start, recursive)
     const expiry = setTimeout(() => this.#remove(key), INDEX_LIFETIME_MS).unref()
-    const idle = setTimeout(() => this.#remove(key), 2_000).unref()
-    void snapshot.done.then(() => clearTimeout(idle))
-    this.#indexes.set(key, { snapshot, expiry, idle })
+    const idle = recursive ? setTimeout(() => this.#remove(key), 2_000).unref() : undefined
+    if (idle)
+      void snapshot.done.then(() => clearTimeout(idle))
+    this.#indexes.set(key, { identity, snapshot, expiry, idle })
     return snapshot
   }
 

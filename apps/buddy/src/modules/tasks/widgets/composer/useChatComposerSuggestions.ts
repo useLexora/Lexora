@@ -43,7 +43,8 @@ export function useChatComposerSuggestions(
   const contextLoadFailed = shallowRef(false)
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
   const sessionScope = shallowRef<ChatComposerSessionScope>()
-  let contextRequestId = 0
+  const searchSession = crypto.randomUUID()
+  let searchController: AbortController | undefined
   let loadedSkillDraftId: string | null = null
 
   function clearMultiSelect() {
@@ -130,7 +131,7 @@ export function useChatComposerSuggestions(
 
   function invalidateQuery() {
     clearTimeout(refreshTimer)
-    contextRequestId += 1
+    searchController?.abort()
     isLoadingContext.value = false
   }
 
@@ -167,8 +168,9 @@ export function useChatComposerSuggestions(
   onScopeDispose(invalidateQuery)
 
   async function loadContextOptions(query: string | null): Promise<void> {
-    clearTimeout(refreshTimer)
-    const requestId = ++contextRequestId
+    invalidateQuery()
+    searchController = new AbortController()
+    const { signal } = searchController
     const mention = activeTrigger.value?.kind === 'mention'
     const searchQuery = mention && query === activeTrigger.value?.query ? picker.query.value.filterQuery : query
     const directory = searchQuery !== null && !sessionScope.value && directoryPrefix(searchQuery) === directoryPrefix(fileQuery.value)
@@ -179,23 +181,30 @@ export function useChatComposerSuggestions(
     contextLoadFailed.value = false
     contextOptions.value = { files: [], skills: [], directory }
     try {
-      const context = await options.loadContextOptions(searchQuery, mention && options.deepSearch.value, sessionScope.value, picker.mentionFilter.value)
-      if (requestId === contextRequestId)
-        applyContext(context, requestId)
+      const onProgress = (context: ChatComposerContextOptions) => {
+        if (!signal.aborted && context !== contextOptions.value)
+          applyContext(context, signal)
+      }
+      const context = await options.loadContextOptions(searchQuery, mention && options.deepSearch.value, sessionScope.value, picker.mentionFilter.value, {
+        id: searchSession,
+        tab: mention ? picker.mentionTab.value : 'files',
+        signal,
+        onProgress,
+      })
+      onProgress(context)
     }
     catch {
-      if (requestId === contextRequestId) {
+      if (!signal.aborted)
         contextLoadFailed.value = true
-        contextOptions.value = { files: [], skills: [] }
-      }
     }
     finally {
-      if (requestId === contextRequestId)
+      if (!signal.aborted)
         isLoadingContext.value = false
     }
   }
 
-  function applyContext(context: ChatComposerContextOptions, requestId: number) {
+  function applyContext(context: ChatComposerContextOptions, signal: AbortSignal) {
+    const previousRefresh = contextOptions.value.refreshDirectory
     const highlighted = navigated || activeSuggestionIndex.value > 0 ? suggestions.value[activeSuggestionIndex.value]?.option : undefined
     const anchor = multiSelectAnchor === null ? undefined : suggestions.value[multiSelectAnchor]?.option
     contextOptions.value = context
@@ -209,18 +218,21 @@ export function useChatComposerSuggestions(
         clearMultiSelect()
     }
     const refresh = context.refreshDirectory
+    if (refresh === previousRefresh)
+      return
+    clearTimeout(refreshTimer)
     if (!refresh)
       return
     refreshTimer = setTimeout(async () => {
       try {
         const next = await refresh()
-        if (requestId === contextRequestId)
-          applyContext(next, requestId)
+        if (!signal.aborted)
+          applyContext(next, signal)
       }
       catch {
-        if (requestId === contextRequestId) {
+        if (!signal.aborted) {
           contextLoadFailed.value = true
-          contextOptions.value = { files: [], skills: [] }
+          contextOptions.value = { ...contextOptions.value, refreshDirectory: undefined, directory: undefined }
         }
       }
     }, 65)

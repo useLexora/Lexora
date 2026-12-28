@@ -133,6 +133,7 @@ const {
   restoreHistoryInput: (source, isCurrent) => props.restoreHistoryInput?.(source, isCurrent) ?? Promise.resolve(null),
   readResourceText: id => props.readResourceText(id),
   selectSource: (...args) => props.selectSource(...args),
+  selectSources: (...args) => props.selectSources(...args),
   onSend: payload => emit('send', payload),
   onUpdateContent: (content, value) => emit('updateContent', content, value),
   onLocateResource: resourceId => resourceStrip.value?.highlightResource(resourceId),

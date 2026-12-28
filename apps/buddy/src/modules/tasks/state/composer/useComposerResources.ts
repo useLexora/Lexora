@@ -24,6 +24,7 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
   const sources = new Map<string, File>()
   const accepting = new Set<Promise<void>>()
   const pendingResourceIds = new Set<string>()
+  const pendingSelections = new Map<string, string>()
   const rejectedIds = shallowReactive(new Set<string>())
   const resources = computed(() => [...entries.values()].filter(entry => entry.resource.draftId === options.draftId.value))
 
@@ -31,8 +32,10 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
   const dirtyDrafts = new Set<string>()
   const revisions = new Map<string, number>()
   let refreshing = false
-  const stopChanges = options.api.onChanged(({ draftIds }) => {
+  const stopChanges = options.api.onChanged(({ draftIds, createdResourceIds }) => {
     for (const id of draftIds) {
+      if (createdResourceIds?.length && createdResourceIds.every(key => pendingSelections.get(key) === id || entries.get(key)?.resource.draftId === id))
+        continue
       if (id === options.draftId.value || [...entries.values()].some(entry => entry.resource.draftId === id))
         refresh(id)
     }
@@ -277,6 +280,39 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
     }
   }
 
+  async function selectSources(sources: readonly BuddyComposerSource[], draftId: string, pending: readonly string[]) {
+    const linux = options.isLinuxWorkspace.value
+    if (linux && sources.some(source => 'localPath' in source)) {
+      options.onLocalReferenceRejected()
+      return []
+    }
+    const items = sources.map(source => ({ resourceId: crypto.randomUUID(), source }))
+    const referenced = [...new Set([...options.getReferencedIds(draftId), ...pending])]
+    for (const item of items)
+      pendingSelections.set(item.resourceId, draftId)
+    try {
+      const selected = items.length === 1
+        ? [await options.api.selectSource({ draftId, ...items[0]! }, referenced)]
+        : await options.api.selectSources({ draftId, sources: items }, referenced)
+      if (linux && selected.some(isInvalidDesktopReference)) {
+        options.onLocalReferenceRejected()
+        return []
+      }
+      for (const resource of selected)
+        update(resource)
+      return selected.map(resource => resource.resourceId)
+    }
+    catch (error) {
+      refresh(draftId)
+      handleSelectionError(error)
+      return []
+    }
+    finally {
+      for (const item of items)
+        pendingSelections.delete(item.resourceId)
+    }
+  }
+
   async function importSnapshot(file: File, origin: 'file' | 'clipboard') {
     const { ids, pending } = startImport([file], origin, 'snapshot')
     await pending
@@ -291,28 +327,10 @@ export function useComposerResources(options: UseComposerResourcesOptions): Comp
       stopChanges()
       dirtyDrafts.clear()
     },
+    selectSources,
     async selectSource(source: BuddyComposerSource, draftId = options.draftId.value, pending: readonly string[] = []) {
-      const linux = options.isLinuxWorkspace.value
-      if (linux && 'localPath' in source) {
-        options.onLocalReferenceRejected()
-        return null
-      }
-      try {
-        const resource = await options.api.selectSource(
-          { draftId, resourceId: crypto.randomUUID(), source },
-          [...new Set([...options.getReferencedIds(draftId), ...pending])],
-        )
-        if (linux && isInvalidDesktopReference(resource)) {
-          options.onLocalReferenceRejected()
-          return null
-        }
-        update(resource)
-        return resource.resourceId
-      }
-      catch (error) {
-        handleSelectionError(error)
-        return null
-      }
+      const [id] = await selectSources([source], draftId, pending)
+      return id ?? null
     },
     async selectSpaceFile(source: BuddySpaceFileSource, draftId = options.draftId.value) {
       try {

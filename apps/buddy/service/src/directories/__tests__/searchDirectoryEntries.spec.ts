@@ -78,6 +78,36 @@ describe('directory browsing and explicit deep search', () => {
     }
   })
 
+  it('isolates shallow and recursive snapshots, rechecks file metadata and expires changed directories', async () => {
+    const { root, workspace, grant } = await fixture()
+    const index = new DirectorySearchIndex()
+    const nested = join(workspace, 'nested')
+    await mkdir(nested)
+    await writeFile(join(nested, 'leaf.txt'), 'nested')
+    const file = join(workspace, 'file.txt')
+    await writeFile(file, 'a')
+    let authorized = true
+    const search = (term: string, deep = false) => searchDirectoryEntries(grant, workspace, term, deep, { index, isCurrent: () => authorized })
+    try {
+      expect((await search('f')).entries[0]).toMatchObject({ name: 'file.txt', sizeBytes: 1 })
+      await writeFile(file, 'updated')
+      expect((await search('file')).entries[0]).toMatchObject({ name: 'file.txt', sizeBytes: 7 })
+      await expect.poll(async () => (await search('leaf', true)).entries.map(entry => entry.name)).toEqual(['leaf.txt'])
+      expect((await search('leaf')).entries).toEqual([])
+      await writeFile(join(workspace, 'added.txt'), 'new')
+      expect((await search('added')).entries.map(entry => entry.name)).toEqual(['added.txt'])
+      await rm(file)
+      await writeFile(join(root, 'outside'), 'outside')
+      await symlink(join(root, 'outside'), file)
+      expect((await search('file')).entries).toEqual([])
+      authorized = false
+      await expect(search('added')).rejects.toThrow('Directory is no longer available')
+    }
+    finally {
+      index.dispose()
+    }
+  })
+
   it('ranks before limiting results so early substring matches cannot crowd out a prefix', async () => {
     const { workspace, search } = await fixture()
     await Promise.all(Array.from({ length: 65 }, (_, index) => writeFile(join(workspace, `a-ap-${index}.txt`), 'fixture')))

@@ -13,9 +13,11 @@ export function registerComposerResourceRpc(options: {
   const disposers = [
     registerRuntimeRequest(options.rpc, composerResourcesRpc.readText, params => options.drafts.run(params.draftId, () => options.service.readText(params))),
     registerRuntimeRequest(options.rpc, composerResourcesRpc.resolvePreview, params => options.drafts.run(params.draftId, () => options.service.resolvePreview(params))),
-    registerRuntimeRequest(options.rpc, composerResourcesRpc.listSources, params => options.service.listSources(
-      params,
-    )),
+    registerRuntimeRequest(options.rpc, composerResourcesRpc.listSources, (params, signal) => options.service.listSources(params, signal)),
+    registerRuntimeRequest(options.rpc, composerResourcesRpc.selectSources, (params) => {
+      const { referencedResourceIds, ...input } = params
+      return options.drafts.run(input.draftId, () => options.service.selectSources(input, referencedResourceIds))
+    }),
     registerRuntimeRequest(options.rpc, composerResourcesRpc.selectSource, (params) => {
       const { referencedResourceIds, ...input } = params
       return options.drafts.run(input.draftId, () => options.service.selectSource(input, referencedResourceIds))

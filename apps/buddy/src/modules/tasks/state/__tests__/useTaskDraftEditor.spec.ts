@@ -29,6 +29,7 @@ function setup() {
     retry: unexpected,
     selectFiles: unexpected,
     selectSource: unexpected,
+    selectSources: unexpected,
     selectSpaceFile: unexpected,
   }
   const { composerResources, composerModelInputIssue } = useTaskInputResources({

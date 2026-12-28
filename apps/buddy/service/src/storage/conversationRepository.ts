@@ -68,6 +68,7 @@ export interface ConversationRepository
   findMember: (conversationId: string, actorId: string) => ConversationMemberRecord | null
   findById: (id: string) => ConversationRecord | null
   filterLiveIds: (ids: readonly string[]) => string[]
+  resourceHistoryRevision: (conversationId: string) => string | null
   isDeleted: (id: string) => boolean
   markDeleted: (id: string, deletedAt: string) => boolean
   rename: (input: RenameConversationInput) => ConversationRecord
@@ -89,6 +90,15 @@ export interface ConversationRepository
 export function createConversationRepository(database: DatabaseSync): ConversationRepository {
   const findConversation = database.prepare(`SELECT conversations.*, ${CONVERSATION_CURRENT_MODEL_SELECTION_SQL} AS actor_model_selection_json FROM conversations WHERE id = ?`)
   const members = createConversationMemberRepository(database)
+  const resourceRevisions = database.prepare('SELECT 1 FROM sqlite_schema WHERE name = \'product_query_revisions\'').get()
+    ? database.prepare(`
+        SELECT table_name, CAST(revision AS TEXT) AS revision FROM product_query_revisions
+        WHERE scope = json_array('task', ?) AND table_name IN (
+          'messages', 'attachments', 'conversation_branches', 'publication_summaries', 'run_history', 'conversation_visibility'
+        ) ORDER BY table_name
+      `)
+    : null
+  const connectionRevision = database.prepare('SELECT total_changes() AS changes, data_version FROM pragma_data_version')
   const insertConversation = database.prepare(`
     INSERT INTO conversations (
       id, space_id, title, active_branch_id, created_at, updated_at,
@@ -206,6 +216,11 @@ export function createConversationRepository(database: DatabaseSync): Conversati
     },
     hasBranch: history.repository.hasBranch,
     listResourceMessages: history.repository.listResourceMessages,
+    resourceHistoryRevision(conversationId) {
+      if (database.isTransaction)
+        return null
+      return JSON.stringify(resourceRevisions ? resourceRevisions.all(conversationId) : connectionRevision.get())
+    },
     listBranchMessages: history.repository.listBranchMessages,
     listVisibleRootIds: history.repository.listVisibleRootIds,
     listVisibleTreeRunIds: history.repository.listVisibleTreeRunIds,

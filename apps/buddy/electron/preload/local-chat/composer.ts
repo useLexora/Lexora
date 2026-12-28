@@ -22,6 +22,10 @@ export function createComposerApi(): Pick<LocalChatApi, 'composerResources' | 'c
         LOCAL_CHAT_IPC_CHANNELS.composerResourcesSelectSource,
         { ...input, referencedResourceIds: [...referencedResourceIds] },
       ),
+      selectSources: (input, referencedResourceIds) => ipcRenderer.invoke(
+        LOCAL_CHAT_IPC_CHANNELS.composerResourcesSelectSources,
+        { ...input, referencedResourceIds: [...referencedResourceIds] },
+      ),
       selectSpaceFile: (input, referencedResourceIds = []) => ipcRenderer.invoke(
         LOCAL_CHAT_IPC_CHANNELS.composerResourcesSelectSpaceFile,
         { ...input, referencedResourceIds: [...referencedResourceIds] },

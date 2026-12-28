@@ -25,11 +25,15 @@ export async function inspectLocalResource(path: string): Promise<BuddyLocalReso
   const info = await stat(canonicalPath)
   if (!info.isFile() && !info.isDirectory())
     throw new AttachmentError('VALIDATION_FAILED')
+  return describeLocalResource(canonicalPath, info.isDirectory() ? 'directory' : 'file', info.size)
+}
+
+export function describeLocalResource(canonicalPath: string, kind: 'directory' | 'file', sizeBytes: number): BuddyLocalResource {
   return buddyLocalResourceSchema.parse({
-    kind: info.isDirectory() ? 'directory' : 'file',
-    mimeType: info.isDirectory() ? 'inode/directory' : extname(canonicalPath).toLowerCase() === '.avif' ? 'image/avif' : inferMimeType(canonicalPath),
+    kind,
+    mimeType: kind === 'directory' ? 'inode/directory' : extname(canonicalPath).toLowerCase() === '.avif' ? 'image/avif' : inferMimeType(canonicalPath),
     name: basename(canonicalPath) || canonicalPath,
     path: canonicalPath,
-    sizeBytes: info.isDirectory() ? 0 : info.size,
+    sizeBytes: kind === 'directory' ? 0 : sizeBytes,
   })
 }

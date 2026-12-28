@@ -7,9 +7,9 @@ import type { JSONContent } from '@tiptap/core'
 import type { Ref } from 'vue'
 import type { ChatContextUsage } from '../../model/runs/typing'
 import type { RestoreHistoryInput } from '../../state/composer/restoreHistoryInput'
-import type { ChatComposerInteraction, ComposerResourcesState, ComposerResourceView } from '../../state/composer/typing'
+import type { ChatComposerInteraction, ComposerContextLoader, ComposerResourcesState, ComposerResourceView } from '../../state/composer/typing'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload, ChatComposerTrigger } from '@/modules/prompt-input'
+import type { ChatComposerSubmitPayload, ChatComposerTrigger } from '@/modules/prompt-input'
 
 export interface UseChatComposerOptions {
   isLinuxWorkspace?: Readonly<Ref<boolean>>
@@ -33,11 +33,12 @@ export interface UseChatComposerOptions {
   selectedModel: Readonly<Ref<LocalRuntimeModelOption | null>>
   selectedEffort: Readonly<Ref<BuddyThinkingLevel | null>>
   selectedServiceTier: Readonly<Ref<BuddyServiceTier | null>>
-  loadContextOptions: (fileQuery: string | null, deepSearch?: boolean, sessionScope?: ChatComposerSessionScope, entryKind?: 'file' | 'directory') => Promise<ChatComposerContextOptions>
+  loadContextOptions: ComposerContextLoader
   beginImport: (files: readonly File[], origin?: 'file' | 'clipboard') => readonly string[]
   importPastedText: (text: string) => Promise<string | null>
   readResourceText: (resourceId: string) => Promise<string>
   selectSource: ComposerResourcesState['selectSource']
+  selectSources: ComposerResourcesState['selectSources']
   onSend: (payload: ChatComposerSubmitPayload) => void
   onUpdateContent: (content: string, value: JSONContent) => void
   onLocateResource?: (resourceId: string) => void
@@ -104,6 +105,7 @@ export interface DesktopChatComposerProps {
   importPastedText: (text: string) => Promise<string | null>
   readResourceText: (resourceId: string) => Promise<string>
   selectSource: ComposerResourcesState['selectSource']
+  selectSources: ComposerResourcesState['selectSources']
   isRunning: boolean
   isStopping: boolean
   isSelectingFiles: boolean

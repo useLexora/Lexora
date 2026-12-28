@@ -1588,6 +1588,7 @@ function createDesktopApi() {
         retry: vi.fn(),
         selectFiles: vi.fn(async () => []),
         selectSource: vi.fn(),
+        selectSources: vi.fn(),
       },
       artifacts: {
         onChanged: vi.fn(() => () => {}),

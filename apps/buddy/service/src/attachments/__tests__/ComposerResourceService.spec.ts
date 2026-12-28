@@ -783,7 +783,7 @@ describe('composer resource import', () => {
     const mixed = await f.service.listSources({ ...scope, query: 'last' })
     expect(mixed.files.map(item => item.name)).toEqual(['last-doc', 'last-node.txt'])
     await expect.poll(async () => {
-      const indexed = await f.service.listSources({ ...scope, entryKind: 'file', deepSearch: true, directoryOnly: true })
+      const indexed = await f.service.listSources({ ...scope, entryKind: 'file', deepSearch: true, section: 'directory', continuation: true })
       return indexed.files.map(item => item.name)
     }).toEqual(['last-node.txt', 'nested-node.txt'])
     await f.service.dispose()
@@ -1125,6 +1125,49 @@ describe('composer resource import', () => {
     expect(folders.files.map(item => [item.category, item.name])).toEqual([['history', 'folder'], ['artifact', 'folder']])
   })
 
+  it('refreshes cached reference candidates on committed changes without crossing a fork or retaining a rolled back result', async () => {
+    const f = await setup(openBuddySqliteDatabase)
+    const conversationId = 'history'
+    const branchId = 'main'
+    const createdAt = '2026-09-15T00:00:00.000Z'
+    f.conversations.create({ id: conversationId, branchId, createdAt, spaceId: null, title: null, approvalPolicy: 'policy', executionProfile: 'workspace_write' })
+    const add = (name: string, position: number) => {
+      const localReference = { kind: 'file', name, sizeBytes: 1, mimeType: 'text/plain', path: join(f.root, name) }
+      f.conversations.createMessage({
+        id: name,
+        conversationId,
+        branchId,
+        role: 'user',
+        runId: null,
+        createdAt: new Date(Date.parse(createdAt) + position * 1000).toISOString(),
+        content: { userContent: { ...createBuddyUserContent(), panelResourceIds: [name] }, resourceSnapshots: [{ resourceId: name, localReference }] },
+      })
+    }
+    const list = async (branch = branchId, query = '') => {
+      const result = await f.service.listSources({ draftId: 'draft', conversationId, branchId: branch, spaceId: null, query, section: 'history' })
+      return result.files.map(entry => [entry.label, entry.history?.messageNumber])
+    }
+    add('one', 1)
+    expect(await list()).toEqual([['one', 1]])
+    add('two', 2)
+    expect(await list()).toEqual([['one', 1], ['two', 2]])
+    f.conversations.createBranch({ id: 'child', conversationId, parentBranchId: branchId, forkedFromMessageId: 'one', createdAt: '2026-09-15T00:00:03.000Z', activate: true })
+    expect(await list('child')).toEqual([['one', 1]])
+    expect(await list(branchId, 'two')).toEqual([['two', 2]])
+    f.database.exec('BEGIN')
+    try {
+      f.database.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(JSON.stringify('Removed'), 'two')
+      expect(await list()).toEqual([['one', 1]])
+    }
+    finally {
+      f.database.exec('ROLLBACK')
+    }
+    expect(await list(branchId, 'two')).toEqual([['two', 2]])
+    f.database.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(JSON.stringify('Removed'), 'one')
+    expect(await list('child')).toEqual([])
+    expect(await list()).toEqual([['two', 2]])
+  })
+
   it('fills the recent artifact window past missing paths without widening its catalogue or losing late matches', async () => {
     const f = await setup()
     const conversationId = 'conversation-1'
@@ -1345,6 +1388,27 @@ describe('composer resource import', () => {
       resourceId: 'hidden',
       source: { ...history.source, branchId: 'hidden-branch' },
     })).rejects.toBeInstanceOf(Error)
+  })
+
+  it('selects references atomically in picker order, reuses identities and publishes only committed additions', async () => {
+    const { root, service } = await setup(openBuddySqliteDatabase)
+    const facts: ComposerResourceChange[] = []
+    service.onDidChange(event => facts.push(event))
+    const item = (resourceId: string, name: string) => ({ resourceId, source: { localPath: join(root, name) } })
+    const select = (...sources: ReturnType<typeof item>[]) => service.selectSources({ draftId: 'draft', sources })
+    await Promise.all(['first', 'second', 'third'].map(name => writeFile(join(root, name), name)))
+    const first = item('first-id', 'first')
+    const second = item('second-id', 'second')
+    const third = item('third-id', 'third')
+    const selected = await select(second, first, item('repeated-id', 'second'))
+    expect(selected.map(resource => resource.resourceId)).toEqual(['second-id', 'first-id', 'second-id'])
+    expect(facts).toMatchObject([{ reason: 'selection', resources: [{ resourceId: 'second-id' }, { resourceId: 'first-id' }] }])
+    expect((await select(item('another-id', 'first'), second)).map(resource => resource.resourceId)).toEqual(['first-id', 'second-id'])
+    await expect(select(third, item('first-id', 'second'))).rejects.toThrow('Resource identity conflict')
+    await expect(select(third, item('missing-id', 'absent'))).rejects.toThrow()
+    await expect(select(...Array.from({ length: BUDDY_ATTACHMENT_COUNT_LIMIT + 1 }, (_, i) => item(String(i), 'third')))).rejects.toThrow()
+    expect(service.list('draft').map(resource => resource.resourceId).sort()).toEqual(['first-id', 'second-id'])
+    expect(facts).toHaveLength(1)
   })
 
   it('keeps Space text references live, preserves metadata at send, and migrates legacy draft tokens', async () => {

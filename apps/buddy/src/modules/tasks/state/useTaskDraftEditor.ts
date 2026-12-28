@@ -59,6 +59,7 @@ export function useTaskDraftEditor(options: TaskDraftEditorOptions) {
     importFileSnapshot: file => canImport() ? resources.importFileSnapshot(file) : Promise.resolve(null),
     readResourceText: resources.readText,
     selectSource: resources.selectSource,
+    selectSources: resources.selectSources,
     retryResource: resources.retry,
     updateComposerContent(text, content) {
       const state = options.restorationState.value
