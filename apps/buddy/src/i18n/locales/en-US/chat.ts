@@ -24,6 +24,10 @@ export default {
   'desktop.recovery.acknowledge': 'Reviewed, remove this recovery item',
   'desktop.recovery.refresh': 'Check again',
 
+  'desktop.chat.find': 'Find in conversation',
+  'desktop.chat.findNext': 'Next match',
+  'desktop.chat.findPrevious': 'Previous match',
+  'desktop.chat.findClose': 'Close find',
   'desktop.chat.commandNotAccepted': 'The operation was not accepted. You can submit it again.',
   'desktop.chat.commandResultUnknown': 'The operation result is being checked. Your input is kept; wait for recovery before deciding what to do next.',
   'desktop.chat.approvalAlreadyResolved': 'This operation has already been handled or has expired. Check the latest result.',

@@ -156,6 +156,7 @@ function handleWebLink(url: string, mode?: WebLinkOpenMode) {
 
 <template>
   <div
+    data-chat-find-scope
     class="buddy-chat-message-content grid w-fit max-w-[min(42rem,_92%)] min-w-0 gap-[0.45rem] bg-transparent p-0"
     :class="`is-${message.role}`"
     :data-quote-source="quoteSource && JSON.stringify(quoteSource)"

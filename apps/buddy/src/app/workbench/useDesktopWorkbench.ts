@@ -24,6 +24,7 @@ import { computed, onScopeDispose, provide, shallowReactive, shallowRef, watch }
 import { translateBuddy } from '@/i18n/buddyI18n'
 import { fileOpeningHandler } from '@/modules/files'
 import { documentPaths, taskWindowActionsKey, useTaskCapability } from '@/modules/tasks'
+import { requestChatFind } from '@/modules/tasks/widgets/workspace/chatFindRequest'
 import { contentWindows } from '@/platform/desktop/contentWindows'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { TextEditorPool } from '@/workbench/browser/TextEditorPool'
@@ -484,6 +485,14 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
         await router.push('/tasks')
     } })
     scope.command({ id: 'task.new', label: () => labels().newTask, keybinding: 'Mod+N', execute: context => newTask({ paneId: context.pane?.id }) })
+    scope.command({
+      id: 'chat.find',
+      label: () => translateBuddy(language.value, 'desktop.chat.find'),
+      keybinding: 'Mod+F',
+      shortcutScope: 'main',
+      enabled: context => !!context.view && !!parseTaskResource(context.view.resource) && context.values['focus.area'] !== 'context',
+      execute: () => requestChatFind(),
+    })
     scope.command({
       id: 'task.newInSpace',
       label: () => labels().newTaskInSpace,

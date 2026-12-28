@@ -22,6 +22,10 @@ export default {
   'desktop.recovery.acknowledge': '已核对，移除此恢复项',
   'desktop.recovery.refresh': '重新核对',
 
+  'desktop.chat.find': '在对话中查找',
+  'desktop.chat.findNext': '下一个匹配',
+  'desktop.chat.findPrevious': '上一个匹配',
+  'desktop.chat.findClose': '关闭查找',
   'desktop.chat.commandNotAccepted': '这次操作未被受理，可以再次提交。',
   'desktop.chat.commandResultUnknown': '正在核对操作结果，输入内容已保留。请等待恢复后再决定下一步。',
   'desktop.chat.approvalAlreadyResolved': '此操作已被处理或已失效，请查看最新结果。',

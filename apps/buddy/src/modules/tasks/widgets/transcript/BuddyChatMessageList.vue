@@ -41,6 +41,7 @@ import BuddyChatTranscriptViewport from './BuddyChatTranscriptViewport.vue'
 import BuddyChatTurnChanges from './BuddyChatTurnChanges.vue'
 import BuddyChatTurnOutputs from './BuddyChatTurnOutputs.vue'
 import BuddyChatTurnResult from './BuddyChatTurnResult.vue'
+import { clearChatFindHighlights, highlightChatFindMatches } from '../workspace/chatFindHighlight'
 import { chatBuddyIdentitiesKey } from './chatBuddyIdentity'
 import { provideChatImageScope } from './chatContentContext'
 import { provideChatTranscriptPresentation } from './chatTranscriptPresentation'
@@ -54,6 +55,8 @@ const props = defineProps<{
   conversationId: string
   displayRows: ReadonlyArray<ChatTranscriptDisplayRow>
   editingMessageId?: string | null
+  findActiveMessageId?: string | null
+  findQuery?: string
   followupMessageId?: string | null
   followupMessageIds?: ReadonlySet<string>
   hasOlderMessages?: boolean
@@ -248,6 +251,44 @@ defineExpose<BuddyChatMessageListHandle>({
 })
 
 onBeforeUnmount(clearOutlineHighlight)
+
+let findHighlightObserver: MutationObserver | null = null
+let findHighlightFrame: number | null = null
+
+function stopFindHighlightObserver() {
+  findHighlightObserver?.disconnect()
+  findHighlightObserver = null
+  if (findHighlightFrame !== null) {
+    window.cancelAnimationFrame(findHighlightFrame)
+    findHighlightFrame = null
+  }
+}
+
+watch(
+  [historyElement, () => props.findQuery ?? '', () => props.findActiveMessageId ?? null, () => props.displayRows],
+  ([root, query, activeMessageId], _, cleanup) => {
+    stopFindHighlightObserver()
+    highlightChatFindMatches(root, query, activeMessageId)
+    if (!root || !query.trim())
+      return
+    findHighlightObserver = new MutationObserver(() => {
+      if (findHighlightFrame !== null)
+        return
+      findHighlightFrame = window.requestAnimationFrame(() => {
+        findHighlightFrame = null
+        highlightChatFindMatches(root, query, activeMessageId)
+      })
+    })
+    findHighlightObserver.observe(root, { childList: true, subtree: true, characterData: true })
+    cleanup(stopFindHighlightObserver)
+  },
+  { flush: 'post' },
+)
+
+onBeforeUnmount(() => {
+  stopFindHighlightObserver()
+  clearChatFindHighlights()
+})
 </script>
 
 <template>
@@ -320,7 +361,7 @@ onBeforeUnmount(clearOutlineHighlight)
           :actions-disabled="actionsDisabled ?? false"
           :branch-navigator="branchNavigators.get(bindings.resultTargets.get(item.key)!.branchNavigatorId) ?? null"
           class="buddy-chat-transcript-row" :class="[
-            { 'is-outline-highlighted': item.message.id === highlightedOutlineMessageId, 'is-speech-end': item.endsSpeech },
+            { 'is-outline-highlighted': item.message.id === highlightedOutlineMessageId, 'is-speech-end': item.endsSpeech, 'is-find-active': item.message.id === findActiveMessageId },
           ]"
           :is-intermediate="item.isIntermediate"
           :show-identity="item.showIdentity"
@@ -384,7 +425,7 @@ onBeforeUnmount(clearOutlineHighlight)
           :actions-disabled="actionsDisabled ?? false"
           :branch-navigator="branchNavigators.get(bindings.resultTargets.get(item.key)!.branchNavigatorId) ?? null"
           class="buddy-chat-transcript-row"
-          :class="{ 'is-outline-highlighted': item.turn.finalMessageId === highlightedOutlineMessageId }"
+          :class="{ 'is-outline-highlighted': item.turn.finalMessageId === highlightedOutlineMessageId, 'is-find-active': item.turn.finalMessageId === findActiveMessageId }"
           :language="language"
           :turn="item.turn"
           :following-up="!!followupMessageId && bindings.resultTargets.get(item.key)?.followupMessageId === followupMessageId"
@@ -527,6 +568,11 @@ onBeforeUnmount(clearOutlineHighlight)
 
   &.is-outline-highlighted {
     outline-color: var(--buddy-accent-border);
+  }
+
+  &.is-find-active {
+    outline: 2px solid var(--buddy-focus-ring);
+    outline-offset: 1px;
   }
 }
 

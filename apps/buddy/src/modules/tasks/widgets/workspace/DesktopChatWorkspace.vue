@@ -7,7 +7,7 @@ import type { ChatWorkspaceEmits, ChatWorkspaceProps } from './typing'
 import { isBuddyMessageQuote, readBuddyUserMessageContent } from '@buddy-shared/conversation/buddyUserContent'
 import { conversationTreePreview } from '@buddy-shared/conversation/conversationTreePreview'
 import { useElementSize, useEventListener } from '@vueuse/core'
-import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopRuntimePane from '@/platform/runtime/DesktopRuntimePane.vue'
 import WorkbenchSlot from '@/shared/ui/contributions/WorkbenchSlot.vue'
@@ -27,12 +27,15 @@ import { provideChatBuddyIdentity } from '../transcript/chatBuddyIdentity'
 import DesktopChatTranscript from '../transcript/DesktopChatTranscript.vue'
 import DesktopChatWelcome from '../welcome/DesktopChatWelcome.vue'
 import DesktopWelcomeCompanion from '../welcome/DesktopWelcomeCompanion.vue'
+import { onChatFindRequest } from './chatFindRequest'
+import DesktopChatFindBar from './DesktopChatFindBar.vue'
 import DesktopChatPageFrame from './DesktopChatPageFrame.vue'
 import DesktopDraftRestorationNotice from './DesktopDraftRestorationNotice.vue'
 import DesktopFollowupContext from './DesktopFollowupContext.vue'
 import DesktopTaskComposer from './DesktopTaskComposer.vue'
 import DesktopTaskInteractions from './DesktopTaskInteractions.vue'
 import DesktopTaskNotices from './DesktopTaskNotices.vue'
+import { useChatTranscriptFind } from './useChatTranscriptFind'
 import { useChatWorkspace } from './useChatWorkspace'
 
 const props = withDefaults(defineProps<ChatWorkspaceProps & { paneHeight: number }>(), { active: true })
@@ -126,6 +129,24 @@ watch(() => props.viewMode, (value) => {
 }, { immediate: true })
 const messageList = useTemplateRef<BuddyChatMessageListHandle>('messageList')
 const { isEmpty, isLoading, language, regenerateAssistant, transcriptBindings, viewport, welcomeVariant } = useChatWorkspace(props, messageList)
+const findBar = useTemplateRef<InstanceType<typeof DesktopChatFindBar>>('findBar')
+const transcriptFind = useChatTranscriptFind(
+  computed(() => props.workspace.transcript.timelineItems.value),
+  messageId => viewport.revealOutlineMessage(messageId),
+)
+const findActiveMessageId = computed(() => transcriptFind.opened.value
+  ? transcriptFind.matches.value[transcriptFind.activeIndex.value]?.messageId ?? null
+  : null)
+onScopeDispose(onChatFindRequest(() => {
+  if (!props.active || props.viewMode === 'canvas' || isLoading.value || isEmpty.value)
+    return
+  transcriptFind.open()
+  void nextTick(() => findBar.value?.focus())
+}))
+watch(() => [props.active, props.viewMode, isEmpty.value] as const, ([active, mode, empty]) => {
+  if (!active || mode === 'canvas' || empty)
+    transcriptFind.close()
+})
 watch([pageRef, isLoading], ([element, loading], _, cleanup) => {
   if (!element || loading)
     return
@@ -328,6 +349,18 @@ function openDetailChanges(id: string) {
   <DesktopRuntimePane :loading="isLoading" :language="language" :animate="false">
     <DesktopChatPageFrame ref="page" :class="{ 'is-loading': isLoading, 'is-empty': isEmpty && viewMode !== 'canvas', 'has-node-detail': detailVisible, 'is-foreign-detail': foreignDetail, 'is-canvas-floating-dock': canvasFloatingDock, 'is-detail-only': detailVisible && !dockVisible, 'is-resizing-detail': detailResize.dragging.value }" :style="detailVisible ? { '--conversation-detail-width': `${detailResize.width.value}px` } : undefined" :data-view-mode="viewMode">
       <template #content>
+        <DesktopChatFindBar
+          ref="findBar"
+          :language="language"
+          :opened="transcriptFind.opened.value"
+          :query="transcriptFind.query.value"
+          :active="transcriptFind.activeIndex.value"
+          :matches="transcriptFind.matches.value.length"
+          @close="transcriptFind.close()"
+          @search="transcriptFind.search"
+          @next="transcriptFind.next"
+          @previous="transcriptFind.previous"
+        />
         <DesktopConversationCanvas
           v-if="canvasVisited"
           v-show="viewMode === 'canvas'"
@@ -355,6 +388,8 @@ function openDetailChanges(id: string) {
           v-else-if="viewMode !== 'canvas' && transcriptBindings"
           ref="messageList"
           v-bind="transcriptBindings"
+          :find-active-message-id="findActiveMessageId"
+          :find-query="transcriptFind.opened.value ? transcriptFind.query.value : ''"
           :stopping-run-id="workspace.execution.stoppingRunId.value"
           :followup-message-id="followup?.assistantMessageId"
           class="desktop-chat-page__messages"
@@ -451,6 +486,17 @@ function openDetailChanges(id: string) {
 
 <style scoped lang="scss">
 .desktop-chat-page :deep(::highlight(buddy-message-quote)) {
+  background-color: var(--buddy-accent-solid);
+  color: var(--buddy-text-on-accent);
+  text-decoration: underline;
+}
+
+:global(::highlight(chat-find-match)) {
+  background-color: color-mix(in srgb, var(--buddy-status-warning-solid) 42%, transparent);
+  color: inherit;
+}
+
+:global(::highlight(chat-find-active)) {
   background-color: var(--buddy-accent-solid);
   color: var(--buddy-text-on-accent);
   text-decoration: underline;

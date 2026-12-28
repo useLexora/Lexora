@@ -31,6 +31,8 @@ const props = defineProps<{
   changeSets: ReadonlyArray<LocalChangeSetSummary>
   conversationId: string
   editingMessageId: string | null
+  findActiveMessageId?: string | null
+  findQuery?: string
   followupMessageId?: string | null
   hasOlderMessages: boolean
   isLoadingOlderMessages: boolean
@@ -180,6 +182,8 @@ defineExpose<BuddyChatMessageListHandle>({
     :conversation-id="conversationId"
     :display-rows="displayRows"
     :editing-message-id="editingMessageId"
+    :find-active-message-id="findActiveMessageId"
+    :find-query="findQuery"
     :followup-message-id="followupMessageId"
     :followup-message-ids="followupMessageIds"
     :has-older-messages="hasOlderMessages"
