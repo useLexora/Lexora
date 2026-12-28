@@ -4,7 +4,7 @@ import type { LocalApproval } from '@buddy-shared/permissions/approvalApi'
 import type { LocalRun, LocalRunEvent } from '@buddy-shared/runs/runApi'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, vi } from 'vitest'
-import { effectScope, ref } from 'vue'
+import { effectScope, ref, watch } from 'vue'
 
 import { projectPersistedChatTranscriptRows } from '../../../model/transcript/chatPersistedTranscriptRows'
 import { useChatSession } from '../../conversations/useChatSession'
@@ -749,7 +749,7 @@ describe('useChatRunSync', () => {
     finally { sync.dispose() }
   })
 
-  it('reveals the first page before event replay and isolates late events across quick switches', async () => {
+  it('keeps loading until the active event window replays and isolates late events across quick switches', async () => {
     const activeConversationId = ref('a')
     const activeBranchId = ref('branch-a')
     const gates = { a: deferred<void>(), b: deferred<void>() }
@@ -766,19 +766,76 @@ describe('useChatRunSync', () => {
     try {
       const stale = sync.refreshActiveConversation()
       await vi.waitUntil(() => sync.messages.value[0]?.id === 'answer-a')
-      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.isLoadingConversation.value).toBe(true)
       activeConversationId.value = 'b'
       activeBranchId.value = 'branch-b'
       await sync.refreshActiveConversation({ waitForEvents: false })
       gates.a.resolve()
       await stale
       expect(sync.messages.value[0]?.id).toBe('answer-b')
-      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.isLoadingConversation.value).toBe(true)
       expect(sync.runEventBuckets.value.has('a')).toBe(false)
       gates.b.resolve()
-      await vi.waitUntil(() => sync.runEventBuckets.value.has('b'))
+      await vi.waitUntil(() => !sync.isLoadingConversation.value)
       expect(sync.runEventBuckets.value.get('b')?.events).toEqual([event('b', 1)])
       expect(onError).not.toHaveBeenCalled()
+    }
+    finally { sync.dispose() }
+  })
+
+  it('opens a running turn from its summary, appends only new events and still hydrates earlier details', async () => {
+    const active = run('a', 'a')
+    const detail = { ...event('a', 1), type: 'tool.completed', payload: { toolCallId: 'tool', output: 'details' } }
+    const summary = { ...detail, detailDeferred: true as const, payload: { toolCallId: 'tool' } }
+    const suffix = event('a', 2)
+    const opening = deferred<void>()
+    const reads: number[][] = []
+    const api = createApi({ listTimeline: async ({ summarizeActive }) => ({
+      ...timelinePage([], null, [active], summarizeActive ? [summary] : []),
+      eventWindows: [summarizeActive
+        ? { runId: 'a', count: 1, throughSequence: 1, summarized: true }
+        : { runId: 'a', count: 2, throughSequence: 2 }],
+    }) })
+    api.conversations.readEventPage = async ({ afterSequence, throughSequence }) => {
+      reads.push([afterSequence, throughSequence])
+      if (afterSequence === 0)
+        await opening.promise
+      return { events: [detail, suffix].slice(afterSequence, throughSequence), nextSequence: null }
+    }
+    const sync = useChatRunSync({ activeBranchId: ref('branch-a'), activeConversationId: ref('a'), api, onError: vi.fn() })
+    try {
+      await sync.refreshActiveConversation()
+      expect(sync.runEventBuckets.value.get('a')?.events).toEqual([summary])
+      expect(reads).toEqual([])
+      const details = sync.loadActivityDetail([summary])
+      await sync.refreshActiveConversation()
+      expect(sync.runEventBuckets.value.get('a')?.events).toEqual([summary, suffix])
+      const reopened = sync.loadActivityDetail([summary])
+      opening.resolve()
+      await Promise.all([details, reopened])
+      expect(sync.runEventBuckets.value.get('a')?.events).toEqual([detail, suffix])
+      expect(reads).toEqual([[0, 1], [1, 2]])
+    }
+    finally { sync.dispose() }
+  })
+
+  it('exposes the accepted snapshot after a replay error and repairs it on the next refresh', async () => {
+    const api = createApi({ listTimeline: async () => ({
+      ...timelinePage([timelineMessage('answer', 'a', 'branch-a', 1)], null, [run('a', 'a')]),
+      eventWindows: [{ runId: 'a', count: 1, throughSequence: 1 }],
+    }) })
+    const onError = vi.fn()
+    const error = new Error('Event page unavailable')
+    api.conversations.readEventPage = vi.fn().mockRejectedValueOnce(error).mockResolvedValue({ events: [event('a', 1)], nextSequence: null })
+    const sync = useChatRunSync({ activeBranchId: ref('branch-a'), activeConversationId: ref('a'), api, onError })
+    try {
+      await sync.refreshActiveConversation()
+      expect(sync.messages.value[0]?.id).toBe('answer')
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.conversationLoadFailed.value).toBe(false)
+      expect(onError).toHaveBeenCalledWith(error)
+      await sync.refreshActiveConversation()
+      expect(sync.runEventBuckets.value.get('a')?.events).toEqual([event('a', 1)])
     }
     finally { sync.dispose() }
   })
@@ -854,6 +911,53 @@ describe('useChatRunSync', () => {
     }
     finally {
       gate.resolve()
+      sync.dispose()
+    }
+  })
+
+  it('keeps loading covered until running run events load while skipping summarized windows', async () => {
+    const completed = { ...run('run-done', 'conversation-a'), status: 'completed' as const }
+    const running = run('run-active', 'conversation-a')
+    const message = timelineMessage('message-a', running.conversationId, running.branchId, 1, 'assistant')
+    const summaryEvent = { ...event(completed.id, 1), type: 'tool.started' }
+    const toolEvent = { ...event(running.id, 1), type: 'tool.started' }
+    const eventsReady = deferred<void>()
+    const api = createApi({
+      listTimeline: async () => ({
+        ...timelinePage([message], null, [completed, running]),
+        runEvents: [summaryEvent],
+        eventWindows: [
+          { runId: completed.id, throughSequence: 1, count: 1, summarized: true as const },
+          { runId: running.id, throughSequence: 1, count: 1 },
+        ],
+      }),
+    })
+    api.conversations.readEventPage = vi.fn(async () => {
+      await eventsReady.promise
+      return { events: [toolEvent], nextSequence: null }
+    })
+    const sync = useChatRunSync({ activeBranchId: ref(running.branchId), activeConversationId: ref(running.conversationId), api, onError: vi.fn() })
+    const readyWithEvents: boolean[] = []
+    const stop = watch(sync.isLoadingConversation, (loading) => {
+      if (!loading)
+        readyWithEvents.push(sync.runEventBuckets.value.get(running.id)?.events.includes(toolEvent) ?? false)
+    }, { flush: 'sync' })
+    try {
+      await sync.refreshActiveConversation({ waitForEvents: false })
+      expect(sync.isLoadingConversation.value).toBe(true)
+      expect(sync.runEventBuckets.value.get(completed.id)?.events).toEqual([summaryEvent])
+      expect(sync.runEventBuckets.value.get(running.id)?.events ?? []).toEqual([])
+      eventsReady.resolve()
+      await sync.refreshActiveConversation()
+      expect(sync.isLoadingConversation.value).toBe(false)
+      expect(sync.runEventBuckets.value.get(running.id)?.events).toEqual([toolEvent])
+      expect(readyWithEvents).toEqual([true])
+      expect(api.conversations.readEventPage).toHaveBeenCalledTimes(1)
+      expect(api.conversations.readEventPage).toHaveBeenCalledWith(expect.objectContaining({ runId: running.id }))
+    }
+    finally {
+      eventsReady.resolve()
+      stop()
       sync.dispose()
     }
   })

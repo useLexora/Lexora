@@ -182,11 +182,20 @@ export function registerConversationRpc(options: RegisterConversationRpcOptions)
     const snapshot = input.eventView !== undefined
       ? readTimelineEventSnapshot(options.database, runIds.filter(id => !quarantined.has(id)))
       : null
-    const summarized = new Set(input.eventView === 'reading'
-      ? runs.flatMap(run =>
-          run.status === 'running' || run.status === 'queued' || quarantined.has(run.id) ? [] : [run.id],
-        )
-      : [])
+    const summarized = new Set<string>()
+    const activeSummaries = new Set<string>()
+    if (input.eventView === 'reading') {
+      for (const run of runs) {
+        if (quarantined.has(run.id))
+          continue
+        if (run.status === 'running' || run.status === 'queued') {
+          if (!input.summarizeActive)
+            continue
+          activeSummaries.add(run.id)
+        }
+        summarized.add(run.id)
+      }
+    }
     const runEvents = snapshot ? [] : options.eventLog.listForRuns(runIds)
     return {
       ...(snapshot ? { eventWindows: snapshot.eventWindows.map(window => summarized.has(window.runId) ? { ...window, summarized: true as const } : window) } : {}),
@@ -204,7 +213,7 @@ export function registerConversationRpc(options: RegisterConversationRpcOptions)
         snapshot?.outputs ?? runEvents,
         ids => options.artifacts.listForConversation(input.conversationId, ids),
       ),
-      runEvents: snapshot ? readTimelineActivities(options.database, [...summarized]) : runEvents.map(toPublicRunEvent),
+      runEvents: snapshot ? readTimelineActivities(options.database, [...summarized], activeSummaries) : runEvents.map(toPublicRunEvent),
       runs: runs.map(run => toPublicRun(
         quarantined.has(run.id) ? { ...run, errorCode: 'EVENT_LOG_CORRUPTED' } : run,
         reasoning.get(run.id) ?? null,

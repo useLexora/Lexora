@@ -4,6 +4,7 @@ import type { RuntimeRequestRegistrar } from '../../rpc/runtimeRequest'
 import type { RegisterConversationRpcOptions } from '../registerConversationRpc'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
+import { conversationResponseSchemas } from '../../../../shared/conversation/conversationApi'
 import { RunEventCorruptionError } from '../../events/RunEventFailure'
 import { RunEventProjector } from '../../events/RunEventProjector'
 import { createArtifactRepository } from '../../storage/artifactRepository'
@@ -199,7 +200,7 @@ describe('registerConversationRpc', () => {
       { id: 'message-assistant', triggeringMessageId: 'message-user', sender: { kind: 'assistant' } },
       { id: 'public-child-answer', triggeringMessageId: 'message-user', sender: { kind: 'assistant', actorId: actor.id } },
     ])
-    const reading = await harness.invoke('conversations.listTimeline', { conversationId: run.conversationId, eventView: 'reading', limit: 2 })
+    const reading = conversationResponseSchemas.timelinePage.parse(await harness.invoke('conversations.listTimeline', { conversationId: run.conversationId, eventView: 'reading', limit: 2 }))
     expect(reading).toMatchObject({
       eventWindows: [{ runId: run.id, throughSequence: 5, count: 5, summarized: true }],
       items: [{ id: 'message-user' }, { id: 'message-assistant' }, { id: 'public-child-answer' }],
@@ -212,6 +213,20 @@ describe('registerConversationRpc', () => {
       ],
     })
     expect(JSON.stringify(reading)).not.toMatch(/tool details|reasoning details|Stored tool result/)
+    database.prepare('UPDATE runs SET status = \'running\', completed_at = NULL WHERE id = ?').run(run.id)
+    const progress = { phase: 'tool_input_generating', toolName: 'edit', toolInput: { toolCallId: 'tool-2', argumentChars: 10 } }
+    append.run(run.id, 6, 'run.progress', JSON.stringify(progress), outputEvent.createdAt)
+    const block = { kind: 'text', messageId: 'answer', contentIndex: 1, phase: 'commentary' }
+    append.run(run.id, 7, 'message.block.delta', JSON.stringify({ ...block, delta: 'partial' }), outputEvent.createdAt)
+    append.run(run.id, 8, 'message.block.completed', JSON.stringify({ ...block, content: 'partial message' }), outputEvent.createdAt)
+    const activeInput = { conversationId: run.conversationId, eventView: 'reading', limit: 2 }
+    const initial = await harness.invoke('conversations.listTimeline', { ...activeInput, summarizeActive: true })
+    expect(initial).toMatchObject({
+      eventWindows: [{ runId: run.id, summarized: true, throughSequence: 8, count: 8 }],
+      runEvents: [...reading.runEvents, { sequence: 6, payload: progress }, { sequence: 8, payload: { content: 'partial message' } }],
+    })
+    const refresh = await harness.invoke('conversations.listTimeline', activeInput)
+    expect(refresh).toMatchObject({ eventWindows: [{ runId: run.id, throughSequence: 8 }], runEvents: [] })
     database.prepare('UPDATE runs SET root_run_id = id WHERE id = ?').run(child.id)
     await expect(harness.invoke('conversations.listTimeline', { conversationId: 'conversation-1', limit: 2 })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
   })

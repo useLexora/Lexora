@@ -132,13 +132,7 @@ export function useTaskLifecycle(options: TaskLifecycleOptions) {
     const navigation = options.session.generation()
     const modelSelection = JSON.stringify(options.taskModels.currentSelection())
     const navigationReady = options.taskIndex.initialize()
-    const restored = options.workspacePersistence.restore(navigationReady).then((success) => {
-      if (success)
-        restoreConversationModel(navigation, modelSelection)
-    }).catch((error) => {
-      if (!isDisposed)
-        options.onError(error)
-    })
+    const restored = restoreDraft(navigation, modelSelection, navigationReady)
     const content = options.session.activeConversationId.value
       ? refreshConversationContent(navigation)
       : options.fresh ? Promise.resolve() : restored
@@ -159,34 +153,47 @@ export function useTaskLifecycle(options: TaskLifecycleOptions) {
     events.reset()
     if (generationChanged)
       options.runSync.clearConversationState()
-    if (runtimeRefresh)
+    else if (runtimeRefresh)
       return runtimeRefresh
-    runtimeRefresh = refreshRuntime().finally(() => runtimeRefresh = null)
-    return runtimeRefresh
-  }
-
-  async function refreshRuntime() {
-    if (options.workspacePersistence.restorationState.value === 'failed')
-      options.clearError()
     const navigation = options.session.generation()
     const modelSelection = JSON.stringify(options.taskModels.currentSelection())
+    const refresh = Promise.all([
+      restoreDraft(navigation, modelSelection),
+      retryConversation(),
+    ]).then(() => {}).finally(() => {
+      if (runtimeRefresh === refresh)
+        runtimeRefresh = null
+    })
+    runtimeRefresh = refresh
+    return refresh
+  }
+
+  async function restoreDraft(navigation: number, modelSelection: string, navigationReady?: Promise<unknown>) {
+    if (options.workspacePersistence.restorationState.value === 'failed')
+      options.clearError()
     try {
-      const restored = options.workspacePersistence.restore()
-      if (await restored) {
-        restoreConversationModel(navigation, modelSelection)
-        await refreshConversationContent(navigation)
+      if (await options.workspacePersistence.restore(navigationReady)
+        && !isDisposed && options.session.isCurrent(navigation) && options.session.activeConversationId.value
+        && JSON.stringify(options.taskModels.currentSelection()) === modelSelection) {
+        options.restoreScopeModel(options.activeConversation.value?.modelSelection ?? null)
       }
     }
     catch (error) {
-      if (!isDisposed)
+      if (!isDisposed && options.session.isCurrent(navigation))
         options.onError(error)
     }
   }
 
-  function restoreConversationModel(navigation: number, modelSelection: string) {
-    if (!isDisposed && options.session.isCurrent(navigation) && options.session.activeConversationId.value
-      && JSON.stringify(options.taskModels.currentSelection()) === modelSelection) {
-      options.restoreScopeModel(options.activeConversation.value?.modelSelection ?? null)
+  async function retryConversation() {
+    const navigation = options.session.generation()
+    if (options.session.activeConversationId.value && !options.session.activeBranchId.value)
+      options.runSync.clearConversationState()
+    try {
+      await refreshConversationContent(navigation)
+    }
+    catch {
+      if (!isDisposed && options.session.isCurrent(navigation) && !options.session.activeBranchId.value)
+        options.runSync.clearConversationState('failed')
     }
   }
 
@@ -239,6 +246,7 @@ export function useTaskLifecycle(options: TaskLifecycleOptions) {
     initialize,
     isLoading: readonly(isLoading),
     refreshRuntimeDependentState,
+    retryConversation,
     dispose,
   }
 }

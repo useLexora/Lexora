@@ -263,6 +263,43 @@ for (const fails of [false, true]) {
   })
 }
 
+test('a failed transcript reload after runtime restart can retry without losing the draft', async ({ buddy }, testInfo) => {
+  const { app, page } = await launchDraftTask(buddy, 'history-restart-retry')
+  const task = draftHistory(page)
+  await task.open()
+  await expect(task.message).toBeInViewport()
+  const input = '尚未发送的内容'
+  await task.editor.fill(input)
+  await expect.poll(() => page.evaluate(async () => {
+    const draft = await window.lexoraDesktop.localChat.composerDrafts.lookupBranch({ conversationId: 'draft-task', branchId: 'draft-branch' })
+    return JSON.stringify(draft?.content)
+  })).toContain(input)
+  await app.evaluate(({ ipcMain }) => {
+    const channel = 'lexora:buddy:conversations:list-timeline'
+    const original = ipcMain._invokeHandlers.get(channel)
+    ipcMain.removeHandler(channel)
+    ipcMain.handle(channel, (event, input) => {
+      if (input.conversationId !== 'draft-task')
+        return original(event, input)
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, original)
+      throw new Error('Simulated unavailable timeline')
+    })
+  })
+  await page.evaluate(() => window.lexoraDesktop.localChat.runtime.restart())
+  const failure = page.locator('.workbench__view[data-resource-id="draft-task"]').getByRole('alert').filter({ hasText: '暂时无法加载' })
+  await expect(failure).toBeVisible({ timeout: 45000 })
+  await expect(task.editor).toHaveText(input)
+  expect(await task.editor.evaluate(element => !!element.closest('[inert]'))).toBe(true)
+  await captureHistory(page, testInfo, 'restart-read-failed')
+  await failure.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(failure).toBeHidden()
+  await expect(task.message).toBeInViewport()
+  await expect(task.editor).toBeEditable()
+  await expect(task.editor).toHaveText(input)
+  await captureHistory(page, testInfo, 'restart-recovered')
+})
+
 test('a late draft reply cannot replace the next history task or steal its input', async ({ buddy }) => {
   const { app, page, instance } = await launchDraftTask(buddy, 'history-draft-switch')
   const a = draftHistory(page)
@@ -315,6 +352,10 @@ test('draft recovery uses the source task conflict dialog and withdraws the matc
       await source.click()
     }
     else {
+      await page.evaluate(() => window.lexoraDesktop.localChat.runtime.restart())
+      const task = draftHistory(page)
+      await expect(task.message).toBeInViewport({ timeout: 45000 })
+      await expect(review).toBeVisible()
       await review.click()
       const dialog = page.getByRole('dialog').filter({ hasText: '草稿恢复冲突' })
       await expect(dialog).toContainText(localText)

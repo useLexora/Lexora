@@ -345,6 +345,82 @@ describe('useTaskCapability', () => {
     }
   })
 
+  it('reloads the transcript across a runtime restart even when the draft still fails to restore', async () => {
+    const api = createBranchingDesktopApi()
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    vi.mocked(api.localChat.composerDrafts.open).mockRejectedValue(new Error('DRAFT_UNAVAILABLE'))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }))!
+    try {
+      await chat.initialize()
+      expect(chat.workspace.restoration.state.value).toBe('failed')
+      await chat.refreshRuntimeDependentState(true)
+      expect(chat.workspace.restoration.state.value).toBe('failed')
+      expect(chat.workspace.status.isLoading.value).toBe(false)
+      expect(chat.workspace.status.conversationLoadFailed.value).toBe(false)
+      expect(itemIds(chat.workspace.transcript.messages.value)).toEqual(['user-1', 'assistant-1', 'user-2', 'assistant-2'])
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
+  it('does not let an earlier runtime reload block or fail the next generation of the same task', async () => {
+    const api = createBranchingDesktopApi()
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }))!
+    const gate = deferred<void>()
+    try {
+      await chat.initialize()
+      vi.mocked(api.localChat.conversations.listTimeline).mockImplementationOnce(async () => {
+        await gate.promise
+        throw new Error('OLD_RUNTIME_OFFLINE')
+      })
+      const previous = chat.refreshRuntimeDependentState(true)
+      expect(chat.workspace.status.isLoading.value).toBe(true)
+      await chat.refreshRuntimeDependentState(true)
+      expect(chat.workspace.status.isLoading.value).toBe(false)
+      gate.resolve()
+      await previous
+      expect(chat.workspace.status.conversationLoadFailed.value).toBe(false)
+      expect(chat.workspace.status.errorMessage.value).toBeNull()
+      expect(itemIds(chat.workspace.transcript.messages.value)).toEqual(['user-1', 'assistant-1', 'user-2', 'assistant-2'])
+    }
+    finally {
+      gate.resolve()
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
+  it('offers a local retry after restart fails to read the first page without losing unsent input', async () => {
+    const api = createBranchingDesktopApi()
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }))!
+    const { status, composer, transcript } = chat.workspace
+    try {
+      await chat.initialize()
+      composer.updateComposerContent('local input', null)
+      vi.mocked(api.localChat.conversations.listTimeline).mockRejectedValueOnce(new Error('TIMELINE_UNAVAILABLE'))
+      await chat.refreshRuntimeDependentState(true)
+      expect(status.isLoading.value).toBe(false)
+      expect(status.conversationLoadFailed.value).toBe(true)
+      expect(transcript.messages.value).toEqual([])
+      await status.retryConversation()
+      expect(status.conversationLoadFailed.value).toBe(false)
+      expect(status.isLoading.value).toBe(false)
+      expect(itemIds(transcript.messages.value)).toEqual(['user-1', 'assistant-1', 'user-2', 'assistant-2'])
+      expect(composer.draft.value).toBe('local input')
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
   it('restores saved attachments when the new-task pane keeps the same draft identity', async () => {
     const api = createDesktopApi()
     vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
