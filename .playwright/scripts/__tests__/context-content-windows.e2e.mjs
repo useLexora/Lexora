@@ -246,6 +246,53 @@ async function enter(page, command) {
   await page.keyboard.press('Enter')
 }
 
+test('terminal restart replaces an exited or unavailable session in place without replaying input', async ({ buddy }, testInfo) => {
+  const { page, instance } = await prepareTasks(buddy, 'terminal-restart')
+  const original = await add(page, '终端')
+  const surface = panel(page).getByTestId('terminal-surface')
+  const snapshot = (page, id) => page.evaluate(id => window.lexoraDesktop.terminal.snapshot(id), id.slice('terminal:'.length))
+  await enter(page, 'echo previous-output')
+  await enter(page, 'exit 0')
+  await expect(surface).toHaveAttribute('data-state', 'exited')
+  await expect(surface.getByTestId('terminal-status')).toHaveText('会话已结束 · 退出码 0')
+  await expect(surface.getByTestId('terminal-viewport')).toContainText('previous-output')
+  await panel(page).screenshot({ path: testInfo.outputPath('01-terminal-exited.png') })
+
+  async function restart(page, previous) {
+    const terminal = panel(page).getByTestId('terminal-surface')
+    await terminal.getByRole('button', { name: '重启终端' }).click()
+    await expect(terminal).toHaveAttribute('data-state', 'ready')
+    await expect(terminal.locator('textarea')).toBeFocused()
+    const tabs = await members(page)
+    expect(tabs).toHaveLength(1)
+    const [current] = tabs
+    expect(current).not.toBe(previous)
+    await expect.poll(() => snapshot(page, previous)).toBeNull()
+    await enter(page, 'echo new-session')
+    await expect.poll(async () => (await snapshot(page, current)).data).toContain('new-session')
+    expect((await snapshot(page, current)).data).not.toContain('previous-output')
+    return current
+  }
+  const current = await restart(page, original)
+  await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.workbench.read())?.layout.auxiliary.context?.tabs.map(tab => tab.id))).toEqual([current])
+  await instance.stop()
+  const { page: restored } = await instance.launch()
+  await selectTask(restored, 'context-a')
+  const missing = panel(restored).getByTestId('terminal-surface')
+  await expect(missing).toHaveAttribute('data-state', 'unavailable')
+  await expect(missing.getByTestId('terminal-status')).toHaveText('终端会话已结束')
+  await expect(missing.getByTestId('terminal-viewport')).toBeHidden()
+  await panel(restored).screenshot({ path: testInfo.outputPath('02-terminal-unavailable.png') })
+  await restored.evaluate(() => window.lexoraDesktop.themes.request({ action: 'preference', preference: { id: 'lexora.themes.classic-dark' } }))
+  await expect(restored.locator('html')).toHaveAttribute('data-buddy-theme-id', 'lexora.themes.classic-dark')
+  await expect(missing).toHaveAttribute('data-state', 'unavailable')
+  await panel(restored).screenshot({ path: testInfo.outputPath('03-terminal-unavailable-dark.png') })
+  await restart(restored, current)
+  await enter(restored, 'exit 1')
+  await expect(missing.getByTestId('terminal-status')).toHaveText('会话已结束 · 退出码 1')
+  await panel(restored).screenshot({ path: testInfo.outputPath('04-terminal-exited-dark.png') })
+})
+
 test('a terminal moved by explicit drop survives native-close cancellation and ends only after retry and confirmation', async ({ buddy }) => {
   const desktop = await prepareTasks(buddy, 'context-terminal-drag')
   const { page } = desktop

@@ -106,6 +106,17 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     return true
   }
 
+  function replaceTerminal(id: string, tab: TaskTerminalContextTab) {
+    const source = store.resources.value.find(item => item.id === id)
+    if (source?.kind !== 'terminal' || source.scope !== tab.scope)
+      return false
+    const active = store.groupActiveTab(store.groupOf(id))?.id === id
+    if (!store.insertAfter(source, { ...tab, pinned: source.pinned }, active))
+      return false
+    store.close(id)
+    return true
+  }
+
   function presentTerminal(tab: TaskTerminalContextTab) {
     const current = options.taskVisible.value && options.activeConversationId.value !== null
       && tab.scope === taskContextPanelScope(options.activeConversationId.value)
@@ -321,6 +332,10 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     resolveScope: store.resolveScope,
     registerTerminal: (tab: TaskTerminalContextTab, activate: boolean, targetGroup?: string) => openTab(tab, targetGroup, activate),
     presentTerminal,
+    replaceTerminal,
+    setTerminalRuntimeTarget(id: string, runtimeTarget?: TaskTerminalContextTab['runtimeTarget']) {
+      store.update(tab => tab.id === id && tab.kind === 'terminal' ? { ...tab, runtimeTarget } : tab)
+    },
     adoptDraft: store.adoptDraft,
     discardDraft: store.discardDraft,
     addBrowser,

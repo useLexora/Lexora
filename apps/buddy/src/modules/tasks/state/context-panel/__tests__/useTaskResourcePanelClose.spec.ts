@@ -157,6 +157,98 @@ describe('workspace runtime feature ownership', () => {
 })
 
 describe('terminal tab ownership', () => {
+  it('restarts a restored terminal in its pinned window slot without stealing a newer selection', async () => {
+    const f = fixture({ mode: shallowRef('independent') })
+    const old = crypto.randomUUID()
+    const id = `terminal:${old}`
+    const session = { id: crypto.randomUUID(), cwd: '/work' }
+    const next = `terminal:${session.id}`
+    const pending = deferred<typeof session>()
+    const released: string[] = []
+    const targets: TerminalTarget[] = []
+    f.options.terminal.api.create = (target) => {
+      targets.push(target)
+      return pending.promise
+    }
+    f.options.terminal.api.close = async (sessionId) => {
+      released.push(sessionId)
+    }
+    f.panel.restoreSnapshot({
+      tabs: [
+        { kind: 'terminal', id, sessionId: old, scope: 'task:owner', pinned: true },
+        { kind: 'view', id: 'other', viewId: 'other', label: 'Other', scope: 'task:owner', pinned: true },
+      ],
+      groups: [{ id: 'window', tabs: [id, 'other'], active: id }],
+    })
+    const opening = f.panel.restartTerminal(id)
+    await f.panel.restartTerminal(id)
+    expect(targets).toEqual([{ kind: 'conversation', id: 'owner' }])
+    expect(f.panel.groupActiveTab('window')?.id).toBe(id)
+    f.panel.selectTab('other')
+    pending.resolve(session)
+    await opening
+    expect(f.panel.groupTabs('window').map(tab => tab.id)).toEqual([next, 'other'])
+    expect(f.panel.groupActiveTab('window')?.id).toBe('other')
+    expect(f.panel.snapshot().tabs[0]).toEqual({ kind: 'terminal', id: next, sessionId: session.id, scope: 'task:owner', pinned: true })
+    expect(released).toEqual([old])
+  })
+
+  it('leaves live or failed terminals intact and releases a restart that loses its tab', async () => {
+    const f = fixture()
+    const old = crypto.randomUUID()
+    const id = `terminal:${old}`
+    const sessions = new Set<string>([old])
+    const api = f.options.terminal.api
+    f.panel.registerTerminal({ kind: 'terminal', id, sessionId: old, scope: 'task:task-a' }, true)
+    const snapshot = { data: 'previous output', seq: 3, cols: 80, rows: 24, exitCode: null }
+    api.snapshot = async () => snapshot
+    api.close = async (sessionId) => {
+      sessions.delete(sessionId)
+    }
+    api.create = async () => ({ error: 'limit' })
+    await f.panel.restartTerminal(id)
+    expect(f.options.terminal.onError).not.toHaveBeenCalled()
+    api.snapshot = async () => ({ ...snapshot, exitCode: 1 })
+    await f.panel.restartTerminal(id)
+    expect(f.options.terminal.onError).toHaveBeenCalledWith('limit')
+    api.create = async () => null
+    await f.panel.restartTerminal(id)
+    expect(f.panel.activeTab.value?.id).toBe(id)
+    expect(sessions.has(old)).toBe(true)
+    expect(f.panel.isTerminalStarting(id)).toBe(false)
+    const pending = deferred<{ id: string, cwd: string }>()
+    api.create = async () => {
+      const session = await pending.promise
+      sessions.add(session.id)
+      return session
+    }
+    const opening = f.panel.restartTerminal(id)
+    await nextTick()
+    expect(await f.panel.closeTab(id)).toBe(true)
+    pending.resolve({ id: crypto.randomUUID(), cwd: '/work' })
+    await opening
+    expect(f.panel.allTabs.value).toEqual([])
+    expect(sessions.size).toBe(0)
+  })
+
+  it('keeps the original session during Linux preparation and after a rejected restart', async () => {
+    const space = { ...multiDirSpace(), wsl: { distributionId: crypto.randomUUID(), distributionName: 'Linux', uid: 1000, user: 'demo', home: '/home/demo' } }
+    const f = fixture({ spaces: shallowRef([space]), scopeSpaceIds: shallowRef(new Map([['task:task-a', space.id]])) })
+    const old = crypto.randomUUID()
+    const tab = { kind: 'terminal', id: `terminal:${old}`, sessionId: old, scope: 'task:task-a' } as const
+    f.panel.registerTerminal(tab, true)
+    f.options.terminal.api.create = async () => ({ error: 'wslShell' })
+    await f.panel.restartTerminal(tab.id)
+    const setup = f.panel.activeTab.value
+    if (setup?.kind !== 'terminal' || !setup.runtimeTarget)
+      throw new Error('Expected the restart to wait for the workspace runtime')
+    expect(setup.sessionId).toBe(old)
+    expect(f.panel.snapshot().tabs).toEqual([tab])
+    await f.panel.resumeTerminal(setup)
+    expect(f.options.terminal.onError).toHaveBeenCalledWith('wslShell')
+    expect(f.panel.activeTab.value).toEqual(tab)
+  })
+
   it('drops closed Linux setup tabs from persistence and releases late terminal sessions', async () => {
     const space = {
       ...multiDirSpace(),
