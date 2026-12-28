@@ -9,7 +9,7 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 
-const props = defineProps<{ gate: RuntimeGate, terminal?: boolean, compact?: boolean, language: BuddyLocale }>()
+const props = defineProps<{ gate: RuntimeGate, terminal?: boolean, returnToTerminal?: boolean, compact?: boolean, language: BuddyLocale }>()
 defineEmits<{ run: [local: boolean], dismiss: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const router = useRouter()
@@ -55,8 +55,8 @@ function manage() {
         <NButton v-if="canImport" text type="primary" @click="$emit('run', true)">
           {{ t('connectionRuntime.import') }}
         </NButton>
-        <NButton v-if="compact" text @click="$emit('dismiss')">
-          {{ t('connectionRuntime.returnToFiles') }}
+        <NButton v-if="compact || returnToTerminal" text @click="$emit('dismiss')">
+          {{ t(returnToTerminal ? 'desktop.terminal.return' : 'connectionRuntime.returnToFiles') }}
         </NButton>
         <NButton text type="primary" @click="manage">
           {{ t('connectionRuntime.manage') }}

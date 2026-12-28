@@ -52,7 +52,9 @@ for (const terminal of [false, true]) {
         'lexora:app:workspace-runtime:access': (_, input) => {
           if (input.directoryId !== space.primaryDirectory.id || input.revision !== space.primaryDirectory.revision)
             return { status: 'failed', reason: 'directory' }
-          return input.install === 'linux-x64' && downloaded ? { status: 'ready' } : { status: terminal ? 'install' : 'update', target: 'linux-x64' }
+          if (input.install === 'linux-x64' && downloaded)
+            return { status: 'ready' }
+          return terminal ? { status: 'install', target: 'linux-x64', cached: downloaded } : { status: 'update', target: 'linux-x64' }
         },
         'lexora:app:workspace-runtime:manage': async (event, action, id) => {
           if (!attempted) {
@@ -90,10 +92,24 @@ for (const terminal of [false, true]) {
     await expect(prompt.getByRole('button', { name: '重试' })).toBeVisible()
     await prompt.getByRole('button', { name: terminal ? '导入本地文件' : '重试' }).click()
     await expect(prompt).toHaveCount(0)
-    if (terminal)
-      await expect(page.getByTestId('terminal-surface')).toHaveAttribute('data-state', 'ready')
-    else
+    if (terminal) {
+      const surface = page.getByTestId('terminal-surface')
+      await expect(surface).toHaveAttribute('data-state', 'ready')
+      await surface.locator('textarea').focus()
+      await page.keyboard.insertText('exit 0')
+      await page.keyboard.press('Enter')
+      await expect(surface).toHaveAttribute('data-state', 'exited')
+      const restart = surface.getByRole('button', { name: '重启终端' })
+      await restart.click()
+      await prompt.getByRole('button', { name: '返回终端' }).click()
+      await expect(surface).toHaveAttribute('data-state', 'exited')
+      await restart.click()
+      await prompt.getByRole('button', { name: '安装并启动终端' }).click()
+      await expect(surface).toHaveAttribute('data-state', 'ready')
+    }
+    else {
       await expect(page.getByTestId('context-file-tree').locator('[data-path="hello.txt"]')).toBeVisible()
+    }
   })
 }
 

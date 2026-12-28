@@ -15,19 +15,20 @@ import { resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
 import { confirmViewClose } from '../workbench/closeConfirmation'
 import { createContextMovePreparation } from '../workbench/prepareContextMove'
 import { registerResourceContributions } from '../workbench/registerResourceContributions'
+import { draftResource } from '../workbench/taskResource'
 import { useTaskResourceSpaces } from '../workbench/useTaskResourceSpaces'
 import { useContextPanelSync } from './useContextPanelSync'
 
 type PanelOptions = Parameters<typeof useTaskResourcePanel>[0]
 
-function createTerminal({ api, activeTask, language }: DesktopWorkbench, showError: (reason: string) => void): PanelOptions['terminal'] {
+function createTerminal({ api, pool, language }: DesktopWorkbench, showError: (reason: string) => void): PanelOptions['terminal'] {
   return {
     api: {
       ...api.terminal,
       async create(target) {
         if (target.kind === 'draft') {
-          const task = activeTask.value
           await nextTick()
+          const task = pool.peek(draftResource(target.id, target.spaceId))
           if (task?.workspace.composer.draftId.value !== target.id || !await task.flushDrafts())
             throw new Error(translateBuddy(language.value, 'desktop.recovery.unsavedInput'))
         }

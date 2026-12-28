@@ -78,7 +78,7 @@ watch([activeTab, () => props.visible], ([tab, visible]) => {
     gate.value = props.panel.runtimeGate.gateFor(tab)
 }, { immediate: true, flush: 'sync' })
 watch([activeTab, () => gate.value?.stage, () => props.visible], ([tab, stage, visible]) => {
-  if (visible && tab?.kind === 'terminal' && tab.runtimeTarget && stage === 'ready')
+  if (visible && tab?.kind === 'terminal' && tab.runtimeTarget && (!gate.value || stage === 'ready'))
     void props.panel.resumeTerminal(tab)
 }, { immediate: true })
 const presentedBrowserTab = shallowRef<string | null>(null)
@@ -143,7 +143,8 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
     </div>
     <WorkspaceRuntimePrompt
       v-if="!unsupported && gate && activeTab && (gate.stage !== 'ready' || activeTab.kind === 'terminal')"
-      :gate="gate" :terminal="activeTab.kind === 'terminal'" :language="language" @run="panel.runtimeGate.run(gate, $event)"
+      :gate="gate" :terminal="activeTab.kind === 'terminal'" :return-to-terminal="activeTab.kind === 'terminal' && !!activeTab.sessionId" :language="language"
+      @run="panel.runtimeGate.run(gate, $event)" @dismiss="panel.setTerminalRuntimeTarget(activeTab.id)"
     />
     <DesktopFilesContextSurface v-else-if="!unsupported && activeTab?.kind === 'files' && visible" :key="activeTab.id" :tab="activeTab" :runtime="gate" :file-preview="views.files(activeTab.id)" :files="context.files" :language="language" :panel="panel" :group-id="groupId">
       <template #file-toolbar="bindings">
@@ -155,7 +156,10 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
     </DesktopFilesContextSurface>
     <DesktopChangesContextSurface v-if="activeTab?.kind === 'changes'" :key="activeTab.id" :tab="activeTab" :changes="views.changes(activeTab.id)" :language="language" />
     <DesktopBrowserContextSurface :tab="activeTab?.kind === 'browser' ? activeTab : null" :api="browserApi" :open-local-file="panel.openBrowserAddressFile" :guest-host="browserGuests" :state="activeTab ? panel.browserStates.value[activeTab.id] ?? null : null" :can-move-tab="!!activeTab && panel.canTransferTab(activeTab.id)" :update-state="panel.updateBrowserState" :session-ready="panel.retainBrowserSession" :language="language" :visible="visible && activeTab?.kind === 'browser'" @new-incognito-tab="activeTab && panel.addIncognitoTab(activeTab.id, $event)" @detach-tab="activeTab && panel.transferTab(activeTab.id, 'new')" @manage-tabs="overviewOpen = true" @presented="presentedBrowserTab = $event" />
-    <DesktopTerminalContextSurface v-if="visible && activeTab?.kind === 'terminal' && activeTab.sessionId" :key="activeTab.id" :tab="activeTab" :api="panel.terminalApi" :language="language" />
+    <DesktopTerminalContextSurface
+      v-if="visible && activeTab?.kind === 'terminal' && activeTab.sessionId && !activeTab.runtimeTarget" :key="activeTab.id"
+      :tab="activeTab" :api="panel.terminalApi" :language="language" :restarting="panel.isTerminalStarting(activeTab.id)" @restart="panel.restartTerminal"
+    />
     <DesktopArtifactContextSurface v-if="!unsupported && activeTab?.kind === 'artifact'" :key="activeTab.id" :position="views.artifact(activeTab.id, activeTab.artifact.updatedAt)" :artifact="activeTab.artifact" :provider-id="activeTab.providerId" :tab-id="activeTab.id" :visible="visible" :language="language" :view-mode="activeTab.viewMode" :read-artifact-text="context.readArtifactText" :resolve-task-file="context.resolveTaskFile" :write-clipboard-text="clipboard.writeText" @position="views.saveArtifactPosition" @open-link="panel.openDocumentLink(activeTab.id, activeTab.artifact, $event)" @update:view-mode="panel.setArtifactViewMode(activeTab.id, $event)" />
     <template v-if="!unsupported && activeTab?.kind === 'view'">
       <WorkspaceRuntimePrompt v-if="viewGate && viewGate.stage !== 'ready'" :gate="viewGate" :language="language" @run="panel.runtimeGate.run(viewGate, $event)" />
