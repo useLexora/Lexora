@@ -39,15 +39,12 @@ export interface TaskRunSync extends ChatRunSync {
 
 export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
   const projection = useChatRunProjection()
-  const detailReads = new Map<string, Promise<void>>()
+  const detailReads = new Map<string, { current: () => boolean, read: Promise<void> }>()
   let nextDetailRead = Promise.resolve()
   const isLoadingOlderMessages = shallowRef(false)
-  const settledScopeKey = shallowRef<string | null>(null)
-  const scopeKey = computed(() => options.activeConversationId.value && options.activeBranchId.value
-    ? `${options.activeConversationId.value}:${options.activeBranchId.value}`
-    : null)
-  const isLoadingConversation = computed(() => options.activeConversationId.value !== null
-    && (scopeKey.value === null || settledScopeKey.value !== scopeKey.value))
+  const firstPage = shallowRef<'loading' | 'ready' | 'failed'>('loading')
+  const isLoadingConversation = computed(() => options.activeConversationId.value !== null && firstPage.value === 'loading')
+  const conversationLoadFailed = computed(() => options.activeConversationId.value !== null && firstPage.value === 'failed')
   let loadedBranchId: string | null = null
   let loadedConversationId: string | null = null
   let generation = 0
@@ -60,7 +57,10 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
 
   const stopScopeWatch = watch(
     [options.activeConversationId, options.activeBranchId],
-    invalidatePendingWork,
+    () => {
+      invalidatePendingWork()
+      firstPage.value = 'loading'
+    },
     { flush: 'sync' },
   )
   onScopeDispose(dispose, true)
@@ -85,7 +85,7 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
     if (loadedConversationId === conversationId && loadedBranchId === branchId)
       return
     invalidatePendingWork()
-    settledScopeKey.value = null
+    firstPage.value = 'loading'
     projection.clear()
     loadedConversationId = conversationId
     loadedBranchId = branchId
@@ -105,6 +105,8 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
       refreshFlight.dirty = true
       return waitForEvents ? refreshFlight.promise : waitForSnapshot(refreshFlight)
     }
+    if (firstPage.value === 'failed')
+      firstPage.value = 'loading'
     const flight: RefreshFlight = {
       dirty: false,
       snapshot: Promise.withResolvers<void | { error: unknown }>(),
@@ -178,6 +180,7 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
       const [latest, approvals] = await Promise.all([
         options.api.conversations.listTimeline({
           eventView: 'reading',
+          summarizeActive: firstPage.value !== 'ready',
           branchId: request.branchId,
           conversationId: request.conversationId,
           limit: INITIAL_TIMELINE_PAGE_SIZE,
@@ -205,15 +208,22 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
       if (isCurrent(request)) {
         projection.applySnapshot(page, approvals)
         flight.snapshot.resolve()
-        await loadEventWindows(page, request)
-        if (isCurrent(request))
-          settledScopeKey.value = `${request.conversationId}:${request.branchId}`
+        try {
+          await loadEventWindows(page, request)
+        }
+        finally {
+          if (isCurrent(request))
+            firstPage.value = 'ready'
+        }
       }
     }
     catch (error) {
       if (isCurrent(request)) {
         flight.snapshot.resolve({ error })
-        options.onError(error)
+        if (firstPage.value === 'ready')
+          options.onError(error)
+        else
+          firstPage.value = 'failed'
       }
     }
     finally {
@@ -311,23 +321,32 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
     for (const [runId, items] of Map.groupBy(details, detail => detail.runId)) {
       if (!isCurrent(request))
         return
-      const window = projection.loadedWindows.get(runId)
-      if (!window?.summarized)
-        continue
       const wanted = new Set(items.map(detail => detail.sequence))
-      const sequences = projection.state.runEventBuckets.value.get(runId)?.events.filter(event => wanted.has(event.sequence) && 'detailDeferred' in event && event.detailDeferred).map(event => event.sequence).sort((a, b) => a - b)
-      if (sequences?.length)
-        await hydrateDetails(request, runId, sequences)
+      const deferred = projection.state.runEventBuckets.value.get(runId)?.events.filter(event => wanted.has(event.sequence) && 'detailDeferred' in event && event.detailDeferred)
+      if (deferred?.length)
+        await hydrateDetails(request, runId, deferred)
     }
   }
 
-  function hydrateDetails(request: ProjectionRequest, runId: string, sequences: number[]) {
-    const window = projection.loadedWindows.get(runId)
-    const current = () => isCurrent(request) && projection.loadedWindows.get(runId) === window
-    const key = JSON.stringify([runId, window?.throughSequence, window?.count, sequences])
+  function hydrateDetails(request: ProjectionRequest, runId: string, deferred: LocalRunEvent[]) {
+    const sequences = deferred.map(event => event.sequence).sort((a, b) => a - b)
+    let bucket = projection.state.runEventBuckets.value.get(runId)
+    const current = () => {
+      if (!isCurrent(request))
+        return false
+      const latest = projection.state.runEventBuckets.value.get(runId)
+      if (latest === bucket)
+        return true
+      const retained = new Set(latest?.events)
+      if (!deferred.every(event => retained.has(event)))
+        return false
+      bucket = latest
+      return true
+    }
+    const key = JSON.stringify([runId, sequences])
     const pending = detailReads.get(key)
-    if (pending)
-      return pending
+    if (pending?.current())
+      return pending.read
     const read = nextDetailRead.then(async () => {
       const events: LocalRunEvent[] = []
       for (let index = 0; index < sequences.length && current(); index++) {
@@ -354,11 +373,11 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
         throw error
       }
     }).finally(() => {
-      if (detailReads.get(key) === read)
+      if (detailReads.get(key)?.read === read)
         detailReads.delete(key)
     })
     nextDetailRead = read.catch(() => {})
-    detailReads.set(key, read)
+    detailReads.set(key, { current, read })
     return read
   }
 
@@ -412,7 +431,7 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
     projection.upsertRuns([turn.run])
     if (turn.userMessage)
       projection.upsertMessage(turn.userMessage)
-    settledScopeKey.value = `${turn.conversationId}:${turn.branchId}`
+    firstPage.value = 'ready'
     scheduleRefresh()
   }
 
@@ -425,7 +444,7 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
       projection.upsertMessage(turn.userMessage)
     loadedConversationId = turn.conversationId
     loadedBranchId = turn.branchId
-    settledScopeKey.value = `${turn.conversationId}:${turn.branchId}`
+    firstPage.value = 'ready'
     scheduleRefresh()
   }
 
@@ -439,13 +458,13 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
       projection.upsertRuns(applicable)
   }
 
-  function clearConversationState() {
+  function clearConversationState(state: 'loading' | 'failed' = 'loading') {
     if (disposed)
       return
     invalidatePendingWork()
     loadedConversationId = null
     loadedBranchId = null
-    settledScopeKey.value = null
+    firstPage.value = state
     projection.clear()
   }
 
@@ -484,6 +503,7 @@ export function useChatRunSync(options: ChatRunSyncOptions): TaskRunSync {
     applyRegeneratedTurn: turn => applyReplacementTurn(turn, turn.run.triggeringMessageId, true),
     applyRunStart,
     clearConversationState,
+    conversationLoadFailed,
     dispose,
     handleRunEvent,
     isLoadingOlderMessages,

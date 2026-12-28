@@ -272,6 +272,8 @@ export interface TaskStatus {
   canRestartRuntime: State<boolean>
   errorMessage: State<string | null>
   isLoading: State<boolean>
+  conversationLoadFailed: State<boolean>
+  retryConversation: () => Promise<void>
   runtimeError: State<string | null>
   runtimeState: State<LocalBuddyServiceSupervisorState>
   visibleChatBlocker: State<ChatBlocker | null>

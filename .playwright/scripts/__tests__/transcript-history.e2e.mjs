@@ -767,8 +767,26 @@ test('keeps same-message commentary above a growing answer table across an in-fl
     expect(firstDelta.sequence).toBeGreaterThan(closedLead.sequence)
     Object.assign(evidence, { runId: firstDelta.runId, messageId: firstDelta.payload.messageId, closedLead, firstDelta })
     await check('01-stream-before-reload', 1, true)
+    await page.addInitScript((lead) => {
+      if (window !== window.top)
+        return
+      function frame() {
+        const viewport = document.querySelector('[data-chat-scroll-viewport]')
+        const table = viewport?.querySelector('table')
+        if (!table?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || table.closest('[inert]')) {
+          requestAnimationFrame(frame)
+          return
+        }
+        const hasCommentary = [...viewport.querySelectorAll('*')].some(element => element.textContent === lead && element.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+        window.__firstAnswerFrame = { hasCommentary, tableY: table.getBoundingClientRect().y }
+      }
+      requestAnimationFrame(frame)
+    }, lead)
     await page.reload()
     await check('02-stream-after-reload', 1, true)
+    evidence.firstAnswerFrame = await page.evaluate(() => window.__firstAnswerFrame)
+    expect(evidence.firstAnswerFrame?.hasCommentary).toBe(true)
+    expect(Math.abs(evidence.firstAnswerFrame.tableY - evidence.checkpoints[1].tableBox.y)).toBeLessThanOrEqual(1)
     expect(evidence.checkpoints[1].navigation.type).toBe('reload')
     expect(evidence.checkpoints[1].navigation.origin).toBeGreaterThan(evidence.checkpoints[0].navigation.origin)
     await observe()

@@ -91,6 +91,10 @@ watch(() => {
   if (ready)
     editorReady.value = true
 }, { flush: 'sync' })
+watch(() => task.value?.workspace.status.conversationLoadFailed.value, (loadFailed) => {
+  if (loadFailed)
+    workbench.controller.navigation.fail(props.view.id)
+})
 watch(() => task.value?.workspace.status.errorMessage.value, (error) => {
   if (error) {
     showTaskError(error)
