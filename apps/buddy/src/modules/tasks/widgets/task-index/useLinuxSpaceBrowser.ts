@@ -15,7 +15,7 @@ function requestPage(target: LinuxTarget, expected: LinuxWorkspace | undefined, 
   if (target.kind === 'ssh') {
     if (expected && (!('alias' in expected) || expected.alias !== target.id))
       return { status: 'failed', reason: 'identity' } as const
-    return ssh.browse({ alias: target.id, expected, path, offset })
+    return ssh.browse({ alias: target.id, binding: target.binding, expected, path, offset })
   }
   if (expected && (!('distributionId' in expected) || expected.distributionId !== target.id))
     return { status: 'failed', reason: 'identity' } as const

@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { workspaceRuntimeTargets } from '../../shared/releases/workspaceRuntime.ts'
-import { linuxWorkspaceKey, openSshAliasSchema, updateSshHostRpc } from '../../shared/spaces/linuxWorkspace.ts'
+import { linuxWorkspaceKey, openSshAliasSchema, sshHostBindingSchema, updateSshHostRpc } from '../../shared/spaces/linuxWorkspace.ts'
 import { manualAliasSchema, manualSshSchema, sshAddress, sshKeySchema } from '../../shared/spaces/sshPassword.ts'
 import { bindSshLogin, sshFingerprint } from './sshPassword.ts'
 
@@ -152,7 +152,7 @@ async function discoverSshHosts(home: string) {
 const storedHost = z.object({
   alias: openSshAliasSchema,
   enabled: z.boolean(),
-  binding: z.string().regex(/^[a-f0-9]{64}$/),
+  binding: sshHostBindingSchema,
   target: z.enum(workspaceRuntimeTargets).optional(),
 }).strict()
 const manualHost = storedHost.extend({ alias: manualAliasSchema, host: manualSshSchema, key: sshKeySchema })
@@ -290,8 +290,10 @@ export class SshHostStore {
     checkDuplicate(await this.saved(), host.name, host)
   }
 
-  async login(alias: string, requireEnabled = true, password?: string): Promise<SshLogin | undefined> {
-    const entry = await this.requireImported(alias, requireEnabled)
+  async login(target: string | Pick<SshHost, 'alias' | 'binding'>, requireEnabled = true, password?: string): Promise<SshLogin | undefined> {
+    const entry = await this.requireImported(typeof target === 'string' ? target : target.alias, requireEnabled)
+    if (typeof target !== 'string' && target.binding !== entry.binding)
+      throw new Error('SSH_IDENTITY_CHANGED')
     if ('host' in entry)
       return this.#login(entry, requireEnabled, password)
   }
@@ -321,9 +323,9 @@ export class SshHostStore {
     }
   }
 
-  async authorize(workspace: SshWorkspace, requireEnabled = true) {
+  async authorize(workspace: SshWorkspace, requireEnabled = true, expectedBinding?: string) {
     const host = await this.requireImported(workspace.alias, requireEnabled)
-    if (host.binding !== binding(workspace))
+    if ((expectedBinding !== undefined && host.binding !== expectedBinding) || host.binding !== binding(workspace))
       throw new Error('SSH_IDENTITY_CHANGED')
     if ('host' in host && requireEnabled)
       bindSshLogin(workspace, await this.#login(host, true))

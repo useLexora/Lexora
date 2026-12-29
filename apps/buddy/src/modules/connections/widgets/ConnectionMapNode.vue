@@ -10,6 +10,7 @@ import ssh from '../assets/ssh.webp'
 import tablet from '../assets/tablet.webp'
 import wsl from '../assets/wsl.webp'
 import { mobileRouteLayout } from '../model/connectionGraph'
+import { isActionableConnectionNode } from '../model/connectionNodeMenu'
 import ConnectionComputer from './ConnectionComputer.vue'
 
 const props = defineProps<{
@@ -22,14 +23,34 @@ const props = defineProps<{
   dragging: boolean
   iconHeight?: number
 }>()
-const emit = defineEmits<{ select: [], start: [event: PointerEvent] }>()
+const emit = defineEmits<{ select: [], start: [event: PointerEvent], contextmenu: [point: Point] }>()
 const images = { mobile, tablet, ssh, wsl, runtime }
+const actionable = computed(() => isActionableConnectionNode(props.item))
 const art = computed(() => 'tablet' in props.item && props.item.tablet ? 'tablet' : props.item.kind)
 const label = computed(() => `${props.item.name} · ${props.item.description}`)
 const route = computed(() => mobileRouteLayout(props.point, props.hub, art.value === 'tablet'))
 const relayNode = computed(() => props.item.kind === 'mobile' ? props.item.relayNode : undefined)
 const nodeName = computed(() => relayNode.value?.replace(/\.relay\.uselexora\.app$/, ''))
 const hint = computed(() => props.item.kind === 'runtime' ? label.value : relayNode.value)
+
+function openContextMenu(event: MouseEvent) {
+  if (!actionable.value)
+    return
+  event.preventDefault()
+  event.stopPropagation()
+  emit('contextmenu', { x: event.clientX, y: event.clientY })
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (!actionable.value)
+    return
+  if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))
+    return
+  event.preventDefault()
+  event.stopPropagation()
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  emit('contextmenu', { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+}
 </script>
 
 <template>
@@ -42,6 +63,8 @@ const hint = computed(() => props.item.kind === 'runtime' ? label.value : relayN
         :data-connection-kind="item.kind" :aria-label="label" :aria-pressed="selected"
         @pointerdown.stop="item.kind !== 'local' && item.kind !== 'runtime' && emit('start', $event)"
         @click="emit('select')"
+        @contextmenu="openContextMenu"
+        @keydown="handleKeydown"
       >
         <template v-if="art === 'local'">
           <span class="aura absolute aspect-square rounded-full pointer-events-none" />

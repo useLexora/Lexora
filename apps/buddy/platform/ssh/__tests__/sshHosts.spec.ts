@@ -115,6 +115,8 @@ it('keeps the verified host and user across toggles and requires reimport to cha
     await expect(store.authorize({ ...workspace, ...change })).rejects.toThrow('SSH_IDENTITY_CHANGED')
   await expect(store.update({ action: 'import', workspace: replacement })).rejects.toThrow('SSH_HOST_DISABLED')
   await store.authorize(workspace)
+  const [original] = await store.list()
+  await store.login(original!)
   await rm(config)
   await store.update({ alias: 'dev', action: 'remove' })
   expect(await store.list()).toEqual([])
@@ -122,6 +124,8 @@ it('keeps the verified host and user across toggles and requires reimport to cha
   await expect(store.authorize(workspace, false)).rejects.toThrow('SSH_HOST_DISABLED')
   await store.update({ action: 'import', workspace: replacement })
   await store.authorize(replacement)
+  await expect(store.login(original!)).rejects.toThrow('SSH_IDENTITY_CHANGED')
+  await expect(store.authorize(replacement, true, original!.binding)).rejects.toThrow('SSH_IDENTITY_CHANGED')
   await expect(store.authorize(workspace)).rejects.toThrow('SSH_IDENTITY_CHANGED')
 })
 

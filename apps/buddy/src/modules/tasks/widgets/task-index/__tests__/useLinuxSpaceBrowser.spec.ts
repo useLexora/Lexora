@@ -32,14 +32,30 @@ describe('linux space target isolation', () => {
   it('only offers enabled, available aliases and never substitutes another host for an existing binding', async () => {
     const { locations } = fixture()
     await locations.load('ssh')
-    expect(locations.targets.value).toEqual([linuxTarget(workspace)])
-    expect(locations.target.value).toEqual(linuxTarget(workspace))
+    const enabled = { ...linuxTarget(workspace), binding: hosts[2]!.binding }
+    expect(locations.targets.value).toEqual([enabled])
+    expect(locations.target.value).toEqual(enabled)
     await locations.load('ssh', { ...workspace, alias: 'disabled' })
     expect(locations.target.value).toBeUndefined()
     expect(locations.issue.value).toBe('desktop.ssh.error.disabled')
     await locations.load('ssh', { ...workspace, alias: 'missing' })
     expect(locations.target.value).toBeUndefined()
     expect(locations.issue.value).toBe('desktop.ssh.missing')
+  })
+
+  it('rejects the preferred host after reimport instead of selecting the replacement by alias', async () => {
+    const { locations, browser, ssh } = fixture()
+    const preferred = { ...linuxTarget(workspace), binding: hosts[2]!.binding }
+    await locations.load('ssh', undefined, undefined, { ...preferred, binding: 'd'.repeat(64) })
+    expect(locations.target.value).toBeUndefined()
+    expect(locations.issue.value).toBe('desktop.ssh.error.replaced')
+    await locations.load('ssh', undefined, undefined, preferred)
+    expect(locations.target.value).toEqual(preferred)
+    ssh.browse.mockResolvedValueOnce({ status: 'failed', reason: 'identity' })
+    await browser.browse(locations.target.value!, undefined, '')
+    expect(ssh.browse).toHaveBeenCalledWith(expect.objectContaining({ alias: workspace.alias, binding: preferred.binding }))
+    expect(browser.page.value).toBeNull()
+    expect(browser.error.value).toBe('identity')
   })
 
   it('discards a late list when the environment is reset', async () => {

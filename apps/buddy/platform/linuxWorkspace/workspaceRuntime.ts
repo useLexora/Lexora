@@ -329,6 +329,8 @@ async function prepareRelease<T extends Host>(connection: T, identity: RuntimeId
     release: source.release,
     validate: options.validate,
     async getArchive() {
+      if (options.mode === 'inspect')
+        throw new Error('WORKSPACE_RUNTIME_REPAIR_REQUIRED')
       await options.confirmInstall?.(identity.target, source.size, source.release.version)
       signal.throwIfAborted()
       return source.getArchive()

@@ -14,7 +14,7 @@ import { inspectLinuxDirectory, prepareReleasedLinuxRuntime } from '../../../pla
 import { sshCredentialId } from '../../../platform/ssh/sshHosts'
 import { probeSshWorkspace } from '../../../platform/ssh/sshTransport'
 import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/workspaceRuntime'
-import { linuxChildPath, linuxWorkspaceKey, sshAliasSchema, sshHostChangeSchema, sshWorkspaceSchema, updateSshHostRpc } from '../../../shared/spaces/linuxWorkspace'
+import { linuxChildPath, linuxWorkspaceKey, sshAliasSchema, sshHostBindingSchema, sshHostChangeSchema, sshWorkspaceSchema, updateSshHostRpc } from '../../../shared/spaces/linuxWorkspace'
 import { sshPasswordChangeSchema, sshPasswordSchema, sshProtectionSchema } from '../../../shared/spaces/sshPassword'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
@@ -23,6 +23,7 @@ import { sshImportJob } from './sshImportJob'
 
 const browseInput = z.object({
   alias: sshAliasSchema,
+  binding: sshHostBindingSchema.optional(),
   path: z.string().max(4096).optional(),
   offset: z.number().int().nonnegative().optional(),
   expected: sshWorkspaceSchema.optional(),
@@ -301,12 +302,12 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
   })
   ipcMain.handle(channels.sshBrowse, async (event, input: unknown): Promise<SshBrowseResult> => {
     assertTrustedSender(event, getWindow())
-    const { alias, path = '', offset = 0, expected } = browseInput.parse(input)
+    const { alias, binding, path = '', offset = 0, expected } = browseInput.parse(input)
     if (expected && expected.alias !== alias)
       return { status: 'failed', reason: 'identity' }
     try {
-      const workspace = expected ?? await probeSshWorkspace(alias, shutdown.signal, await hosts.login(alias))
-      await hosts.authorize(workspace)
+      const workspace = expected ?? await probeSshWorkspace(alias, shutdown.signal, await hosts.login(binding ? { alias, binding } : alias))
+      await hosts.authorize(workspace, true, binding)
       await prepare(workspace)
       await hosts.authorize(workspace)
       const page = await inspectLinuxDirectory(workspace, path, offset, bootstrap, shutdown.signal)

@@ -16,7 +16,11 @@ const showTitleBar = computed(() => Boolean(!props.bodyOnly && props.entry && wi
 <template>
   <NMessageProvider :to="entry?.overlay" placement="top" closable :duration="6000">
     <NDialogProvider :to="entry?.overlay">
-      <ContentWindowTitleBar v-if="showTitleBar && entry" :entry="entry" />
+      <ContentWindowTitleBar v-if="showTitleBar && entry" :entry="entry">
+        <template v-if="$slots.title" #title>
+          <slot name="title" />
+        </template>
+      </ContentWindowTitleBar>
       <slot />
     </NDialogProvider>
   </NMessageProvider>

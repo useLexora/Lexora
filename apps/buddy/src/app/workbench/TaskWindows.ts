@@ -1,4 +1,4 @@
-import type { TaskWorkspaceResource } from './taskResource'
+import type { DraftResource, TaskWorkspaceResource } from './taskResource'
 import type { TaskWindowSource } from '@/modules/tasks'
 import type { ContentDragDestination } from '@/platform/desktop/contentWindowDrop'
 import type { ContentWindow, contentWindows } from '@/platform/desktop/contentWindows'
@@ -95,6 +95,23 @@ export class TaskWindows {
 
   detachView(id: string, destination?: DetachDestination): Promise<boolean> { return this.#detach({ viewId: id }, destination) }
   detachResource(resource: ResourceRef, destination?: DetachDestination): Promise<boolean> { return this.#detach({ resource }, destination) }
+
+  async openDraft(resource: DraftResource, initialize: () => Promise<unknown>): Promise<'opened' | 'windowFailed' | 'initializationFailed' | 'closed'> {
+    try {
+      if (!await this.detachResource(resource))
+        return 'windowFailed'
+    }
+    catch {
+      return 'windowFailed'
+    }
+    try {
+      await initialize()
+      return 'opened'
+    }
+    catch {
+      return this.resourceView(resource) ? 'initializationFailed' : 'closed'
+    }
+  }
 
   async restore(onError: (error: unknown) => void): Promise<void> {
     for (const windowId of Object.keys(this.controller.layout.windows ?? {})) {

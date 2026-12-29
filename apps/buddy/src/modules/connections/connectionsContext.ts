@@ -1,16 +1,30 @@
 import type { DesktopPlatform } from '@buddy-electron/shared/desktopApi'
 import type { PrivateNetworkManagementApi, PrivateNetworkStatus } from '@buddy-shared/privateNetwork/management'
-import type { Ref } from 'vue'
+import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
+import type { DeviceTerminalTarget } from '@buddy-shared/terminal/desktopTerminal'
+import type { Ref, VNodeChild } from 'vue'
+import type { ConnectionSpaceTarget } from './model/connectionNodeMenu'
 import { createInjectionState } from '@vueuse/core'
 import { computed, shallowRef, watch } from 'vue'
 import { contentWindows } from '@/platform/desktop/contentWindows'
 import { useSshHosts } from './state/useSshHosts'
+
+export type ConnectionTerminalOutcome = 'opened' | 'passwordRequired' | 'wslRuntime' | 'failed'
+
+export interface ConnectionDeviceActions {
+  spaces: Readonly<Ref<readonly LocalSpace[]>>
+  openTerminal: (request: { target: DeviceTerminalTarget, title: string }) => Promise<ConnectionTerminalOutcome>
+  openTaskWindow: (spaceId: string | null) => Promise<boolean>
+  createSpaceForTask: (target: ConnectionSpaceTarget) => void
+  renderSpaceIcon?: (space: LocalSpace) => VNodeChild
+}
 
 interface ConnectionsOptions {
   api: PrivateNetworkManagementApi
   ready: Readonly<Ref<boolean>>
   hostName: Readonly<Ref<string>>
   platform: Readonly<Ref<DesktopPlatform>>
+  actions: ConnectionDeviceActions
 }
 
 const [useProvideConnections, injectConnections] = createInjectionState((options: ConnectionsOptions) => {

@@ -170,7 +170,7 @@ export function installContentWindows(
   })
   contents.ipc.handle(DESKTOP_IPC_CHANNELS.contentWindowReserve, (event, kind: unknown, placement: unknown, options?: unknown) => {
     const frame = assertOwner(event)
-    if (kind !== 'task' && kind !== 'context')
+    if (kind !== 'task' && kind !== 'context' && kind !== 'terminal')
       throw new Error('Invalid content window kind')
     const bounds = contentWindowPlacementSchema.optional().parse(placement)
     const { inactive, dropInOpener } = contentWindowOpenOptionsSchema.parse(options ?? {})

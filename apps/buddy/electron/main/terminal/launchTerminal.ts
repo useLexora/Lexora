@@ -84,11 +84,15 @@ export function terminalLaunchFailure(error: unknown): TerminalLaunchFailure {
     : error instanceof Error ? error.message : null
   switch (code) {
     case 'WSL_WORKSPACE_USER_CHANGED': return 'wslIdentity'
-    case 'WSL_RUNTIME_UNAVAILABLE': return 'wslRuntime'
+    case 'WSL_WORKSPACE_DIRECTORY_UNAVAILABLE': return 'wslDirectory'
+    case 'WSL_RUNTIME_UNAVAILABLE':
+    case 'WORKSPACE_RUNTIME_REPAIR_REQUIRED': return 'wslRuntime'
     case 'SSH_HOST_DISABLED': return 'sshDisabled'
     case 'SSH_IDENTITY_CHANGED': return 'sshIdentity'
+    case 'SSH_PASSWORD_REQUIRED': return 'sshPasswordRequired'
     case 'SSH_RUNTIME_UNAVAILABLE': return 'sshRuntime'
-    case 'TERMINAL_START_TIMEOUT': return 'timeout'
+    case 'TERMINAL_START_TIMEOUT':
+    case 'WSL_RUNTIME_TIMEOUT': return 'timeout'
     case 'DIRECTORY_NOT_AUTHORIZED':
     case 'DRAFT_CONFLICT':
     case 'SPACE_UNAVAILABLE':

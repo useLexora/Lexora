@@ -12,7 +12,7 @@ export interface DesktopSshApi {
   passwordChange: (change: SshPasswordChange) => Promise<SshManagementError | SshConnectionError | null>
   updateHost: (change: SshHostChange, protection?: SshProtection) => Promise<SshManagementError | null>
   test: (alias: string, password?: string) => Promise<SshConnectionError | null>
-  browse: (input: { alias: string, path?: string, offset?: number, expected?: SshWorkspace }) => Promise<SshBrowseResult>
+  browse: (input: { alias: string, binding?: string, path?: string, offset?: number, expected?: SshWorkspace }) => Promise<SshBrowseResult>
   checkBinding: (input: { expected: SshWorkspace, path: string }) => Promise<SshConnectionError | null>
   confirmFolders: (input: { workspace: SshWorkspace, roots: string[] }) => Promise<boolean>
 }

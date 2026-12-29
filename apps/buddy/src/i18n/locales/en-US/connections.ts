@@ -45,4 +45,9 @@ export default {
   'connections.testing': 'Testing connection',
   'connections.failed': 'Connection failed',
   'connections.untested': 'Enabled, not tested',
+  'connections.newTerminal': 'New terminal',
+  'connections.newTask': 'New task',
+  'connections.taskWindowFailed': 'Could not open the task window. Please try again.',
+  'connections.taskInitializationFailed': 'Could not load the new task. Retry in the task window.',
+  'connections.openingTerminal': 'Opening terminal…',
 }

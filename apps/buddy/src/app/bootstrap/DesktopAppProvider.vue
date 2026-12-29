@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import type { DesktopShellBindings } from '../shell/desktopShellBindings'
+import type { TaskSpaceInput } from '@/modules/tasks/contracts'
+import type { LinuxTarget } from '@/modules/tasks/ui'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { DEFAULT_DESKTOP_CHAT_PREFERENCES } from '@buddy-electron/shared/desktopApi'
 import { resolveComposerMentionShortcut } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { useMessage } from 'naive-ui'
-import { computed, nextTick, onScopeDispose, provide, useTemplateRef, watch } from 'vue'
+import { computed, h, nextTick, onScopeDispose, provide, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { resolveBuddyLocale, translateBuddy } from '@/i18n/buddyI18n'
 import { useProvideAutomationContext } from '@/modules/automations'
@@ -20,13 +22,14 @@ import { useCloudBackupFeedback, usePluginSettings, useProvideSettingsContext } 
 import { useProvideSkillsContext } from '@/modules/skills'
 import { DesktopSkillReviewHost } from '@/modules/skills/ui'
 import { sessionReferenceNavigationKey, useProvideTaskEnvironment, useTaskIndex } from '@/modules/tasks'
-import { registerTaskProjectionRenderer } from '@/modules/tasks/ui'
+import { DesktopSpaceDialog, DesktopSpaceIcon, registerTaskProjectionRenderer } from '@/modules/tasks/ui'
 import { useProvideDesktopUpdates } from '@/modules/updates'
 import { DesktopUpdateHost } from '@/modules/updates/ui'
 import { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
 import DesktopBrowserGuestHost from '@/platform/browser/DesktopBrowserGuestHost.vue'
 import { useBrowserGuestHost } from '@/platform/browser/useBrowserGuestHost'
 import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
+import { contentWindows } from '@/platform/desktop/contentWindows'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { createRendererDiagnostics, rendererDiagnosticKey } from '@/platform/runtime/RendererDiagnostics'
 import { runtimeAvailabilityKey } from '@/platform/runtime/runtimeAvailability'
@@ -44,9 +47,11 @@ import WorkbenchSurfaceHost from '@/workbench/browser/surfaces/WorkbenchSurfaceH
 import { useDesktopShellState } from '../shell/useDesktopShellState'
 import { closeConfirmations } from '../workbench/closeConfirmation'
 import { createBrowserDraftAttachmentHost } from '../workbench/createBrowserDraftAttachmentHost'
+import DesktopTerminalWindows from '../workbench/DesktopTerminalWindows.vue'
 import { desktopWorkbenchKey } from '../workbench/desktopWorkbenchContext'
 import { useDesktopKeybindings } from '../workbench/useDesktopKeybindings'
 import { useDesktopWorkbench } from '../workbench/useDesktopWorkbench'
+import { useDeviceTerminalWindows } from '../workbench/useDeviceTerminalWindows'
 import WorkbenchCloseConfirmation from '../workbench/WorkbenchCloseConfirmation.vue'
 import { createDesktopCapabilities } from './desktopCapabilities'
 import { useDesktopAppState } from './useDesktopAppState'
@@ -291,11 +296,42 @@ const shellBindings: DesktopShellBindings = {
   toggleAppSidebar,
 }
 
+const deviceTerminals = useDeviceTerminalWindows({
+  api: api.terminal,
+  host: contentWindows,
+  language: stores.applicationSettings.language,
+  onError: reason => message.error(reason),
+})
+const connectionSpaceTarget = shallowRef<LinuxTarget | null>(null)
+
+async function openConnectionTaskWindow(spaceId: string | null) {
+  const result = await workbench.newTaskWindow(spaceId)
+  if (result === 'windowFailed' || result === 'initializationFailed')
+    message.error(translateBuddy(stores.applicationSettings.language.value, result === 'windowFailed' ? 'connections.taskWindowFailed' : 'connections.taskInitializationFailed'))
+  return result === 'opened'
+}
+
+async function createConnectionSpaceForTask(input: TaskSpaceInput): Promise<boolean> {
+  const space = await taskIndex.createSpace(input)
+  if (!space)
+    return false
+  connectionSpaceTarget.value = null
+  await openConnectionTaskWindow(space.id)
+  return true
+}
+
 useProvideConnections({
   api: api.localChat.privateNetwork,
   ready: runtimeReady,
   hostName: computed(() => userProfile.value.deviceName),
   platform: computed(() => userProfile.value.platform),
+  actions: {
+    spaces: taskIndex.index.spaces,
+    openTerminal: deviceTerminals.open,
+    openTaskWindow: openConnectionTaskWindow,
+    createSpaceForTask: target => connectionSpaceTarget.value = target,
+    renderSpaceIcon: space => h(DesktopSpaceIcon, { icon: space.icon, iconColor: space.iconColor, size: 16 }),
+  },
 })
 const desktopUi = useProvideDesktopUi({
   appIconUrl: computed(() => shell.appInfo.value?.appIconUrl),
@@ -378,6 +414,17 @@ watch(() => stores.applicationSettings.config.value?.desktop.language, (language
 
 <template>
   <WorkbenchCloseConfirmation v-for="[key, prompt] in closeConfirmations" :key="key" :prompt="prompt" />
+  <DesktopTerminalWindows :windows="deviceTerminals" :api="api.terminal" :language="stores.applicationSettings.language.value" />
+  <DesktopSpaceDialog
+    v-if="connectionSpaceTarget"
+    :show="true"
+    :space="null"
+    :initial-target="connectionSpaceTarget"
+    :language="stores.applicationSettings.language.value"
+    :select-directory="taskIndex.index.selectSpaceDirectory"
+    :save="createConnectionSpaceForTask"
+    @update:show="show => { if (!show) connectionSpaceTarget = null }"
+  />
   <ContentWindowModal v-if="picker" :overlay="extensionWindow(picker.viewId)?.overlay" show preset="dialog" :show-icon="false" :title="translateBuddy(stores.applicationSettings.language.value, 'desktop.chat.quoteChooseTarget')" style="width: min(420px, calc(100vw - 32px))" @close="picker.finish(null)" @mask-click="picker.finish(null)" @esc="picker.finish(null)">
     <ReferenceTargetPicker :language="stores.applicationSettings.language.value" :title="picker.title" :targets="picker.targets" :allow-clipboard="picker.allowClipboard" @choose="picker.finish" />
   </ContentWindowModal>

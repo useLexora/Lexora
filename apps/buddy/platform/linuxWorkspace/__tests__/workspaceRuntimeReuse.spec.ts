@@ -79,6 +79,16 @@ it.skipIf(process.platform !== 'linux')('discovers only eligible installations a
   await expect(prepareReleasedLinuxRuntime({ ...options, mode: 'inspect' })).rejects.toThrow('WORKSPACE_RUNTIME_REPAIR_REQUIRED')
 })
 
+it.skipIf(process.platform !== 'linux')('never stages a development archive when inspecting an unprepared target', async () => {
+  const { home, options } = await runtimeFixture()
+  const name = workspaceRuntimeArtifactName(version, target)
+  const archive = join(home, name)
+  await writeFile(archive, 'development')
+  await writeFile(`${archive}.sha256`, `${digest('development')}  ${name}\n`)
+  await expect(prepareReleasedLinuxRuntime({ ...options, developmentDirectory: home, mode: 'inspect' })).rejects.toThrow('WORKSPACE_RUNTIME_REPAIR_REQUIRED')
+  await expect(readFile(join(options.directory, `${name}.json`))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
 it('selects the newest intact archive for the matching target using the profile index', async () => {
   const directory = await createTemporaryDirectory('runtime-cache-')
   async function cache(version: string, content = version) {

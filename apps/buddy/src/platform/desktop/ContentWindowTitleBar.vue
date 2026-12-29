@@ -78,7 +78,7 @@ function handleDoubleClick() {
     @dblclick="handleDoubleClick"
   >
     <div class="content-window-title-bar__safe-area absolute inset-0 flex items-center justify-between gap-2">
-      <div class="flex h-full min-w-0 flex-1 items-center pl-2.5 pr-2">
+      <div class="flex h-full min-w-0 flex-1 items-center gap-2 pl-2.5 pr-2">
         <img
           :src="ui?.appIconUrl?.value ?? BRAND_ASSET_URLS.appIcon"
           alt=""
@@ -86,6 +86,7 @@ function handleDoubleClick() {
           class="h-4 w-4 flex-none rounded-[4px] object-contain"
           data-testid="content-window-titlebar-icon"
         >
+        <slot name="title" />
       </div>
 
       <div

@@ -71,11 +71,11 @@ export class TaskWorkspacePool {
     return !this.#retained || this.#retained.has(key) || [...this.#preparing].some(reservation => reservation.key === key)
   }
 
-  async newDraft(spaceId: string | null, open: (resource: ReturnType<typeof draftResource>) => Promise<unknown>) {
+  async newDraft<T>(spaceId: string | null, open: (resource: ReturnType<typeof draftResource>) => Promise<T>): Promise<T> {
     const id = crypto.randomUUID()
     this.#newDrafts.add(id)
     try {
-      await open(draftResource(id, spaceId))
+      return await open(draftResource(id, spaceId))
     }
     finally {
       this.#newDrafts.delete(id)
