@@ -8,6 +8,7 @@ import { app, session } from 'electron'
 import { NetworkStartupError } from '../../../shared/diagnostics/networkStartupFailure'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
+import { createNetworkSession } from './createNetworkSession'
 import { OutboundProxy, toElectronProxyConfig } from './OutboundProxy'
 import { requestThroughHost } from './requestThroughHost'
 
@@ -28,7 +29,7 @@ export class DesktopNetwork {
   #revision = 0
   #status: 'idle' | 'starting' | 'ready' | 'degraded' | 'stopping' | 'stopped' | 'stop-failed' = 'idle'
   #stopPromise: Promise<void> | undefined
-  readonly #resolver = session.fromPartition(`lexora-proxy-resolver:${randomUUID()}`, { cache: false })
+  readonly #resolver = createNetworkSession('lexora-proxy-resolver')
   readonly #proxy = new OutboundProxy(url => this.#resolve(url))
   #settings: ProxySettings | null = null
   #updating: Promise<void> = Promise.resolve()

@@ -7,7 +7,7 @@ import { createDesktopTrayImage } from './trayIcon'
 export interface CreateDesktopTrayOptions {
   appName: string
   iconPath: string
-  profile: BuddyRuntimeProfile
+  profile?: BuddyRuntimeProfile
   language: LexoraConfig['desktop']['language']
   onOpenDesktop: () => void
   onQuit: () => void

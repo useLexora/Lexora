@@ -1,6 +1,7 @@
+import type { ContentWindowKind } from '@buddy-electron/shared/desktopApi'
 import { mirrorContentWindow } from './styleMirror'
 
-export function prepareWindowDocument(child: Window, title: string, kind?: 'context' | 'task') {
+export function prepareWindowDocument(child: Window, title: string, kind?: ContentWindowKind) {
   const doc = child.document
   if (doc.URL !== 'about:blank')
     throw new Error('CONTENT_WINDOW_UNAVAILABLE')
@@ -18,7 +19,7 @@ export function prepareWindowDocument(child: Window, title: string, kind?: 'cont
   return { shell, dispose: mirrorContentWindow(document, shell) }
 }
 
-export function prepareContentWindow(child: Window, kind: 'context' | 'task', id: string, title: string) {
+export function prepareContentWindow(child: Window, kind: ContentWindowKind, id: string, title: string) {
   const { shell, dispose } = prepareWindowDocument(child, title, kind)
   const doc = shell.ownerDocument
   shell.dataset.contentWindow = kind

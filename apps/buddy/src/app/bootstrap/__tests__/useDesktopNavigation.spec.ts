@@ -10,7 +10,7 @@ import { useDesktopNavigation } from '../useDesktopNavigation'
 const scopes: ReturnType<typeof effectScope>[] = []
 afterEach(() => scopes.splice(0).forEach(scope => scope.stop()))
 
-async function fixture(ready = Promise.resolve()) {
+async function fixture(ready = Promise.resolve(), openExactBranch = false) {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { name: DESKTOP_ROUTE_NAMES.tasks, path: '/tasks', component: {} },
     { name: DESKTOP_ROUTE_NAMES.settingsApp, path: '/settings/app', component: {} },
@@ -32,10 +32,14 @@ async function fixture(ready = Promise.resolve()) {
     activeBranchId.value = run.branchId
     return true
   })
-  const openTask = vi.fn(async (id: string, signal?: AbortSignal) => {
-    if (!signal?.aborted)
+  const openTask = vi.fn(async (id: string, signal?: AbortSignal, branchId?: string) => {
+    if (!signal?.aborted) {
       select(id)
+      if (openExactBranch && branchId)
+        activeBranchId.value = branchId
+    }
   })
+  const misses: string[] = []
   const errors: unknown[] = []
   const scope = effectScope()
   scopes.push(scope)
@@ -49,9 +53,10 @@ async function fixture(ready = Promise.resolve()) {
     notifications: { markSeen },
     openUpdate: async () => {},
     onError: error => errors.push(error),
+    onSearchMiss: () => misses.push('missing'),
     session: { activeTaskId, spaceId, navigationVersion: () => version, openTask, startTask: async id => select(null, id) },
   }))!
-  return { activeBranchId, activateRunBranch, activeTaskId, errors, getRun, markSeen, navigation, openTask, router, scope, select }
+  return { activeBranchId, activateRunBranch, activeTaskId, errors, getRun, markSeen, misses, navigation, openTask, router, scope, select }
 }
 
 function notification(id: string): LocalNotification {
@@ -71,6 +76,49 @@ function notification(id: string): LocalNotification {
 }
 
 describe('desktop navigation intent', () => {
+  const hit = {
+    kind: 'message',
+    conversationId: 'a',
+    branchId: 'older-branch',
+    messageId: 'older-message',
+    title: 'task',
+    role: 'assistant',
+    snippet: 'text',
+    matchCount: 1,
+    createdAt: '2026-01-01T00:00:00Z',
+    spaceId: null,
+  } as const
+
+  it('reveals the exact search branch and message without triggering run navigation, and opens titles normally', async () => {
+    const f = await fixture(undefined, true)
+    expect(await f.navigation.openSearchHit(hit, 'text')).toBe(true)
+    const target = f.navigation.notificationTarget.value!
+    expect(target).toMatchObject({ conversationId: 'a', branchId: 'older-branch', messageId: 'older-message', searchQuery: 'text', viewId: 'a' })
+    expect(f.activeBranchId.value).toBe('older-branch')
+    expect(f.activateRunBranch).not.toHaveBeenCalled()
+    expect(f.navigation.resultIntent.value).toBeNull()
+    expect(await f.navigation.openSearchHit({ ...hit, kind: 'task', matchCount: 0, conversationId: 'b' }, 'text')).toBe(true)
+    expect(f.activeTaskId.value).toBe('b')
+    expect(f.openTask).toHaveBeenLastCalledWith('b', expect.any(AbortSignal), undefined)
+    expect(f.navigation.notificationTarget.value).toBeNull()
+    target.onRevealed!(false)
+    expect(f.misses).toEqual([])
+  })
+
+  it('reports a missing current search target and cancels stale navigation on a branch change', async () => {
+    const f = await fixture(undefined, true)
+    await f.navigation.openSearchHit(hit, 'text')
+    f.navigation.notificationTarget.value!.onRevealed!(false)
+    expect(f.misses).toEqual(['missing'])
+    expect(f.navigation.notificationTarget.value).toBeNull()
+    await f.navigation.openSearchHit(hit, 'text')
+    const old = f.navigation.notificationTarget.value!
+    f.activeBranchId.value = 'another'
+    expect(f.navigation.notificationTarget.value).toBeNull()
+    old.onRevealed!(false)
+    expect(f.misses).toEqual(['missing'])
+  })
+
   it('opens an edit recovery directly even without a notification entry', async () => {
     const f = await fixture()
     const review = vi.fn()

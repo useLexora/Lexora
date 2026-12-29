@@ -1,6 +1,11 @@
+import { defineAsyncComponent } from 'vue'
+
 export { default as DesktopTaskResourcePanel } from './widgets/context-panel/DesktopTaskResourcePanel.vue'
+export const DesktopTerminalSurface = defineAsyncComponent(() => import('./widgets/context-panel/terminal/DesktopTerminalContextSurface.vue'))
 export { default as DesktopExecutionDetail } from './widgets/executions/DesktopExecutionDetail.vue'
 export { default as DesktopSpaceIcon } from './widgets/space/DesktopSpaceIcon.vue'
+export type { LinuxTarget } from './widgets/space/spaceLocationHints'
+export { default as DesktopSpaceDialog } from './widgets/task-index/DesktopSpaceDialog.vue'
 export { default as DesktopTaskArchiveManager } from './widgets/task-index/DesktopTaskArchiveManager.vue'
 export { default as BuddyChatActivityGroup } from './widgets/transcript/BuddyChatActivityGroup.vue'
 export { default as BuddyChatCompactionRow } from './widgets/transcript/BuddyChatCompactionRow.vue'

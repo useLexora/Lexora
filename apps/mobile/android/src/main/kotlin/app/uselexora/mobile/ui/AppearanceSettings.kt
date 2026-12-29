@@ -81,7 +81,9 @@ internal fun AppearanceSettings(openDownloads: (() -> Unit)? = null, account: @C
                         tag = "notification-settings", divider = false) { notificationsOpen = true }
                 }
                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    SettingsRow(mobileText(R.string.mobile_about_lexora), Icons.Outlined.Info, tag = "about-lexora", divider = false) { aboutOpen = true }
+                    val updates = appUpdates()
+                    SettingsRow(mobileText(R.string.mobile_about_lexora), Icons.Outlined.Info, tag = "about-lexora", divider = false,
+                        value = updates.release?.versionName) { aboutOpen = true }
                 }
             }
         }

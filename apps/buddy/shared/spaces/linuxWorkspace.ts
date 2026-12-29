@@ -26,6 +26,7 @@ export type WslWorkspace = z.infer<typeof wslWorkspaceSchema>
 
 export const openSshAliasSchema = z.string().max(255).regex(/^\w[\w.-]*$/)
 export const sshAliasSchema = z.union([openSshAliasSchema, manualAliasSchema])
+export const sshHostBindingSchema = z.string().regex(/^[a-f0-9]{64}$/)
 export const sshWorkspaceSchema = linuxUserSchema.extend({
   alias: sshAliasSchema,
   name: sshNameSchema.optional(),
@@ -56,9 +57,11 @@ export type SshHostUpdate = z.infer<typeof updateSshHostRpc.input>
 export interface SshHostOption {
   alias: string
   address?: string
+  configModifiedAt?: number
 }
 
 export interface SshHost extends SshHostOption {
+  binding: string
   enabled: boolean
   available: boolean
   target?: WorkspaceRuntimeTarget

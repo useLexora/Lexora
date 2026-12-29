@@ -75,7 +75,7 @@ async function mount(options: {
   const root = document.createElement('div')
   document.body.append(root)
   const selected = shallowRef('')
-  const content = shallowRef('[**Report**](file:///tmp/report.md) [Second](./second.txt) [Website](https://example.test) [Email](mailto:hello@example.test) [Section](#section)')
+  const content = shallowRef('[**Report**](file:///tmp/report.md) [Second](./second.txt) [**Website**](https://example.test) [Email](mailto:hello@example.test) [Section](#section)')
   const linkErrors: unknown[] = []
   const appErrors: unknown[] = []
   let bubbled = 0
@@ -328,6 +328,59 @@ describe('markdown local file menus', () => {
 })
 
 describe('markdown web link routing and menus', () => {
+  it('previews web targets outside the message on hover and focus, but not files or unsupported schemes', async () => {
+    const f = await mount()
+    const preview = () => document.querySelector('[data-link-preview]')
+    for (const label of ['Report', 'Second', 'Email', 'Section']) {
+      f.link(label).focus()
+      await nextTick()
+      expect(preview()).toBeNull()
+    }
+    const anchor = f.link('Website')
+    const child = anchor.querySelector('strong')!
+    child.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    await nextTick()
+    expect(preview()?.textContent).toContain('https://example.test')
+    expect(f.root.querySelector('[data-link-preview]')).toBeNull()
+    expect(anchor.getAttribute('title')).toBeFalsy()
+    child.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: anchor }))
+    await nextTick()
+    expect(preview()).not.toBeNull()
+    anchor.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
+    await nextTick()
+    expect(preview()).toBeNull()
+    anchor.focus()
+    await nextTick()
+    expect(preview()?.textContent).toContain('https://example.test')
+    anchor.blur()
+    await nextTick()
+    expect(preview()).toBeNull()
+    anchor.focus()
+    f.content.value = 'Changed'
+    await settle()
+    expect(preview()).toBeNull()
+    expect(f.selected.value).toBe('')
+    expect(f.appErrors).toEqual([])
+  })
+
+  it('shows only the latest target across messages and hides it while a link menu is open', async () => {
+    const first = await mount()
+    const second = await mount()
+    const anchor = second.link('Website')
+    anchor.href = 'https://second.test/path'
+    first.link('Website').focus()
+    anchor.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    await nextTick()
+    const previews = () => [...document.querySelectorAll('[data-link-preview]')].map(item => item.textContent)
+    expect(previews()).toEqual(['https://second.test/path'])
+    contextMenu(first.link('Report'))
+    await settle()
+    expect(menuItem('Open file')).toBeDefined()
+    anchor.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    await nextTick()
+    expect(previews()).toEqual([])
+  })
+
   it('routes click modifiers, middle click, and keyboard shortcuts to one-off web open modes', async () => {
     const f = await mount()
     const anchor = f.link('Website')
@@ -368,12 +421,10 @@ describe('markdown web link routing and menus', () => {
     expect(f.selected.value).toBe('web:system:https://example.test')
   })
 
-  it('opens web link context menu with shortcuts and divider while preserving non-http native menus', async () => {
+  it('opens a flat web link menu with pointer and keyboard while preserving non-http native menus', async () => {
     const f = await mount({
       webProvider: async href => [
-        { key: 'newTab', label: 'Open in new in-app tab', shortcut: 'Ctrl+Click', run: () => { f.selected.value = `menu:newTab:${href}` } },
-        { key: 'system', label: 'Open in system browser', shortcut: 'Alt+Click', run: () => { f.selected.value = `menu:system:${href}` } },
-        { key: 'div', label: '', type: 'divider' },
+        { key: 'open', label: 'Open in browser', run: () => { f.selected.value = `menu:open:${href}` } },
         { key: 'copy', label: 'Copy link', run: () => { f.selected.value = `menu:copy:${href}` } },
       ],
     })
@@ -387,15 +438,10 @@ describe('markdown web link routing and menus', () => {
     expect(f.bubbled()).toBe(2)
 
     const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-    expect(items).toHaveLength(3)
-    expect(items[0]!.textContent).toContain('Open in new in-app tab')
-    expect(items[0]!.textContent).toContain('Ctrl+Click')
-    expect(items[1]!.textContent).toContain('Open in system browser')
-    expect(items[1]!.textContent).toContain('Alt+Click')
-
-    items[1]!.querySelector<HTMLElement>('.n-dropdown-option-body__label')!.click()
+    expect(items.map(item => item.textContent)).toEqual(['Open in browser', 'Copy link'])
+    items[0]!.querySelector<HTMLElement>('.n-dropdown-option-body__label')!.click()
     await settle()
-    expect(f.selected.value).toBe('menu:system:https://example.test')
+    expect(f.selected.value).toBe('menu:open:https://example.test')
     expect(document.querySelector('[role="menu"]')).toBeNull()
 
     anchor.focus()

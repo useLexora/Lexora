@@ -1,150 +1,204 @@
 <script setup lang="ts">
 import type { FileSymbol } from './fileOutline'
+import type { OutlinePanelState } from './outlinePinState'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ResourceRef } from '@/workbench/common/workbench'
-import { ChevronRight16Regular, Code16Regular, Cube16Regular, MathFormula16Regular, NumberSymbol16Regular } from '@vicons/fluent'
-import { NSpin, NVirtualList } from 'naive-ui'
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { ChevronRight16Regular, ReOrderDotsVertical16Regular, TextBulletListTree16Regular } from '@vicons/fluent'
+import { createReusableTemplate, useElementSize } from '@vueuse/core'
+import { computed, nextTick, reactive, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { ContentWindowPopover } from '@/platform/desktop/contentWindowOverlays'
+import { ContentWindowPopover, ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
+import DesktopFileAction from '@/shared/ui/files/DesktopFileAction.vue'
+import { isMarkdownFile } from '@/shared/ui/files/fileDocumentPresentation'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
-import { useWorkbench } from '@/workbench/browser/workbenchContext'
-import { readFileOutline } from './fileOutline'
+import { resourceKey } from '@/workbench/common/workbench'
+import DesktopFileOutlineTree from './DesktopFileOutlineTree.vue'
+import { pinnedOutline, setPinnedOutline } from './outlinePinState'
 
-const props = defineProps<{ resource: ResourceRef, language: BuddyLocale }>()
-const emit = defineEmits<{ jump: [location: { line: number, column: number, length: number }] }>()
+const props = defineProps<{ resource: ResourceRef, viewKey: string, host: HTMLElement | null, language: BuddyLocale }>()
+const emit = defineEmits<{ jump: [location: Pick<FileSymbol, 'line' | 'column' | 'length'>] }>()
 const { t } = useBuddyI18n(() => props.language)
-const { copies } = useWorkbench()
-const show = shallowRef(false)
-const loading = shallowRef(false)
-const symbols = shallowRef<FileSymbol[]>([])
-const folded = shallowRef(new Set<number>())
-const active = shallowRef(0)
-const list = useTemplateRef<InstanceType<typeof NVirtualList>>('list')
-const menu = useTemplateRef<HTMLElement>('menu')
-const icons = { type: Cube16Regular, value: Code16Regular, function: MathFormula16Regular, heading: NumberSymbol16Regular }
-const rows = computed(() => {
-  const rows = []
-  let hidden = Infinity
-  for (const [key, item] of symbols.value.entries()) {
-    if (item.depth > hidden)
-      continue
-    hidden = folded.value.has(key) ? item.depth : Infinity
-    rows.push({ key, ...item, branch: (symbols.value[key + 1]?.depth ?? 0) > item.depth })
-  }
-  return rows
-})
-let version = ''
-watch(show, async (open, _, cleanup) => {
-  if (!open)
-    return
-  const abort = new AbortController()
-  const subscription = copies.onDidChangeResource(props.resource)((event) => {
-    if (event.kind === 'released' || event.copy.contentVersion !== event.previous?.contentVersion)
-      show.value = false
-  })
-  cleanup(() => {
-    abort.abort()
-    subscription.dispose()
-  })
-  active.value = 0
-  const copy = copies.get(props.resource)
-  const current = copy && `${copy.incarnation}:${copy.contentVersion}`
-  if (!copy || !current || copy.loading || !copy.etag) {
-    show.value = false
-    return
-  }
-  if (current === version)
-    return
-  loading.value = true
-  try {
-    const result = await readFileOutline(String(props.resource.data.path), copy.text, abort.signal)
-    if (!abort.signal.aborted) {
-      symbols.value = result
-      folded.value = new Set()
-      version = current
-    }
-  }
-  catch {
-    symbols.value = []
-  }
-  finally {
-    if (!abort.signal.aborted)
-      loading.value = false
+const label = computed(() => t(isMarkdownFile(String(props.resource.data.path)) ? 'desktop.files.showOutline' : 'desktop.files.outline'))
+const trigger = useTemplateRef<HTMLButtonElement>('trigger')
+const popup = useTemplateRef<HTMLElement>('popup')
+const floating = useTemplateRef<HTMLElement>('floating')
+const [DefineContents, OutlineContents] = createReusableTemplate()
+const key = computed(() => resourceKey(props.resource))
+const transient = reactive<OutlinePanelState>({ expanded: false, opacity: 1 })
+const pinned = computed(() => pinnedOutline(key.value))
+const state = computed(() => pinned.value ?? transient)
+const surface = computed(() => ({
+  backgroundColor: `color-mix(in srgb, var(--buddy-surface-raised) ${state.value.opacity * 100}%, transparent)`,
+}))
+const { width, height } = useElementSize(floating, undefined, { box: 'border-box' })
+const placement = computed(() => {
+  const position = pinned.value?.position
+  return {
+    left: position ? `clamp(6px, ${position.left}px, 100% - ${width.value + 6}px)` : undefined,
+    top: `clamp(6px, ${position?.top ?? 56}px, 100% - ${height.value + 6}px)`,
   }
 })
-watch(menu, value => value?.focus({ preventScroll: true }), { flush: 'post' })
-function toggle(key: number) {
-  const next = new Set(folded.value)
-  if (!next.delete(key))
-    next.add(key)
-  folded.value = next
-  active.value = rows.value.findIndex(row => row.key === key)
+let drag: { id: number, x: number, y: number } | undefined
+
+function startDrag(event: PointerEvent) {
+  const panel = floating.value
+  if (event.button !== 0 || !panel)
+    return
+  event.preventDefault()
+  const handle = event.currentTarget as HTMLElement
+  handle.setPointerCapture(event.pointerId)
+  drag = { id: event.pointerId, x: event.clientX - panel.offsetLeft, y: event.clientY - panel.offsetTop }
 }
-function select(item?: FileSymbol) {
-  if (!item)
-    return
-  show.value = false
-  emit('jump', { line: item.line, column: item.column, length: item.length })
+
+function move(event: PointerEvent) {
+  if (drag?.id === event.pointerId && pinned.value)
+    pinned.value.position = { left: event.clientX - drag.x, top: event.clientY - drag.y }
 }
-function keyboard(event: KeyboardEvent) {
-  const row = rows.value[active.value]
-  if (event.key === 'Escape') {
-    show.value = false
-    return
-  }
-  if (!row)
-    return
-  if (event.key === 'Enter') {
-    select(row)
-  }
-  else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-    active.value = (active.value + rows.value.length + (event.key === 'ArrowUp' ? -1 : 1)) % rows.value.length
-    void nextTick(() => list.value?.scrollTo({ index: active.value }))
-  }
-  else if (row.branch && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-    if (folded.value.has(row.key) === (event.key === 'ArrowRight'))
-      toggle(row.key)
+
+function close() {
+  state.value.expanded = false
+  trigger.value?.focus({ preventScroll: true })
+}
+
+function open() {
+  state.value.expanded = true
+  void nextTick(() => {
+    const panel = floating.value ?? popup.value
+    panel?.querySelector<HTMLElement>('[role=tree]')?.focus({ preventScroll: true })
+  })
+}
+
+function togglePin() {
+  if (pinned.value) {
+    transient.opacity = pinned.value.opacity
+    setPinnedOutline(key.value, null)
   }
   else {
-    return
+    const rect = popup.value?.getBoundingClientRect()
+    const bounds = props.host?.getBoundingClientRect()
+    transient.expanded = false
+    setPinnedOutline(key.value, {
+      expanded: true,
+      opacity: transient.opacity,
+      position: rect && bounds ? { left: rect.left - bounds.left, top: rect.top - bounds.top } : undefined,
+    })
   }
-  event.preventDefault()
-  event.stopPropagation()
+  open()
 }
-defineExpose({ open: () => show.value = true })
+
+function updatePopup(show: boolean) {
+  if (!show)
+    transient.expanded = false
+  else if (pinned.value?.expanded)
+    close()
+  else
+    open()
+}
+
+function select({ line, column, length }: FileSymbol) {
+  if (!pinned.value)
+    close()
+  emit('jump', { line, column, length })
+}
+
+function release() {
+  transient.expanded = false
+  setPinnedOutline(key.value, null)
+}
+
+defineExpose({ open })
 </script>
 
 <template>
-  <ContentWindowPopover v-model:show="show" trigger="click" placement="bottom-start" :show-arrow="false" :theme-overrides="{ padding: '4px' }">
-    <template #trigger>
-      <button type="button" class="ui-focus-ring inline-flex flex-none items-center gap-[3px] text-muted cursor-pointer p-0 pr-[5px] bg-transparent border-0 rounded-[3px] hover:(text-fg bg-hover)" :aria-label="t('desktop.files.outline')" :aria-expanded="show">
-        <DesktopIcon :component="ChevronRight16Regular" :size="12" />
-        <span class="leading-none tracking-wider">…</span>
-      </button>
-    </template>
-    <div ref="menu" class="file-outline outline-none" tabindex="-1" @keydown="keyboard">
-      <div v-if="loading || !rows.length" class="grid place-items-center text-muted h-[36px]">
-        <NSpin v-if="loading" :size="14" />
-        <span v-else>{{ t('desktop.files.noSymbols') }}</span>
+  <DefineContents>
+    <div class="flex items-center gap-1.5 pl-2 pr-1 py-1 text-muted">
+      <div
+        class="flex flex-1 min-w-0 items-center gap-1 py-1 select-none font-medium"
+        :class="pinned ? 'cursor-grab active:cursor-grabbing touch-none' : 'pl-1'"
+        @pointerdown="startDrag" @pointermove="move" @lostpointercapture="drag = undefined"
+      >
+        <DesktopIcon v-if="pinned" :component="ReOrderDotsVertical16Regular" :size="14" class="flex-none" aria-hidden="true" />
+        <span class="truncate">{{ t('desktop.files.outline') }}</span>
       </div>
-      <NVirtualList v-else ref="list" :style="{ height: `min(45vh, ${Math.min(rows.length * 25, 350)}px)` }" :items="rows" :item-size="25" role="tree">
-        <template #default="{ item, index }">
-          <div role="treeitem" :aria-level="item.depth + 1" :aria-selected="active === index" :aria-expanded="item.branch ? !folded.has(item.key) : undefined" class="flex items-center rounded-[4px] cursor-pointer h-[25px] gap-[5px] pr-2 aria-selected:bg-selected" :style="{ paddingLeft: `${Math.min(8, item.depth) * 14 + 2}px` }" @mousemove="active = index" @click="select(item)">
-            <button v-if="item.branch" type="button" tabindex="-1" :aria-label="item.name" class="flex flex-none items-center justify-center w-[16px] p-0 h-full text-muted border-0 bg-transparent cursor-pointer" @click.stop="toggle(item.key)">
-              <DesktopIcon :component="ChevronRight16Regular" :size="13" :class="{ 'rotate-90': !folded.has(item.key) }" />
-            </button>
-            <span v-else class="w-[16px] flex-none" />
-            <DesktopIcon :component="icons[item.kind]" :size="14" class="text-muted flex-none" />
-            <span class="font-mono truncate">{{ item.name }}</span>
-            <span class="ml-auto text-muted text-[10px]">{{ item.line }}</span>
-          </div>
+      <label class="inline-flex items-center gap-1.5 text-[11px]">
+        <span class="file-outline__opacity-label">{{ t('desktop.files.outlineOpacity') }}</span>
+        <input
+          v-model.number="state.opacity" type="range" min="0.35" max="1" step="0.05" :aria-label="t('desktop.files.outlineOpacity')"
+          class="file-outline__slider ui-focus-ring w-16 h-5 m-0 cursor-pointer rounded-micro appearance-none bg-transparent"
+        >
+      </label>
+      <DesktopFileAction icon="windowPin" :size="18" :active="!!pinned" :label="t(pinned ? 'desktop.files.outlineUnpin' : 'desktop.files.outlinePin')" @click="togglePin" />
+    </div>
+    <DesktopFileOutlineTree :resource="resource" :view-key="viewKey" :language="language" @select="select" @close="release" />
+  </DefineContents>
+  <DesktopIcon :component="ChevronRight16Regular" :size="12" class="flex-none" aria-hidden="true" />
+  <ContentWindowPopover
+    :show="!pinned && transient.expanded" trigger="click" placement="bottom-start" :show-arrow="false" :animated="false"
+    :style="surface" :theme-overrides="{ padding: '0' }" @update:show="updatePopup"
+  >
+    <template #trigger>
+      <ContentWindowTooltip :show="state.expanded ? false : undefined" :delay="350" :animated="false" :keep-alive-on-hover="false">
+        <template #trigger>
+          <button
+            ref="trigger" type="button" :aria-label="label" :aria-expanded="state.expanded" aria-haspopup="tree"
+            class="ui-focus-ring inline-flex flex-none items-center justify-center w-[20px] h-[20px] p-0 bg-transparent text-muted border-0 rounded-micro cursor-pointer hover:(text-fg bg-hover) aria-expanded:(text-accent-text bg-selected)"
+          >
+            <DesktopIcon :component="TextBulletListTree16Regular" :size="16" aria-hidden="true" />
+          </button>
         </template>
-      </NVirtualList>
+        {{ label }}
+      </ContentWindowTooltip>
+    </template>
+    <div v-if="!pinned && transient.expanded" ref="popup" class="file-outline text-fg" @keydown.esc.stop.prevent="close">
+      <OutlineContents />
     </div>
   </ContentWindowPopover>
+  <Teleport v-if="pinned?.expanded && host" :to="host">
+    <div
+      ref="floating" class="file-outline file-outline--pinned absolute z-10 border-1 border-solid border-border shadow-overlay rounded-menu text-fg"
+      :style="[surface, placement]" @keydown.esc.stop.prevent="close"
+    >
+      <OutlineContents />
+    </div>
+  </Teleport>
 </template>
 
-<style scoped>
-.file-outline { width: min(350px, calc(100vw - 36px)); font-size: 12px; }
+<style scoped lang="scss">
+.file-outline {
+  container-type: inline-size;
+  width: min(300px, 100vw - 24px);
+  font: 12px / 1.4 var(--buddy-font-ui);
+}
+
+.file-outline--pinned {
+  box-sizing: border-box;
+  width: min(100% - 12px, clamp(200px, 32%, 300px));
+  max-height: calc(100% - 12px);
+  right: 8px;
+  overflow: auto;
+}
+
+.file-outline__slider {
+  &::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 2px;
+    background: linear-gradient(to right, var(--buddy-border-strong), var(--buddy-accent-text));
+  }
+
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 11px;
+    height: 11px;
+    margin-top: -4px;
+    border-radius: 50%;
+    background: var(--buddy-accent-text);
+    box-shadow: 0 0 0 1px var(--buddy-surface-raised);
+  }
+}
+
+@container (max-width: 235px) {
+  .file-outline__opacity-label {
+    display: none;
+  }
+}
 </style>

@@ -110,6 +110,23 @@ describe('workspace Draft persistence', () => {
     expect(fixture.persistence.restorationConflict.value).toBeNull()
   })
 
+  it('does not recreate a discarded scope when its open returns after navigation', async () => {
+    const opening = deferred<void>()
+    const fixture = await createFixture({ beforeOpen: () => opening.promise, hydrate: false })
+    const restoring = fixture.persistence.restore()
+    await vi.waitFor(() => expect(fixture.opens).toHaveLength(1))
+    fixture.session.activateDraft('destination')
+    updateText(fixture.drafts, 'typed while opening')
+    await fixture.drafts.discard('global')
+    opening.resolve()
+
+    expect(await restoring).toBe(true)
+    expect(fixture.drafts.listSnapshots().map(draft => draft.targetKey)).toEqual(['space:destination'])
+    expect(fixture.opens.map(input => scopeKey(input.scope))).toEqual(['global', 'space:destination'])
+    expect(buddyUserContentToText(fixture.runtimeDraft('space:destination')!.content)).toBe('typed while opening')
+    expect(fixture.persistence.restorationConflict.value).toBeNull()
+  })
+
   it('preserves navigation and both drafts when delayed restoration finds a different saved Draft', async () => {
     const reading = deferred<void>()
     const fixture = await createFixture({ beforeReady: () => reading.promise, confirmedContent: 'unseen remote input', hydrate: false })

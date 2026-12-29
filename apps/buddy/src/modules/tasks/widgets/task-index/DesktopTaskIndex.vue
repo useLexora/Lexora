@@ -2,6 +2,7 @@
 import type { DesktopTaskPinnedItem, DesktopTaskSidebarSection } from '@buddy-electron/shared/desktopApi'
 import type { LocalConversationSummary } from '@buddy-shared/conversation/conversationApi'
 
+import type { HistorySearchHit } from '@buddy-shared/conversation/historySearchApi'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 
 import type { TaskIndex, TaskMarks } from '../../contracts'
@@ -34,6 +35,7 @@ const props = defineProps<{
   pinnedItems: ReadonlyArray<DesktopTaskPinnedItem>
   sidebar: TaskIndex['sidebar']
   history: TaskIndex['history']
+  openSearchHit: (hit: HistorySearchHit, query: string) => Promise<boolean>
   spaces: ReadonlyArray<LocalSpace>
   selectSpaceDirectory: () => Promise<string | null>
   createSpace: (input: TaskSpaceInput) => Promise<boolean>
@@ -114,16 +116,10 @@ const {
   taskTitleDraft,
 } = controller
 
-async function openSearchTask(conversation: LocalConversationSummary) {
-  if (!await controller.revealTask(conversation) || !searchOpen.value)
-    return
+async function openSearchTask(hit: HistorySearchHit, query: string) {
   searchOpen.value = false
-  emit('openTask', conversation.id)
-}
-
-function openSearchSpace(spaceId: string) {
-  searchOpen.value = false
-  emit('newTask', spaceId)
+  if (await props.openSearchHit(hit, query))
+    await controller.revealTask({ id: hit.conversationId, spaceId: hit.spaceId })
 }
 </script>
 
@@ -188,11 +184,10 @@ function openSearchSpace(spaceId: string) {
 
     <DesktopTaskSearchDialog
       v-model:show="searchOpen"
-      :search="(query, cursor) => history.search(query, cursor)"
+      :search="history.search"
       :language="language"
       :spaces="spaces"
       @open-task="openSearchTask"
-      @open-space="openSearchSpace"
     />
 
     <DesktopTaskMarkManager v-model:show="marksOpen" :marks="marks" :language="language" />

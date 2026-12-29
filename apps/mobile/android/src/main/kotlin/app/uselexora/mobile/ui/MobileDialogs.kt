@@ -490,6 +490,7 @@ internal fun SkinnedAlertDialog(
     onNeutral: (() -> Unit)? = null,
     neutralEnabled: Boolean = true,
     neutralTag: String? = null,
+    onClose: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val skin = rememberMobileDialogSkin()
@@ -513,6 +514,7 @@ internal fun SkinnedAlertDialog(
                             subtitle = subtitle,
                             icon = icon,
                             tone = if (confirmDestructive && iconTone == colors.primary) colors.error else iconTone,
+                            onClose = onClose,
                             skin = skin,
                         )
                     }
@@ -748,7 +750,7 @@ private class SkinnedComponentDialog(
             }
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
-        val composeView = ComposeView(hostActivity).apply {
+        val composeView = ComposeView(context).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 content { if (isShowing) runCatching { dismiss() } }

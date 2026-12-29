@@ -12,7 +12,7 @@ import { launchTerminal, terminalLaunchFailure } from './launchTerminal'
 interface TerminalOwner {
   sessions: Map<string, AgentTerminal>
   controller: AbortController
-  pending: Set<{ target: TerminalTarget }>
+  pending: Set<{ target: TerminalTarget, disconnect?: AbortController }>
 }
 
 export function registerTerminalIpc(options: {
@@ -49,11 +49,12 @@ export function registerTerminalIpc(options: {
     const { sessions, controller, pending } = ownerFor(owner)
     if (sessions.size + pending.size >= 16)
       return { error: 'limit' }
-    const signal = cancel ? AbortSignal.any([controller.signal, cancel]) : controller.signal
+    const disconnect = target.kind === 'ssh' ? new AbortController() : undefined
+    const signal = AbortSignal.any([controller.signal, ...cancel ? [cancel] : [], ...disconnect ? [disconnect.signal] : []])
     const current = () => !controller.signal.aborted && !owner.isDestroyed() && owner.mainFrame === frame && options.getWindow()?.webContents === owner
     const startedAt = revision
     const disconnected = (launch: TerminalLaunchTarget) => launch.kind === 'ssh' && (disconnectedAt.get(launch.workspace.alias) ?? 0) > startedAt
-    const request = { target }
+    const request = { target, disconnect }
     let resolved: [TerminalLaunchTarget | null, typeof import('./DesktopTerminalSession')]
     pending.add(request)
     try {
@@ -196,7 +197,11 @@ export function registerTerminalIpc(options: {
     async disconnectSsh(alias: string) {
       disconnectedAt.set(alias, ++revision)
       const stops = []
-      for (const { sessions } of owners.values()) {
+      for (const { sessions, pending } of owners.values()) {
+        for (const request of pending) {
+          if (request.target.kind === 'ssh' && request.target.alias === alias)
+            request.disconnect?.abort(new Error('SSH_HOST_DISABLED'))
+        }
         for (const entry of sessions.values()) {
           if (entry.sshAlias === alias) {
             entry.detach()

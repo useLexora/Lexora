@@ -38,14 +38,15 @@ const viewMode = computed<'chat' | 'canvas'>({
   get: () => props.view.state.viewMode === 'canvas' ? 'canvas' : 'chat',
   set: viewMode => workbench.controller.updateView(props.view.id, { state: { ...props.view.state, viewMode } }),
 })
-const notificationTargetMessageId = computed(() => {
+const notificationTarget = computed(() => {
   const target = environment.notificationTarget.value
-  return target?.conversationId === task.value?.session.activeTaskId.value
-    && target?.branchId === task.value?.workspace.session.activeBranchId.value
-    ? target?.messageId ?? null
+  return target && target.conversationId === task.value?.session.activeTaskId.value
+    && target.branchId === task.value?.workspace.session.activeBranchId.value
+    && (!target.viewId || target.viewId === props.view.id)
+    ? target
     : null
 })
-const context = computed(() => ({ ...environment, notificationTargetMessageId, tasks: task.value!, startTask: (spaceId: string | null = null) => task.value!.session.startTask(spaceId) }))
+const context = computed(() => ({ ...environment, notificationTarget, tasks: task.value!, startTask: (spaceId: string | null = null) => task.value!.session.startTask(spaceId) }))
 const message = useMessage()
 const showTaskError = useTaskErrorMessage()
 const newTaskActions = computed<DropdownOption[]>(() => {
@@ -91,6 +92,10 @@ watch(() => {
   if (ready)
     editorReady.value = true
 }, { flush: 'sync' })
+watch(() => task.value?.workspace.status.conversationLoadFailed.value, (loadFailed) => {
+  if (loadFailed)
+    workbench.controller.navigation.fail(props.view.id)
+})
 watch(() => task.value?.workspace.status.errorMessage.value, (error) => {
   if (error) {
     showTaskError(error)
@@ -139,7 +144,12 @@ watch(() => task.value?.session.currentTitle.value, (title) => {
 <template>
   <ContentWindowScope :entry="entry" body-only>
     <DesktopTaskViewProvider v-if="editorTask" :context="context">
-      <DesktopTaskEditor v-model:view-mode="viewMode" :active="visible" :view-id="view.id" :reading-positions="workbench.readingPositions" @ready="workbench.controller.navigation.ready(view.id)">
+      <DesktopTaskEditor
+        v-model:view-mode="viewMode" :active="visible" :view-id="view.id" :reading-positions="workbench.readingPositions"
+        :search-request="workbench.taskSearch.value?.viewId === view.id ? workbench.taskSearch.value : null"
+        @close-search="workbench.taskSearch.value = null"
+        @ready="workbench.controller.navigation.ready(view.id)"
+      >
         <template #title>
           <WorkbenchPaneTitle :view="view" :detached="!!entry" :move-window="moveWindow" />
         </template>

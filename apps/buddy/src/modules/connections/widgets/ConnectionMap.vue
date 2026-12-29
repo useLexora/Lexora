@@ -15,7 +15,7 @@ const props = defineProps<{
   selected?: string
   highlight?: string
 }>()
-const emit = defineEmits<{ select: [id?: string] }>()
+const emit = defineEmits<{ select: [id?: string], contextmenu: [node: ConnectionNode, point: Point], dismissMenu: [] }>()
 const { language } = useDesktopUi()
 const { t } = useBuddyI18n(language)
 const viewport = useTemplateRef<HTMLElement>('viewport')
@@ -57,11 +57,11 @@ watch([() => props.highlight || props.selected, rows, () => laneHeight()], ([id]
 
 <template>
   <div class="graph relative min-h-0 min-w-0 flex-1 overflow-hidden select-none" data-testid="connection-map">
-    <div ref="viewport" class="viewport absolute inset-0 overflow-auto overscroll-contain" @pointermove="move" @pointerup="stop" @pointercancel="stop" @lostpointercapture="stop">
-      <div class="relative min-h-full min-w-full overflow-clip" :style="bounds" @click.self="emit('select')">
+    <div ref="viewport" class="viewport absolute inset-0 overflow-auto overscroll-contain" @scroll.passive="emit('dismissMenu')" @pointermove="move" @pointerup="stop" @pointercancel="stop" @lostpointercapture="stop">
+      <div class="relative min-h-full min-w-full overflow-clip" :style="bounds" @click.self="emit('dismissMenu'); emit('select')">
         <div
           class="absolute left-1/2 top-1/2 touch-none" :class="{ 'cursor-grab': pannable, 'cursor-grabbing': dragging === 'canvas' }"
-          :style="stage" @pointerdown.self="start($event)" @click.self="emit('select')"
+          :style="stage" @pointerdown.self="emit('dismissMenu'); start($event)" @click.self="emit('dismissMenu'); emit('select')"
         >
           <svg class="absolute inset-0 size-full pointer-events-none" aria-hidden="true" fill="none" stroke-linecap="round">
             <path v-for="line in scene.lines" :key="line.id" :d="line.d" class="wire" :class="{ offline: !line.active, local: line.kind === 'wsl', hot: line.id === selected || line.id === highlight }" />
@@ -70,7 +70,9 @@ watch([() => props.highlight || props.selected, rows, () => laneHeight()], ([id]
             v-for="{ item, point, position, iconHeight, lane } in scene.nodes" :key="item.id" :item="item" :icon-height="iconHeight"
             :point="position" :hub="scene.hub" :selected="item.id === selected"
             :dragging="dragging === item.id" :match="item.id === highlight" :dim="!!highlight && item.id !== highlight && item.kind !== 'local' && item.kind !== 'runtime'"
-            @select="emit('select', item.id === selected ? undefined : item.id)" @start="start($event, item.id, point, lane)"
+            @select="emit('dismissMenu'); emit('select', item.id === selected ? undefined : item.id)"
+            @start="emit('dismissMenu'); start($event, item.id, point, lane)"
+            @contextmenu="emit('contextmenu', item, $event)"
           />
         </div>
       </div>

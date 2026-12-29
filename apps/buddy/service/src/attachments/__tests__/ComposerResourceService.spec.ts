@@ -270,7 +270,7 @@ async function checkedTurns(overrides: Partial<InputModel> = {}, open = openBudd
     return { runId, completion: Promise.resolve(run) }
   } }
   const recovery = new BuddySessionRecoveryService({ attachments, conversations, models, runs, runInputs, usage: createUsageRepository(database) })
-  const tree = new BuddyConversationTree({ threads: createThreadBindingRepository(database), conversationsDirectory: paths.conversationsDirectory, conversations, runs, recovery, repository: createConversationTreeRepository(database) })
+  const tree = new BuddyConversationTree({ threads: createThreadBindingRepository(database), conversationsDirectory: paths.conversationsDirectory, runs, recovery, repository: createConversationTreeRepository(database) })
   const providers: RuntimeModelProvider = { executionModels: models, getDefaultModel: async () => ({ modelId: model.id, providerId: model.provider, reasoning: null, serviceTier: null }) }
   const turns = new ChatTurnService({
     definitions: new BuddyDefinitionResolver({ buddies: createBuddyRepository(database), members: createConversationMemberRepository(database), providers }),
@@ -756,6 +756,39 @@ describe('isolated Linux inputs', () => {
 })
 
 describe('composer resource import', () => {
+  it('filters by kind before ranking and truncating both direct and indexed directory results', async () => {
+    const f = await setup()
+    const root = join(f.root, 'primary')
+    const folder = join(root, 'last-doc')
+    await mkdir(folder, { recursive: true })
+    await Promise.all(Array.from({ length: 67 }, async (_, index) => {
+      await mkdir(join(root, `node-${index}`))
+      await writeFile(join(root, `doc-${index}.txt`), '')
+    }))
+    await writeFile(join(root, 'last-node.txt'), '')
+    await writeFile(join(folder, 'nested-node.txt'), '')
+    f.spaces.create({ id: 'space', name: 'Space', memoryScope: 'space_only', createdAt: '2026-09-15T00:00:00.000Z', primaryDirectory: { id: 'primary', root, canonicalRoot: root, accessGrantedAt: 'now', resourcesTrustedAt: 'now' }, additionalDirectories: [] })
+    const scope = { draftId: 'draft', spaceId: 'space', conversationId: null, branchId: null, query: 'node' }
+    for (const [query, first, kind, name] of [['node', 'directory', 'file', 'last-node.txt'], ['doc', 'file', 'directory', 'last-doc']] as const) {
+      const ordinary = await f.service.listSources({ ...scope, query })
+      expect(ordinary.files).toHaveLength(50)
+      expect(ordinary.files.every(item => item.kind === first)).toBe(true)
+      expect(ordinary.directory?.hasMore).toBe(true)
+      expect(await f.service.listSources({ ...scope, query, entryKind: kind })).toMatchObject({ directory: { hasMore: false }, files: [{ kind, name }] })
+    }
+    const files = await f.service.listSources({ ...scope, query: '', entryKind: 'file' })
+    expect(files.files).toHaveLength(50)
+    expect(files.files.every(item => item.kind === 'file')).toBe(true)
+    expect(files.directory?.hasMore).toBe(true)
+    const mixed = await f.service.listSources({ ...scope, query: 'last' })
+    expect(mixed.files.map(item => item.name)).toEqual(['last-doc', 'last-node.txt'])
+    await expect.poll(async () => {
+      const indexed = await f.service.listSources({ ...scope, entryKind: 'file', deepSearch: true, section: 'directory', continuation: true })
+      return indexed.files.map(item => item.name)
+    }).toEqual(['last-node.txt', 'nested-node.txt'])
+    await f.service.dispose()
+  })
+
   it('distinguishes bound directories from owned execution storage and stale additional grants', async () => {
     const fixture = await setup()
     const primary = join(fixture.root, 'primary')
@@ -770,6 +803,8 @@ describe('composer resource import', () => {
     const catalog = await fixture.service.listSources(scope)
     expect(catalog.directory).toMatchObject({ workingDirectory: primary, path: primary, status: 'ready' })
     expect(catalog.files.map(file => [file.name, file.category])).toEqual([['root.txt', 'space'], ['extra', 'external']])
+    expect((await fixture.service.listSources({ ...scope, entryKind: 'file' })).files.map(file => file.name)).toEqual(['root.txt'])
+    expect((await fixture.service.listSources({ ...scope, entryKind: 'directory' })).files.map(file => file.name)).toEqual(['extra'])
     const externalRoot = catalog.files.find(file => file.category === 'external')!
     expect((await fixture.service.selectSource({ draftId: 'draft', resourceId: 'directory', source: externalRoot.source })).localReference?.path).toBe(extra)
     const external = await fixture.service.listSources({ ...scope, query: `${extra}/` })
@@ -810,6 +845,13 @@ describe('composer resource import', () => {
     const filtered = await fixture.service.listSources({ ...scope, query: 'Image #2' })
     expect(filtered.files).toHaveLength(1)
     expect(filtered.files[0]).toMatchObject({ label: '[Image #2]', source: { messageId: 'images', resourceId: 'first-image' }, history: { messageNumber: 2 } })
+    const edited = { ...createBuddyUserContent('Edited'), panelResourceIds: ['first-image', 'second-image'] }
+    expect(await resolveInputs(fixture.service, 'new-input', edited, { ...scope, editMessageId: 'images' })).toEqual([
+      { resourceId: 'first-image', attachmentId: 'first-image' },
+      { resourceId: 'second-image', attachmentId: 'second-image' },
+    ])
+    await expect(fixture.service.resolveInput('new-input', edited, { ...scope, editMessageId: 'first' })).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+    await expect(fixture.service.resolveInput('new-input', edited, scope)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
     const selected = await fixture.service.selectSource({ draftId: 'draft', resourceId: 'selected-image', source: filtered.files[0]!.source })
     expect(await resolveInputs(fixture.service, 'draft', { ...createBuddyUserContent(), panelResourceIds: [selected.resourceId] }, scope)).toEqual([{ resourceId: selected.resourceId, attachmentId: 'first-image' }])
   })
@@ -1042,6 +1084,117 @@ describe('composer resource import', () => {
     }
   })
 
+  it('filters history and published artifacts before applying their separate category limits', async () => {
+    const f = await setup()
+    const conversationId = 'conversation-1'
+    const branchId = 'branch-1'
+    const createdAt = '2026-09-06T00:00:00.000Z'
+    f.conversations.create({ id: conversationId, branchId, createdAt, approvalPolicy: 'policy', executionProfile: 'workspace_write', title: null, spaceId: null })
+    f.run()
+    const repository = createArtifactRepository(f.database)
+    const artifactIds: string[] = []
+    for (let i = 0; i <= 32; i++) {
+      const kind = i === 32 ? 'directory' : 'file'
+      const name = kind === 'directory' ? 'folder' : `item-${i}.txt`
+      const path = join(f.root, name)
+      if (kind === 'directory')
+        await mkdir(path)
+      else
+        await writeFile(path, '')
+      const mimeType = kind === 'directory' ? 'inode/directory' : 'text/plain'
+      const localReference = { kind, name, path, mimeType, sizeBytes: 0 } as const
+      const id = `output-${32 - i}`
+      artifactIds.push(id)
+      repository.save({ id, conversationId, directoryGrantId: conversationId, directoryRoot: f.root, name, currentPath: path, relativePath: name, kind, sizeBytes: 0, mimeType, createdAt, updatedAt: createdAt, sourceArtifactId: null })
+      f.conversations.createMessage({
+        id: `input-${String(i).padStart(2, '0')}`,
+        conversationId,
+        branchId,
+        createdAt,
+        role: 'user',
+        runId: null,
+        content: { userContent: { ...createBuddyUserContent(), panelResourceIds: [id] }, resourceSnapshots: [{ resourceId: id, localReference }] },
+      })
+    }
+    f.publish({ runId: 'run-1', createdAt, sequence: 1, type: 'output.produced', payload: { artifactIds, sourceToolCallId: 'call', sourceToolName: 'present' } })
+    const scope = { conversationId, branchId, spaceId: null, draftId: 'draft', query: '' }
+    const ordinary = await f.service.listSources(scope)
+    expect(ordinary.files).toHaveLength(64)
+    expect(ordinary.files.every(item => item.kind === 'file')).toBe(true)
+    const folders = await f.service.listSources({ ...scope, entryKind: 'directory' })
+    expect(folders.files.map(item => [item.category, item.name])).toEqual([['history', 'folder'], ['artifact', 'folder']])
+  })
+
+  it('refreshes cached reference candidates on committed changes without crossing a fork or retaining a rolled back result', async () => {
+    const f = await setup(openBuddySqliteDatabase)
+    const conversationId = 'history'
+    const branchId = 'main'
+    const createdAt = '2026-09-15T00:00:00.000Z'
+    f.conversations.create({ id: conversationId, branchId, createdAt, spaceId: null, title: null, approvalPolicy: 'policy', executionProfile: 'workspace_write' })
+    const add = (name: string, position: number) => {
+      const localReference = { kind: 'file', name, sizeBytes: 1, mimeType: 'text/plain', path: join(f.root, name) }
+      f.conversations.createMessage({
+        id: name,
+        conversationId,
+        branchId,
+        role: 'user',
+        runId: null,
+        createdAt: new Date(Date.parse(createdAt) + position * 1000).toISOString(),
+        content: { userContent: { ...createBuddyUserContent(), panelResourceIds: [name] }, resourceSnapshots: [{ resourceId: name, localReference }] },
+      })
+    }
+    const list = async (branch = branchId, query = '') => {
+      const result = await f.service.listSources({ draftId: 'draft', conversationId, branchId: branch, spaceId: null, query, section: 'history' })
+      return result.files.map(entry => [entry.label, entry.history?.messageNumber])
+    }
+    add('one', 1)
+    expect(await list()).toEqual([['one', 1]])
+    add('two', 2)
+    expect(await list()).toEqual([['one', 1], ['two', 2]])
+    f.conversations.createBranch({ id: 'child', conversationId, parentBranchId: branchId, forkedFromMessageId: 'one', createdAt: '2026-09-15T00:00:03.000Z', activate: true })
+    expect(await list('child')).toEqual([['one', 1]])
+    expect(await list(branchId, 'two')).toEqual([['two', 2]])
+    f.database.exec('BEGIN')
+    try {
+      f.database.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(JSON.stringify('Removed'), 'two')
+      expect(await list()).toEqual([['one', 1]])
+    }
+    finally {
+      f.database.exec('ROLLBACK')
+    }
+    expect(await list(branchId, 'two')).toEqual([['two', 2]])
+    f.database.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(JSON.stringify('Removed'), 'one')
+    expect(await list('child')).toEqual([])
+    expect(await list()).toEqual([['two', 2]])
+  })
+
+  it('fills the recent artifact window past missing paths without widening its catalogue or losing late matches', async () => {
+    const f = await setup()
+    const conversationId = 'conversation-1'
+    const branchId = 'branch-1'
+    const createdAt = '2026-09-06T00:00:00.000Z'
+    f.conversations.create({ id: conversationId, branchId, createdAt, approvalPolicy: 'policy', executionProfile: 'workspace_write', title: null, spaceId: null })
+    f.run()
+    const repository = createArtifactRepository(f.database)
+    const ids: string[] = []
+    for (let i = 0; i <= 512; i++) {
+      const id = `file-${String(i).padStart(3, '0')}`
+      const name = `${id}.txt`
+      const currentPath = join(f.root, name)
+      repository.save({ id, conversationId, directoryGrantId: conversationId, directoryRoot: f.root, name, currentPath, relativePath: name, kind: 'file', sizeBytes: 1, mimeType: 'text/plain', createdAt, updatedAt: createdAt, sourceArtifactId: null })
+      if (i <= 1 || i >= 475) {
+        ids.push(id)
+        if (i !== 512 && i !== 507)
+          await writeFile(currentPath, 'a')
+      }
+    }
+    f.publish({ runId: 'run-1', createdAt, sequence: 1, type: 'output.produced', payload: { artifactIds: ids, sourceToolCallId: 'call', sourceToolName: 'present' } })
+    const list = async (query: string) => (await f.service.listSources({ conversationId, branchId, spaceId: null, draftId: 'draft', query })).files.map(option => option.name)
+    expect(await list('file-')).toEqual(ids.slice(2).reverse().filter(id => id !== 'file-507' && id !== 'file-512').slice(0, 32).map(id => `${id}.txt`))
+    expect(await list('FILE-001')).toEqual(['file-001.txt'])
+    expect(await list('file-000')).toEqual([])
+  })
+
   it.each(['conversation', 'space', 'space-with-primary'])('keeps owned Artifacts and historical inputs available in %s', async (owner) => {
     const fixture = await setup()
     const spaceId = owner === 'conversation' ? null : 'space-1'
@@ -1235,6 +1388,27 @@ describe('composer resource import', () => {
       resourceId: 'hidden',
       source: { ...history.source, branchId: 'hidden-branch' },
     })).rejects.toBeInstanceOf(Error)
+  })
+
+  it('selects references atomically in picker order, reuses identities and publishes only committed additions', async () => {
+    const { root, service } = await setup(openBuddySqliteDatabase)
+    const facts: ComposerResourceChange[] = []
+    service.onDidChange(event => facts.push(event))
+    const item = (resourceId: string, name: string) => ({ resourceId, source: { localPath: join(root, name) } })
+    const select = (...sources: ReturnType<typeof item>[]) => service.selectSources({ draftId: 'draft', sources })
+    await Promise.all(['first', 'second', 'third'].map(name => writeFile(join(root, name), name)))
+    const first = item('first-id', 'first')
+    const second = item('second-id', 'second')
+    const third = item('third-id', 'third')
+    const selected = await select(second, first, item('repeated-id', 'second'))
+    expect(selected.map(resource => resource.resourceId)).toEqual(['second-id', 'first-id', 'second-id'])
+    expect(facts).toMatchObject([{ reason: 'selection', resources: [{ resourceId: 'second-id' }, { resourceId: 'first-id' }] }])
+    expect((await select(item('another-id', 'first'), second)).map(resource => resource.resourceId)).toEqual(['first-id', 'second-id'])
+    await expect(select(third, item('first-id', 'second'))).rejects.toThrow('Resource identity conflict')
+    await expect(select(third, item('missing-id', 'absent'))).rejects.toThrow()
+    await expect(select(...Array.from({ length: BUDDY_ATTACHMENT_COUNT_LIMIT + 1 }, (_, i) => item(String(i), 'third')))).rejects.toThrow()
+    expect(service.list('draft').map(resource => resource.resourceId).sort()).toEqual(['first-id', 'second-id'])
+    expect(facts).toHaveLength(1)
   })
 
   it('keeps Space text references live, preserves metadata at send, and migrates legacy draft tokens', async () => {
@@ -1640,7 +1814,17 @@ describe('composer resource import', () => {
       now: new Date().toISOString(),
       scope: { kind: 'global' },
     })
+    const recovery: ComposerResourceChange[] = []
+    service.onDidChange(event => recovery.push(event))
     service.recoverInterruptedImports([unavailable!.attachmentId])
+    service.recoverInterruptedImports([unavailable!.attachmentId])
+    expect(recovery).toMatchObject([{
+      reason: 'recovery',
+      resources: [
+        { draftId: 'draft-1', resourceId: 'interrupted', state: 'failed', kind: 'changed' },
+        { draftId: 'draft-1', resourceId: 'unavailable', state: 'failed', kind: 'changed' },
+      ],
+    }])
     expect(service.list('draft-1')).toEqual(expect.arrayContaining([
       retained,
       orphan,

@@ -353,6 +353,7 @@ export class BrowserAdapterServer {
       }
       return {
         actionKind: result.actionKind,
+        receipt: result.receipt,
         ...(result.outcome && { outcome: result.outcome }),
         kind: 'action',
         observation,
@@ -443,9 +444,24 @@ function requireBoundState(
 }
 
 function requiresBuddyApproval(action: BrowserAction): boolean {
-  return action.kind === 'click'
-    || action.kind === 'fillPassword'
-    || (action.kind === 'press' && (action.key === 'Enter' || action.key === 'Space'))
+  switch (action.kind) {
+    case 'back':
+    case 'forward':
+    case 'reload':
+    case 'stop':
+    case 'navigate':
+    case 'scroll':
+    case 'wait':
+    case 'hover':
+    case 'fill':
+    case 'type':
+    case 'select':
+      return false
+    case 'press':
+      return !!action.modifiers || action.key === 'Enter' || action.key === 'Space'
+    default:
+      return true
+  }
 }
 
 function hashToken(token: string): string {

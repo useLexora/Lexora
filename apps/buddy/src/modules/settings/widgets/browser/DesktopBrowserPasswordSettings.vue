@@ -25,6 +25,12 @@ const saved = shallowRef<SavedAccount[]>([])
 const matches = (text: string) => text.toLowerCase().includes(query.value.trim().toLowerCase())
 const visible = computed(() => saved.value.filter(item => matches(item.origin) || matches(item.username)))
 const refresh = shallowRef(0)
+watch(open, (show, _, cleanup) => {
+  if (!show)
+    return
+  cleanup(props.api.onAutofillChanged(() => refresh.value++))
+  refresh.value++
+})
 watch(() => route?.query, (value) => {
   if (value?.passwords !== '1')
     return
@@ -36,8 +42,6 @@ watch(refresh, async (_, __, cleanup) => {
   let current = true
   cleanup(() => current = false)
   loading.value = true
-  settings.value = undefined
-  saved.value = []
   try {
     const [data, entries] = await Promise.all([props.api.settings(), props.api.list()])
     if (current) {
@@ -46,8 +50,10 @@ watch(refresh, async (_, __, cleanup) => {
     }
   }
   catch {
-    if (current)
+    if (current) {
       settings.value = undefined
+      saved.value = []
+    }
   }
   finally {
     if (current)
@@ -60,13 +66,16 @@ function close() {
   edit.value = undefined
   query.value = ''
 }
-async function update(enabled: boolean) {
+async function update(change: { action: 'enable', enabled: boolean } | { action: 'revoke', id: string }) {
   busy.value = true
   try {
-    const result = await props.api.change({ action: 'enable', enabled })
+    const result = await props.api.change(change)
     if (result !== 'ok')
       message.error(t('desktop.browser.pwError'))
-    refresh.value++
+    else if (change.action === 'revoke')
+      message.success(t('desktop.context.browserAuthStopped'))
+    else
+      refresh.value++
   }
   catch {
     message.error(t('desktop.browser.pwError'))
@@ -90,7 +99,7 @@ async function update(enabled: boolean) {
       </DesktopSettingRow>
       <template v-else>
         <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.pwAsk')" toggle>
-          <NSwitch v-bind="controlAttrs" :round="false" :value="settings.enabled" :disabled="busy" @update:value="update" />
+          <NSwitch v-bind="controlAttrs" :round="false" :value="settings.enabled" :disabled="busy" @update:value="enabled => update({ action: 'enable', enabled })" />
         </DesktopSettingRow>
         <DesktopSettingRow :label="t('desktop.browser.pwSaved')" :description="t('desktop.browser.pwDevice')" toggle>
           <NButton data-testid="browser-password-manage" :disabled="busy" @click="open = true">
@@ -107,19 +116,27 @@ async function update(enabled: boolean) {
           {{ t(loading ? 'desktop.browser.calculating' : 'desktop.browser.pwUnavailable') }}
         </p>
         <template v-else>
+          <span v-if="visible.some(item => settings?.authorized?.includes(item.id))" class="text-muted">
+            {{ t('desktop.context.browserAuthStopHint') }}
+          </span>
           <NScrollbar style="max-height: 45vh" content-class="grid gap-3 pr-2">
             <span v-if="!visible.length" class="text-muted">{{ t('desktop.browser.pwEmpty') }}</span>
             <div v-for="item in visible" :key="item.id" class="flex min-w-0 flex-wrap items-center gap-2">
-              <div class="grid min-w-0 flex-1 break-all">
+              <div class="grid min-w-0 flex-[1_1_10rem] break-all">
                 <bdi>{{ item.origin }}</bdi>
                 <bdi class="text-muted">{{ item.username }}</bdi>
               </div>
-              <NButton size="small" @click="edit = { mode: 'edit', account: item }">
-                {{ t('desktop.browser.pwEdit') }}
-              </NButton>
-              <NButton size="small" @click="edit = { mode: 'remove', account: item }">
-                {{ t('desktop.browser.pwDelete') }}
-              </NButton>
+              <div class="ml-auto flex flex-wrap justify-end gap-2">
+                <NButton v-if="settings.authorized?.includes(item.id)" :disabled="busy" size="small" data-testid="browser-password-revoke" @click="update({ action: 'revoke', id: item.id })">
+                  {{ t('desktop.context.browserAuthRevoke') }}
+                </NButton>
+                <NButton size="small" :disabled="busy" @click="edit = { mode: 'edit', account: item }">
+                  {{ t('desktop.browser.pwEdit') }}
+                </NButton>
+                <NButton size="small" :disabled="busy" @click="edit = { mode: 'remove', account: item }">
+                  {{ t('desktop.browser.pwDelete') }}
+                </NButton>
+              </div>
             </div>
           </NScrollbar>
           <div class="flex flex-wrap justify-end gap-2">

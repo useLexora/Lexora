@@ -99,7 +99,7 @@ function fixture() {
   const begin = () => channels.get(DESKTOP_IPC_CHANNELS.contentWindowBeginDragPreview)!(event, { width: 720, height: 540, grabX: 100, grabY: 12 }, 'task') as { ticket: string, previewName: string }
   const update = (ticket: string, point: { x: number, y: number } | null, docked = false) => channels.get(DESKTOP_IPC_CHANNELS.contentWindowUpdateDragPreview)!(event, ticket, point, docked)
   const end = (ticket: string, point?: { x: number, y: number }) => channels.get(DESKTOP_IPC_CHANNELS.contentWindowEndDragPreview)!(event, ticket, point)
-  const child = (kind: 'context' | 'task') => {
+  const child = (kind: 'context' | 'task' | 'terminal') => {
     const name = reserve(event, kind) as string
     open(name).createWindow!({})
     return { name, window: PreviewWindow.created.at(-1)! }
@@ -375,5 +375,16 @@ describe('workbench content window admission', () => {
     expect(options({ x: 800, y: 700, width: 1400, height: 700 })).toMatchObject({ x: 520, y: 380, width: 1400, height: 700 })
     expect(options({ width: 4000, height: 2500 })).toMatchObject({ width: workArea.width, height: workArea.height })
     expect(options({ width: 800, height: 600 })).toMatchObject({ frame: false })
+  })
+
+  it('admits terminal content windows with strict isolation from extension context windows', () => {
+    const f = fixture()
+    bindExtensionViewNavigation(f.desktop, url => url === session.url)
+    const { name, window } = f.child('terminal')
+    expect(resolveContextContentWindow(f.desktop, name)).toBeNull()
+    window.webContents.mainFrame.frames = [{ url: session.url }]
+    expect(resolveExtensionViewFrame(f.desktop, session.url)).toBeNull()
+    const defaultBounds = f.open(f.reserve(f.event, 'terminal')).overrideBrowserWindowOptions
+    expect(defaultBounds).toMatchObject({ width: 860, height: 560 })
   })
 })

@@ -5,7 +5,7 @@ import { productAttentionSchema } from '../../../shared/productProtocol/attentio
 import { ProductProtocolError } from '../../../shared/productProtocol/errors'
 import { PRODUCT_LIMITS, productByteLength } from '../../../shared/productProtocol/limits'
 import { decodeProductCursor, encodeProductCursor, PRODUCT_INTEGER_MAX } from '../../../shared/productProtocol/scalars'
-import { searchableText } from './ProductHistorySearch'
+import { searchableText } from '../conversations/publicMessageText'
 import { productQueryRevision } from './ProductQueryRevisions'
 
 type Kind = ProductAttentionItem['kind']

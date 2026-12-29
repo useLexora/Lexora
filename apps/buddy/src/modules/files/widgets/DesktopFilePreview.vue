@@ -24,6 +24,7 @@ import { spaceFileImageResolver, taskFileImageResolver } from '../model/document
 import { fileOpeningHandler } from '../model/fileOpeningHandlers'
 import { useFileOpening } from '../state/fileOpeningContext'
 import { filePreviewRenderer } from './filePreviewRenderers'
+import { useFileReadingPosition } from './useFileReadingPosition'
 
 const props = withDefaults(defineProps<{ view: WorkbenchView, files: LocalChatApi['spaces'], taskFiles?: LocalChatApi['taskFiles'], language: 'zh-CN' | 'en-US', writeClipboardText: (text: string) => Promise<void>, toolbarTarget?: HTMLElement | null, visible?: boolean }>(), { visible: true })
 const emit = defineEmits<{ openLink: [document: SpaceFileTarget | TaskFileTarget, href: string] }>()
@@ -89,6 +90,7 @@ watch([identity, attempt], async (_, __, onCleanup) => {
   }
 }, { immediate: true })
 const document = useTemplateRef<InstanceType<typeof DesktopDocumentContent>>('document')
+const { readingPosition, saveReadingPosition } = useFileReadingPosition(() => props.view)
 useResourceQuoteReveal({
   viewId: () => props.view.id,
   identity: () => identity.value,
@@ -135,9 +137,9 @@ function captureResource() {
     </p>
     <DesktopDocumentContent
       v-else
-      ref="document" :mode="mode" :name="view.title" :text="preview?.text" :image-url="preview?.imageUrl" :media-kind="preview?.kind === 'audio' || preview?.kind === 'video' ? preview.kind : null" :media-url="preview?.mediaUrl" :resolve-image="imageResolver" :visible="visible" :wrap="view.state.wrap !== false" :language="language" :write-clipboard-text="writeClipboardText"
+      ref="document" :mode="mode" :position="readingPosition" :name="String(view.resource.data.path ?? view.title)" :text="preview?.text" :image-url="preview?.imageUrl" :media-kind="preview?.kind === 'audio' || preview?.kind === 'video' ? preview.kind : null" :media-url="preview?.mediaUrl" :resolve-image="imageResolver" :visible="visible" :wrap="view.state.wrap !== false" :language="language" :write-clipboard-text="writeClipboardText"
       :quote-source="selection.enabled ? quoteSource : undefined" :prepare-quote="selection.prepare" @preview-error="failed = true" @scroll.capture="selection.close"
-      @open-link="openLink"
+      @position="saveReadingPosition" @open-link="openLink"
     >
       <template v-if="previewRenderer" #preview>
         <component :is="previewRenderer.component" v-bind="previewRenderer.props" @error="failed = true" />

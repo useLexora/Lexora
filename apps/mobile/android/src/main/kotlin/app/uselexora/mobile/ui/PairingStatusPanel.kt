@@ -17,6 +17,15 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun PairingStatusPanel(state: MobileUiState, action: (MobileAction) -> Unit) {
     val phase = state.pairingPhase ?: return
+    if (phase == "incompatible" || phase == "syncing" && state.connectionFailure?.code == "PROTOCOL_INCOMPATIBLE") {
+        val close = { action(MobileAction.ClosePairing) }
+        SkinnedAlertDialog(onDismissRequest = close, title = mobileText(R.string.update_incompatible), icon = Icons.Outlined.ErrorOutline,
+            confirmLabel = mobileText(R.string.review_close), onConfirm = close) {
+            Text(mobileText(R.string.update_incompatible_help))
+            Text(mobileText(R.string.update_service_steps))
+        }
+        return
+    }
     val ready = phase == "ready"
     val connectionFailure = state.connectionFailure.takeIf { phase == "syncing" && !state.connected }
     val failure = when (phase) {

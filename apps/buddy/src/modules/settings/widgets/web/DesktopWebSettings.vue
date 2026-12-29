@@ -21,8 +21,10 @@ const { t } = useBuddyI18n(() => props.language)
     <template v-if="snapshot">
       <DesktopWebSearchSettings
         :sources="searchSources"
+        :search-model="snapshot.settings.searchModel"
         :disabled="busy"
         :language="language"
+        @select-model="setSearchModel"
         @toggle="setSearchEnabled"
         @reorder="reorderSearch"
       />

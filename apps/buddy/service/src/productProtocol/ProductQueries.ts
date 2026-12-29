@@ -7,6 +7,7 @@ import type { ProductRequestHandler } from './ProductConnection'
 import { createHash } from 'node:crypto'
 import { hostname, platform } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
+import { historySearchInputSchema } from '../../../shared/conversation/historySearchApi'
 import { productActivityStepTargetSchema, productReadActivityStepDetailInputSchema } from '../../../shared/productProtocol/activityStepDetail'
 import { ProductProtocolError } from '../../../shared/productProtocol/errors'
 import { PRODUCT_LIMITS, productByteLength } from '../../../shared/productProtocol/limits'
@@ -15,9 +16,9 @@ import { PRODUCT_QUERY_METHODS, productAttentionListInputSchema, productWorkbenc
 import { decodeProductCursor, encodeProductCursor, encodeProductRevision } from '../../../shared/productProtocol/scalars'
 import { parseProductTopic } from '../../../shared/productProtocol/topics'
 import { productActivityStepsInputSchema, productTurnWindowInputSchema } from '../../../shared/productProtocol/turns'
+import { searchHistory } from '../conversations/searchHistory'
 import { ConversationCommandRepository } from '../storage/ConversationCommandRepository'
 import { listBranchVersions } from '../storage/conversationHistoryRepository'
-import { createConversationRepository } from '../storage/conversationRepository'
 import { createTaskMarkRepository } from '../storage/taskMarkRepository'
 import { assertCommittedRead, withTransaction } from '../storage/transaction'
 import { readActivityImage, readActivityStepDetail } from './ProductActivityStepDetail'
@@ -187,7 +188,7 @@ export class ProductQueries {
     const handlers: Partial<Record<ProductMethod, ProductRequestHandler>> = {}
     for (const method of Object.keys(PRODUCT_QUERY_METHODS).filter(method => !method.startsWith('providers.') && method !== 'conversations.listArchived' && method !== 'conversations.getArchivePolicy' && method !== 'conversations.getQueueControls') as (keyof typeof PRODUCT_QUERY_METHODS)[]) {
       handlers[method] = { handle: (input, context) => {
-        if (method === 'conversations.search' && (input as { scope: string }).scope === 'archived' && context.role !== 'owner')
+        if ((method === 'conversations.search' || method === 'conversations.searchHistory') && (input as { scope: string }).scope === 'archived' && context.role !== 'owner')
           throw new ProductProtocolError('NOT_AUTHORIZED')
         assertCommittedRead(this.#database)
         return withTransaction(this.#database, () => this.#read(method, input as Record<string, unknown>))
@@ -204,6 +205,7 @@ export class ProductQueries {
       case 'service.info': return { name: hostname() || 'Lexora' }
       case 'buddies.list': return new ProductBuddyDirectory(this.#database, this.#instance).list(input)
       case 'conversations.listMembers': return new ProductBuddyDirectory(this.#database, this.#instance).members(input)
+      case 'conversations.searchHistory': return searchHistory(this.#database, historySearchInputSchema.parse(input), this.#instance)
       case 'conversations.search': return new ProductHistorySearch(this.#database, this.#instance, this.views).search(input)
       case 'conversations.readActivityImage': return readActivityImage(this.#database, this.turns, productActivityStepTargetSchema.parse(input))
       case 'conversations.readActivityStepDetail': return readActivityStepDetail(this.#database, this.turns, productReadActivityStepDetailInputSchema.parse(input))
@@ -321,7 +323,7 @@ export class ProductQueries {
   }
 
   turnMessage(conversationId: string, branchId: string, id: string, runId?: string) {
-    const message = createConversationRepository(this.#database).findMessageById(id)
+    const message = this.views.history.findMessageById(id)
     if (!message || message.conversationId !== conversationId || (message.role !== 'user' && message.role !== 'assistant'))
       return null
     const binding = this.turns.binding({ conversationId, branchId, runId: message.runId ?? runId, messageId: message.id })
@@ -382,8 +384,7 @@ export class ProductQueries {
     const conversationId = String(input.conversationId)
     const branchId = String(input.branchId)
     const messageId = String(input.messageId)
-    const conversations = createConversationRepository(this.#database)
-    const message = conversations.findMessageById(messageId)
+    const message = this.views.history.findMessageById(messageId)
     if (!message || message.conversationId !== conversationId || (message.runId && !this.readRun(message.runId)))
       throw new ProductProtocolError('OBJECT_DELETED')
     let page
@@ -395,14 +396,13 @@ export class ProductQueries {
         throw error
       throw new ProductProtocolError('OBJECT_DELETED')
     }
-    const latest = conversations.listMessagePage(conversationId, branchId, { limit: 1 })
+    const latest = this.views.history.listMessagePage(conversationId, branchId, { limit: 1 })
     return { ...page, conversationId, branchId, anchorMessageId: messageId, hasLater: latest.items[0]?.id !== messageId }
   }
 
   #messagePage(input: Record<string, unknown>, anchor?: MessageRecord) {
     const conversationId = String(input.conversationId)
     const branchId = String(input.branchId)
-    const conversations = createConversationRepository(this.#database)
     if (!this.task(conversationId) || !this.#database.prepare('SELECT 1 FROM conversation_branches WHERE id = ? AND conversation_id = ?').get(branchId, conversationId))
       throw new ProductProtocolError('OBJECT_DELETED')
     const revision = productQueryRevision(this.#database, 'conversations.listMessages', input)
@@ -419,7 +419,7 @@ export class ProductQueries {
       }
       catch { throw new ProductProtocolError('CURSOR_EXPIRED') }
     }
-    const source = conversations.listMessagePage(conversationId, branchId, { limit: Number(input.limit) - (anchor ? 1 : 0), beforeMessageId: anchor?.id ?? beforeMessageId })
+    const source = this.views.history.listMessagePage(conversationId, branchId, { limit: Number(input.limit) - (anchor ? 1 : 0), beforeMessageId: anchor?.id ?? beforeMessageId })
     if (anchor)
       source.items.push(anchor)
     const items: ReturnType<ProductReadViews['message']>[] = []

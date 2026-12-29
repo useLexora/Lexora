@@ -1,9 +1,15 @@
 <script setup lang="ts">
+import type { HistorySearchHit } from '@buddy-shared/conversation/historySearchApi'
 import type { TaskIndex } from '../../contracts'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopTaskIndex from '../task-index/DesktopTaskIndex.vue'
 
-defineProps<{ activeTaskId: string | null, pendingTaskIds?: readonly string[], index: TaskIndex }>()
+defineProps<{
+  activeTaskId: string | null
+  pendingTaskIds?: readonly string[]
+  index: TaskIndex
+  openSearchHit: (hit: HistorySearchHit, query: string) => Promise<boolean>
+}>()
 const emit = defineEmits<{ openTask: [id: string], newTask: [spaceId?: string | null] }>()
 const { language, appSidebarCollapsed } = useDesktopUi()
 </script>
@@ -18,6 +24,7 @@ const { language, appSidebarCollapsed } = useDesktopUi()
     :pinned-items="index.pinnedItems.value"
     :sidebar="index.sidebar"
     :history="index.history"
+    :open-search-hit="openSearchHit"
     :archive="index.archive"
     :spaces="index.spaces.value"
     :select-space-directory="index.selectSpaceDirectory"

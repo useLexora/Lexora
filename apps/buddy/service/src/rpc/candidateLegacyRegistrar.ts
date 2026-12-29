@@ -18,6 +18,7 @@ const queries = new Set([
   'conversations.listOutline',
   'conversations.listTimeline',
   'conversations.listHistory',
+  'conversations.searchHistory',
   'conversations.getHistoryEntries',
   'taskMarks.list',
   'taskMarks.states',

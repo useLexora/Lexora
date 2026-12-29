@@ -4,9 +4,7 @@ import type { ChangeCaptureService } from '../changes/ChangeCaptureService'
 import type { BuddyRunEvent } from '../events/BuddyRunEvent'
 import type { RunEventAvailability, RunEventReader } from '../events/RunEventPorts'
 import type { RuntimeRequestRegistrar } from '../rpc/runtimeRequest'
-import type {
-  ArtifactRepository,
-} from '../storage/artifactRepository'
+import type { ArtifactRepository } from '../storage/artifactRepository'
 import type { ConversationHistoryRepository } from '../storage/conversationHistoryRepository'
 import type { ConversationIndexRepository } from '../storage/conversationIndexRepository'
 import type { ConversationRepository } from '../storage/conversationRepository'
@@ -14,14 +12,14 @@ import type { ConversationTimelineRepository } from '../storage/conversationTime
 import type { RunInputRepository } from '../storage/runInputRepository'
 import type { RunRepository } from '../storage/runRepository'
 import type { ConversationMetadataService } from './ConversationMetadataService'
+import { randomUUID } from 'node:crypto'
 import { conversationsRpc } from '../../../shared/conversation/conversationApi'
 import { conversationHistoryRpc } from '../../../shared/conversation/conversationHistoryApi'
+import { historySearchRpc } from '../../../shared/conversation/historySearchApi'
 
 import { PRODUCT_LIMITS } from '../../../shared/productProtocol/limits'
 import { toPublicRunEvent } from '../../../shared/runs/publicRunEvent'
-import {
-  withMessageAttachments,
-} from '../attachments/publicAttachment'
+import { withMessageAttachments } from '../attachments/publicAttachment'
 import { RunEventCorruptionError } from '../events/RunEventFailure'
 import { BuddyServiceError, registerRuntimeRequest } from '../rpc/runtimeRequest'
 import { toPublicRun } from '../runs/publicRun'
@@ -36,6 +34,7 @@ import {
 import { projectRunOutputs } from './projectRunOutputs'
 
 import { readTimelineActivities } from './readTimelineActivities'
+import { searchHistory } from './searchHistory'
 import { readTimelineEventSnapshot } from './timelineEventSnapshot'
 
 type ConversationRpcRepository = Pick<
@@ -49,7 +48,7 @@ type ConversationRpcRepository = Pick<
 export interface RegisterConversationRpcOptions {
   database: DatabaseSync
   artifacts: Pick<ArtifactRepository, 'listForConversation'>
-  attachments: Pick<AttachmentService, 'listForConversation'>
+  attachments: Pick<AttachmentService, 'listForConversationByIds'>
   changes: Pick<ChangeCaptureService, 'listSummariesForRuns'>
   conversations: ConversationRpcRepository
   metadata: Pick<ConversationMetadataService, 'rename' | 'setPermissionSettings' | 'setModelSelection' | 'getModelControls' | 'listMembers' | 'addMember' | 'removeMember' | 'setBuddy' | 'moveToSpace' | 'activateBranch'>
@@ -57,7 +56,7 @@ export interface RegisterConversationRpcOptions {
   eventLog: { listForRuns: (runIds: readonly string[]) => BuddyRunEvent[] } & Pick<RunEventReader, 'verifyRun'> & Partial<Pick<RunEventAvailability, 'getRecoveryFailures'>>
   isDeleting: (conversationId: string) => boolean
   rpc: RuntimeRequestRegistrar
-  runInputs: Pick<RunInputRepository, 'findByRunId'>
+  runInputs: Pick<RunInputRepository, 'listReasoningByRunIds'>
   runs: Pick<RunRepository, 'listForTimeline'>
 }
 
@@ -72,6 +71,8 @@ export function registerConversationRpc(options: RegisterConversationRpcOptions)
       ? options.conversations.listRecent(input.limit ?? 100, input.filter)
       : options.conversations.listRecent(input.limit ?? 100)
   }))
+  const searchInstance = randomUUID()
+  disposers.push(registerRuntimeRequest(options.rpc, historySearchRpc, input => searchHistory(options.database, input, searchInstance)))
   disposers.push(registerRuntimeRequest(options.rpc, conversationHistoryRpc.listHistory, input => options.conversations.listHistory(input)))
   disposers.push(registerRuntimeRequest(options.rpc, conversationHistoryRpc.getHistoryEntries, input => options.conversations.getHistoryEntries(input.ids)))
   disposers.push(registerRuntimeRequest(options.rpc, conversationsRpc.get, (input) => {
@@ -132,10 +133,7 @@ export function registerConversationRpc(options: RegisterConversationRpcOptions)
     const page = await readVerifiedHistoryPage(options, readPage, page => page.items.flatMap(item => item.runId ? [item.runId] : []))
     requireActiveConversation(options, input.conversationId)
     return {
-      items: withMessageAttachments(
-        page.items,
-        options.attachments.listForConversation(input.conversationId),
-      ),
+      items: withMessageAttachments(page.items, input.conversationId, options.attachments),
       nextCursor: page.nextBeforeMessageId
         ? createMessagePageCursor({
             beforeMessageId: page.nextBeforeMessageId,
@@ -182,20 +180,27 @@ export function registerConversationRpc(options: RegisterConversationRpcOptions)
       ...page.items.flatMap(item => item.kind === 'message' && item.runId ? [item.runId] : []),
     ], true, input.eventView !== undefined)
     requireActiveConversation(options, input.conversationId)
-    const items = withMessageAttachments(
-      page.items,
-      options.attachments.listForConversation(input.conversationId),
-    )
+    const items = withMessageAttachments(page.items, input.conversationId, options.attachments)
     const runIds = runs.map(run => run.id)
+    const reasoning = options.runInputs.listReasoningByRunIds(runIds)
     const quarantined = new Set(options.eventLog.getRecoveryFailures?.().map(failure => failure.runId))
     const snapshot = input.eventView !== undefined
       ? readTimelineEventSnapshot(options.database, runIds.filter(id => !quarantined.has(id)))
       : null
-    const summarized = new Set(input.eventView === 'reading'
-      ? runs.flatMap(run =>
-          run.status === 'running' || run.status === 'queued' || quarantined.has(run.id) ? [] : [run.id],
-        )
-      : [])
+    const summarized = new Set<string>()
+    const activeSummaries = new Set<string>()
+    if (input.eventView === 'reading') {
+      for (const run of runs) {
+        if (quarantined.has(run.id))
+          continue
+        if (run.status === 'running' || run.status === 'queued') {
+          if (!input.summarizeActive)
+            continue
+          activeSummaries.add(run.id)
+        }
+        summarized.add(run.id)
+      }
+    }
     const runEvents = snapshot ? [] : options.eventLog.listForRuns(runIds)
     return {
       ...(snapshot ? { eventWindows: snapshot.eventWindows.map(window => summarized.has(window.runId) ? { ...window, summarized: true as const } : window) } : {}),
@@ -211,12 +216,12 @@ export function registerConversationRpc(options: RegisterConversationRpcOptions)
         : null,
       outputs: projectRunOutputs(
         snapshot?.outputs ?? runEvents,
-        options.artifacts.listForConversation(input.conversationId),
+        ids => options.artifacts.listForConversation(input.conversationId, ids),
       ),
-      runEvents: snapshot ? readTimelineActivities(options.database, [...summarized]) : runEvents.map(toPublicRunEvent),
+      runEvents: snapshot ? readTimelineActivities(options.database, [...summarized], activeSummaries) : runEvents.map(toPublicRunEvent),
       runs: runs.map(run => toPublicRun(
         quarantined.has(run.id) ? { ...run, errorCode: 'EVENT_LOG_CORRUPTED' } : run,
-        options.runInputs.findByRunId(run.id)?.reasoning ?? null,
+        reasoning.get(run.id) ?? null,
       )),
     }
   }))

@@ -27,8 +27,8 @@ import { readExecutionResult } from './readExecutionResult'
 export interface ExecutionPresentationOptions {
   questions?: Pick<UserQuestionService, 'isWaiting' | 'onDidChange'>
   approvals: Pick<ApprovalRepository, 'hasPending'>
-  conversations: Pick<ConversationRepository, 'findById' | 'listBranches' | 'listVisibleRootIds'>
-  executions: Pick<ExecutionRepository, 'find' | 'listTree' | 'isForwardedPublicInput' | 'waitingRunIds'>
+  conversations: Pick<ConversationRepository, 'findById' | 'hasBranch' | 'listVisibleRootIds'>
+  executions: Pick<ExecutionRepository, 'find' | 'listTree' | 'listChildren' | 'isForwardedPublicInput' | 'waitingRunIds'>
   mailbox: Pick<MailboxRepository, 'find' | 'findQuestion' | 'listQuestions' | 'listInputPage'>
   buddies: Pick<BuddiesService, 'get'>
   coordinator: Pick<ExecutionCoordinator, 'onDidChange' | 'answerQuestion' | 'send' | 'cancel'>
@@ -124,7 +124,7 @@ export class ExecutionPresentationService {
     const record = this.#requireTarget(target)
     const tree = this.#options.executions.listTree(target.rootRunId)
     const events = this.#options.events.listForRuns([target.runId])
-    const artifacts = projectRunOutputs(events, this.#options.artifacts.listForConversation(target.conversationId))
+    const artifacts = projectRunOutputs(events, ids => this.#options.artifacts.listForConversation(target.conversationId, ids))
       .flatMap(output => output.artifacts)
     const caller = tree.find(member => member.run.id === record.run.parentRunId)
     const usage = this.#options.usage.summarizeForRuns([target.runId]).get(target.runId) ?? null
@@ -171,7 +171,7 @@ export class ExecutionPresentationService {
   async cancelChildren(input: ExecutionTarget): Promise<{ cancelledRunIds: string[] }> {
     const target = parse(executionTargetSchema, input)
     this.#requireCancellableTarget(target)
-    const children = this.#options.executions.listTree(target.rootRunId).filter(record => record.run.parentRunId === target.runId && isCancellable(record))
+    const children = this.#options.executions.listChildren(target.rootRunId, target.runId).filter(isCancellable)
     const results = await Promise.all(children.map(async record => await this.#options.coordinator.cancel(record.run.id, 'RUN_CANCELLED', this.#options.stopExecution) ? [record.run.id] : []))
     return { cancelledRunIds: results.flat() }
   }
@@ -220,7 +220,7 @@ export class ExecutionPresentationService {
 
   #visibleRoots(scope: ExecutionScope, rootRunIds?: string[]): string[] {
     const conversation = this.#options.conversations.findById(scope.conversationId)
-    if (!conversation || conversation.deletedAt || !this.#options.conversations.listBranches(scope.conversationId).some(branch => branch.id === scope.branchId))
+    if (!conversation || conversation.deletedAt || !this.#options.conversations.hasBranch(scope.conversationId, scope.branchId))
       throw new BuddyServiceError('VALIDATION_FAILED')
     return this.#options.conversations.listVisibleRootIds(scope.conversationId, scope.branchId, rootRunIds)
   }

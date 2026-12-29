@@ -10,7 +10,12 @@ import { contentWindows } from './contentWindows'
 
 const props = defineProps<{ language: string, platform?: string }>()
 const { t } = useBuddyI18n(() => props.language)
-const hosts = computed<readonly ContentDragWindow[]>(() => [{ id: 'main', kind: 'main', window }, ...contentWindows.windows.value])
+const hosts = computed<readonly ContentDragWindow[]>(() => [
+  { id: 'main', kind: 'main', window },
+  ...contentWindows.windows.value.flatMap(entry => entry.kind === 'task' || entry.kind === 'context'
+    ? [{ id: entry.id, kind: entry.kind, nativeName: entry.nativeName, window: entry.window }]
+    : []),
+])
 const active = contentWindowDrag.session
 const destinations = computed(() => hosts.value.filter((host) => {
   const session = active.value

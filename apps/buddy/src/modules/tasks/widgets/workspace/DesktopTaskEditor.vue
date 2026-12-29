@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ConversationSearchScope } from '../task-index/useTaskHistorySearch'
 import type { ChatReadingPositions } from '../transcript/chatMessageViewport'
 import { PlugDisconnected20Regular } from '@vicons/fluent'
 import { NButton } from 'naive-ui'
@@ -34,14 +35,14 @@ import DesktopTaskPartners from './DesktopTaskPartners.vue'
 import DesktopTaskStatusButton from './DesktopTaskStatusButton.vue'
 import { useLinuxWorkspaceConnection } from './useLinuxWorkspaceConnection'
 
-const props = withDefaults(defineProps<{ readingPositions?: ChatReadingPositions, active?: boolean, viewId?: string }>(), { active: true })
-const emit = defineEmits<{ ready: [] }>()
+const props = withDefaults(defineProps<{ readingPositions?: ChatReadingPositions, active?: boolean, viewId?: string, searchRequest?: { viewId: string } | null }>(), { active: true })
+const emit = defineEmits<{ ready: [], closeSearch: [] }>()
 const router = useRouter()
 const {
   resources: contextActions,
   clipboard,
   tasks,
-  notificationTargetMessageId,
+  notificationTarget,
   resultIntent,
   unseenAutomationRuns,
   startTask: navigateDraft,
@@ -103,8 +104,21 @@ const unreadRunsOnBranch = computed(() => {
   return new Set(ids ? workspace.transcript.runs.value.filter(run => ids.has(run.id) && run.branchId === chatSession.activeBranchId.value).map(run => run.id) : [])
 })
 const taskResultIntent = computed(() => resultIntent.value?.conversationId === activeTaskId.value ? resultIntent.value : null)
-watch([notificationTargetMessageId, () => taskResultIntent.value?.location], ([messageId, location]) => {
-  if (messageId || (location && location.branchId === chatSession.activeBranchId.value && (!location.viewId || location.viewId === props.viewId)))
+const archiveScope = computed(() => tasks.session.activeTask.value?.archivedAt ? 'archived' : 'active')
+const searchScope = computed<ConversationSearchScope | undefined>(() => {
+  const conversationId = chatSession.activeConversationId.value
+  const branchId = chatSession.activeBranchId.value
+  if (!props.active || viewMode.value !== 'chat' || !conversationId || !branchId)
+    return undefined
+  return { conversationId, branchId, scope: archiveScope.value }
+})
+const find = computed(() => props.searchRequest && searchScope.value ? { scope: searchScope.value, search: tasks.index.history.search } : undefined)
+watch([searchScope, notificationTarget, taskResultIntent], ([scope, target, intent], [previous]) => {
+  if (props.searchRequest && (previous !== scope || target || intent))
+    emit('closeSearch')
+})
+watch([notificationTarget, () => taskResultIntent.value?.location], ([target, location]) => {
+  if (target || (location && location.branchId === chatSession.activeBranchId.value && (!location.viewId || location.viewId === props.viewId)))
     viewMode.value = 'chat'
 }, { flush: 'sync', immediate: true })
 useProvideChatContent({
@@ -170,10 +184,12 @@ useProvideChatContent({
       :view-mode="viewMode"
       :unseen-run-ids="unreadRunsOnBranch"
       :result-intent="taskResultIntent"
-      :reveal-message-id="notificationTargetMessageId"
+      :reveal-target="notificationTarget"
+      :find="find"
       :workspace="workspace"
       :workspace-unavailable="!!connectionError || checking"
       :check-workspace="binding ? checkWorkspace : undefined"
+      @close-search="emit('closeSearch')"
       @ready="emit('ready')"
       @show-canvas="viewMode = 'canvas'"
       @open-settings="router.push(desktopRouteLocations.settings($event))"

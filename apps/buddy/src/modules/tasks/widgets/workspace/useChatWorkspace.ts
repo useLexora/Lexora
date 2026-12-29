@@ -14,14 +14,17 @@ export function useChatWorkspace(
   const session = computed(() => workspace.value.session)
   const status = computed(() => workspace.value.status)
   const transcript = computed(() => workspace.value.transcript)
-  const revealMessageId = computed(() => props.revealMessageId)
   const isEmpty = computed(() => session.value.activeConversationId.value === null)
   const welcomeVariant = shallowRef(selectDesktopChatWelcomeVariant(workspace.value.welcomePreference.value, workspace.value.welcomeItems.value))
+  const isLoading = computed(() => status.value.isLoading.value)
+  const contentUnavailable = computed(() => isLoading.value || status.value.conversationLoadFailed.value)
   const viewport = useChatViewport({
     readingPositions: props.readingPositions,
     activeBranchId: computed(() => session.value.activeBranchId.value),
     activeConversationId: computed(() => session.value.activeConversationId.value),
-    revealMessageId,
+    revealMessageId: computed(() => props.revealTarget?.messageId ?? null),
+    get onRevealed() { return props.revealTarget?.onRevealed },
+    get searchQuery() { return props.revealTarget?.searchQuery },
     resultIntent: computed(() => {
       const intent = props.resultIntent
       const location = intent?.location
@@ -31,7 +34,7 @@ export function useChatWorkspace(
         : null
     }),
     hasOlderMessages: computed(() => transcript.value.hasOlderMessages.value),
-    isLoading: computed(() => status.value.isLoading.value),
+    isLoading: contentUnavailable,
     isLoadingOlderMessages: computed(() => transcript.value.isLoadingOlderMessages.value),
     list: messageList,
     loadOlderMessages: () => transcript.value.loadOlderMessages(),
@@ -69,7 +72,6 @@ export function useChatWorkspace(
     }
   })
 
-  const isLoading = computed(() => status.value.isLoading.value)
   const language = computed(() => workspace.value.language.value)
   const transcriptBindings = computed(() => {
     const currentSession = session.value
@@ -102,5 +104,5 @@ export function useChatWorkspace(
     }
   })
 
-  return { isEmpty, isLoading, language, regenerateAssistant, transcriptBindings, viewport, welcomeVariant }
+  return { contentUnavailable, isEmpty, isLoading, language, regenerateAssistant, transcriptBindings, viewport, welcomeVariant }
 }

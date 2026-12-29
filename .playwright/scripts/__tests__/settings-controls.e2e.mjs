@@ -1,5 +1,41 @@
 import { expect, test, useSyntheticCredentialStorage } from '../fixtures/electron.mjs'
 
+test('model snapshot sync applies immediately, keeps manual actions and persists the opt-out', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('model-snapshot')
+  async function openModels() {
+    const { page } = await instance.launch()
+    await page.locator('.desktop-app-sidebar').getByRole('button', { name: '设置', exact: true }).click()
+    await page.locator('.desktop-settings-sidebar').getByRole('link', { name: '模型服务', exact: true }).click()
+    const toggle = page.getByRole('switch', { name: '每日自动同步' })
+    await expect(toggle).toBeEnabled()
+    return { page, toggle }
+  }
+  const { page, toggle } = await openModels()
+  const section = page.locator('.desktop-models-settings__snapshot-section')
+  const snapshot = page => page.evaluate(() => window.lexoraDesktop.localChat.providers.getModelSnapshot())
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await expect(section.getByRole('link', { name: 'Models.dev' })).toBeVisible()
+  expect(await snapshot(page)).toMatchObject({ lastAttemptAt: null, source: 'builtin' })
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await expect.poll(async () => (await snapshot(page)).lastAttemptAt).not.toBeNull()
+  await expect(section.getByRole('status')).toHaveText(/上次同步于|同步失败/, { timeout: 25000 })
+  await section.screenshot({ path: testInfo.outputPath('model-snapshot.png') })
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await instance.stop()
+  const cold = await openModels()
+  await expect(cold.toggle).toHaveAttribute('aria-checked', 'false')
+  expect((await snapshot(cold.page)).lastAttemptAt).toBeNull()
+  await cold.page.getByRole('button', { name: '模型快照更多操作' }).click()
+  await expect(cold.page.getByRole('menuitem', { name: '立即同步' })).toBeEnabled()
+  await expect(cold.page.getByRole('menuitem', { name: '打开目录' })).toBeVisible()
+  await cold.page.screenshot({ path: testInfo.outputPath('model-snapshot-actions.png') })
+  await cold.page.getByRole('menuitem', { name: '立即同步' }).click()
+  await expect.poll(async () => (await snapshot(cold.page)).lastAttemptAt).not.toBeNull()
+  await expect(cold.toggle).toHaveAttribute('aria-checked', 'false')
+})
+
 test('browser controls block concurrent saves until the current change is committed', async ({ buddy }) => {
   const instance = await buddy.createInstance('settings-controls')
   const desktop = await instance.launch()

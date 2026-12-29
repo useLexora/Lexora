@@ -7,7 +7,7 @@ import type { ChatWorkspaceEmits, ChatWorkspaceProps } from './typing'
 import { isBuddyMessageQuote, readBuddyUserMessageContent } from '@buddy-shared/conversation/buddyUserContent'
 import { conversationTreePreview } from '@buddy-shared/conversation/conversationTreePreview'
 import { useElementSize, useEventListener } from '@vueuse/core'
-import { computed, defineAsyncComponent, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopRuntimePane from '@/platform/runtime/DesktopRuntimePane.vue'
 import WorkbenchSlot from '@/shared/ui/contributions/WorkbenchSlot.vue'
@@ -27,7 +27,6 @@ import { provideChatBuddyIdentity } from '../transcript/chatBuddyIdentity'
 import DesktopChatTranscript from '../transcript/DesktopChatTranscript.vue'
 import DesktopChatWelcome from '../welcome/DesktopChatWelcome.vue'
 import DesktopWelcomeCompanion from '../welcome/DesktopWelcomeCompanion.vue'
-import { onChatFindRequest } from './chatFindRequest'
 import DesktopChatFindBar from './DesktopChatFindBar.vue'
 import DesktopChatPageFrame from './DesktopChatPageFrame.vue'
 import DesktopDraftRestorationNotice from './DesktopDraftRestorationNotice.vue'
@@ -35,7 +34,6 @@ import DesktopFollowupContext from './DesktopFollowupContext.vue'
 import DesktopTaskComposer from './DesktopTaskComposer.vue'
 import DesktopTaskInteractions from './DesktopTaskInteractions.vue'
 import DesktopTaskNotices from './DesktopTaskNotices.vue'
-import { useChatTranscriptFind } from './useChatTranscriptFind'
 import { useChatWorkspace } from './useChatWorkspace'
 
 const props = withDefaults(defineProps<ChatWorkspaceProps & { paneHeight: number }>(), { active: true })
@@ -128,27 +126,9 @@ watch(() => props.viewMode, (value) => {
   else nodeDetail.close()
 }, { immediate: true })
 const messageList = useTemplateRef<BuddyChatMessageListHandle>('messageList')
-const { isEmpty, isLoading, language, regenerateAssistant, transcriptBindings, viewport, welcomeVariant } = useChatWorkspace(props, messageList)
-const findBar = useTemplateRef<InstanceType<typeof DesktopChatFindBar>>('findBar')
-const transcriptFind = useChatTranscriptFind(
-  computed(() => props.workspace.transcript.timelineItems.value),
-  messageId => viewport.revealOutlineMessage(messageId),
-)
-const findActiveMessageId = computed(() => transcriptFind.opened.value
-  ? transcriptFind.matches.value[transcriptFind.activeIndex.value]?.messageId ?? null
-  : null)
-onScopeDispose(onChatFindRequest(() => {
-  if (!props.active || props.viewMode === 'canvas' || isLoading.value || isEmpty.value)
-    return
-  transcriptFind.open()
-  void nextTick(() => findBar.value?.focus())
-}))
-watch(() => [props.active, props.viewMode, isEmpty.value] as const, ([active, mode, empty]) => {
-  if (!active || mode === 'canvas' || empty)
-    transcriptFind.close()
-})
-watch([pageRef, isLoading], ([element, loading], _, cleanup) => {
-  if (!element || loading)
+const { contentUnavailable, isEmpty, isLoading, language, regenerateAssistant, transcriptBindings, viewport, welcomeVariant } = useChatWorkspace(props, messageList)
+watch([pageRef, contentUnavailable], ([element, unavailable], _, cleanup) => {
+  if (!element || unavailable)
     return
   let cancelled = false
   cleanup(() => cancelled = true)
@@ -164,7 +144,7 @@ useTaskResultRead({
   unseenRunIds: computed(() => props.unseenRunIds),
   conversationId: computed(() => props.workspace.session.activeConversationId.value),
   marks: () => props.workspace.marks,
-  disabled: computed(() => !props.active || isLoading.value || (!!props.resultIntent && props.viewMode === 'canvas')
+  disabled: computed(() => !props.active || contentUnavailable.value || (!!props.resultIntent && props.viewMode === 'canvas')
     || (!!props.resultIntent?.location?.viewId && props.resultIntent.location.viewId !== props.viewId)
     || (props.viewMode !== 'canvas' && (viewport.isPositioning.value || viewport.isRestoringPosition.value))
     || props.workspace.status.isClosing.value || props.workspace.status.runtimeState.value.status !== 'ready'),
@@ -221,7 +201,7 @@ const selectionReferences = useSelectionReferences()
 const selectionQuote = useResourceSelectionQuote({
   viewId: () => props.viewId ?? '',
   ownerKey: () => quoteOwnerKey.value,
-  visible: () => props.active && !isLoading.value && !!props.viewId,
+  visible: () => props.active && !contentUnavailable.value && !!props.viewId,
   language: () => language.value,
   deliver: (request, targetId) => {
     if (targetId !== props.viewId || !isBuddyMessageQuote(request.quote))
@@ -239,7 +219,7 @@ const selectionQuote = useResourceSelectionQuote({
 })
 useEventListener(pageRef, 'contextmenu', (event: MouseEvent) => {
   selectionQuote.close()
-  if (!pageRef.value || !props.viewId || isLoading.value || !selectionReferences?.targets().length)
+  if (!pageRef.value || !props.viewId || contentUnavailable.value || !selectionReferences?.targets().length)
     return
   const selection = pageRef.value.ownerDocument.getSelection()
   const selected = readChatQuoteSelection(pageRef.value, selection)
@@ -346,20 +326,18 @@ function openDetailChanges(id: string) {
 </script>
 
 <template>
-  <DesktopRuntimePane :loading="isLoading" :language="language" :animate="false">
+  <DesktopRuntimePane
+    :loading="isLoading"
+    :failed="workspace.status.conversationLoadFailed.value"
+    :language="language"
+    :animate="false"
+    @retry="workspace.status.retryConversation"
+  >
     <DesktopChatPageFrame ref="page" :class="{ 'is-loading': isLoading, 'is-empty': isEmpty && viewMode !== 'canvas', 'has-node-detail': detailVisible, 'is-foreign-detail': foreignDetail, 'is-canvas-floating-dock': canvasFloatingDock, 'is-detail-only': detailVisible && !dockVisible, 'is-resizing-detail': detailResize.dragging.value }" :style="detailVisible ? { '--conversation-detail-width': `${detailResize.width.value}px` } : undefined" :data-view-mode="viewMode">
       <template #content>
         <DesktopChatFindBar
-          ref="findBar"
-          :language="language"
-          :opened="transcriptFind.opened.value"
-          :query="transcriptFind.query.value"
-          :active="transcriptFind.activeIndex.value"
-          :matches="transcriptFind.matches.value.length"
-          @close="transcriptFind.close()"
-          @search="transcriptFind.search"
-          @next="transcriptFind.next"
-          @previous="transcriptFind.previous"
+          v-if="find && !contentUnavailable" :request="find" :root="pageRef" :language="language"
+          @reveal="viewport.revealSearchMatch" @close="emit('closeSearch')"
         />
         <DesktopConversationCanvas
           v-if="canvasVisited"
@@ -388,8 +366,6 @@ function openDetailChanges(id: string) {
           v-else-if="viewMode !== 'canvas' && transcriptBindings"
           ref="messageList"
           v-bind="transcriptBindings"
-          :find-active-message-id="findActiveMessageId"
-          :find-query="transcriptFind.opened.value ? transcriptFind.query.value : ''"
           :stopping-run-id="workspace.execution.stoppingRunId.value"
           :followup-message-id="followup?.assistantMessageId"
           class="desktop-chat-page__messages"
@@ -460,7 +436,7 @@ function openDetailChanges(id: string) {
               :inline-materials="(isEmpty && viewMode !== 'canvas') || hasInteractions"
               :welcome-layout="isEmpty && viewMode !== 'canvas' && workspace.welcomeEnabled.value"
               :skill-scope-id="workspace.session.spaceId.value"
-              :focus-ready="active && composerVisible && !isLoading && workspace.status.runtimeState.value.status === 'ready'"
+              :focus-ready="active && composerVisible && !contentUnavailable && workspace.status.runtimeState.value.status === 'ready'"
               :execution="workspace.execution"
               :language="language"
             >
@@ -485,18 +461,17 @@ function openDetailChanges(id: string) {
 </template>
 
 <style scoped lang="scss">
+.desktop-chat-page :deep(::highlight(buddy-search-match)) {
+  background-color: var(--buddy-text-selection-match);
+  color: var(--buddy-accent-on-surface);
+}
+
+.desktop-chat-page :deep(::highlight(buddy-search-current)) {
+  background-color: oklch(from var(--buddy-accent-text) l calc(c * 2) h / 46%);
+  color: var(--buddy-text-strong);
+}
+
 .desktop-chat-page :deep(::highlight(buddy-message-quote)) {
-  background-color: var(--buddy-accent-solid);
-  color: var(--buddy-text-on-accent);
-  text-decoration: underline;
-}
-
-:global(::highlight(chat-find-match)) {
-  background-color: color-mix(in srgb, var(--buddy-status-warning-solid) 42%, transparent);
-  color: inherit;
-}
-
-:global(::highlight(chat-find-active)) {
   background-color: var(--buddy-accent-solid);
   color: var(--buddy-text-on-accent);
   text-decoration: underline;

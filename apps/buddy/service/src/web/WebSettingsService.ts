@@ -1,18 +1,23 @@
 import type { EventSnapshot } from '../../../shared/events/eventTypes'
-import type { WebSettings, WebSettingsSnapshot } from '../../../shared/network/webProtocol'
+import type { WebSearchModelSelection, WebSettings, WebSettingsSnapshot } from '../../../shared/network/webProtocol'
 import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
 import type { WebSecretStore } from '../platform/RuntimePlatform'
 import type { WorkspaceRepository } from '../storage/workspaceRepository'
 import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { webRpc } from '../../../shared/network/webApi'
 import { DEFAULT_WEB_SETTINGS, webCredentialInputSchema, webSearchSourceSchema, webSettingsSchema } from '../../../shared/network/webProtocol'
+import { ProviderUnavailableError } from '../providers/ProviderFailure'
 import { BuddyServiceError, parse, registerRuntimeRequest } from '../rpc/runtimeRequest'
 
 const SETTINGS_KEY = 'buddy.web'
+const storedSearchSource = webSearchSourceSchema.or(webSearchSourceSchema.extend({ provider: z.literal('official') }))
 const storedSettingsSchema = webSettingsSchema.extend({
-  search: webSearchSourceSchema.array().refine(sources => new Set(sources.map(source => source.provider)).size === sources.length),
+  search: storedSearchSource.array()
+    .refine(sources => new Set(sources.map(source => source.provider)).size === sources.length)
+    .transform(sources => sources.filter(source => source.provider !== 'official')),
 })
 
 export class WebSettingsService {
@@ -23,14 +28,17 @@ export class WebSettingsService {
   #disposing: Promise<void> | undefined
   readonly repository: Pick<WorkspaceRepository, 'get' | 'set'>
   readonly secrets: WebSecretStore
+  readonly #canUseSearchModel: (selection: WebSearchModelSelection) => Promise<boolean>
   #mutation: Promise<unknown> = Promise.resolve()
 
   constructor(
     repository: Pick<WorkspaceRepository, 'get' | 'set'>,
     secrets: WebSecretStore,
+    canUseSearchModel: (selection: WebSearchModelSelection) => Promise<boolean>,
   ) {
     this.repository = repository
     this.secrets = secrets
+    this.#canUseSearchModel = canUseSearchModel
   }
 
   get(): WebSettings {
@@ -62,6 +70,12 @@ export class WebSettingsService {
       const tavilyKeyConfigured = Boolean(await this.getTavilyKey())
       if (!tavilyKeyConfigured && (settings.fetch.remote || settings.search.some(source => source.provider === 'tavily' && source.enabled)))
         throw new BuddyServiceError('VALIDATION_FAILED')
+      if (settings.searchModel) {
+        const previous = this.get().searchModel
+        const changed = previous?.providerId !== settings.searchModel.providerId || previous.modelId !== settings.searchModel.modelId
+        if (changed && !await this.#canUseSearchModel(settings.searchModel))
+          throw new ProviderUnavailableError()
+      }
       this.#commitSettings(settings, randomUUID())
       return { settings, tavilyKeyConfigured }
     })

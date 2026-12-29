@@ -38,7 +38,7 @@ import { createExecutionRepository } from '../../storage/executionRepository'
 import { createRunInputRepository } from '../../storage/runInputRepository'
 import { createRunRepository } from '../../storage/runRepository'
 import { createThreadBindingRepository } from '../../storage/threadBindingRepository'
-import { createTurnRequestRepository } from '../../storage/turnRequestRepository'
+import { createTurnRequestRepository, TurnRequestAttachmentError } from '../../storage/turnRequestRepository'
 import { isReviewUserMessage } from '../buddyReviewPrompt'
 import { ChatControlCommandService } from '../ChatControlCommandService'
 import { ChatQueueService } from '../ChatQueueService'
@@ -125,15 +125,14 @@ describe('persistent chat queue scheduling', () => {
     await setLiveModel(f, selection)
     const prepared = await prepareCurrentInput(f, 'stale-model', selection)
     const draft = f.drafts.findById('draft')
-    if (boundary === 'steer')
-      f.validate.mockImplementationOnce(async () => {})
-    f.validate.mockImplementationOnce(() => setLiveModel(f, { ...selection, reasoning: 'low' }, 'run-initial'))
+    const changeModel = () => setLiveModel(f, { ...selection, reasoning: 'low' }, 'run-initial')
     if (boundary === 'enqueue') {
-      await expect(f.service.enqueue(enqueueRequest(f, prepared))).rejects.toMatchObject({ code: 'INPUT_DELIVERY_INCOMPATIBLE' })
+      await expect(f.service.enqueue(enqueueRequest(f, prepared, changeModel))).rejects.toMatchObject({ code: 'INPUT_DELIVERY_INCOMPATIBLE' })
       expect(f.drafts.findById('draft')).toEqual(draft)
       expect(f.queue.list(f.scope)).toEqual([])
     }
     else {
+      f.validate.mockImplementationOnce(changeModel)
       await f.service.enqueue(enqueueRequest(f, prepared))
       await f.service.drain()
       expect(f.queue.list(f.scope)).toMatchObject([{ id: 'stale-model', state: 'paused' }])
@@ -303,7 +302,6 @@ describe('persistent chat queue scheduling', () => {
     const f = fixture()
     const delivery = { mode: 'current' as const, actorId: 'default', target: { rootRunId: 'run-initial', runId: 'run-initial' } }
     const prepared = { ...f.input('current'), buddyId: 'default', delivery }
-    f.validate.mockImplementationOnce(async () => {})
     f.validate.mockImplementationOnce(async () => {
       f.database.exec('UPDATE runs SET status = \'completed\'; UPDATE execution_state SET cleanup_state = \'clean\'')
       f.releaseSlot()
@@ -931,6 +929,39 @@ describe('persistent chat queue scheduling', () => {
     expect(f.database.prepare('SELECT id FROM messages ORDER BY rowid').all()).toEqual([{ id: 'initial' }, { id: 'review' }])
   })
 
+  it.each([
+    { fault: 'invalid content', path: '$.userMessageContent.resourceSnapshots', value: null },
+    { fault: 'a missing actor ID', path: '$.queueRouting', value: { mode: 'actor' } },
+    { fault: 'a non-string actor ID', path: '$.queueRouting', value: { mode: 'actor', actorId: [] } },
+  ])('pauses rather than delivering a validated head when a paused tail has $fault', async ({ path, value }) => {
+    const f = fixture()
+    f.queue.enqueue(f.input('head'))
+    f.queue.enqueue(f.input('tail'))
+    f.queue.pauseItem(f.target('tail'))
+    f.validate.mockImplementationOnce(async () => {
+      f.database.prepare(`UPDATE chat_queue SET prepared_json = json_set(prepared_json, ?, json(?)) WHERE id = 'tail'`).run(path, JSON.stringify(value))
+    })
+    expect(await f.service.followUp('run-initial', f.controller.signal)).toBe(false)
+    expect(f.database.prepare('SELECT state FROM chat_queue WHERE id = ?').get('head')).toEqual({ state: 'paused' })
+    expect(f.database.prepare('SELECT id FROM messages').all()).toEqual([{ id: 'initial' }])
+    expect(f.delivered).toEqual([])
+  })
+
+  it('rejects the first missing attachment before a later corrupt input without dispatching a valid head', async () => {
+    const f = fixture()
+    for (const id of ['head', 'missing', 'corrupt'])
+      f.queue.enqueue(f.input(id))
+    f.queue.pauseItem(f.target('missing'))
+    f.database.exec(`
+      UPDATE chat_queue SET prepared_json = json_set(prepared_json, '$.runInput.attachmentIds', json_array('lost')) WHERE id = 'missing';
+      UPDATE chat_queue SET prepared_json = json_remove(prepared_json, '$.userMessageContent.userContent') WHERE id = 'corrupt';
+      UPDATE runs SET status = 'completed'`)
+    f.releaseSlot()
+    await expect(f.service.reconcile(f.scope)).rejects.toThrow(TurnRequestAttachmentError)
+    expect(f.launched).toEqual([])
+    expect(f.database.prepare('SELECT id FROM runs').all()).toEqual([{ id: 'run-initial' }])
+  })
+
   it('pauses validation failures and prevents a paused head from being skipped', async () => {
     const f = fixture()
     for (const id of ['A', 'B'])
@@ -1269,10 +1300,13 @@ function prepareCurrentInput(f: ReturnType<typeof fixture>, id: string, selectio
   })
 }
 
-function enqueueRequest(f: ReturnType<typeof fixture>, prepared: PrepareTurnRequestInput) {
+function enqueueRequest(f: ReturnType<typeof fixture>, prepared: PrepareTurnRequestInput, duringPreparation?: () => Promise<void>) {
   if (!prepared.draft)
     throw new Error('Expected a draft-backed fixture')
-  f.turns.prepareStart = async () => ({ prepared, stagedAttachments: { validate: () => {}, bindings: [], commit: async () => {}, rollback: async () => {}, retain: async () => {} } })
+  f.turns.prepareStart = async () => {
+    await duringPreparation?.()
+    return { prepared, stagedAttachments: { validate: () => {}, bindings: [], commit: async () => {}, rollback: async () => {}, retain: async () => {} } }
+  }
   return { draftId: prepared.draft.draftId, expectedRevision: prepared.draft.expectedRevision, requestId: prepared.requestId, ...(prepared.delivery ? { delivery: prepared.delivery } : {}) }
 }
 

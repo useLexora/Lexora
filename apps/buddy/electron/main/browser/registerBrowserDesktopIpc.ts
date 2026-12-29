@@ -403,10 +403,15 @@ export function registerBrowserDesktopIpc(
   handle(DESKTOP_IPC_CHANNELS.browserPasswords, async (host, input, event) => {
     const passwords = options.passwords
     const result = passwordCommandSchema.safeParse(input)
-    if (!passwords || event.senderFrame !== event.sender.mainFrame || !result.success)
+    if (event.senderFrame !== event.sender.mainFrame || !result.success)
       throw new Error('BROWSER_PASSWORD_UNAVAILABLE')
     try {
-      return await passwords.execute(host, result.data)
+      if (passwords)
+        return await passwords.execute(host, result.data)
+      if (result.data.action !== 'respond' || result.data.reply.choice !== 'input')
+        throw new Error('BROWSER_PASSWORD_UNAVAILABLE')
+      const { sessionId, requestId, reply } = result.data.reply
+      return await host.respondToPassword(sessionId, requestId, reply) ? 'ok' : 'expired'
     }
     catch {
       throw new Error('BROWSER_PASSWORD_UNAVAILABLE')

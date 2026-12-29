@@ -93,17 +93,19 @@ export function readLexoraReleaseMetadata(cwd, assetNames = []) {
         updates.push({ name: matches[0], path: join(resolveBuddyOutputPaths(cwd).artifacts.arch, matches[0]) })
     }
   }
-  const artifacts = [...desktop.artifacts, ...workspaces, androidArtifact(cwd), ...updates]
+  const android = androidArtifact(cwd)
+  const artifacts = [...desktop.artifacts, ...workspaces, android, ...updates]
   return {
     ...desktop,
     artifacts,
-    checksums: artifacts.map(({ name, path }) => ({ name: `${name}.sha256`, path: `${path}.sha256` })),
+    androidUpdate: android.update,
+    checksums: [...artifacts, android.update].map(({ name, path }) => ({ name: `${name}.sha256`, path: `${path}.sha256` })),
     checksum: { name: 'SHA256SUMS.txt', path: join(resolveBuddyOutputPaths(cwd).outputRoot, 'artifacts/SHA256SUMS.txt') },
   }
 }
 
 export function releaseAssets(metadata) {
-  return [...metadata.artifacts, ...metadata.checksums, metadata.checksum]
+  return [...metadata.artifacts, metadata.androidUpdate, ...metadata.checksums, metadata.checksum]
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

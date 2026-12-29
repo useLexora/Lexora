@@ -47,7 +47,8 @@ export interface TaskChangesContextTab extends ContextTabSource {
 export interface TaskTerminalContextTab extends ContextTabSource {
   kind: 'terminal'
   id: string
-  sessionId: string
+  sessionId: string | null
+  runtimeTarget?: Omit<SpaceFileTarget, 'path'>
   cwd?: string
   background?: boolean
 }

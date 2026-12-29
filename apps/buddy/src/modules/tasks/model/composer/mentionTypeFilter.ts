@@ -1,0 +1,25 @@
+import type { ChatPromptContextOption } from '@/modules/prompt-input'
+
+export const mentionTabs = ['all', 'files', 'actors', 'sessions', 'quotes'] as const
+export type MentionTab = typeof mentionTabs[number]
+export type MentionEntryKindFilter = NonNullable<ChatPromptContextOption['entryKind']>
+
+export function parseMentionTypeFilter(query: string): { entryKind?: MentionEntryKindFilter, filterQuery: string } {
+  const prefix = /^(fi|fo):/iu.exec(query)
+  if (!prefix)
+    return { filterQuery: query }
+  return {
+    entryKind: prefix[1]!.toLowerCase() === 'fo' ? 'directory' : 'file',
+    filterQuery: query.slice(prefix[0].length),
+  }
+}
+
+export function matchesMentionTab(option: ChatPromptContextOption, tab: MentionTab): boolean {
+  switch (tab) {
+    case 'all': return true
+    case 'files': return option.kind === 'file'
+    case 'actors': return option.kind === 'actorReference'
+    case 'sessions': return option.kind === 'sessionReference' || option.kind === 'sessionGroup'
+    case 'quotes': return option.kind === 'quoteReference'
+  }
+}

@@ -298,9 +298,11 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
   const instance = await buddy.createInstance('connection-map')
   const desktop = await instance.launch({ storageAuthority: 'sqlite' })
   const { page } = desktop
-  await desktop.app.evaluate(({ ipcMain }) => {
+  function installHosts({ ipcMain }) {
     const hosts = ['studio-dev', 'build-02', 'test-linux', 'edge-node', 'data-box'].map((alias, i) => ({
       alias,
+      binding: String(i).repeat(64),
+      configModifiedAt: 1000,
       address: `dev@host-${i}.example.test`,
       enabled: i !== 1,
       available: true,
@@ -318,7 +320,8 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
     const devices = 'lexora:buddy:private-network:devices'
     ipcMain.removeHandler(devices)
     ipcMain.handle(devices, () => ['Pixel 9', 'Pixel Tablet'].map((name, i) => ({ deviceId: `test-device-${i}`, state: 'active', name, routes: [] })))
-  })
+  }
+  await desktop.app.evaluate(installHosts)
   await page.locator('#desktop-app-sidebar nav').getByRole('button', { name: '连接', exact: true }).click()
   const map = page.getByTestId('connection-map')
   const details = page.getByTestId('connection-details')
@@ -414,6 +417,79 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
   await expect(details.locator('[data-runtime-target]')).toHaveCount(2)
   await screenshot('runtime-dark-narrow')
   expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
+
+  await instance.stop()
+  const reopened = await instance.launch({ storageAuthority: 'sqlite' })
+  await reopened.app.evaluate(installHosts)
+  await reopened.page.locator('#desktop-app-sidebar nav').getByRole('button', { name: 'Connections', exact: true }).click()
+  const restored = reopened.page.getByTestId('connection-map').getByRole('button', { name: /data-box.*Last test passed/ })
+  await restored.click()
+  await expect(reopened.page.getByTestId('connection-details').getByRole('status').locator('time')).toHaveAttribute('datetime', completed)
+})
+
+async function openRuntimeMap(buddy, compatible) {
+  const instance = await buddy.createInstance(compatible ? 'connection-runtime-compatible' : 'connection-runtime-update')
+  const { app, page } = await instance.launch({ storageAuthority: 'sqlite' })
+  await app.evaluate(({ ipcMain }, compatible) => {
+    const inspect = 'lexora:app:workspace-runtime:inspect'
+    const manage = 'lexora:app:workspace-runtime:manage'
+    let updated = false
+    ipcMain.removeHandler(inspect)
+    ipcMain.removeHandler(manage)
+    ipcMain.handle(inspect, () => ({
+      version: '1.2.3',
+      entries: [
+        { target: 'linux-x64', status: updated ? 'verified' : 'missing', verification: 'bundled', bytes: updated ? 1024 : 0, archiveDigest: updated ? 'a'.repeat(64) : undefined },
+        { target: 'linux-arm64', status: 'missing', verification: 'bundled', bytes: 0 },
+      ],
+      previous: [
+        { target: 'linux-x64', version: '1.2.2', bytes: 2048, archiveDigest: 'b'.repeat(64) },
+        ...compatible ? [{ target: 'linux-x64', version: '1.2.1', bytes: 1024, archiveDigest: 'c'.repeat(64), verified: true }] : [],
+      ],
+    }))
+    ipcMain.handle(manage, (_, action) => {
+      updated = action.type === 'download' && action.target === 'linux-x64'
+      return updated ? { status: 'done' } : { status: 'failed', reason: 'cache' }
+    })
+  }, compatible)
+  await page.locator('#desktop-app-sidebar nav').getByRole('button', { name: '连接', exact: true }).click()
+  const runtime = page.getByTestId('connection-map').locator('[data-connection-kind="runtime"]')
+  return { page, runtime }
+}
+
+test('runtime panel distinguishes an upgrade from a first download and keeps cache actions secondary', async ({ buddy }, testInfo) => {
+  const { page, runtime } = await openRuntimeMap(buddy, false)
+  await expect(runtime).toHaveAccessibleName(/需要更新/)
+  await runtime.click()
+  const details = page.getByTestId('connection-details')
+  await expect(details).toContainText('v1.2.2 → v1.2.3')
+  await expect(details.getByRole('button', { name: '下载', exact: true })).toHaveCount(1)
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('runtime-update.png') })
+  await details.getByRole('button', { name: '更新本机运行包' }).click()
+  await expect(runtime).toHaveAccessibleName(/运行包已缓存/)
+  await details.getByRole('button', { name: 'Linux x64 更多操作' }).click()
+  await expect(page.getByText('重新校验', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await details.getByRole('button', { name: /本机缓存/ }).click()
+  await expect(page.getByText('Linux x64 · v1.2.2')).toBeVisible()
+})
+
+test('runtime panel keeps a verified cached package ready and makes the local update optional', async ({ buddy }, testInfo) => {
+  const { page, runtime } = await openRuntimeMap(buddy, true)
+  await expect(runtime).toHaveAccessibleName(/运行包已缓存/)
+  await expect(runtime).toHaveClass(/\bactive\b/)
+  await runtime.click()
+  const details = page.getByTestId('connection-details')
+  const x64 = details.locator('[data-runtime-target="linux-x64"]')
+  await expect(x64.getByRole('status')).toHaveText('已就绪')
+  await expect(x64).toContainText('v1.2.1 · 可选更新 v1.2.3')
+  await expect(details.locator('[data-runtime-target="linux-arm64"]')).toContainText('使用时按需下载')
+  await expect(details).toContainText('更新本机运行包不会更改目标环境')
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('runtime-compatible.png') })
+  await x64.getByRole('button', { name: '更新本机运行包' }).click()
+  await expect(x64.getByRole('button', { name: '更新本机运行包' })).toHaveCount(0)
+  await expect(x64.getByRole('status')).toHaveText('已就绪')
+  await expect(x64).toContainText('v1.2.3')
 })
 
 test('connection map distinguishes an unreadable cache from a missing or partially cached runtime', async ({ buddy }) => {
@@ -443,7 +519,8 @@ test('connection map distinguishes an unreadable cache from a missing or partial
   await runtime.click()
   const details = page.getByTestId('connection-details')
   await details.getByRole('button', { name: '重试' }).click()
-  await expect(details).toContainText('已校验 1/2 个架构')
+  await expect(details.locator('[data-runtime-target="linux-x64"]')).toContainText('已就绪')
+  await expect(details.locator('[data-runtime-target="linux-arm64"]')).toContainText('使用时按需下载')
   await expect(runtime).toHaveAccessibleName(/运行包已缓存/)
   await expect(runtime.getByTestId('runtime-missing')).toHaveCount(0)
 })
@@ -458,7 +535,7 @@ test('connection map scrolls to search results on both sides without hiding devi
     ipcMain.removeHandler(devices)
     ipcMain.handle(devices, () => Array.from({ length: 12 }, (_, i) => ({ deviceId: `test-${i}`, state: 'active', name: `Phone ${i + 1}`, routes: [] })))
     ipcMain.removeHandler(hosts)
-    ipcMain.handle(hosts, () => Array.from({ length: 20 }, (_, i) => ({ alias: `build-${i + 1}`, enabled: true, available: true, target: 'linux-x64' })))
+    ipcMain.handle(hosts, () => Array.from({ length: 20 }, (_, i) => ({ alias: `build-${i + 1}`, binding: String(i).padStart(64, '0'), enabled: true, available: true, target: 'linux-x64' })))
   })
   await page.locator('#desktop-app-sidebar nav').getByRole('button', { name: '连接', exact: true }).click()
   const map = page.getByTestId('connection-map')
@@ -491,6 +568,102 @@ test('connection map scrolls to search results on both sides without hiding devi
   await expect(hosts.first()).toBeInViewport({ ratio: 1 })
   await expect(phones).toHaveCount(12)
   await expect(hosts).toHaveCount(20)
+  expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
+})
+
+test('connection map context menu opens standalone terminal and task windows without adding detail buttons', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('connection-node-actions')
+  const desktop = await instance.launch({ storageAuthority: 'sqlite' })
+  const { app, page } = desktop
+  await app.evaluate(({ ipcMain }) => {
+    const hosts = 'lexora:app:ssh:list-hosts'
+    const devices = 'lexora:buddy:private-network:devices'
+    ipcMain.removeHandler(hosts)
+    ipcMain.handle(hosts, () => [
+      { alias: 'build-box', binding: 'a'.repeat(64), address: 'dev@build.example.test:22', enabled: true, available: true, target: 'linux-x64' },
+      { alias: 'paused-box', binding: 'b'.repeat(64), address: 'dev@paused.example.test:22', enabled: false, available: true, target: 'linux-x64' },
+    ])
+    ipcMain.removeHandler(devices)
+    ipcMain.handle(devices, () => [{ deviceId: 'phone-1', state: 'active', name: 'Pixel 9', routes: [] }])
+  })
+  const nav = page.locator('#desktop-app-sidebar nav')
+  await nav.getByRole('button', { name: '连接', exact: true }).click()
+  const map = page.getByTestId('connection-map')
+  const details = page.getByTestId('connection-details')
+  const local = map.locator('[data-connection-kind="local"]')
+  const runtime = map.locator('[data-connection-kind="runtime"]')
+  const phone = map.locator('[data-connection-kind="mobile"]')
+  const activeSsh = map.getByRole('button', { name: /build-box/ })
+  const disabledSsh = map.getByRole('button', { name: /paused-box/ })
+  await expect(activeSsh).toBeVisible()
+
+  await local.click()
+  await expect(details).toBeVisible()
+  await expect(details.getByRole('button', { name: '新建终端' })).toHaveCount(0)
+  await expect(details.getByRole('button', { name: '新建任务' })).toHaveCount(0)
+  await activeSsh.click()
+  await expect(details.getByRole('button', { name: '新建终端' })).toHaveCount(0)
+  await expect(details.getByRole('button', { name: '新建任务' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  await runtime.click({ button: 'right' })
+  await expect(page.locator('.n-dropdown-menu')).toHaveCount(0)
+  await phone.click({ button: 'right' })
+  await expect(page.locator('.n-dropdown-menu')).toHaveCount(0)
+
+  await disabledSsh.click({ button: 'right' })
+  const menu = page.locator('.n-dropdown-menu')
+  await expect(menu).toBeVisible()
+  await expect(menu.locator('.n-dropdown-option-body--disabled')).toHaveCount(2)
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+
+  await activeSsh.click({ button: 'right' })
+  await expect(menu).toBeVisible()
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('connection-context-menu-light.png') })
+  await menu.getByText('新建任务', { exact: true }).click()
+  const spaceDialog = page.locator('.desktop-space-dialog')
+  await expect(spaceDialog).toBeVisible()
+  await expect(spaceDialog.locator('.desktop-space-dialog__ssh')).toContainText('build-box')
+  await page.keyboard.press('Escape')
+  await expect(spaceDialog).toHaveCount(0)
+
+  const terminalWindowPromise = app.waitForEvent('window')
+  await local.click({ button: 'right' })
+  await menu.getByText('新建终端', { exact: true }).click()
+  const terminalWindow = await terminalWindowPromise
+  await expect(terminalWindow.locator('[data-content-window="terminal"]')).toBeVisible()
+  await expect(terminalWindow.getByTestId('device-terminal-title')).toBeVisible()
+  await expect(terminalWindow.getByTestId('terminal-surface')).toHaveAttribute('data-state', 'ready', { timeout: 15000 })
+  await terminalWindow.screenshot({ animations: 'disabled', path: testInfo.outputPath('device-terminal-window.png') })
+
+  await nav.getByRole('button', { name: '伙伴', exact: true }).click()
+  await expect(terminalWindow.getByTestId('terminal-surface')).toHaveAttribute('data-state', 'ready')
+  await terminalWindow.getByTestId('content-window-close').click()
+  await expect(terminalWindow.getByText('结束终端会话？')).toBeVisible()
+  await terminalWindow.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(terminalWindow.getByTestId('terminal-surface')).toBeVisible()
+  const terminalClosed = terminalWindow.waitForEvent('close')
+  await terminalWindow.getByTestId('content-window-close').click()
+  await terminalWindow.getByRole('button', { name: '结束会话', exact: true }).click()
+  await terminalClosed
+
+  await nav.getByRole('button', { name: '连接', exact: true }).click()
+  const taskWindowPromise = app.waitForEvent('window')
+  await local.click({ button: 'right' })
+  await menu.getByText('新建任务', { exact: true }).click()
+  const taskWindow = await taskWindowPromise
+  await expect(taskWindow.locator('[data-content-window="task"]')).toBeVisible()
+  await expect(page.getByTestId('connection-map')).toBeVisible()
+  const taskClosed = taskWindow.waitForEvent('close')
+  await taskWindow.getByTestId('content-window-close').click()
+  await taskClosed
+
+  await page.evaluate(() => window.lexoraDesktop.themes.request({ action: 'preference', preference: { id: 'lexora.themes.classic-dark' } }))
+  await expect(page.locator('html')).toHaveAttribute('data-buddy-theme', 'dark')
+  await activeSsh.click({ button: 'right' })
+  await expect(menu).toBeVisible()
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('connection-context-menu-dark.png') })
   expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 

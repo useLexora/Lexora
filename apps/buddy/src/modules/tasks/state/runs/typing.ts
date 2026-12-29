@@ -33,11 +33,12 @@ export interface ChatRunProjectionState {
 
 export interface ChatRunSync extends ChatRunProjectionState {
   isLoadingConversation: Readonly<Ref<boolean>>
+  conversationLoadFailed: Readonly<Ref<boolean>>
   isLoadingOlderMessages: Readonly<Ref<boolean>>
   applyEditedTurn: (turn: LocalTurnStart, userMessageId: string) => void
   applyRegeneratedTurn: (turn: LocalTurnStart) => void
   applyRunStart: (turn: LocalTurnStart) => void
-  clearConversationState: () => void
+  clearConversationState: (state?: 'loading' | 'failed') => void
   dispose: () => void
   handleRunEvent: (event: LocalRunEvent) => void
   loadActivityDetail: (details: readonly { runId: string, sequence: number }[]) => Promise<void>

@@ -173,6 +173,8 @@ function keyboard(event: KeyboardEvent) {
     })
     return
   }
+  if (entry?.kind === 'terminal')
+    return
   const paneId = commandPane(entry)
   if (paneId === null)
     return

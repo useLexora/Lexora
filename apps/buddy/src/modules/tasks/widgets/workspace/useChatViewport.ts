@@ -1,15 +1,16 @@
 import type { TaskResultIntent } from '../../contracts'
-import type { BuddyChatMessageListHandle, ChatMessageScrollAnchor, ChatMessageScrollMetrics, ChatReadingPositions } from '@/modules/tasks/widgets/transcript/chatMessageViewport'
+import type { BuddyChatMessageListHandle, ChatMessageScrollAnchor, ChatMessageScrollMetrics, ChatReadingPositions, ChatSearchPosition } from '@/modules/tasks/widgets/transcript/chatMessageViewport'
 import type { ObserveChatScrollOptions } from '@/modules/tasks/widgets/workspace/chatScroll'
 import { computed, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
 import {
   beginReturningToChatTail,
   createChatScrollState,
   detachChatScroll,
+  isAtChatTail,
   observeChatScroll,
-
   reconcileChatScrollOwnership,
   recordProgrammaticChatScroll,
+  resetChatScrollToTail,
 } from '@/modules/tasks/widgets/workspace/chatScroll'
 
 interface ValueRef<T> {
@@ -27,6 +28,8 @@ interface UseChatViewportOptions {
   activeConversationId: ValueRef<string | null>
   resultIntent?: ValueRef<TaskResultIntent | null>
   revealMessageId: ValueRef<string | null>
+  searchQuery?: string
+  onRevealed?: (found: boolean) => void
   hasOlderMessages: ValueRef<boolean>
   isLoading: ValueRef<boolean>
   isLoadingOlderMessages: ValueRef<boolean>
@@ -43,6 +46,8 @@ interface RevealMessageOptions {
   result?: TaskResultIntent
   behavior?: ScrollBehavior
   highlight?: boolean
+  search?: ChatSearchPosition
+  onRevealed?: (found: boolean) => void
 }
 
 interface ScrollOperation {
@@ -203,7 +208,9 @@ export function useChatViewport(options: UseChatViewportOptions) {
     if (!options.list.value || options.isLoading.value)
       return true
     const result = options.resultIntent?.value ?? undefined
-    const revealing = revealMessage(messageId, () => pendingRevealMessageId === messageId && (!result || result.current()), { result })
+    const onRevealed = result ? undefined : options.onRevealed
+    const search = !result && options.searchQuery ? { query: options.searchQuery, index: 0 } : undefined
+    const revealing = revealMessage(messageId, () => pendingRevealMessageId === messageId && (!result || result.current()), { result, onRevealed, search })
     const generation = operationGeneration
     void revealing.then(() => {
       if (generation === operationGeneration)
@@ -283,21 +290,22 @@ export function useChatViewport(options: UseChatViewportOptions) {
       void options.loadNewerMessages?.()
   }
 
-  function handleReaderScrollIntent() {
+  function handleReaderScrollIntent(towardTail = false) {
     options.resultIntent?.value?.cancel()
     if (disposed)
       return
     const metrics = options.list.value?.readScrollMetrics()
     if (metrics)
       requestNewerNearEnd(metrics)
-    if (!replacementList && !isPositioning.value && !isRestoringPosition.value && !pendingRevealMessageId)
-      return
-    cancelPositioning()
-    const detached = detachChatScroll(scrollState.value)
-    scrollState.value = metrics && !options.hasNewerMessages?.value ? reconcileChatScrollOwnership(detached, metrics) : detached
-    readingAnchor = scrollState.value.ownership === 'detached'
-      ? options.list.value?.captureScrollAnchor() ?? null
-      : null
+    if (replacementList || isPositioning.value || isRestoringPosition.value || pendingRevealMessageId) {
+      cancelPositioning()
+      scrollState.value = detachChatScroll(scrollState.value)
+      readingAnchor = options.list.value?.captureScrollAnchor() ?? null
+    }
+    if (towardTail && metrics && !options.hasNewerMessages?.value && isAtChatTail(metrics)) {
+      scrollState.value = resetChatScrollToTail(metrics)
+      readingAnchor = null
+    }
   }
 
   function handleReaderLayoutIntent() {
@@ -390,6 +398,8 @@ export function useChatViewport(options: UseChatViewportOptions) {
       restoreReadingPosition()
     }
     else if (pendingPosition || scrollState.value.ownership !== 'detached') {
+      if (pendingPosition)
+        scrollState.value = createChatScrollState()
       writeTailPosition()
     }
     finishPositioning()
@@ -460,23 +470,31 @@ export function useChatViewport(options: UseChatViewportOptions) {
       }
     }
     catch {}
-    if (!isActive())
-      return
     await nextTick()
-    if (!isActive())
+    if (!isActive()) {
+      if (isCurrent(operation) && revealOptions.search?.signal?.aborted)
+        finishPositioning()
       return
-    if (revealOptions.highlight)
-      operation.list?.highlightMessage(messageId)
+    }
     // Loading is keyed by the persisted trigger; the virtual row we reveal must
     // contain the exact terminal result, never the trigger or another run.
     const metrics = revealOptions.result
       ? operation.list?.scrollToResult(revealOptions.result.resultRunId, revealOptions.result.current)
-      : operation.list?.scrollToMessage(messageId, loadedHistory ? 'auto' : revealOptions.behavior)
+      : operation.list?.scrollToMessage(messageId, loadedHistory ? 'auto' : revealOptions.behavior, revealOptions.search)
     if (metrics) {
+      if (revealOptions.highlight)
+        operation.list?.highlightMessage(messageId)
       scrollState.value = recordProgrammaticChatScroll(scrollState.value, metrics)
       readingAnchor = operation.list?.captureScrollAnchor() ?? null
     }
     finishPositioning()
+    revealOptions.onRevealed?.(!!metrics)
+  }
+
+  function revealSearchMatch(messageId: string, search: ChatSearchPosition) {
+    options.resultIntent?.value?.cancel()
+    pendingRevealMessageId = null
+    return revealMessage(messageId, () => !search.signal?.aborted, { search })
   }
 
   function revealOutlineMessage(messageId: string) {
@@ -506,6 +524,7 @@ export function useChatViewport(options: UseChatViewportOptions) {
     isRestoringPosition,
     resetToTail,
     revealOutlineMessage,
+    revealSearchMatch,
     revealMessage,
     returnToLatest,
     showReturnToLatest,

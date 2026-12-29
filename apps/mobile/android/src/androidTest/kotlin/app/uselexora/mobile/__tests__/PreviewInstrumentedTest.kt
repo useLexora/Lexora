@@ -1,5 +1,6 @@
 package app.uselexora.mobile
 
+import android.accessibilityservice.AccessibilityService
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
@@ -13,9 +14,11 @@ import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.graphics.pdf.PdfDocument
 import android.media.ExifInterface
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -23,15 +26,22 @@ import app.uselexora.mobile.preview.*
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.ui.MobileAppearance
 import app.uselexora.mobile.network.MobileFiles
+import app.uselexora.mobile.protocol.MobileContentAdapter
+import app.uselexora.mobile.protocol.ProductIdentity
+import app.uselexora.mobile.storage.SecretStore
 import app.uselexora.mobile.storage.TransferStore
+import app.uselexora.mobile.ui.MainActivity
+import app.uselexora.mobile.ui.MobileAction
 import app.uselexora.mobile.ui.ReaderMessagePhotos
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -50,6 +60,91 @@ class PreviewInstrumentedTest {
             file.outputStream().use { document.writeTo(it) }
         } finally { document.close() }
     }
+    @Test fun taskSubscriptionSurvivesImagePreviewUntilAppLeavesForeground() {
+        assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val secrets = SecretStore(context)
+        assumeTrue(secrets.devices { it.savedDevices().isEmpty() && it.pending() == null && it.cloudSession == null })
+        val subscribed = CompletableFuture<SyntheticProductService.Call>()
+        val updated = CompletableFuture<String>()
+        val stopped = CompletableFuture<String>()
+        val fileId = UUID.randomUUID().toString()
+        val name = "preview-test.png"
+        val image = File(File(context.filesDir, "exports").apply { mkdirs() }, "$fileId-$name")
+        val items = JSONArray()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        SyntheticProductService(MobileApplication.schemas(context), listOf("conversations.getTurnWindow")) { call ->
+            val id = call.params.optString("subscriptionId")
+            when (call.method) {
+                "sync.subscribe" -> {
+                    call.reply(JSONObject().put("subscriptionId", id).put("mode", "snapshot").put("items", items)
+                        .put("cursor", JSONObject().put("syncEpoch", "live").put("seq", "0")).put("complete", true).put("nextCursor", JSONObject.NULL))
+                    if (call.params.getString("topic") == "conversationTurns:task:branch") subscribed.complete(call)
+                }
+                "sync.ack" -> {
+                    call.reply(JSONObject().put("acknowledged", true))
+                    if (call.params.getString("seq") == "1") updated.complete(id)
+                }
+                "sync.unsubscribe" -> { stopped.complete(id); call.reply(JSONObject().put("unsubscribed", true)) }
+                else -> call.reply(JSONObject().put("items", JSONArray()).put("nextCursor", JSONObject.NULL))
+            }
+        }.use { service ->
+            val credential = service.credential()
+            val partition = ProductIdentity.partition(credential)
+            val monitor = instrumentation.addMonitor(PreviewActivity::class.java.name, null, false)
+            try {
+                context.resources.openRawResource(R.mipmap.ic_lexora).use { input -> image.outputStream().use { input.copyTo(it) } }
+                val version = MobileFiles.hash(image)
+                val metadata = JSONObject().put("name", name).put("mimeType", "image/png").put("sizeBytes", image.length().toString())
+                TransferStore(context).use { transfers ->
+                    transfers.save(JSONObject().put("partition", partition).put("id", fileId).put("kind", "download").put("state", "ready")
+                        .put("path", image.absolutePath).put("prepared", metadata).put("resourceId", "attachment:$fileId")
+                        .put("expectedVersion", version).put("contentVersion", version).put("copyPurpose", "preview"))
+                }
+                val photo = JSONObject(metadata.toString()).put("kind", "attachment").put("resourceId", "attachment:$fileId").put("revision", version).put("availability", "ready")
+                val prompt = JSONObject().put("id", "prompt").put("conversationId", "task").put("branchId", "branch").put("runId", "run")
+                    .put("role", "user").put("createdAt", "2026-09-30T23:59:59.000Z").put("resources", JSONArray().put(photo))
+                    .put("body", JSONObject().put("kind", "user").put("content", JSONObject().put("kind", "editable").put("content", MobileContentAdapter.textContent("预览图片"))))
+                items.put(JSONObject().put("entity", "message").put("value", prompt))
+                secrets.write(credential)
+                ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+                    scenario.onActivity { it.handleAction(MobileAction.OpenTask, JSONObject().put("id", "task").put("activeBranchId", "branch").put("title", "预览测试")) }
+                    val initial = subscribed.get(10, TimeUnit.SECONDS)
+                    val id = initial.params.getString("subscriptionId")
+                    MobileUiTestDriver.waitUntil { MobileUiTestDriver.contains(name) }
+                    val connectedBeforePreview = service.connectionCount
+                    fun preview(): Activity {
+                        MobileUiTestDriver.clickContaining(name)
+                        val activity = requireNotNull(monitor.waitForActivityWithTimeout(5000))
+                        MobileUiTestDriver.waitUntil { scenario.state == Lifecycle.State.CREATED && MobileUiTestDriver.existsTag("preview-ready") }
+                        return activity
+                    }
+                    preview()
+                    val message = JSONObject().put("id", "reply").put("conversationId", "task").put("branchId", "branch").put("runId", "run")
+                        .put("role", "assistant").put("createdAt", "2026-10-01T00:00:00.000Z").put("resources", JSONArray())
+                        .put("body", JSONObject().put("kind", "text").put("text", "预览期间的新回复").put("interrupted", false).put("truncated", false))
+                    initial.notify("sync.delta", JSONObject().put("subscriptionId", id).put("syncEpoch", "live").put("fromSeq", "0").put("toSeq", "1")
+                        .put("changes", JSONArray().put(JSONObject().put("kind", "upsert").put("item", JSONObject().put("entity", "message").put("value", message)))))
+                    assertEquals(id, updated.get(5, TimeUnit.SECONDS))
+                    MobileUiTestDriver.click(mobileText(R.string.label_back))
+                    MobileUiTestDriver.waitUntil { scenario.state == Lifecycle.State.RESUMED && MobileUiTestDriver.contains("预览期间的新回复") }
+                    assertFalse(stopped.isDone)
+                    assertEquals("Preview replaced connection ${initial.connection}", connectedBeforePreview, service.connectionCount)
+                    val second = preview()
+                    try {
+                        assertTrue(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+                        assertEquals(id, stopped.get(5, TimeUnit.SECONDS))
+                    } finally { instrumentation.runOnMainSync { second.finish() } }
+                }
+            } finally {
+                instrumentation.removeMonitor(monitor)
+                secrets.clearIfMatches(credential)
+                TransferStore(context).use { it.writableDatabase.delete("transfers", "id=?", arrayOf(fileId)) }
+                image.delete()
+            }
+        }
+    }
+
     @Test fun isolatedRendererProducesBoundedPixelsAndKeepsOriginalFiles() {
         val source = file("pdf")
         val image = file("png")

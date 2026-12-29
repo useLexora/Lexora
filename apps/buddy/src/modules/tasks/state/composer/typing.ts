@@ -1,6 +1,17 @@
 import type { BuddyComposerResource, BuddyComposerSource, BuddySpaceFileSource } from '@buddy-shared/conversation/composerResource'
 import type { Ref } from 'vue'
+import type { MentionTab } from '../../model/composer/mentionTypeFilter'
 import type { BuddyI18nKey } from '@/i18n/buddyI18n'
+import type { ChatComposerContextOptions, ChatComposerSessionScope } from '@/modules/prompt-input'
+
+export interface ComposerSearchSession {
+  tab: MentionTab
+  id: string
+  signal: AbortSignal
+  onProgress: (context: ChatComposerContextOptions) => void
+}
+
+export type ComposerContextLoader = (fileQuery: string | null, deepSearch?: boolean, sessionScope?: ChatComposerSessionScope, entryKind?: 'file' | 'directory', search?: ComposerSearchSession) => Promise<ChatComposerContextOptions>
 
 export interface ComposerResourceView {
   readonly accepted: boolean
@@ -31,6 +42,7 @@ export interface ComposerResourcesState {
   restore: (draftId: string) => Promise<void>
   selectFiles: (draftId: string) => Promise<string[]>
   selectSource: (source: BuddyComposerSource, draftId?: string, pending?: readonly string[]) => Promise<string | null>
+  selectSources: (sources: readonly BuddyComposerSource[], draftId: string, pending: readonly string[]) => Promise<readonly string[]>
   selectSpaceFile: (source: BuddySpaceFileSource, draftId?: string) => Promise<string | null>
   whenAccepted: () => Promise<void>
 }

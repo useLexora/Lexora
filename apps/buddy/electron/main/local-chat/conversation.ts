@@ -7,6 +7,7 @@ import { conversationRequestSchemas, conversationsRpc } from '../../../shared/co
 import { conversationArchiveRpc } from '../../../shared/conversation/conversationArchiveApi'
 import { conversationHistoryRpc } from '../../../shared/conversation/conversationHistoryApi'
 import { conversationTreeRpc } from '../../../shared/conversation/conversationTree'
+import { historySearchRpc } from '../../../shared/conversation/historySearchApi'
 import { LOCAL_WORKSPACE_STATE_KEY, workspaceRequestSchemas, workspaceStateRpc } from '../../../shared/conversation/workspaceApi'
 import { readRunEventWindow } from '../../../shared/runs/readRunEventWindow'
 import { runsRequestSchemas, runsRpc } from '../../../shared/runs/runApi'
@@ -50,6 +51,7 @@ export function registerConversationIpc(context: LocalChatIpcContext): void {
   handle(LOCAL_CHAT_IPC_CHANNELS.conversationsGetTree, (_event, input) => request(conversationTreeRpc.get, conversationTreeRpc.get.input.parse(input)))
 
   handle(LOCAL_CHAT_IPC_CHANNELS.conversationsList, (_event, input) => request(conversationsRpc.list, conversationRequestSchemas.list.parse(input)))
+  handle(LOCAL_CHAT_IPC_CHANNELS.conversationsSearchHistory, (_event, input) => request(historySearchRpc, historySearchRpc.input.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.conversationsListHistory, (_event, input) => request(conversationHistoryRpc.listHistory, conversationHistoryRpc.listHistory.input.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.conversationsGetHistoryEntries, (_event, input) => request(conversationHistoryRpc.getHistoryEntries, conversationHistoryRpc.getHistoryEntries.input.parse(input)))
 

@@ -30,6 +30,7 @@ export function registerComposerIpc(context: LocalChatIpcContext): void {
   handle(LOCAL_CHAT_IPC_CHANNELS.composerResourcesListSources, (_event, input) => request(composerResourcesRpc.listSources, composerResourcesRpc.listSources.input.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.composerResourcesSelectSpaceFile, (_event, input) => request(composerResourcesRpc.selectSpaceFile, composerRequestSchemas.composerSpaceFileSelect.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.composerResourcesSelectSource, (_event, input) => request(composerResourcesRpc.selectSource, composerRequestSchemas.composerSourceSelect.parse(input)))
+  handle(LOCAL_CHAT_IPC_CHANNELS.composerResourcesSelectSources, (_event, input) => request(composerResourcesRpc.selectSources, composerRequestSchemas.composerSourcesSelect.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.composerResourcesSelectFiles, async (_event, input) => {
     const { draftId, referencedResourceIds } = composerRequestSchemas.composerResourceFileSelect.parse(input)
     const paths = await selectPaths(options.getWindow(), {

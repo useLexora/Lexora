@@ -11,6 +11,7 @@ import { draftRecoveryOwnerSchema, draftRecoveryRecordSchema, draftRecoveryWorks
 const entrySchema = z.object({ owner: draftRecoveryOwnerSchema, sequence: z.number().int().nonnegative(), editorSessionId: z.uuid(), record: draftRecoveryRecordSchema.nullable() }).strict()
 const maxBytes = 8 * 1024 * 1024
 const maxRecords = 1000
+const readBatchSize = 4
 
 type WorkspaceFiles = Map<string, Set<string>>
 
@@ -44,6 +45,20 @@ async function listEntryNames(directory: string): Promise<string[]> {
   }
 }
 
+async function* readEntries(directory: string, names: string[]) {
+  for (let i = 0; i < names.length; i += readBatchSize) {
+    const results = await Promise.allSettled(names.slice(i, i + readBatchSize).map(async (name) => {
+      const raw = await readStorageJson(join(directory, name), maxBytes)
+      return { name, record: parseEntry(name, raw).record }
+    }))
+    for (const result of results) {
+      if (result.status === 'rejected')
+        throw result.reason
+      yield result.value
+    }
+  }
+}
+
 export class RendererDraftStore {
   readonly #directory: string
   #index: WorkspaceFiles | null = null
@@ -58,9 +73,9 @@ export class RendererDraftStore {
       const workspace = targetKey === undefined ? undefined : draftRecoveryWorkspaceKey(targetKey)
       const indexedNames = workspace !== undefined && this.#index ? this.#index.get(workspace) ?? [] : undefined
       const rebuilt: WorkspaceFiles | null = indexedNames === undefined ? new Map() : null
+      const names = indexedNames === undefined ? await listEntryNames(this.#directory) : [...indexedNames]
       const records: DraftRecoveryRecord[] = []
-      for (const name of indexedNames ?? await listEntryNames(this.#directory)) {
-        const { record } = parseEntry(name, await readStorageJson(join(this.#directory, name), maxBytes))
+      for await (const { name, record } of readEntries(this.#directory, names)) {
         if (!record)
           continue
         const key = draftRecoveryWorkspaceKey(record.snapshot.targetKey)

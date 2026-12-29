@@ -7,6 +7,7 @@ export interface ShortcutEntry {
   defaultBinding: string
   scope: ShortcutScope
   modified: boolean
+  note?: string
 }
 export interface ShortcutInput {
   code: string

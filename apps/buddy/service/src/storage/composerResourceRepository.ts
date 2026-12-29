@@ -37,7 +37,6 @@ export class ComposerResourceConflictError extends Error {}
 
 export function createComposerResourceRepository(database: DatabaseSync) {
   const find = database.prepare('SELECT * FROM composer_resources WHERE id = ?')
-  const listAll = database.prepare('SELECT * FROM composer_resources ORDER BY created_at, id')
   const list = database.prepare('SELECT * FROM composer_resources WHERE draft_id = ? ORDER BY created_at, id')
   const remove = database.prepare('DELETE FROM composer_resources WHERE id = ? AND draft_id = ?')
   const insert = database.prepare(`
@@ -70,7 +69,26 @@ export function createComposerResourceRepository(database: DatabaseSync) {
     INSERT INTO composer_resources (id, draft_id, name, mime_type, size_bytes, state, source_json, created_at, updated_at, name_source, source_path)
     VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?)
   `)
-  const findSource = database.prepare('SELECT * FROM composer_resources WHERE draft_id = ? AND source_json = ?')
+  const sources = database.prepare('SELECT id, source_json FROM composer_resources WHERE draft_id = ? AND source_json IS NOT NULL ORDER BY created_at, id')
+
+  function storeSource(draftId: string, resource: BuddyComposerResourceMetadata, source: BuddyComposerSourceOrigin, now: string, identities?: Map<string, string>, created?: ComposerResourceRecord[]) {
+    const sourceJson = JSON.stringify(buddyComposerSourceOriginSchema.parse(source))
+    const identity = sourceIdentity(sourceJson)
+    const existing = find.get(resource.resourceId) as ComposerResourceRow | undefined
+    if (existing) {
+      if (existing.draft_id !== draftId || existing.source_json === null || sourceIdentity(existing.source_json) !== identity)
+        throw new ComposerResourceConflictError('Resource identity conflict')
+      return toResource(existing)
+    }
+    const selected = identities?.get(identity)
+    if (selected)
+      return toResource(find.get(selected) as unknown as ComposerResourceRow)
+    insertSource.run(resource.resourceId, draftId, resource.name, resource.mimeType, resource.sizeBytes, sourceJson, now, now, resource.nameSource ?? 'file', resource.sourcePath ?? null)
+    const record = toResource(find.get(resource.resourceId) as unknown as ComposerResourceRow)
+    identities?.set(identity, resource.resourceId)
+    created?.push(record)
+    return record
+  }
 
   function acceptOne(draftId: string, resource: BuddyComposerResourceMetadata, now: string): ComposerResourceRecord {
     const existing = find.get(resource.resourceId) as ComposerResourceRow | undefined
@@ -92,26 +110,24 @@ export function createComposerResourceRepository(database: DatabaseSync) {
   return {
     acceptBatch(draftId: string, resources: readonly { metadata: BuddyComposerResourceMetadata, source?: BuddyComposerSourceOrigin }[], now: string): ComposerResourceRecord[] {
       return withTransaction(database, () => resources.map(resource => resource.source
-        ? this.selectSource(draftId, resource.metadata, resource.source, now, false)
+        ? storeSource(draftId, resource.metadata, resource.source, now)
         : acceptOne(draftId, resource.metadata, now)))
     },
-    selectSource(draftId: string, resource: BuddyComposerResourceMetadata, source: BuddyComposerSourceOrigin, now: string, reuseSource = true) {
-      const sourceJson = JSON.stringify(buddyComposerSourceOriginSchema.parse(source))
-      const existing = find.get(resource.resourceId) as ComposerResourceRow | undefined
-      if (existing) {
-        if (existing.draft_id !== draftId || existing.source_json === null || sourceIdentity(existing.source_json) !== sourceIdentity(sourceJson))
-          throw new ComposerResourceConflictError('Resource identity conflict')
-        return toResource(existing)
-      }
-      const selected = reuseSource
-        ? 'localReference' in source || 'workspaceReference' in source
-          ? (list.all(draftId) as unknown as ComposerResourceRow[]).find(row => row.source_json !== null && sourceIdentity(row.source_json) === sourceIdentity(sourceJson))
-          : findSource.get(draftId, sourceJson) as ComposerResourceRow | undefined
-        : undefined
-      if (selected)
-        return toResource(selected)
-      insertSource.run(resource.resourceId, draftId, resource.name, resource.mimeType, resource.sizeBytes, sourceJson, now, now, resource.nameSource ?? 'file', resource.sourcePath ?? null)
-      return toResource(find.get(resource.resourceId) as unknown as ComposerResourceRow)
+    selectSources(draftId: string, items: readonly { metadata: BuddyComposerResourceMetadata, source: BuddyComposerSourceOrigin }[], now: string) {
+      return withTransaction(database, () => {
+        const identities = new Map<string, string>()
+        for (const row of sources.all(draftId)) {
+          const key = sourceIdentity(row.source_json as string)
+          if (!identities.has(key))
+            identities.set(key, row.id as string)
+        }
+        const created: ComposerResourceRecord[] = []
+        const resources = items.map(item => storeSource(draftId, item.metadata, item.source, now, identities, created))
+        return { resources, created }
+      })
+    },
+    selectSource(draftId: string, metadata: BuddyComposerResourceMetadata, source: BuddyComposerSourceOrigin, now: string) {
+      return this.selectSources(draftId, [{ metadata, source }], now).resources[0]!
     },
     selectSpaceFile(draftId: string, resource: BuddyComposerResourceMetadata, source: BuddySpaceFileOrigin, now: string) {
       return this.selectSource(draftId, resource, source, now)
@@ -123,8 +139,21 @@ export function createComposerResourceRepository(database: DatabaseSync) {
       const row = find.get(id) as ComposerResourceRow | undefined
       return row ? toResource(row) : null
     },
-    listAll(): ComposerResourceRecord[] {
-      return (listAll.all() as unknown as ComposerResourceRow[]).map(toResource)
+    listRecoveryTargets(unavailableAttachmentIds: readonly string[]): ComposerResourceRecord[] {
+      const targets = database.prepare(`SELECT * FROM composer_resources
+        WHERE state = 'importing' OR (state = 'ready' AND attachment_id IN (SELECT value FROM json_each(?)))
+        ORDER BY created_at, id`)
+      return (targets.all(JSON.stringify(unavailableAttachmentIds)) as unknown as ComposerResourceRow[]).map(toResource)
+    },
+    listByIds(ids: readonly string[]): ComposerResourceRecord[] {
+      if (!ids.length)
+        return []
+      const byId = database.prepare('SELECT * FROM composer_resources WHERE id IN (SELECT value FROM json_each(?)) ORDER BY created_at, id')
+      return (byId.all(JSON.stringify(ids)) as unknown as ComposerResourceRow[]).map(toResource)
+    },
+    listBefore(cutoff: string): ComposerResourceRecord[] {
+      const stale = database.prepare('SELECT * FROM composer_resources WHERE created_at < ? ORDER BY created_at, id')
+      return (stale.all(cutoff) as unknown as ComposerResourceRow[]).map(toResource)
     },
     listForDraft(draftId: string): ComposerResourceRecord[] {
       return (list.all(draftId) as unknown as ComposerResourceRow[]).map(toResource)

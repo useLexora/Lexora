@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import app.uselexora.mobile.i18n.mobileQuantity
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.session.MobileConnectionPhase
 import app.uselexora.mobile.ui.*
@@ -237,32 +238,104 @@ class TaskDiscoveryInstrumentedTest {
         compose.onNodeWithText("PR #718").assertIsDisplayed()
     }
 
-    @Test fun partialEmptySearchKeepsContinuationAndOfflineSearchDeclaresItsScope() {
-        val state = MobileUiState().apply { connected = true; taskPage.loaded = true; discovery.supported = true; deviceLabel = "Fixture service" }
-        var continued = false
+    @Test fun legacySearchAdvancesAcrossEmptyPagesAndReturnsToSavedSummariesWhenOffline() {
+        val state = MobileUiState().apply {
+            connected = true; taskPage.loaded = true; discovery.source = TaskSearchSource.Legacy
+            taskPage.rows = listOf(JSONObject().put("id", "cached").put("title", "Field notes").put("previewText", "A fern in the shade"))
+        }
+        val requests = mutableListOf<Boolean>()
         compose.setContent {
             LexoraTheme { Box(Modifier.safeDrawingPadding().width(360.dp).height(740.dp)) {
                 TaskDiscoveryPage(state) { action, payload ->
                     if (action == MobileAction.SearchTasks) {
-                        state.discovery.query = payload!!.getString("query")
-                        state.discovery.resultScope = "false:workbenchOverview"
-                        state.discovery.partial = true
-                        state.discovery.cursor = "next-page"
-                        state.discovery.loading = false
-                        if (payload.optBoolean("more")) continued = true
+                        val more = payload!!.optBoolean("more")
+                        requests.add(more)
+                        val search = state.discovery.search ?: TaskHistorySearch(state.searchQuery(payload.getString("query"))!!).also { state.discovery.search = it }
+                        val page = JSONObject().put("items", JSONArray()).put("skippedOversized", if (more) 0 else 1)
+                        search.accept(page.put("nextCursor", if (requests.size < 3) "next-${requests.size}" else JSONObject.NULL), more)
                     }
                 }
             } }
         }
-        compose.onNodeWithTag("task-search").performTextInput("needle")
-        compose.mainClock.advanceTimeBy(400)
-        compose.waitForIdle()
+        compose.onNodeWithTag("task-search").performTextInput("fern")
+        compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText(mobileText(R.string.mobile_search_partial)).assertIsDisplayed()
-        capture("discovery-partial-search.png")
         compose.onNodeWithText(mobileText(R.string.label_task_not_found)).assertDoesNotExist()
-        compose.onNodeWithText(mobileText(R.string.mobile_load_more_results)).performClick()
-        compose.runOnIdle { assertTrue(continued); state.connected = false }
-        compose.onNodeWithText(mobileText(R.string.mobile_search_cached_summaries)).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf(false, true, true), requests); state.connected = false }
+        compose.onNodeWithText(mobileText(R.string.mobile_search_local)).assertIsDisplayed()
+        compose.onNodeWithText("A fern in the shade").assertIsDisplayed()
+        compose.onNodeWithContentDescription(mobileText(R.string.label_clear_search)).performClick()
+        compose.onNodeWithText(mobileText(R.string.label_search_local_tasks)).assertIsDisplayed()
+    }
+
+    @Test fun historySearchRefreshesIncompleteResultsAndOpensTheHighlightedMessage() {
+        val state = MobileUiState().apply {
+            screen = MobileScreen.Tasks; connected = true; discovery.source = TaskSearchSource.History
+            spaces = listOf(JSONObject().put("id", "field").put("name", "Field notes"))
+        }
+        val hit = JSONObject().put("kind", "message").put("conversationId", "one").put("branchId", "other").put("messageId", "reply")
+            .put("title", "Woodland walk").put("createdAt", "2026-01-02T09:30:00Z").put("spaceId", "field").put("matchCount", 3)
+            .put("snippet", "A Fern by the stream, another fern on the hill.")
+        var opened: JSONObject? = null
+        var calls = 0
+        compose.setContent {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val input = androidx.compose.runtime.remember { android.widget.EditText(context) }
+            LexoraTheme { MobileShell(state, input, { action, payload ->
+                if (action == MobileAction.SearchTasks) {
+                    val search = state.discovery.search ?: TaskHistorySearch(state.searchQuery(payload!!.getString("query"))!!).also { state.discovery.search = it }
+                    val pending = ++calls < 3
+                    search.accept(JSONObject().put("items", if (pending) JSONArray() else JSONArray().put(hit))
+                        .put("nextCursor", JSONObject.NULL).put("indexing", pending).put("total", if (pending) 0 else 1), false)
+                } else if (action == MobileAction.OpenSearchHit) opened = payload
+            }) { Box(it) } }
+        }
+        compose.onNodeWithTag("task-search").performTextInput("fern")
+        compose.mainClock.advanceTimeBy(260)
+        compose.onNodeWithText(mobileText(R.string.mobile_search_indexing)).assertIsDisplayed()
+        compose.onNodeWithText(mobileText(R.string.label_task_not_found)).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(250)
+        compose.runOnIdle { assertEquals(2, calls) }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText(mobileText(R.string.mobile_search_indexing)).assertDoesNotExist()
+        compose.onNodeWithText(mobileQuantity(R.plurals.mobile_search_message_matches, 3)).assertIsDisplayed()
+        compose.onNodeWithText("Field notes").assertIsDisplayed()
+        val snippet = compose.onNodeWithText(hit.getString("snippet"), useUnmergedTree = true).assertIsDisplayed()
+        val text = snippet.fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        assertEquals(listOf("Fern", "fern"), text.spanStyles.map { text.text.substring(it.start, it.end) })
+        capture("discovery-history-search.png")
+        compose.onNodeWithText("Woodland walk").performClick()
+        compose.runOnIdle { assertEquals(3, calls); assertEquals("other", opened?.getString("branchId")); assertEquals("reply", opened?.getString("messageId")) }
+    }
+
+    @Test fun historyContinuationKeepsResultsOnFailureAndRetriesTheSameCursor() {
+        val state = MobileUiState().apply { connected = true; discovery.source = TaskSearchSource.History }
+        val cursors = mutableListOf<String?>()
+        fun titles(ids: IntRange) = JSONArray(ids.map { JSONObject().put("conversationId", "id-$it").put("title", "Fern $it").put("matchCount", 0) })
+        compose.setContent { LexoraTheme { Box(Modifier.width(360.dp).height(600.dp)) {
+            TaskDiscoveryPage(state) { action, payload ->
+                if (action == MobileAction.SearchTasks) {
+                    val search = state.discovery.search ?: TaskHistorySearch(state.searchQuery(payload!!.getString("query"))!!).also { state.discovery.search = it }
+                    cursors.add(if (payload!!.optBoolean("more")) search.cursor else null)
+                    val page = JSONObject().put("total", 51).put("indexing", false)
+                    when (cursors.size) {
+                        1 -> search.accept(page.put("items", titles(1..50)).put("nextCursor", "next"), false)
+                        2 -> search.error = "Search failed"
+                        else -> { search.error = ""; search.accept(page.put("items", titles(51..51)).put("nextCursor", JSONObject.NULL), true) }
+                    }
+                }
+            }
+        } } }
+        compose.onNodeWithTag("task-search").performTextInput("fern")
+        compose.mainClock.advanceTimeBy(500)
+        compose.runOnIdle { assertEquals(1, cursors.size) }
+        compose.onNodeWithTag("search-results").performScrollToIndex(49)
+        compose.onNodeWithText("Search failed").assertIsDisplayed()
+        compose.onNodeWithText("Fern 50").assertIsDisplayed()
+        compose.onNodeWithText(mobileText(R.string.label_retry)).performClick()
+        compose.onNodeWithTag("search-results").performScrollToIndex(50)
+        compose.onNodeWithText("Fern 51").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf(null, "next", "next"), cursors) }
     }
 
     @Test fun continuationLoadsNearTheEndAndFailureWaitsForExplicitRetry() {

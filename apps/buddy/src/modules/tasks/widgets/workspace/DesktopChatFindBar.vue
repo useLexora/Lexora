@@ -1,103 +1,93 @@
 <script setup lang="ts">
-import type { InputInst } from 'naive-ui'
+import type { ChatSearchPosition } from '../transcript/chatMessageViewport'
+import type { ChatFindRequest } from './typing'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { ChevronDown16Regular, ChevronUp16Regular, Dismiss16Regular } from '@vicons/fluent'
-import { NButton, NInput } from 'naive-ui'
-import { nextTick, useTemplateRef, watch } from 'vue'
+import { useEventListener } from '@vueuse/core'
+import { useMessage } from 'naive-ui'
+import { computed, onMounted, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { useDelayedLoading } from '@/shared/ui/loading/useDelayedLoading'
+import DesktopFindControls from '../DesktopFindControls.vue'
+import { useTaskHistorySearch } from '../task-index/useTaskHistorySearch'
+import { captureChatFindAnchor } from '../transcript/useChatSearchHighlight'
 
-const props = defineProps<{
-  language: BuddyLocale
-  opened: boolean
-  query: string
-  active: number
-  matches: number
-}>()
-const emit = defineEmits<{
-  close: []
-  search: [value: string]
-  next: []
-  previous: []
-}>()
+const props = defineProps<{ request: ChatFindRequest, root: HTMLElement | null, language: BuddyLocale }>()
+const emit = defineEmits<{ close: [], reveal: [id: string, search: ChatSearchPosition] }>()
 const { t } = useBuddyI18n(() => props.language)
-const input = useTemplateRef<InputInst>('input')
+const message = useMessage()
+const controls = useTemplateRef<InstanceType<typeof DesktopFindControls>>('controls')
+const previous = props.root?.ownerDocument.activeElement as HTMLElement | null
+let anchor: ReturnType<typeof captureChatFindAnchor>
+const { query, normalizedQuery, match, total, indexing, loading, failed, moveMatch, loadMore } = useTaskHistorySearch({
+  show: () => true,
+  conversation: () => props.request.scope,
+  anchor: () => anchor,
+  search: input => props.request.search(input),
+})
+const pending = computed(() => indexing.value || (loading.value && !match.value))
+const showSpinner = useDelayedLoading(() => pending.value, 150)
+const count = computed(() => normalizedQuery.value && !failed.value && !pending.value
+  ? { active: match.value ? match.value.position + 1 : 0, matches: total.value }
+  : null)
+let controller: AbortController
+watch(normalizedQuery, (_, __, cleanup) => {
+  controller = new AbortController()
+  cleanup(() => controller.abort())
+}, { immediate: true, flush: 'sync' })
+watch(match, (hit) => {
+  if (hit)
+    emit('reveal', hit.messageId, { query: normalizedQuery.value, index: hit.index, signal: controller.signal })
+})
+watch(failed, (value) => {
+  if (value)
+    message.warning(t('desktop.search.failed'))
+})
+function focus() {
+  anchor = captureChatFindAnchor(props.root)
+  controls.value?.focus()
+}
+onMounted(focus)
+watch(() => props.request, focus, { flush: 'post' })
 
-watch(() => props.opened, async (opened) => {
-  if (!opened)
+function close() {
+  emit('close')
+  if (previous?.isConnected && props.root?.contains(previous))
+    previous.focus({ preventScroll: true })
+}
+
+function step(direction: 'previous' | 'next') {
+  if (failed.value)
+    void loadMore()
+  else
+    moveMatch(direction === 'previous' ? -1 : 1)
+}
+
+useEventListener(() => props.root, 'keydown', (event: KeyboardEvent) => {
+  if (event.isComposing || event.defaultPrevented || event.altKey)
     return
-  await nextTick()
-  input.value?.focus()
-  input.value?.select()
-}, { flush: 'post' })
-
-function enter(event: KeyboardEvent) {
-  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey)
+  const mod = event.ctrlKey || event.metaKey
+  const escape = !mod && !event.shiftKey && event.key === 'Escape'
+  if (!escape && !(mod ? event.key.toLowerCase() === 'g' : event.key === 'F3'))
     return
   event.preventDefault()
   event.stopPropagation()
-  emit(event.shiftKey ? 'previous' : 'next')
-}
-
-function keydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing)
-    return
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    emit('close')
-    return
-  }
-  if (event.key === 'F3' || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'g')) {
-    event.preventDefault()
-    event.stopPropagation()
-    emit(event.shiftKey ? 'previous' : 'next')
-  }
-}
-
-function focus() {
-  input.value?.focus()
-  input.value?.select()
-}
-
-defineExpose({ focus })
+  if (escape)
+    close()
+  else
+    step(event.shiftKey ? 'previous' : 'next')
+})
 </script>
 
 <template>
-  <div
-    v-if="opened"
-    role="search"
-    :aria-label="t('desktop.chat.find')"
-    data-testid="chat-find-bar"
-    class="desktop-chat-find-bar flex flex-none items-center gap-1 border-b-1 border-b-solid border-b-border bg-surface px-3 py-1.5"
-    @keydown="keydown"
-  >
-    <NInput
-      ref="input"
-      class="min-w-0 flex-1"
-      size="small"
-      :value="query"
-      :maxlength="2048"
-      :placeholder="t('desktop.chat.find')"
-      :input-props="{ 'aria-label': t('desktop.chat.find'), 'autocomplete': 'off', 'spellcheck': false }"
-      @update:value="emit('search', $event)"
-      @keydown.enter="enter"
-    />
-    <span
-      role="status"
-      class="flex-none text-[12px] text-muted tabular-nums"
-      :class="{ 'text-danger-text': query.trim() && matches === 0 }"
-    >
-      {{ query.trim() ? `${matches ? active + 1 : 0}/${matches}` : '' }}
-    </span>
-    <NButton quaternary size="small" class="buddy-icon-button" :disabled="!query.trim()" :aria-label="t('desktop.chat.findPrevious')" @click="emit('previous')">
-      <DesktopIcon :component="ChevronUp16Regular" />
-    </NButton>
-    <NButton quaternary size="small" class="buddy-icon-button" :disabled="!query.trim()" :aria-label="t('desktop.chat.findNext')" @click="emit('next')">
-      <DesktopIcon :component="ChevronDown16Regular" />
-    </NButton>
-    <NButton quaternary size="small" class="buddy-icon-button" :aria-label="t('desktop.chat.findClose')" @click="emit('close')">
-      <DesktopIcon :component="Dismiss16Regular" />
-    </NButton>
-  </div>
+  <DesktopFindControls
+    ref="controls" v-model:value="query" :language="language" :label="t('desktop.search.inConversation')" :maxlength="200"
+    class="desktop-chat-find self-end mr-4 my-1 w-[min(23rem,calc(100%_-_2rem))] box-border rounded-control border border-solid border-border bg-raised p-1.5 shadow-soft"
+    :count="count" :pending="showSpinner" @step="step" @close="close"
+  />
 </template>
+
+<style scoped lang="scss">
+.desktop-chat-find :deep([role='status']) {
+  min-width: 2.75rem;
+}
+</style>

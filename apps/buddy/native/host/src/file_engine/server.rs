@@ -3,7 +3,7 @@ use super::{
     io,
     journal::Journal,
     operations,
-    protocol::{Command, Error, MAX_FRAME, Request, Result, Status, VERSION},
+    protocol::{Command, Error, MAX_FRAME, Request, Result, Status, ready},
     resources::{Claim, Roots, contains, identity, overlap, path_key},
 };
 use serde_json::{Value, json};
@@ -104,10 +104,7 @@ pub fn serve(directory: &Path) -> Result<()> {
         pending: VecDeque::new(),
         active_leases: HashMap::new(),
     };
-    send(
-        &engine.output,
-        json!({ "event": "ready", "version": VERSION, "search": true, "repository": true }),
-    )?;
+    send(&engine.output, ready())?;
     loop {
         match receiver.recv_timeout(Duration::from_millis(250)) {
             Ok(Input::Request(request)) => {

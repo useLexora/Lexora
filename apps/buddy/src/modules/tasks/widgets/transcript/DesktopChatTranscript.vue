@@ -11,6 +11,7 @@ import type {
   BuddyChatMessageListHandle,
   ChatMessageScrollAnchor,
   ChatMessageScrollMetrics,
+  ChatSearchPosition,
 } from '@/modules/tasks/widgets/transcript/chatMessageViewport'
 import { computed, useTemplateRef } from 'vue'
 import { projectChatFollowupMessageIds } from '@/modules/tasks/model/transcript/chatMessageActions'
@@ -31,8 +32,6 @@ const props = defineProps<{
   changeSets: ReadonlyArray<LocalChangeSetSummary>
   conversationId: string
   editingMessageId: string | null
-  findActiveMessageId?: string | null
-  findQuery?: string
   followupMessageId?: string | null
   hasOlderMessages: boolean
   isLoadingOlderMessages: boolean
@@ -57,7 +56,7 @@ const emit = defineEmits<{
   openArtifact: [artifact: LocalArtifact]
   openChanges: [changeSetId: string]
   readerLayoutIntent: []
-  readerScrollIntent: []
+  readerScrollIntent: [towardTail: boolean]
   regenerateAssistant: [sourceRunId: string]
   followupAssistant: [assistantMessageId: string, branchId: string]
   returnToLatest: []
@@ -150,8 +149,9 @@ function scrollToResult(resultRunId: string, current: () => boolean): ChatMessag
 function scrollToMessage(
   messageId: string,
   behavior?: ScrollBehavior,
+  search?: ChatSearchPosition,
 ): ChatMessageScrollMetrics | null {
-  return messageList.value?.scrollToMessage(messageId, behavior) ?? null
+  return messageList.value?.scrollToMessage(messageId, behavior, search) ?? null
 }
 
 function scrollToTail(): ChatMessageScrollMetrics | null {
@@ -182,8 +182,6 @@ defineExpose<BuddyChatMessageListHandle>({
     :conversation-id="conversationId"
     :display-rows="displayRows"
     :editing-message-id="editingMessageId"
-    :find-active-message-id="findActiveMessageId"
-    :find-query="findQuery"
     :followup-message-id="followupMessageId"
     :followup-message-ids="followupMessageIds"
     :has-older-messages="hasOlderMessages"
@@ -206,7 +204,7 @@ defineExpose<BuddyChatMessageListHandle>({
     @reader-layout-intent="emit('readerLayoutIntent')"
     @regenerate-assistant="emit('regenerateAssistant', $event)"
     @followup-assistant="(messageId, branchId) => emit('followupAssistant', messageId, branchId)"
-    @reader-scroll-intent="emit('readerScrollIntent')"
+    @reader-scroll-intent="emit('readerScrollIntent', $event)"
     @return-to-latest="emit('returnToLatest')"
     @select-outline-message="emit('selectOutlineMessage', $event)"
     @scroll="(metrics, options) => emit('scroll', metrics, options)"

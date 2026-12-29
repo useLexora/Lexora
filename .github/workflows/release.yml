@@ -243,6 +243,8 @@ jobs:
             ${{ github.workspace }}/apps/buddy/.output/artifacts/SHA256SUMS.txt
             ${{ github.workspace }}/apps/mobile/android/build/outputs/apk/release/*.apk
             ${{ github.workspace }}/apps/mobile/android/build/outputs/apk/release/*.apk.sha256
+            ${{ github.workspace }}/apps/mobile/android/build/outputs/apk/release/android-update.json
+            ${{ github.workspace }}/apps/mobile/android/build/outputs/apk/release/android-update.json.sha256
 
       - name: Stage verified assets and release notes draft
         env:

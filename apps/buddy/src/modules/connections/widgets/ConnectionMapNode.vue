@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ConnectionNode, Point } from '../model/connectionGraph'
-import { Important16Filled } from '@vicons/fluent'
+import { ArrowUp16Filled, Important16Filled } from '@vicons/fluent'
 import { NTooltip } from 'naive-ui'
 import { computed } from 'vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
@@ -10,6 +10,7 @@ import ssh from '../assets/ssh.webp'
 import tablet from '../assets/tablet.webp'
 import wsl from '../assets/wsl.webp'
 import { mobileRouteLayout } from '../model/connectionGraph'
+import { isActionableConnectionNode } from '../model/connectionNodeMenu'
 import ConnectionComputer from './ConnectionComputer.vue'
 
 const props = defineProps<{
@@ -22,14 +23,34 @@ const props = defineProps<{
   dragging: boolean
   iconHeight?: number
 }>()
-const emit = defineEmits<{ select: [], start: [event: PointerEvent] }>()
+const emit = defineEmits<{ select: [], start: [event: PointerEvent], contextmenu: [point: Point] }>()
 const images = { mobile, tablet, ssh, wsl, runtime }
+const actionable = computed(() => isActionableConnectionNode(props.item))
 const art = computed(() => 'tablet' in props.item && props.item.tablet ? 'tablet' : props.item.kind)
 const label = computed(() => `${props.item.name} · ${props.item.description}`)
 const route = computed(() => mobileRouteLayout(props.point, props.hub, art.value === 'tablet'))
 const relayNode = computed(() => props.item.kind === 'mobile' ? props.item.relayNode : undefined)
 const nodeName = computed(() => relayNode.value?.replace(/\.relay\.uselexora\.app$/, ''))
 const hint = computed(() => props.item.kind === 'runtime' ? label.value : relayNode.value)
+
+function openContextMenu(event: MouseEvent) {
+  if (!actionable.value)
+    return
+  event.preventDefault()
+  event.stopPropagation()
+  emit('contextmenu', { x: event.clientX, y: event.clientY })
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (!actionable.value)
+    return
+  if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))
+    return
+  event.preventDefault()
+  event.stopPropagation()
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  emit('contextmenu', { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+}
 </script>
 
 <template>
@@ -42,6 +63,8 @@ const hint = computed(() => props.item.kind === 'runtime' ? label.value : relayN
         :data-connection-kind="item.kind" :aria-label="label" :aria-pressed="selected"
         @pointerdown.stop="item.kind !== 'local' && item.kind !== 'runtime' && emit('start', $event)"
         @click="emit('select')"
+        @contextmenu="openContextMenu"
+        @keydown="handleKeydown"
       >
         <template v-if="art === 'local'">
           <span class="aura absolute aspect-square rounded-full pointer-events-none" />
@@ -49,10 +72,13 @@ const hint = computed(() => props.item.kind === 'runtime' ? label.value : relayN
         </template>
         <img v-else class="art" :src="images[art]" alt="" draggable="false">
         <template v-if="item.kind === 'runtime'">
-          <span v-if="item.status === 'missing'" class="runtime-notice absolute -right-1 bottom-0 grid size-4 place-items-center rounded-full bg-warning text-warning-surface" data-testid="runtime-missing" aria-hidden="true">
+          <span v-if="item.status === 'update'" class="runtime-notice absolute -right-1 bottom-0 grid size-4 place-items-center rounded-full bg-accent text-on-accent" aria-hidden="true">
+            <DesktopIcon :component="ArrowUp16Filled" :size="14" />
+          </span>
+          <span v-else-if="item.status === 'error'" class="runtime-notice absolute -right-1 bottom-0 grid size-4 place-items-center rounded-full bg-warning text-warning-surface" aria-hidden="true">
             <DesktopIcon :component="Important16Filled" :size="14" />
           </span>
-          <span v-else class="dot absolute bottom-1 right-0" />
+          <span v-else class="dot absolute bottom-1 right-0" :data-testid="item.status === 'missing' ? 'runtime-missing' : undefined" />
         </template>
         <span
           v-if="item.kind === 'mobile' && item.status === 'active'"
@@ -66,6 +92,7 @@ const hint = computed(() => props.item.kind === 'runtime' ? label.value : relayN
         <span class="caption absolute flex items-center justify-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-micro">
           <span v-if="item.kind !== 'local' && item.kind !== 'runtime'" class="dot" />
           <span class="truncate">{{ item.name }}</span>
+          <span v-if="item.kind === 'runtime' && item.status === 'update'" class="absolute top-full text-accent-text text-xs">{{ item.description }}</span>
         </span>
       </button>
     </template>

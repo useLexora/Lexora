@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
@@ -93,9 +94,11 @@ fun MobileShell(
     LaunchedEffect(state.screen, deviceId, state.topic) { sheet = null; state.modelPickerOpen = false; state.executionPickerOpen = false; state.messageMenu = null }
     BackHandler(state.screen != MobileScreen.Workbench && sheet == null && !taskSettings && !appearanceSettings && !state.modelPickerOpen && !fullscreenInput) { act(MobileAction.Back) }
     BackHandler(fullscreenInput && !WindowInsets.isImeVisible) { fullscreenInput = false }
+    val shellInsets = if (LocalWindowInfo.current.isWindowFocused) WindowInsets.safeDrawing
+        else WindowInsets.systemBars.union(WindowInsets.displayCutout)
     BoxWithConstraints(
         Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }
-            .background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding(),
+            .background(MaterialTheme.colorScheme.background).windowInsetsPadding(shellInsets),
     ) {
         val tightInput = conversation && maxHeight < 240.dp
         val inputMaxHeight = if (tightInput) (maxHeight - 100.dp).coerceIn(44.dp, 132.dp) else (maxHeight * 0.24f).coerceIn(48.dp, 132.dp)
@@ -167,9 +170,11 @@ fun MobileShell(
                 }
             }
             if (conversation) {
-                if (state.historyInput) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(mobileText(R.string.mobile_history_input), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                    TextButton(onClick = { act(MobileAction.ExitHistoryInput) }) { Text(mobileText(R.string.mobile_exit_history_input)) }
+                state.historyInputLabel?.let { label ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                        TextButton(onClick = { act(MobileAction.ExitHistoryInput) }) { Text(mobileText(R.string.mobile_exit_history_input)) }
+                    }
                 }
                 if (!fullscreenInput) {
                     val openGroup: (ConversationTodo) -> Unit = { group ->
@@ -208,7 +213,19 @@ fun MobileShell(
     state.resourceMenu?.let { menu ->
         ResourceActionsSheet(menu, state.downloadRecords, onDownloadAction) { state.resourceMenu = null }
     }
-    if (state.pairingPhase != null) PairingStatusPanel(state, act)
+    val updates = appUpdates()
+    val idle = state.screen == MobileScreen.Workbench && !appearanceSettings && sheet == null && !state.servicesOpen &&
+        state.pairingPrompt == null && state.relayDeviceId == null && state.incomingMaterial == null && !state.importingMaterial
+    val upgrade = state.serviceUpgrade.takeIf { state.connected && (idle || state.pairingPhase == "ready") }
+    when {
+        state.pairingPhase != null && (state.pairingPhase != "ready" || upgrade == null) -> PairingStatusPanel(state, act)
+        updates.visible -> AppUpdateDialog(updates)
+        upgrade != null -> ServiceUpgradeDialog(upgrade, state.deviceLabel) {
+            state.serviceUpgrade = null
+            if (state.pairingPhase != null) act(MobileAction.ClosePairing)
+        }
+        idle && updates.pending && updates.preferences.automatic && LocalWindowInfo.current.isWindowFocused -> LaunchedEffect(updates) { updates.open() }
+    }
     if (state.membersOpen) TaskMembersPanel(state, avatarContext, onAction)
     if (state.executionPickerOpen) ConversationPermissionPicker(state, onAction)
     if (state.modelPickerOpen) ConversationModelPicker(state, onAction)
@@ -424,11 +441,13 @@ private fun SpaceRow(name: String, count: Int?, icon: ImageVector, open: () -> U
 }
 
 @Composable
-internal fun TaskRow(task: JSONObject, space: String?, onClick: () -> Unit, confirmLabel: String = mobileText(R.string.label_confirm), confirm: (() -> Unit)? = null) {
+internal fun TaskRow(task: JSONObject, space: String?, onClick: () -> Unit, query: String, confirmLabel: String?, confirm: () -> Unit) {
     val state = taskRowState(task)
     val preview = task.opt("previewText") as? String
-    val subtitle = remember(state, preview, MobileStrings.language) { state.subtitle(preview) }
-    val details = listOfNotNull(space, subtitle).joinToString(" · ")
+    val subtitle = remember(state, preview, query, MobileStrings.language) {
+        if (query.isNotEmpty() && preview?.contains(query, true) == true) preview else state.subtitle(preview)
+    }
+    val details = if (query.isNotEmpty()) subtitle.orEmpty() else listOfNotNull(space, subtitle).joinToString(" · ")
     val unreadLabel = mobileText(R.string.label_unread)
     val runningLabel = mobileText(R.string.label_in_progress)
     Row(
@@ -437,7 +456,7 @@ internal fun TaskRow(task: JSONObject, space: String?, onClick: () -> Unit, conf
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(taskTitle(task), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(searchHighlight(taskTitle(task), query), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (task.optBoolean("unread")) { Spacer(Modifier.width(8.dp)); Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.primary).semantics { contentDescription = unreadLabel }) }
                 when (state) {
                     TaskRowState.Running -> AnimatedOrbitGlyph(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.padding(start = 10.dp).size(18.dp).semantics { contentDescription = runningLabel })
@@ -445,14 +464,15 @@ internal fun TaskRow(task: JSONObject, space: String?, onClick: () -> Unit, conf
                         desktopSymbol(if (state == TaskRowState.Answer) DesktopSymbol.AwaitingAnswer else DesktopSymbol.AwaitingApproval),
                         contentDescription = null, modifier = Modifier.padding(start = 10.dp).size(18.dp), tint = MaterialTheme.colorScheme.tertiary,
                     )
-                    TaskRowState.Failed, TaskRowState.Stopped, TaskRowState.Idle -> if (confirm == null) taskTime(task)?.let {
+                    TaskRowState.Failed, TaskRowState.Stopped, TaskRowState.Idle -> if (confirmLabel == null) taskTime(task)?.let {
                         Spacer(Modifier.width(10.dp)); Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
-            if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (details.isNotEmpty()) Text(searchHighlight(details, query), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = if (query.isEmpty()) 1 else 2, overflow = TextOverflow.Ellipsis)
+            if (query.isNotEmpty() && space != null) Text(space, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (confirm != null) {
+        if (confirmLabel != null) {
             Spacer(Modifier.width(12.dp))
             TextButton(onClick = confirm, modifier = Modifier.heightIn(min = 48.dp)) { Text(confirmLabel) }
         }
@@ -551,7 +571,7 @@ private fun EmptyPane(title: String, body: String, actionLabel: String, onAction
 }
 
 @Composable
-private fun RowDivider() = HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+internal fun RowDivider() = HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
 private data class SheetEntry(val title: String, val icon: ImageVector, val action: MobileAction? = null, val next: MobileSheet? = null)
 

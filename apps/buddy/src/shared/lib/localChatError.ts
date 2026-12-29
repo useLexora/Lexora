@@ -107,6 +107,7 @@ export function resolveLocalChatErrorMessage(error: unknown, language: BuddyLoca
     RUNTIME_PROTOCOL_ERROR: 'desktop.error.runtimeProtocol',
     RUNTIME_RECONNECTING: 'desktop.error.runtimeReconnecting',
     RUNTIME_UNAVAILABLE: 'desktop.error.runtimeUnavailable',
+    CURSOR_EXPIRED: 'desktop.search.unavailable',
     VALIDATION_FAILED: 'desktop.error.validation',
   } as const
   return translateBuddy(language, keys[parsed.code])

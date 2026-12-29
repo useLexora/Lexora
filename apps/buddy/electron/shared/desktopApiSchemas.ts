@@ -94,6 +94,7 @@ export const lexoraConfigPatchSchema: z.ZodType<LexoraConfigPatch> = z.object({
     featureDiscovery: featureDiscoverySchema.optional(),
     featureAnnouncementsEnabled: z.boolean().optional(),
     onboardingCompleted: z.boolean().optional(),
+    appIconGuideSeen: z.boolean().optional(),
     backgroundCloseNoticeShown: z.boolean().optional(),
     chat: z.object({
       followUpBehavior: z.enum(['queue', 'steer']).optional(),
@@ -101,6 +102,7 @@ export const lexoraConfigPatchSchema: z.ZodType<LexoraConfigPatch> = z.object({
       readingWidth: z.enum(DESKTOP_CHAT_READING_WIDTHS).optional(),
       pasteTextAsAttachment: z.boolean().optional(),
       chineseInputTriggers: z.boolean().optional(),
+      composerReferenceReedit: z.boolean().optional(),
       deepSearch: z.boolean().optional(),
       permissionMode: z.enum(BUDDY_PERMISSION_MODES).optional(),
       welcome: z.string().trim().min(1).max(64).optional(),

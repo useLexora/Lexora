@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { HistorySearchHit } from '@buddy-shared/conversation/historySearchApi'
 import type { DesktopShellBindings } from '../shell/desktopShellBindings'
 import { computed } from 'vue'
 import { DesktopTaskIndexView } from '@/modules/tasks/ui'
@@ -17,6 +18,10 @@ function openTask(id: string) {
   emit('navigate')
   void props.bindings.workbench.openTask(id)
 }
+function openSearchHit(hit: HistorySearchHit, query: string) {
+  emit('navigate')
+  return props.bindings.navigation.openSearchHit(hit, query)
+}
 function newTask(spaceId: string | null = null) {
   emit('navigate')
   void props.bindings.workbench.newTask({ spaceId })
@@ -29,7 +34,7 @@ function newTask(spaceId: string | null = null) {
       <DesktopTaskIndexView
         v-if="bindings.lifecycle.state.value.hasBeenReady"
         :pending-task-ids="pendingTaskIds" :index="bindings.taskIndex" :active-task-id="bindings.workbench.activeTaskId.value"
-        @open-task="openTask" @new-task="newTask"
+        :open-search-hit="openSearchHit" @open-task="openTask" @new-task="newTask"
       />
     </WorkbenchMountPoint>
     <slot name="footer" />

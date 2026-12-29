@@ -4,6 +4,14 @@ pub const VERSION: u32 = 2;
 pub const MAX_FRAME: usize = 128 * 1024 * 1024;
 pub const MAX_TEXT: usize = 16 * 1024 * 1024;
 
+pub fn ready() -> serde_json::Value {
+    serde_json::json!({
+        "event": "ready",
+        "version": VERSION,
+        "extensions": ["search", "repository"],
+    })
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RepositoryGroup {

@@ -77,6 +77,7 @@ const desktopConfigSchema = z.object({
   feature_discovery: featureDiscoverySchema.default(EMPTY_FEATURE_DISCOVERY),
   feature_announcements_enabled: z.boolean().default(true),
   onboarding_completed: z.boolean().default(true),
+  app_icon_guide_seen: z.boolean().default(false),
   typography: z.object({
     ui_font: typographyPreferencesSchema.shape.uiFont.default(DEFAULT_TYPOGRAPHY.uiFont),
     body_font: typographyPreferencesSchema.shape.bodyFont.default(DEFAULT_TYPOGRAPHY.bodyFont),
@@ -94,6 +95,7 @@ const desktopConfigSchema = z.object({
     reading_width: z.enum(DESKTOP_CHAT_READING_WIDTHS).default(DEFAULT_DESKTOP_CHAT_PREFERENCES.readingWidth),
     paste_text_as_attachment: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.pasteTextAsAttachment),
     chinese_input_triggers: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.chineseInputTriggers),
+    composer_reference_reedit: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.composerReferenceReedit),
     deep_search: z.boolean().default(DEFAULT_DESKTOP_CHAT_PREFERENCES.deepSearch),
     permission_mode: z.enum(BUDDY_PERMISSION_MODES).default(DEFAULT_DESKTOP_CHAT_PREFERENCES.permissionMode),
     welcome: z.string().max(64).default(DEFAULT_DESKTOP_CHAT_PREFERENCES.welcome).transform(val => val === 'orchestrating' ? 'writing' : val),
@@ -144,6 +146,7 @@ const desktopConfigSchema = z.object({
   feature_discovery: EMPTY_FEATURE_DISCOVERY,
   feature_announcements_enabled: true,
   onboarding_completed: true,
+  app_icon_guide_seen: false,
   background_close_notice_shown: false,
   typography: { ui_font: '', body_font: '', code_font: '', body_size: DEFAULT_TYPOGRAPHY.bodySize },
   plugin_author: '',
@@ -153,6 +156,7 @@ const desktopConfigSchema = z.object({
     reading_width: DEFAULT_DESKTOP_CHAT_PREFERENCES.readingWidth,
     paste_text_as_attachment: DEFAULT_DESKTOP_CHAT_PREFERENCES.pasteTextAsAttachment,
     chinese_input_triggers: DEFAULT_DESKTOP_CHAT_PREFERENCES.chineseInputTriggers,
+    composer_reference_reedit: DEFAULT_DESKTOP_CHAT_PREFERENCES.composerReferenceReedit,
     deep_search: DEFAULT_DESKTOP_CHAT_PREFERENCES.deepSearch,
     permission_mode: DEFAULT_DESKTOP_CHAT_PREFERENCES.permissionMode,
     welcome: DEFAULT_DESKTOP_CHAT_PREFERENCES.welcome,
@@ -197,6 +201,7 @@ const lexoraConfigFileSchema = z.object({
     codemode_worker_limit: runtimePreferencesSchema.shape.codemodeWorkerLimit.default(DEFAULT_RUNTIME_PREFERENCES.codemodeWorkerLimit),
     codemode_overflow: runtimePreferencesSchema.shape.codemodeOverflow.default(DEFAULT_RUNTIME_PREFERENCES.codemodeOverflow),
     model_retry_limit: runtimePreferencesSchema.shape.modelRetryLimit.default(DEFAULT_RUNTIME_PREFERENCES.modelRetryLimit),
+    model_snapshot_auto_sync: runtimePreferencesSchema.shape.modelSnapshotAutoSync.default(DEFAULT_RUNTIME_PREFERENCES.modelSnapshotAutoSync),
   }).passthrough().prefault({}),
   browser: z.object({
     link_opening: browserPreferencesSchema.shape.linkOpening.default(DEFAULT_BROWSER_PREFERENCES.linkOpening),
@@ -445,7 +450,7 @@ function decodeConfig(value: unknown): LexoraConfig {
   }
 
   return {
-    runtime: { cacheWarming: config.runtime.cache_warming, codemode: config.runtime.codemode, modelRetryLimit: config.runtime.model_retry_limit, codemodeWorkerLimit: config.runtime.codemode_worker_limit, codemodeOverflow: config.runtime.codemode_overflow },
+    runtime: { cacheWarming: config.runtime.cache_warming, codemode: config.runtime.codemode, modelRetryLimit: config.runtime.model_retry_limit, modelSnapshotAutoSync: config.runtime.model_snapshot_auto_sync, codemodeWorkerLimit: config.runtime.codemode_worker_limit, codemodeOverflow: config.runtime.codemode_overflow },
     browser: {
       linkOpening: config.browser.link_opening,
       screenshotDestination: config.browser.screenshot_destination,
@@ -464,6 +469,7 @@ function decodeConfig(value: unknown): LexoraConfig {
       featureDiscovery: config.desktop.feature_discovery,
       featureAnnouncementsEnabled: config.desktop.feature_announcements_enabled,
       onboardingCompleted: config.desktop.onboarding_completed,
+      appIconGuideSeen: config.desktop.app_icon_guide_seen,
       backgroundCloseNoticeShown: config.desktop.background_close_notice_shown,
       images: config.desktop.images,
       speech: config.desktop.speech,
@@ -474,6 +480,7 @@ function decodeConfig(value: unknown): LexoraConfig {
         readingWidth: config.desktop.chat.reading_width,
         pasteTextAsAttachment: config.desktop.chat.paste_text_as_attachment,
         chineseInputTriggers: config.desktop.chat.chinese_input_triggers,
+        composerReferenceReedit: config.desktop.chat.composer_reference_reedit,
         deepSearch: config.desktop.chat.deep_search,
         followUpBehavior: config.desktop.chat.follow_up_behavior,
         permissionMode: config.desktop.chat.permission_mode,
@@ -530,7 +537,7 @@ function decodeConfig(value: unknown): LexoraConfig {
 
 function encodeConfig(config: LexoraConfig) {
   return {
-    runtime: { cache_warming: config.runtime.cacheWarming, codemode: config.runtime.codemode, model_retry_limit: config.runtime.modelRetryLimit, codemode_worker_limit: config.runtime.codemodeWorkerLimit, codemode_overflow: config.runtime.codemodeOverflow },
+    runtime: { cache_warming: config.runtime.cacheWarming, codemode: config.runtime.codemode, model_retry_limit: config.runtime.modelRetryLimit, model_snapshot_auto_sync: config.runtime.modelSnapshotAutoSync, codemode_worker_limit: config.runtime.codemodeWorkerLimit, codemode_overflow: config.runtime.codemodeOverflow },
     browser: {
       link_opening: config.browser.linkOpening,
       screenshot_destination: config.browser.screenshotDestination,
@@ -549,6 +556,7 @@ function encodeConfig(config: LexoraConfig) {
       feature_discovery: config.desktop.featureDiscovery,
       feature_announcements_enabled: config.desktop.featureAnnouncementsEnabled,
       onboarding_completed: config.desktop.onboardingCompleted,
+      app_icon_guide_seen: config.desktop.appIconGuideSeen,
       background_close_notice_shown: config.desktop.backgroundCloseNoticeShown,
       images: config.desktop.images,
       speech: config.desktop.speech,
@@ -559,6 +567,7 @@ function encodeConfig(config: LexoraConfig) {
         reading_width: config.desktop.chat.readingWidth,
         paste_text_as_attachment: config.desktop.chat.pasteTextAsAttachment,
         chinese_input_triggers: config.desktop.chat.chineseInputTriggers,
+        composer_reference_reedit: config.desktop.chat.composerReferenceReedit,
         deep_search: config.desktop.chat.deepSearch,
         follow_up_behavior: config.desktop.chat.followUpBehavior,
         permission_mode: config.desktop.chat.permissionMode,

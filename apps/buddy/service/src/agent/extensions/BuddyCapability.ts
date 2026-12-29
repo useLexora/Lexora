@@ -13,6 +13,7 @@ import type { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
 import type { SessionToolResults } from '../../toolResults/SessionToolResults'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
 import type { BuddyMutationEffect } from './changeCaptureExtension'
+import type { SessionToolCapabilities } from './discovery/SessionToolCapabilities'
 import type { BuddyToolDisclosurePolicy } from './discovery/toolDiscoveryContract'
 
 export interface BuddyCapabilityResourceRevision {
@@ -34,6 +35,8 @@ export interface BuddyCapability {
 
 export interface BuddyCapabilityContext {
   toolResults?: SessionToolResults
+  webResults?: SessionToolResults
+  canUseTools?: SessionToolCapabilities['canUse']
   canUseImageReader?: () => boolean
   linuxWorkspace?: LinuxWorkspace
   linuxSessionWorkspace?: Pick<LinuxSessionWorkspace, 'bytes' | 'classify' | 'writeBytes'> & Partial<Pick<LinuxSessionWorkspace, 'writeStream'>>

@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } f
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { androidUpdateManifest } from '../../mobile/release/apk.mjs'
 import { writeError, writeOutput } from '../../shared/cli-output.mjs'
 import { readLexoraReleaseMetadata, releaseAssets } from './artifacts.mjs'
 import { resolveBuddyOutputPaths } from './output-paths.mjs'
@@ -13,24 +14,27 @@ export function verifyLexoraReleaseArtifacts({ cwd = repoRoot, directory, verify
   const metadata = readLexoraReleaseMetadata(cwd, readdirSync(directory ?? resolveBuddyOutputPaths(cwd).artifacts.arch))
   const artifacts = metadata.artifacts.map((artifact) => {
     const path = directory ? join(directory, artifact.name) : artifact.path
-    return { ...artifact, path, hash: sha256(readFileSync(path)) }
+    const bytes = readFileSync(path)
+    return { ...artifact, path, size: bytes.byteLength, hash: sha256(bytes) }
   })
-  const entries = artifacts.map(artifact => `${artifact.hash}  ${artifact.name}\n`)
-  function checksumFile(checksum, content) {
-    const path = directory ? join(directory, checksum.name) : checksum.path
+  function generatedFile(asset, content) {
+    const path = directory ? join(directory, asset.name) : asset.path
     if (verifyChecksum) {
       if (readFileSync(path, 'utf8') !== content)
-        throw new Error(`Release checksum file does not match the downloaded packages: ${checksum.name}`)
+        throw new Error(`Release metadata does not match the downloaded packages: ${asset.name}`)
     }
     else {
       mkdirSync(dirname(path), { recursive: true })
       writeFileSync(path, content)
     }
-    return { ...checksum, path, hash: sha256(content) }
+    return { ...asset, path, hash: sha256(content) }
   }
-  const checksums = metadata.checksums.map((checksum, index) => checksumFile(checksum, entries[index]))
-  const checksum = checksumFile(metadata.checksum, entries.join(''))
-  return { ...metadata, artifacts, checksums, checksum }
+  const apk = artifacts.find(artifact => artifact.update?.name === metadata.androidUpdate.name)
+  const androidUpdate = generatedFile(metadata.androidUpdate, androidUpdateManifest(apk, metadata.releaseTag))
+  const entries = [...artifacts, androidUpdate].map(artifact => `${artifact.hash}  ${artifact.name}\n`)
+  const checksums = metadata.checksums.map((checksum, index) => generatedFile(checksum, entries[index]))
+  const checksum = generatedFile(metadata.checksum, entries.join(''))
+  return { ...metadata, artifacts, androidUpdate, checksums, checksum }
 }
 
 export function writeBuddyReleaseGithubEnv(path, metadata) {

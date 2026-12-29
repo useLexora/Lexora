@@ -9,6 +9,7 @@ export interface WebSettingsProps {
   snapshot: DeepReadonly<WebSettingsSnapshot> | null
   searchSources: readonly Readonly<WebSearchSource>[]
   load: () => Promise<boolean>
+  setSearchModel: (model: WebSettings['searchModel']) => Promise<boolean> | undefined
   setSearchEnabled: (provider: WebSearchProvider, enabled: boolean) => Promise<boolean> | undefined
   reorderSearch: (provider: WebSearchProvider, target: WebSearchProvider, position: 'before' | 'after') => Promise<boolean> | undefined
   setFetchEnabled: (name: keyof WebSettings['fetch'], enabled: boolean) => Promise<boolean> | undefined

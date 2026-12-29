@@ -20,12 +20,17 @@ export function androidArtifact(cwd = repoRoot) {
   return {
     name,
     path: join(directory, name),
+    update: { name: 'android-update.json', path: join(directory, 'android-update.json') },
     sourcePath: join(directory, 'android-release.apk'),
     artifact: 'lexora-android-apk',
     applicationId: 'app.uselexora.mobile',
     versionName,
     versionCode,
   }
+}
+
+export function androidUpdateManifest({ applicationId, versionName, versionCode, size, hash }, releaseTag) {
+  return `${JSON.stringify({ applicationId, versionName, versionCode, releaseTag, size, sha256: hash })}\n`
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

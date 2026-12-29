@@ -31,9 +31,14 @@ export async function resolveGrantedPath(
   requestedPath: string,
   mode: GrantedPathMode,
 ): Promise<GrantedPathResolution> {
-  let canonicalPath: string
+  const { grant, target } = await resolveGrantedEntry(grants, requestedPath, mode)
+  return { canonicalPath: target.canonicalPath, grantId: grant.grantId, root: grant.root }
+}
+
+export async function resolveGrantedEntry(grants: readonly DirectoryGrant[], requestedPath: string, mode: GrantedPathMode) {
+  let target
   try {
-    canonicalPath = (await resolveFilePath(requestedPath, mode)).canonicalPath
+    target = await resolveFilePath(requestedPath, mode)
   }
   catch (error) {
     throw new GrantedPathError(error instanceof FilePathResolutionError ? error.code : 'INVALID_PATH', { cause: error })
@@ -41,13 +46,9 @@ export async function resolveGrantedPath(
 
   const grant = [...grants]
     .sort((left, right) => right.canonicalRoot.length - left.canonicalRoot.length)
-    .find(grant => containsCanonicalPath(grant.canonicalRoot, canonicalPath))
+    .find(grant => containsCanonicalPath(grant.canonicalRoot, target.canonicalPath))
   if (!grant)
     throw new GrantedPathError('PATH_OUTSIDE_GRANTED_DIRECTORY')
 
-  return {
-    canonicalPath,
-    grantId: grant.grantId,
-    root: grant.root,
-  }
+  return { grant, target }
 }

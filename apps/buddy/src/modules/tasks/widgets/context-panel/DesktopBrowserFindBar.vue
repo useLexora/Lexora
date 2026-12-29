@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import type { DesktopBrowserApi, DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { BrowserFindResult, BrowserPageCommand } from '@buddy-shared/browser/browserPageTools'
-import type { InputInst } from 'naive-ui'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { browserPageCommand } from '@buddy-shared/browser/browserPageTools'
-import { ChevronDown16Regular, ChevronUp16Regular, Dismiss16Regular } from '@vicons/fluent'
-import { NButton, NInput, useMessage } from 'naive-ui'
+import { useMessage } from 'naive-ui'
 import { nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import DesktopFindControls from '../DesktopFindControls.vue'
 
 const props = defineProps<{
   api: Pick<DesktopBrowserApi, 'findInPage' | 'onPageShortcut'>
@@ -18,7 +16,7 @@ const props = defineProps<{
 const emit = defineEmits<{ address: [], reload: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
-const input = useTemplateRef<InputInst>('input')
+const input = useTemplateRef<InstanceType<typeof DesktopFindControls>>('input')
 const opened = shallowRef(false)
 const text = shallowRef('')
 const count = shallowRef<BrowserFindResult | null>(null)
@@ -54,7 +52,6 @@ async function show() {
   }
   await nextTick()
   input.value?.focus()
-  input.value?.select()
 }
 
 async function search(action: 'search' | 'next' | 'previous', value = text.value) {
@@ -108,14 +105,6 @@ function keydown(event: KeyboardEvent) {
     command(action)
 }
 
-function enter(event: KeyboardEvent) {
-  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey)
-    return
-  event.preventDefault()
-  event.stopPropagation()
-  void search(event.shiftKey ? 'previous' : 'next')
-}
-
 const unsubscribe = props.api.onPageShortcut?.((event) => {
   if (event.sessionId === page.sessionId && event.pageId === page.pageId)
     command(event.command)
@@ -132,26 +121,9 @@ defineExpose({ show, keydown })
 </script>
 
 <template>
-  <div
-    v-if="opened" role="search" :aria-label="t('desktop.context.browserFind')" data-testid="browser-find-bar"
-    class="flex flex-none items-center gap-1 bg-surface px-2 pb-1.5" @keydown="keydown"
-  >
-    <NInput
-      ref="input" class="min-w-0 flex-1" size="small" :value="text" :maxlength="2048" :placeholder="t('desktop.context.browserFind')"
-      :input-props="{ 'aria-label': t('desktop.context.browserFind'), 'autocomplete': 'off', 'spellcheck': false }"
-      @update:value="search('search', $event)" @keydown.enter="enter"
-    />
-    <span role="status" class="flex-none text-[12px] text-muted tabular-nums" :class="{ 'text-danger-text': count?.matches === 0 }">
-      {{ count ? `${count.active}/${count.matches}` : '' }}
-    </span>
-    <NButton quaternary size="small" class="buddy-icon-button" :disabled="!text" :aria-label="t('desktop.context.browserFindPrevious')" @click="search('previous')">
-      <DesktopIcon :component="ChevronUp16Regular" />
-    </NButton>
-    <NButton quaternary size="small" class="buddy-icon-button" :disabled="!text" :aria-label="t('desktop.context.browserFindNext')" @click="search('next')">
-      <DesktopIcon :component="ChevronDown16Regular" />
-    </NButton>
-    <NButton quaternary size="small" class="buddy-icon-button" :aria-label="t('desktop.context.browserFindClose')" @click="close()">
-      <DesktopIcon :component="Dismiss16Regular" />
-    </NButton>
-  </div>
+  <DesktopFindControls
+    v-if="opened" ref="input" data-testid="browser-find-bar" class="bg-surface px-2 pb-1.5"
+    :language="language" :label="t('desktop.context.browserFind')" :value="text" :maxlength="2048" :count="count"
+    @update:value="search('search', $event)" @step="search($event)" @close="close()" @keydown="keydown"
+  />
 </template>

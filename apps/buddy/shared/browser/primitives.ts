@@ -68,6 +68,11 @@ export const BROWSER_ACTION_TEXT_MAX_LENGTH = 16 * 1_024
 
 export const BROWSER_MAX_WAIT_TIMEOUT_MS = 15_000
 
+export const BROWSER_MODIFIERS = ['Shift', 'Control', 'Alt', 'Meta'] as const
+export const BROWSER_MOUSE_BUTTONS = ['left', 'middle', 'right'] as const
+export const BROWSER_BATCH_MAX_ACTIONS = 8
+export const BROWSER_UPLOAD_MAX_FILES = 8
+
 export const BROWSER_ACTION_KINDS = [
   'navigate',
   'back',
@@ -78,8 +83,15 @@ export const BROWSER_ACTION_KINDS = [
   'clickAt',
   'dblclick',
   'hover',
+  'drag',
+  'setChecked',
   'fill',
   'fillPassword',
+  'authenticate',
+  'batch',
+  'upload',
+  'download',
+  'dialog',
   'type',
   'press',
   'select',
@@ -102,6 +114,9 @@ export const BROWSER_PRESS_KEYS = [
   'PageUp',
   'PageDown',
   'Space',
+  'a',
+  'z',
+  'y',
 ] as const
 
 export const BROWSER_WAIT_CONDITIONS = [
@@ -112,6 +127,7 @@ export const BROWSER_WAIT_CONDITIONS = [
   'ref-visible',
   'ref-hidden',
   'dom-stable',
+  'network-response',
 ] as const
 
 export const BROWSER_WAIT_TEXT_MAX_LENGTH = 512

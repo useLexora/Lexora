@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createSensitivePathMatcher } from '../permissions/sensitivePaths'
 import { DirectorySnapshot } from './DirectorySearchIndex'
-import { resolveGrantedPath } from './resolveGrantedPath'
+import { resolveGrantedEntry, resolveGrantedPath } from './resolveGrantedPath'
 
 const MAX_SEARCH_RESULTS = 50
 const RANKED_CANDIDATES = MAX_SEARCH_RESULTS + 16
@@ -15,6 +15,7 @@ export interface DirectorySearchEntry {
   name: string
   path: string
   relativePath: string
+  sizeBytes: number
 }
 
 export function parseDirectorySearch(query: string, root: string): { path: string, term: string } {
@@ -30,7 +31,9 @@ interface DirectorySearchOptions {
   index: DirectorySearchIndex
   revision?: number
   continuation?: boolean
+  entryKind?: DirectorySearchEntry['kind']
   isCurrent: () => boolean
+  signal?: AbortSignal
 }
 
 interface DirectorySearchResult {
@@ -52,45 +55,52 @@ export async function searchDirectoryEntries(grant: DirectoryGrant, path: string
   const key = term.toLowerCase()
   let snapshot: DirectorySnapshot
   let matches: Match[] | undefined
-  if (recursive && options) {
-    const metadata = await stat(start)
+  if (options) {
+    const metadata = await stat(start, { bigint: true })
     if (!options.isCurrent())
       throw new Error('Directory is no longer available')
-    const identity = [metadata.dev, metadata.ino, metadata.mtimeMs, options.revision].join(':')
-    snapshot = options.index.get(grant, start, identity)
-    if (snapshot.state === 'complete' && !options.continuation && Date.now() - snapshot.started > 2_000) {
-      matches = rank(snapshot, key, true)
+    const identity = [metadata.dev, metadata.ino, metadata.mtimeNs, metadata.ctimeNs, options.revision].join(':')
+    snapshot = options.index.get(grant, start, identity, recursive)
+    if (recursive && snapshot.state === 'complete' && !options.continuation && Date.now() - snapshot.started > 2_000) {
+      matches = rank(snapshot, key, true, options.entryKind)
       if (!matches.length) {
-        snapshot = options.index.get(grant, start, identity, true)
+        snapshot = options.index.get(grant, start, identity, recursive, true)
         matches = undefined
       }
     }
-    if (snapshot.state === 'scanning')
-      await Promise.race([snapshot.first, delay(40)])
   }
   else {
     snapshot = new DirectorySnapshot(grant, start, recursive)
-    await snapshot.done
   }
+  if (snapshot.state === 'scanning') {
+    if (recursive && options)
+      await Promise.race([snapshot.first, delay(40)])
+    else
+      await snapshot.done
+  }
+  options?.signal?.throwIfAborted()
   if (snapshot.state === 'failed')
     throw new Error('Directory search failed')
   const scan = snapshot.state === 'complete' ? undefined : snapshot.state
-  matches ??= rank(snapshot, key, recursive)
-  async function validate({ relativePath, name, directory }: Match): Promise<DirectorySearchEntry | null> {
+  matches ??= rank(snapshot, key, recursive, options?.entryKind)
+  async function validate({ relativePath, name }: Match): Promise<DirectorySearchEntry | null> {
     const candidate = join(start, relativePath)
     if (sensitive.matches(candidate))
       return null
     try {
-      const canonical = (await resolveGrantedPath([grant], candidate, 'existing')).canonicalPath
-      if (sensitive.matches(canonical))
+      const { target } = await resolveGrantedEntry([grant], candidate, 'existing')
+      if (sensitive.matches(target.canonicalPath))
         return null
-      const isDirectory = candidate === canonical ? directory : (await stat(canonical)).isDirectory()
-      return { name, path: canonical, kind: isDirectory ? 'directory' : 'file', relativePath }
+      const kind = target.isDirectory ? 'directory' : 'file'
+      if (options?.entryKind && options.entryKind !== kind)
+        return null
+      return { name, path: target.canonicalPath, kind, relativePath, sizeBytes: target.sizeBytes }
     }
     catch { return null }
   }
   const entries: DirectorySearchEntry[] = []
   for (let offset = 0; offset < matches.length && entries.length < MAX_SEARCH_RESULTS;) {
+    options?.signal?.throwIfAborted()
     const batch = matches.slice(offset, offset + MAX_SEARCH_RESULTS - entries.length)
     const candidates = await Promise.all(batch.map(validate))
     entries.push(...candidates.filter(entry => entry !== null))
@@ -112,12 +122,15 @@ function compare(a: Match, b: Match) {
     || a.name.localeCompare(b.name) || a.relativePath.localeCompare(b.relativePath)
 }
 
-function rank(snapshot: DirectorySnapshot, term: string, recursive: boolean) {
+function rank(snapshot: DirectorySnapshot, term: string, recursive: boolean, entryKind?: DirectorySearchEntry['kind']) {
+  const directory = entryKind === undefined ? undefined : entryKind === 'directory'
   const best: Match[] = []
   for (const folder of snapshot.folders.values()) {
     const fuzzy = recursive && (best[RANKED_CANDIDATES - 1]?.score ?? 0) < 5
     const pathMatch = fuzzy && folder.key.includes(term)
     for (const entry of folder.children) {
+      if (directory !== undefined && entry.directory !== directory)
+        continue
       const score = nameScore(entry.name, entry.key, term, fuzzy) || Number(pathMatch)
       if (!score)
         continue

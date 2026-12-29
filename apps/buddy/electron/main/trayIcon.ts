@@ -16,10 +16,16 @@ const macosTrayIcons: Record<BuddyRuntimeProfile, readonly [string, string]> = {
   test: [testTray, testTray2x],
 }
 
-export function createDesktopTrayImage(iconPath: string, profile: BuddyRuntimeProfile): NativeImage {
+export function createDesktopTrayImage(iconPath: string, profile?: BuddyRuntimeProfile): NativeImage {
   if (process.platform !== 'darwin')
     return nativeImage.createFromPath(iconPath)
 
+  if (!profile) {
+    const source = nativeImage.createFromPath(iconPath)
+    const icon = source.resize({ width: 18, height: 18 })
+    icon.addRepresentation({ scaleFactor: 2, buffer: source.resize({ width: 36, height: 36 }).toPNG() })
+    return icon
+  }
   const image = nativeImage.createEmpty()
   for (const [index, path] of macosTrayIcons[profile].entries()) {
     image.addRepresentation({

@@ -2,6 +2,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { ZodType } from 'zod'
 import type { LinuxFileUpload } from '../../../platform/linuxWorkspace/fileUpload'
 import type { LinuxFileReadVersion } from '../../../platform/linuxWorkspace/workspaceRuntime'
+import type { FileEngineExtension } from '../../../platform/native/workspaceProtocol'
 import type { RepositoryAction, RepositoryGroup } from '../../../shared/spaces/repository'
 import type { FileSearch } from '../../../shared/spaces/spaceFileApi'
 import { Buffer } from 'node:buffer'
@@ -12,8 +13,8 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { z } from 'zod'
 import { readNativeBoundedFile } from '../../../platform/filesystem/nativeBoundedFile'
+import { fileEngineReady } from '../../../platform/native/workspaceProtocol'
 import { Emitter } from '../../../shared/events/Emitter'
-
 import { directoryPageSchema } from '../../../shared/files/filePreview'
 import { gitProgramSchema, repositoryActionResultSchema, repositoryDiffSchema } from '../../../shared/spaces/repository'
 import { fileSearchResultSchema, repositorySnapshotSchema } from '../../../shared/spaces/spaceFileApi'
@@ -57,8 +58,7 @@ interface FileEngineConnection {
   closed: PromiseWithResolvers<void>
   pending: Map<number, { resolve: (value: unknown) => void, reject: (reason: Error) => void }>
   buffer: Buffer
-  repository?: boolean
-  search?: boolean
+  extensions?: ReadonlySet<string>
   failed: boolean
   exited: boolean
   startupTimer?: ReturnType<typeof setTimeout>
@@ -130,6 +130,10 @@ export class NativeFileEngine {
 
   async ready(): Promise<void> { await this.#connect() }
 
+  get busy() {
+    return Boolean(this.#starting || this.#leases.size || this.#rootQueues.size || this.#connection.pending.size)
+  }
+
   async registerLinuxWriteRoot(key: string, path: string) {
     if (!this.#transport?.upload)
       throw new FileEngineError('LINUX_FILE_UPLOAD_UNAVAILABLE')
@@ -186,7 +190,7 @@ export class NativeFileEngine {
   }
 
   async gitProgram(executable?: string) {
-    return this.#send(await this.#connect(), { type: 'gitProgram', executable }, gitProgramSchema.nullable())
+    return this.#request({ type: 'gitProgram', executable }, gitProgramSchema.nullable(), [], 'repository')
   }
 
   async repositoryAction(root: string, stamp: string, action: RepositoryAction, executable?: string) {
@@ -194,11 +198,11 @@ export class NativeFileEngine {
     const claims = [{ root, path: '.git', subtree: true }]
     if (action.kind !== 'commit')
       claims.push({ root, path: action.path, subtree: false })
-    await this.acquire(leaseId, claims)
+    const connection = await this.#connect('repository')
+    await this.#acquire(connection, leaseId, claims, false)
     try {
-      const connection = this.#leases.get(leaseId)
-      if (!connection?.repository)
-        throw new FileEngineError('FILE_UNSUPPORTED')
+      if (this.#leases.get(leaseId) !== connection)
+        throw new FileEngineError('FILE_OPERATION_CANCELLED')
       return await this.#send(connection, { type: 'repositoryAction', root, stamp, action, executable }, repositoryActionResultSchema)
     }
     finally {
@@ -207,30 +211,16 @@ export class NativeFileEngine {
   }
 
   async repositoryDiff(root: string, path: string, group: RepositoryGroup, executable?: string) {
-    const connection = await this.#repositoryConnection(root)
-    return this.#send(connection, { type: 'repositoryDiff', root, path, group, executable }, repositoryDiffSchema)
-  }
-
-  async #repositoryConnection(root: string) {
-    const connection = await this.#connect()
-    if (!connection.repository)
-      throw new FileEngineError('FILE_UNSUPPORTED')
-    await this.#restoreRoots(connection, [root])
-    return connection
+    return this.#request({ type: 'repositoryDiff', root, path, group, executable }, repositoryDiffSchema, [root], 'repository')
   }
 
   async repository(root: string, history: boolean, executable?: string) {
-    const connection = await this.#repositoryConnection(root)
-    return this.#send(connection, { type: 'repository', root, history, executable }, repositorySnapshotSchema)
+    return this.#request({ type: 'repository', root, history, executable }, repositorySnapshotSchema, [root], 'repository')
   }
 
   async search(root: string, input: FileSearch, excluded: string[]) {
-    const connection = await this.#connect()
-    if (!connection.search)
-      throw new FileEngineError('FILE_UNSUPPORTED')
-    await this.#restoreRoots(connection, [root])
     const { session, query, names, caseSensitive, regexp, wholeWord, include, exclude, disregardIgnore, paths, replacement, preserveCase } = input
-    return this.#send(connection, { type: 'search', root, options: { session, query, names, caseSensitive, regexp, wholeWord, include, exclude, disregardIgnore, paths, replacement, preserveCase, excluded } }, fileSearchResultSchema)
+    return this.#request({ type: 'search', root, options: { session, query, names, caseSensitive, regexp, wholeWord, include, exclude, disregardIgnore, paths, replacement, preserveCase, excluded } }, fileSearchResultSchema, [root], 'search')
   }
 
   list(root: string, path: string, cursor?: string) { return this.#request({ type: 'list', root, path, cursor }, directoryPageSchema, [root]) }
@@ -276,7 +266,10 @@ export class NativeFileEngine {
 
   async acquire(leaseId: string, claims: NativeFileClaim[], external = false, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted()
-    const connection = await this.#connect()
+    await this.#acquire(await this.#connect(), leaseId, claims, external, signal)
+  }
+
+  async #acquire(connection: FileEngineConnection, leaseId: string, claims: NativeFileClaim[], external: boolean, signal?: AbortSignal) {
     await this.#restoreRoots(connection, claims.map(claim => claim.root).filter(root => root !== '*'))
     signal?.throwIfAborted()
     if (this.#stopping)
@@ -368,7 +361,14 @@ export class NativeFileEngine {
     return connection
   }
 
-  async #connect(): Promise<FileEngineConnection> {
+  async #connect(extension?: FileEngineExtension) {
+    const connection = await this.#currentConnection()
+    if (extension && !connection.extensions?.has(extension))
+      throw new FileEngineError('FILE_UNSUPPORTED')
+    return connection
+  }
+
+  async #currentConnection(): Promise<FileEngineConnection> {
     if (this.#stopping)
       throw new FileEngineError('FILE_ENGINE_UNAVAILABLE')
     if (this.#starting)
@@ -446,8 +446,8 @@ export class NativeFileEngine {
     })))
   }
 
-  async #request<T>(command: object, schema: ZodType<T>, roots: string[] = []): Promise<T> {
-    const connection = await this.#connect()
+  async #request<T>(command: object, schema: ZodType<T>, roots: string[] = [], extension?: FileEngineExtension): Promise<T> {
+    const connection = await this.#connect(extension)
     await this.#restoreRoots(connection, roots)
     if (this.#stopping)
       throw new FileEngineError('FILE_ENGINE_UNAVAILABLE')
@@ -496,14 +496,14 @@ export class NativeFileEngine {
       connection.buffer = connection.buffer.subarray(end + 1)
       try {
         const value: unknown = JSON.parse(frame.toString('utf8'))
-        const ready = z.object({ event: z.literal('ready'), version: z.literal(2), search: z.boolean().optional(), repository: z.boolean().optional() }).safeParse(value)
-        if (ready.success) {
-          connection.repository = ready.data.repository
-          connection.search = ready.data.search
+        if (!connection.extensions) {
+          connection.extensions = fileEngineReady.parse(value)
           clearTimeout(connection.startupTimer)
           connection.ready.resolve()
           continue
         }
+        if (value && typeof value === 'object' && 'event' in value && value.event === 'ready')
+          throw new FileEngineError('FILE_PROTOCOL_FAILED')
         const notification = notificationSchema.safeParse(value)
         if (notification.success) {
           this.#events.fire(notification.data)

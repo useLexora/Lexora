@@ -26,6 +26,8 @@ export interface ChatDraftSnapshot extends ChatDraftState {
   targetKey: string
 }
 
+export type ChatDraftVersion = Pick<ChatDraftSnapshot, 'targetKey' | 'draftId' | 'editorSessionId' | 'editVersion'>
+
 export type ComposerDraftReceipt = NonNullable<LocalTurnStart['draftReceipt']>
 
 export interface ChatDrafts {
@@ -55,7 +57,10 @@ export interface ChatDrafts {
   hydrate: (values: ReadonlyArray<{ draft: LocalComposerDraft, targetKey: string }>) => void
   isEditorSessionCurrent: (value: Pick<ChatDraftState, 'draftId' | 'editorSessionId'>) => boolean
   isPersisted: (value: ChatDraftSnapshot) => boolean
-  isUnchanged: (value: ChatDraftSnapshot) => boolean
+  findSnapshot: (targetKey: string) => ChatDraftSnapshot | undefined
+  findUnopenedTarget: (isWritable: (targetKey: string) => boolean) => string | undefined
+  isUnchanged: (value: ChatDraftVersion) => boolean
+  listVersions: () => ChatDraftVersion[]
   listSnapshots: () => ChatDraftSnapshot[]
   load: (targetKey: string) => ChatDraftState
   rejectResources: (draftId: string, resourceIds: readonly string[]) => void

@@ -105,9 +105,7 @@ export class BuddyTreeStore {
       catch (error) {
         if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'EEXIST')
           throw error
-        readSessionEntries(path)
-        const existing = SessionManager.open(path, directory, cwd)
-        const root = existing.getEntries().find(entry => entry.type === 'custom' && entry.customType === ROOT_TYPE)
+        const root = readSessionEntries(path).find(entry => entry.type === 'custom' && entry.customType === ROOT_TYPE)
         if (!root || root.type !== 'custom' || !matchesRoot(root.data, conversationId, threadId))
           throw new BuddyAgentRunError('SESSION_STORAGE_UNAVAILABLE')
         rootId = root.id
@@ -126,25 +124,22 @@ export class BuddyTreeStore {
     if (!binding)
       return null
     const directory = await this.#directory(conversationId, threadId)
-    let path: string
+    let entries: FileEntry[]
     try {
-      path = await realpath(binding.sessionFile)
-      readSessionEntries(path)
+      const path = await realpath(binding.sessionFile)
+      if (!containsCanonicalPath(directory, path))
+        throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
+      entries = readSessionEntries(path)
     }
     catch (error) {
       if (isMissingFile(error) || error instanceof InvalidPiTreeError)
         return null
       throw error
     }
-    if (!containsCanonicalPath(directory, path))
+    const snapshot = SessionManager.inMemory(cwd, undefined, entries)
+    const root = snapshot.getEntry(binding.rootEntryId)
+    if (root?.type !== 'custom' || root.customType !== ROOT_TYPE || !matchesRoot(root.data, conversationId, threadId))
       throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
-    const manager = SessionManager.open(path, directory, cwd)
-    const root = manager.getEntry(binding.rootEntryId)
-    if (root?.type !== 'custom' || !matchesRoot(root.data, conversationId, threadId))
-      throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
-    if (root.customType !== ROOT_TYPE)
-      throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
-    const snapshot = SessionManager.inMemory(cwd, undefined, [manager.getHeader()!, ...manager.getEntries()])
     return { manager: snapshot, rootId: binding.rootEntryId, validateAncestry: (id: string) => validateAncestry(snapshot, id, binding.rootEntryId) }
   }
 

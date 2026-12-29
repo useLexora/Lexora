@@ -5,10 +5,8 @@ import type { BuddyUserContentV1 } from '@buddy-shared/conversation/buddyUserCon
 import type { BuddyInputDelivery, LocalTurnStart } from '@buddy-shared/conversation/chatApi'
 import type { LocalChatQueueItem } from '@buddy-shared/conversation/chatQueueApi'
 import type { BuddyComposerDraftScope } from '@buddy-shared/conversation/composerDraft'
-import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
 import type { LocalContextUsageSnapshotRequest } from '@buddy-shared/conversation/contextApi'
 import type { LocalConversation, LocalConversationBranch, LocalConversationSummary, LocalConversationTimelineItem, LocalMessage, LocalOutlineMessage } from '@buddy-shared/conversation/conversationApi'
-import type { LocalConversationHistoryPage } from '@buddy-shared/conversation/conversationHistoryApi'
 import type { LocalConversationTree } from '@buddy-shared/conversation/conversationTree'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { LocalTaskMark, LocalTaskMarkState, TaskMarkInput } from '@buddy-shared/conversation/taskMarkApi'
@@ -27,12 +25,14 @@ import type { ExecutionGroups } from './model/executions/executionGroups'
 import type { ChatApprovalDecision, ChatContextUsage, ChatRunEventBuckets } from './model/runs/typing'
 import type { ChatBlocker } from './model/status/typing'
 import type { RestoreHistoryInput } from './state/composer/restoreHistoryInput'
-import type { ChatComposerInteraction, ComposerResourceView } from './state/composer/typing'
+import type { ChatComposerInteraction, ComposerContextLoader, ComposerResourcesState, ComposerResourceView } from './state/composer/typing'
 import type { DraftRestorationChoice, DraftRestorationConflict, DraftRestorationState } from './state/drafts/typing'
 import type { UserQuestionsController } from './state/runs/useUserQuestions'
 import type { TaskSpaceInput } from './state/task-index/typing'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload } from '@/modules/prompt-input'
+import type { ChatComposerSubmitPayload } from '@/modules/prompt-input'
+
+export type { ChatAgentTurn } from './model/transcript/chatAgentTurn'
 
 type State<T> = Readonly<Ref<DeepReadonly<T>>>
 
@@ -43,6 +43,15 @@ export interface TaskResultIntent {
   location?: { branchId: string, triggeringMessageId: string, viewId?: string }
   current: () => boolean
   cancel: () => void
+}
+
+export interface TaskMessageTarget {
+  conversationId: string
+  branchId: string
+  messageId: string
+  viewId?: string
+  searchQuery?: string
+  onRevealed?: (found: boolean) => void
 }
 
 export interface TaskResultObservation {
@@ -83,7 +92,7 @@ export interface TaskHistory {
   ensureScope: (spaceId: string | null) => Promise<void>
   loadMore: (spaceId: string | null) => Promise<void>
   setActiveTask: (id: string | null) => Promise<void>
-  search: (query: string, cursor?: string) => Promise<LocalConversationHistoryPage>
+  search: LocalChatApi['conversations']['searchHistory']
   recordAnchor: (section: DesktopTaskSidebarSection, anchor: TaskHistoryAnchor | null) => void
 }
 
@@ -198,11 +207,12 @@ export interface TaskComposer {
   readResourceText: (resourceId: string) => Promise<string>
   dismissInteraction: (id: string) => void
   setDeepSearch: (value: boolean) => Promise<void>
-  listContextOptions: (fileQuery: string | null, deepSearch?: boolean, sessionScope?: ChatComposerSessionScope) => Promise<ChatComposerContextOptions>
+  listContextOptions: ComposerContextLoader
   retryResource: (resourceId: string) => Promise<void>
   selectAttachments: () => Promise<void>
   selectModel: (modelId: string) => Promise<void>
-  selectSource: (source: BuddyComposerSource, draftId?: string) => Promise<string | null>
+  selectSource: ComposerResourcesState['selectSource']
+  selectSources: ComposerResourcesState['selectSources']
   setSelectedEffort: (effort: BuddyThinkingLevel | null) => Promise<void>
   setSelectedServiceTier: (tier: BuddyServiceTier | null) => Promise<void>
   setPermissionMode: (mode: BuddyPermissionMode) => Promise<boolean>
@@ -272,6 +282,8 @@ export interface TaskStatus {
   canRestartRuntime: State<boolean>
   errorMessage: State<string | null>
   isLoading: State<boolean>
+  conversationLoadFailed: State<boolean>
+  retryConversation: () => Promise<void>
   runtimeError: State<string | null>
   runtimeState: State<LocalBuddyServiceSupervisorState>
   visibleChatBlocker: State<ChatBlocker | null>
@@ -353,7 +365,8 @@ export interface TaskCapability {
   flushDrafts: () => Promise<boolean>
   dispose: () => void
 }
-export type { ChatAgentTurn } from './model/transcript/chatAgentTurn'
-
 export type { DesktopTerminalShell } from './model/transcript/typing'
+
 export type { TaskResourcePanel } from './state/context-panel/useTaskResourcePanel'
+
+export type { TaskSpaceInput }

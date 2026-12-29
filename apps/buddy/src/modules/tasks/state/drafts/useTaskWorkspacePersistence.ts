@@ -1,7 +1,7 @@
 import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
 import type { LocalComposerDraft } from '@buddy-shared/conversation/composerApi'
 import type { LocalConversation } from '@buddy-shared/conversation/conversationApi'
-import type { ChatDraftSnapshot, DraftRestorationChoice, DraftRestorationConflict, DraftRestorationState } from './typing'
+import type { ChatDraftSnapshot, ChatDraftVersion, DraftRestorationChoice, DraftRestorationConflict, DraftRestorationState } from './typing'
 
 import type { ChatSession } from '@/modules/tasks/state/conversations/useChatSession'
 import type { useChatDrafts } from '@/modules/tasks/state/drafts/useChatDrafts'
@@ -33,7 +33,7 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
     const current = conflict.value
     if (!current)
       return null
-    const local = options.drafts.listSnapshots().find(snapshot => snapshot.targetKey === current.targetKey)
+    const local = options.drafts.findSnapshot(current.targetKey)
     return local
       ? {
           ...current,
@@ -45,7 +45,7 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
   let restoration: Promise<boolean> | null = null
   let hasCapturedInitialDrafts = false
   const savedSpaces = new Map<string, string | null>()
-  const initialDrafts = new Map<string, ChatDraftSnapshot>()
+  const initialDrafts = new Map<string, ChatDraftVersion>()
   let disposed = false
   let requestedVersion = 0
   let confirmedVersion = 0
@@ -63,8 +63,8 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
     if (restoration)
       return restoration
     if (!hasCapturedInitialDrafts) {
-      for (const snapshot of options.drafts.listSnapshots())
-        initialDrafts.set(snapshot.targetKey, snapshot)
+      for (const version of options.drafts.listVersions())
+        initialDrafts.set(version.targetKey, version)
       hasCapturedInitialDrafts = true
     }
     restorationState.value = 'restoring'
@@ -103,12 +103,14 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
 
       for (const recovered of [...recovery.recoveredTargets].filter(target => !isReadOnlyTarget(target)))
         await reconcileRecovered(recovered, recovered === targetKey ? saved : undefined)
-      let unopened = options.drafts.listSnapshots().find(snapshot => snapshot.revision === null && !isReadOnlyTarget(snapshot.targetKey))
-      while (unopened) {
-        await ensureDraft(unopened.targetKey, true, unopened.targetKey === targetKey ? saved : null)
+      const isWritable = (key: string) => !isReadOnlyTarget(key)
+      for (;;) {
         if (disposed)
           return false
-        unopened = options.drafts.listSnapshots().find(snapshot => snapshot.revision === null && !isReadOnlyTarget(snapshot.targetKey))
+        const unopened = options.drafts.findUnopenedTarget(isWritable)
+        if (unopened === undefined)
+          break
+        await ensureDraft(unopened, true, unopened === targetKey ? saved : null)
       }
       await recovery.flush()
       if (disposed)
@@ -161,7 +163,8 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
       options.onDraftRestored?.(targetKey)
       recovery.recoveredTargets.delete(targetKey)
       await recovery.flush()
-      initialDrafts.set(targetKey, options.drafts.snapshot(targetKey))
+      const { draftId, editorSessionId, editVersion } = options.drafts.load(targetKey)
+      initialDrafts.set(targetKey, { targetKey, draftId, editorSessionId, editVersion })
       conflict.value = null
       restorationState.value = 'pending'
       return restore()
@@ -294,7 +297,7 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
     }
     if (restoring && disposed)
       return snapshot
-    const current = options.drafts.listSnapshots().find(draft => draft.targetKey === targetKey)
+    const current = options.drafts.findSnapshot(targetKey)
     if (!current || current.editorSessionId !== snapshot.editorSessionId)
       return current ?? snapshot
     const initial = initialDrafts.get(targetKey)
@@ -359,7 +362,7 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
       if (!remote || remote.draftId !== snapshot.draftId || buddyComposerDraftScopeKey(remote.scope) !== snapshot.targetKey || remote.revision <= expectedRevision || (taskSpace !== undefined && (remote.scope.kind !== 'task' || remote.scope.spaceId !== taskSpace)))
         throw error
       if (!sameDraftValue(remote, snapshot)) {
-        const current = options.drafts.listSnapshots().find(draft => draft.targetKey === snapshot.targetKey)
+        const current = options.drafts.findSnapshot(snapshot.targetKey)
         if (disposed || current?.editorSessionId !== snapshot.editorSessionId || current.revision !== expectedRevision)
           throw error
         conflict.value = { targetKey: snapshot.targetKey, remote }

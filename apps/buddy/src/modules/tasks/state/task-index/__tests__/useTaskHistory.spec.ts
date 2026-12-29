@@ -21,15 +21,25 @@ function fixture() {
     const attention = (entry: LocalConversationHistoryItem) => entry.markState.markId !== null || entry.markState.unread || entry.conversation.activity !== 'idle'
     const filtered = items.filter(entry => query.kind === 'attention'
       ? attention(entry)
-      : query.kind === 'search'
-        ? entry.conversation.title?.includes(query.query ?? '')
-        : entry.conversation.spaceId === query.spaceId && !attention(entry) && !query.excludeIds?.includes(entry.conversation.id))
+      : entry.conversation.spaceId === query.spaceId && !attention(entry) && !query.excludeIds?.includes(entry.conversation.id))
       .sort((a, b) => b.conversation.lastActivityAt.localeCompare(a.conversation.lastActivityAt))
     const offset = query.cursor ? Number(query.cursor) : 0
     const end = offset + (query.limit ?? 10)
     return { items: filtered.slice(offset, end).map(entry => structuredClone(entry)), nextCursor: end < filtered.length ? String(end) : null }
   }
   const history = useTaskHistory({
+    searchHistory: async ({ query }) => {
+      const hits = items.filter(({ conversation }) => !conversation.archivedAt && !conversation.deletedAt && conversation.title?.includes(query)).map(({ conversation }) => ({
+        kind: 'task' as const,
+        conversationId: conversation.id,
+        branchId: conversation.activeBranchId!,
+        title: conversation.title,
+        spaceId: conversation.spaceId,
+        createdAt: conversation.createdAt,
+        matchCount: 0,
+      }))
+      return { items: hits, total: hits.length, nextCursor: null, indexing: false }
+    },
     listHistory: async (query) => {
       queries.push(query)
       return await intercept?.(query) ?? page(query)
@@ -60,7 +70,7 @@ describe('progressive task history', () => {
     expect(f.queries).toHaveLength(0)
     await f.refreshAttention()
     await f.history.ensureScope('space')
-    await f.history.search('fixture')
+    await f.history.search({ query: 'fixture' })
     f.intercept(() => Promise.reject(new Error('offline')))
     await expect(f.history.ensureScope(null)).rejects.toThrow('offline')
 
@@ -135,7 +145,7 @@ describe('progressive task history', () => {
     f.replace(archived)
     await f.applyConversation(archived.conversation)
     expect(ids(f)).not.toContain('task-39')
-    expect((await f.history.search('task-39')).items).toEqual([])
+    expect((await f.history.search({ query: 'task-39' })).items).toEqual([])
     await f.refreshConversations()
     expect(ids(f)).not.toContain('task-39')
     f.replace(item(39))
@@ -313,8 +323,8 @@ describe('progressive task history', () => {
   it('retains an opened old task without adding search results or counting it again during pagination', async () => {
     const f = fixture()
     await f.refreshConversations()
-    const result = await f.history.search('task-0')
-    expect(result.items.map(entry => entry.conversation.id)).toEqual(['task-0'])
+    const result = await f.history.search({ query: 'task-0' })
+    expect(result.items.map(entry => entry.conversationId)).toEqual(['task-0'])
     expect(ids(f)).not.toContain('task-0')
     await f.history.setActiveTask('task-25')
     await f.history.setActiveTask('task-39')

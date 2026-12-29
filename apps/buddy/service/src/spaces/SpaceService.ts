@@ -409,10 +409,10 @@ export class SpaceService {
     const current = requireActiveSpace(this.#spaces.findById(spaceId))
     if (linuxWorkspaceOf(current) || !getSpaceDirectories(current).some(candidate => candidate.id === directory.id && candidate.revision === directory.revision && !candidate.revokedAt))
       throw new SpaceDirectoryError()
-    return result.entries.map(entry => ({ ...entry, directoryId: directory.id, relativePath: relative(directory.canonicalRoot, entry.path), root: directory.root }))
+    return result.entries.map(({ name, kind, path }) => ({ name, kind, path, directoryId: directory.id, relativePath: relative(directory.canonicalRoot, path), root: directory.root }))
   }
 
-  async searchLinuxDirectory(space: SpaceRecord, query: string, deepSearch: boolean) {
+  async searchLinuxDirectory(space: SpaceRecord, query: string, deepSearch: boolean, entryKind?: SpaceFileSearchResult['kind']) {
     const workspace = linuxWorkspaceOf(space)
     const primary = space.primaryDirectory
     if (!workspace || !primary || primary.revokedAt || query.includes('\\') || query.includes('\0'))
@@ -428,12 +428,12 @@ export class SpaceService {
     if (!runtime)
       return null
     await verifyLinuxDirectory(workspace, directory)
-    const matches = await runtime.search(workspace, directory.canonicalRoot, path, term, deepSearch && !!term)
+    const matches = await runtime.search(workspace, directory.canonicalRoot, path, term, deepSearch && !!term, entryKind)
     await runtime.authorize(workspace)
     const current = requireActiveSpace(this.#spaces.findById(space.id))
     if (!sameLinuxWorkspace(workspace, linuxWorkspaceOf(current)) || !getSpaceDirectories(current).some(binding => !binding.revokedAt && binding.id === directory.id && binding.revision === directory.revision && binding.canonicalRoot === directory.canonicalRoot))
       throw new SpaceDirectoryError()
-    const visible = matches.filter(entry => entry.path !== path && containsLinuxPath(path, entry.path)
+    const visible = matches.filter(entry => (!entryKind || entry.kind === entryKind) && entry.path !== path && containsLinuxPath(path, entry.path)
       && posix.normalize(entry.path) === entry.path && !entry.path.includes('\\') && !isPrivateLinuxPath(workspace, entry.path))
     const entries = visible.slice(0, 50).map(entry => ({ ...entry, relativePath: posix.relative(directory.canonicalRoot, entry.path), directoryId: directory.id, root: directory.root }))
     return { path, term, entries, revision: directory.revision, hasMore: visible.length > entries.length }

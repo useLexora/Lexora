@@ -7,6 +7,7 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useSettingMutation } from '../../state/useSettingMutation'
 import DesktopSettingRow from '../shared/DesktopSettingRow.vue'
 import DesktopSettingsGroup from '../shared/DesktopSettingsGroup.vue'
+import DesktopAppIconSettings from './DesktopAppIconSettings.vue'
 import DesktopFileIconSettings from './DesktopFileIconSettings.vue'
 import DesktopNavigationLayoutSettings from './DesktopNavigationLayoutSettings.vue'
 import DesktopThemeSettings from './DesktopThemeSettings.vue'
@@ -38,6 +39,7 @@ const readingWidthOptions = computed(() => DESKTOP_CHAT_READING_WIDTHS.map(width
       </h2>
       <DesktopNavigationLayoutSettings v-bind="props" />
       <DesktopThemeSettings :language="language" />
+      <DesktopAppIconSettings :language="language" />
       <DesktopFileIconSettings :language="language" />
     </section>
     <DesktopTypographySettings v-bind="props" />

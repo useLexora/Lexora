@@ -4,7 +4,7 @@ import type { ChatComposerSubmitPayload } from '@/modules/prompt-input'
 import { computed } from 'vue'
 
 export function useTaskComposer(props: Readonly<TaskComposerHostProps>) {
-  const bindings = computed<Omit<DesktopChatComposerProps, 'pasteTextAsAttachment' | 'chineseInputTriggers'>>(() => {
+  const bindings = computed<Omit<DesktopChatComposerProps, 'pasteTextAsAttachment' | 'chineseInputTriggers' | 'composerReferenceReedit'>>(() => {
     const composer = props.composer
     const execution = props.execution
     return {
@@ -30,6 +30,7 @@ export function useTaskComposer(props: Readonly<TaskComposerHostProps>) {
       restoreHistoryInput: composer.restoreHistoryInput,
       readResourceText: composer.readResourceText,
       selectSource: composer.selectSource,
+      selectSources: composer.selectSources,
       isRunning: composer.target.value.kind === 'conversation_branch' && Boolean(execution.inputExecution.value || execution.activeRun.value || execution.stoppingRunId.value),
       isStopping: composer.target.value.kind === 'conversation_branch' && Boolean(execution.stoppingRunId.value || execution.inputExecution.value?.stopping),
       isSelectingFiles: composer.isSelectingFiles.value,

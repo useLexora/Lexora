@@ -16,6 +16,7 @@ import type {
   BuddyComposerSourceList,
   BuddyComposerSourceListResponse,
   BuddyComposerSourceSelect,
+  BuddyComposerSourcesSelect,
   BuddyComposerSpaceFileSelect,
 } from '../../shared/conversation/composerResource'
 import type { LocalContextUsageSnapshot, LocalContextUsageSnapshotRequest } from '../../shared/conversation/contextApi'
@@ -24,6 +25,7 @@ import type { ConversationArchivePage, ConversationArchivePolicy, ConversationAr
 import type { ConversationHistoryQuery, LocalConversationHistoryItem, LocalConversationHistoryPage } from '../../shared/conversation/conversationHistoryApi'
 import type { ConversationNodeDetailRequest, LocalConversationTree } from '../../shared/conversation/conversationTree'
 import type { DraftRecoveryApi } from '../../shared/conversation/draftRecovery'
+import type { HistorySearchInput, HistorySearchPage } from '../../shared/conversation/historySearchApi'
 import type { LocalTaskMark, LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput, TaskResultReadInput } from '../../shared/conversation/taskMarkApi'
 import type { LocalWorkspaceSetting, LocalWorkspaceStateValue } from '../../shared/conversation/workspaceApi'
 import type { LocalExecutionInputsPage } from '../../shared/executions/executionInputReceipt'
@@ -153,6 +155,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   composerResourcesRetry: 'lexora:buddy:composer-resources:retry',
   composerResourcesSelectFiles: 'lexora:buddy:composer-resources:select-files',
   composerResourcesSelectSource: 'lexora:buddy:composer-resources:select-source',
+  composerResourcesSelectSources: 'lexora:buddy:composer-resources:select-sources',
   composerResourcesSelectSpaceFile: 'lexora:buddy:composer-resources:select-space-file',
   composerDraftsList: 'lexora:buddy:composer-drafts:list',
   composerDraftsLookupBranch: 'lexora:buddy:composer-drafts:lookup-branch',
@@ -199,6 +202,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   conversationsGetTree: 'lexora:buddy:conversations:get-tree',
   conversationsList: 'lexora:buddy:conversations:list',
   conversationsListHistory: 'lexora:buddy:conversations:list-history',
+  conversationsSearchHistory: 'lexora:buddy:conversations:search-history',
   conversationsGetHistoryEntries: 'lexora:buddy:conversations:get-history-entries',
   conversationsListBranches: 'lexora:buddy:conversations:list-branches',
   conversationsListMessages: 'lexora:buddy:conversations:list-messages',
@@ -550,6 +554,7 @@ export interface LocalChatApi {
     getTree: (conversationId: string, branchId?: string) => Promise<LocalConversationTree>
     list: (limit?: number, filter?: ConversationListFilter) => Promise<ReadonlyArray<LocalConversationSummary>>
     listHistory: (input: ConversationHistoryQuery) => Promise<LocalConversationHistoryPage>
+    searchHistory: (input: HistorySearchInput) => Promise<HistorySearchPage>
     getHistoryEntries: (ids: readonly string[]) => Promise<readonly LocalConversationHistoryItem[]>
     get: (conversationId: string) => Promise<LocalConversation>
     getModelControls: (conversationId: string, actorId?: string) => Promise<ConversationModelControls>
@@ -595,6 +600,7 @@ export interface LocalChatApi {
       anchorMessageId?: string
       newerCursor?: string
       eventView?: 'paged' | 'reading'
+      summarizeActive?: boolean
       branchId?: string
       conversationId: string
       cursor?: string
@@ -646,6 +652,7 @@ export interface LocalChatApi {
     retry: (input: BuddyComposerResourceTarget) => Promise<BuddyComposerResource>
     selectFiles: (draftId: string, referencedResourceIds?: readonly string[]) => Promise<readonly BuddyComposerResource[]>
     selectSource: (input: BuddyComposerSourceSelect, referencedResourceIds?: readonly string[]) => Promise<BuddyComposerResource>
+    selectSources: (input: BuddyComposerSourcesSelect, referencedResourceIds: readonly string[]) => Promise<readonly BuddyComposerResource[]>
     selectSpaceFile: (input: BuddyComposerSpaceFileSelect, referencedResourceIds?: readonly string[]) => Promise<BuddyComposerResource>
   }
   usage: {

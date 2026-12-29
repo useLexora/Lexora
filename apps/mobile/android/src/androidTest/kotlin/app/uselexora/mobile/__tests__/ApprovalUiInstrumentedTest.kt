@@ -2,7 +2,6 @@ package app.uselexora.mobile
 
 import android.content.Intent
 import android.os.SystemClock
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -32,10 +31,12 @@ class ApprovalUiInstrumentedTest {
             var session: ApprovalDialog.Session? = null
             fun open() = scenario.onActivity { session?.close(); session = ApprovalDialog.show(it, approval, { current.get() ?: error("Disconnected") }, { result -> decision.set(result) }, taskTitle = "整理本周笔记") }
             open()
-            waitFor { text("操作参数") && text("printf '中文😀'") }
+            waitFor { text("操作参数") }
+            if (!text("printf '中文😀'")) assertTrue(MobileUiTestDriver.scrollForward())
+            waitFor { text("printf '中文😀'") }
             assertTrue(text("整理本周笔记")); assertFalse(text("run-fixture")); assertFalse(text("a".repeat(64)))
             click("技术详情"); waitFor { text("run-fixture") && text("a".repeat(64)) }; click("关闭")
-            capture("approval-review.png")
+            MobileUiTestDriver.captureReview("approval-review.png")
             click("仅本次允许")
             assertEquals("approved", decision.getAndSet(null))
             approval.getJSONObject("review").put("persistentEffect", true)
@@ -90,11 +91,11 @@ class ApprovalUiInstrumentedTest {
             }
             open(certificate)
             waitFor { text("同一标签页") && text("临时信任此证书") }
-            assertFalse(text("仅本次允许")); assertFalse(text("本轮允许"))
+            assertFalse(text("仅本次允许")); assertFalse(text("更多允许方式")); assertFalse(text("本轮全部允许"))
             click("临时信任此证书（最长 1 小时）")
             open(password)
             waitFor { text("未加密的 HTTP") && text("取消请求") }
-            assertFalse(text("仅本次允许")); assertFalse(text("提交密码"))
+            assertFalse(text("仅本次允许")); assertFalse(text("更多允许方式")); assertFalse(MobileUiTestDriver.visibleText("填入密码"))
             click("关闭")
             open(password.put("origin", "https://example.test").put("certificate", certificate))
             waitFor { text("证书例外") && text("取消请求") }
@@ -104,12 +105,6 @@ class ApprovalUiInstrumentedTest {
     }
     private fun text(value: String) = MobileUiTestDriver.contains(value)
     private fun click(value: String) = MobileUiTestDriver.click(value)
-    private fun capture(name: String) {
-        if (InstrumentationRegistry.getArguments().getString("captureScreenshots") != "true") return
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        instrumentation.uiAutomation.waitForIdle(300, 5000)
-        instrumentation.uiAutomation.takeScreenshot()?.let { bitmap -> java.io.File(instrumentation.targetContext.externalCacheDir, name).outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle() }
-    }
     private fun waitFor(condition: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 10000
         while (SystemClock.uptimeMillis() < deadline) { if (condition()) return; SystemClock.sleep(30) }

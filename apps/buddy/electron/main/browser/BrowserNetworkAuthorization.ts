@@ -3,7 +3,34 @@ import type { NetworkAuthorizer } from '../../../shared/network/networkAuthoriza
 
 export class BrowserNetworkAuthorization {
   #turn?: { authorize: NetworkAuthorizer, controller: AbortController }
-  #current: { authorize: NetworkAuthorizer, controller: AbortController, signal: AbortSignal, interact?: BrowserInteractionHandler } | null = null
+  #current: { authorize: NetworkAuthorizer, controller: AbortController, signal: AbortSignal, interact?: BrowserInteractionHandler, uploads: Set<Promise<void>> } | null = null
+
+  get transferScope() {
+    const current = this.#current
+    if (!current || current.signal.aborted)
+      throw new Error('NETWORK_AUTHORIZATION_UNAVAILABLE')
+    return { signal: current.signal, lifetime: this.#turn?.controller.signal ?? current.signal }
+  }
+
+  async authorizeUpload(url: URL, lifetime: AbortSignal) {
+    const current = this.#current
+    const authorize = async () => {
+      await this.authorize(url.href, 'access', lifetime)
+      await this.authorize(url.origin, 'upload', lifetime)
+    }
+    if (!current || (current.signal.aborted && !this.#turn))
+      throw new Error('NETWORK_AUTHORIZATION_UNAVAILABLE')
+    if (current.signal.aborted)
+      return authorize()
+    const pending = authorize()
+    current.uploads.add(pending)
+    try {
+      await pending
+    }
+    finally {
+      current.uploads.delete(pending)
+    }
+  }
 
   async interact(message: BrowserInteractionMessage, signal: AbortSignal): Promise<BrowserInteractionResult> {
     const current = this.#current
@@ -52,6 +79,7 @@ export class BrowserNetworkAuthorization {
     let failure: unknown
     const current = {
       controller,
+      uploads: new Set<Promise<void>>(),
       interact,
       signal: combined,
       authorize: async (...args: Parameters<NetworkAuthorizer>) => {
@@ -71,6 +99,8 @@ export class BrowserNetworkAuthorization {
     try {
       combined.throwIfAborted()
       const result = await operation()
+      if (current.uploads.size)
+        await Promise.allSettled(current.uploads)
       if (failure)
         throw failure
       combined.throwIfAborted()
@@ -101,6 +131,7 @@ export class BrowserNetworkAuthorization {
     controller.abort()
     this.#current = {
       controller,
+      uploads: new Set(),
       signal: controller.signal,
       authorize: async () => {
         throw new Error('NETWORK_AUTHORIZATION_UNAVAILABLE')

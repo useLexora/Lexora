@@ -2,9 +2,10 @@
 import type { FileSelection } from '../../model/context-panel/fileDocuments'
 import type { FileDocument, TaskFilesContextTab } from '../../model/context-panel/taskContextPanel'
 import type { TaskResourcePanel } from '../../state/context-panel/useTaskResourcePanel'
+import type { RuntimeGate } from '../../state/context-panel/useWorkspaceRuntimeGate'
 import type { useWorkspaceFilePreview, WorkspaceFilesApi } from './useWorkspaceFilePreview'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { ArrowClockwise20Regular, DocumentCopy20Regular, TextColumnOne20Regular, TextColumnTwo20Regular } from '@vicons/fluent'
+import { ArrowClockwise20Regular, Box24Regular, DocumentCopy20Regular, TextColumnOne20Regular, TextColumnTwo20Regular } from '@vicons/fluent'
 import { useElementSize } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
@@ -19,15 +20,18 @@ import { useWorkbench } from '@/workbench/browser/workbenchContext'
 import WorkbenchLauncherIcon from '@/workbench/browser/WorkbenchLauncherIcon.vue'
 import WorkbenchSurface from '@/workbench/browser/WorkbenchSurface.vue'
 import { documentKey, documentPaths } from '../../model/context-panel/fileDocuments'
+import { repositoryTarget } from '../../state/context-panel/useWorkspaceRuntimeGate'
 import DesktopDirectorySearch from './DesktopDirectorySearch.vue'
 import DesktopFileOutline from './DesktopFileOutline.vue'
 import DesktopFileTabs from './DesktopFileTabs.vue'
 import DesktopRepositoryDiff from './DesktopRepositoryDiff.vue'
 import { hasOutline } from './fileOutline'
+import WorkspaceRuntimePrompt from './WorkspaceRuntimePrompt.vue'
 
 const props = defineProps<{
   tab: TaskFilesContextTab
   panel: TaskResourcePanel
+  runtime?: RuntimeGate
   groupId: string
   files: WorkspaceFilesApi
   filePreview: ReturnType<typeof useWorkspaceFilePreview>
@@ -60,16 +64,31 @@ function contextTarget() {
 const { actions, launch } = useWorkbenchLaunchers(controller, contextTarget, 'files.sidebar')
 const views = computed(() => Object.values(layout.value.views).filter(view => view.state.contextTabId === props.tab.id))
 const outline = useTemplateRef<InstanceType<typeof DesktopFileOutline>>('outline')
-const activeFile = computed(() => hasOutline(props.tab.target.path) ? views.value.find(view => view.resource.scheme === 'file' && view.resource.data.path === props.tab.target.path)?.resource : undefined)
+const activeView = computed(() => hasOutline(props.tab.target.path) ? views.value.find(view => view.resource.scheme === 'file' && view.resource.data.path === props.tab.target.path) : undefined)
 const sidebarView = computed(() => views.value.find(view => view.state.sidebar === fileView.value?.sidebar))
+const sidebarGate = props.panel.runtimeGate.useFeatureGate(() => props.tab.target, () => {
+  if (!expanded.value)
+    return
+  if (fileView.value?.sidebar === 'search')
+    return 'search'
+  if (fileView.value?.sidebar === 'runtime')
+    return 'optional'
+  if (repositoryTarget(sidebarView.value))
+    return 'repository'
+})
+watch(() => sidebarGate.value?.stage, (stage) => {
+  if (stage === 'ready' && sidebarGate.value?.feature === 'search')
+    search.value?.focus()
+}, { flush: 'post' })
 const dirty = computed(() => new Set(views.value.filter(view => view.resource.scheme === 'file' && copies.get(view.resource)?.dirty).map(view => String(view.resource.data.path))))
 const entries = computed(() => [
   { id: 'files', label: t(expanded.value && fileView.value?.sidebar === 'files' ? 'desktop.context.hideTree' : 'desktop.context.showTree'), nativeIcon: DocumentCopy20Regular, disabled: false },
   { id: 'search', label: t('desktop.files.search'), nativeIcon: null, disabled: false },
+  ...props.runtime?.optionalUpdate ? [{ id: 'runtime', label: t('connectionRuntime.target'), nativeIcon: Box24Regular, disabled: false }] : [],
 ])
-watch(actions, (items) => {
+watch([actions, entries], ([items, builtins]) => {
   const view = fileView.value
-  if (view && !entries.value.some(e => e.id === view.sidebar) && !items.some(e => e.id === view.sidebar))
+  if (view && !builtins.some(e => e.id === view.sidebar) && !items.some(e => e.id === view.sidebar))
     view.sidebar = 'files'
 }, { immediate: true })
 watch([views, () => props.tab.comparisons], ([current, comparisons]) => {
@@ -95,6 +114,11 @@ async function closeDocuments(items: FileDocument[]) {
   const comparisons = items.filter(item => typeof item !== 'string')
   if (comparisons.length)
     props.panel.removeComparisons(id, comparisons)
+}
+function jumpToOutline(location: { line: number, column: number, length: number }) {
+  const view = activeView.value
+  if (view)
+    controller.updateView(view.id, { state: { ...view.state, fileSelection: { ...location } } })
 }
 function select(path: string, selection?: FileSelection) {
   if (fileView.value?.sidebar === 'files')
@@ -128,7 +152,7 @@ async function show(id: string, names?: boolean) {
     await nextTick()
     search.value?.focus()
   }
-  else if (id !== 'files') {
+  else if (id !== 'files' && id !== 'runtime') {
     try {
       if (await launch(id) && sidebarView.value)
         return
@@ -178,13 +202,13 @@ function shortcut(event: KeyboardEvent) {
 <template>
   <div v-if="fileView" ref="root" :class="{ 'is-browsing': compact && (!active || fileView.sidebar === 'search') && expanded }" class="file-workbench flex min-h-0 min-w-0 flex-1 overflow-hidden" @keydown.capture="shortcut">
     <DesktopContextSplit v-model:width="fileView.treeWidth" :tree-visible="expanded">
-      <div ref="content" class="flex flex-1 min-w-0 min-h-0 flex-col">
+      <div ref="content" class="relative flex flex-1 min-w-0 min-h-0 flex-col">
         <DesktopFileTabs
           v-if="active" ref="tabs" v-model:wrap="fileView.wrap" :documents="documents" :root-name="tab.rootName" :active="active" :dirty="dirty" :language="language"
           @select="selectDocument" @close="closeDocuments" @open-in-tab="openInTab" @reveal="reveal" @copy="files.copyFilePath({ ...tab.target, path: $event }).catch(() => message.error(t('desktop.artifacts.copyPathFailed')))"
         >
           <template #outline>
-            <DesktopFileOutline v-if="!comparison && activeFile" :key="activeFile.id" ref="outline" :resource="activeFile" :language="language" @jump="select(tab.target.path, $event)" />
+            <DesktopFileOutline v-if="!comparison && activeView" :key="activeView.id" ref="outline" :resource="activeView.resource" :view-key="activeView.id" :host="content" :language="language" @jump="jumpToOutline" />
           </template>
           <template v-if="comparison">
             <DesktopFileAction :icon="sideBySide ? TextColumnTwo20Regular : TextColumnOne20Regular" :label="t(sideBySide ? 'desktop.context.inlineDiff' : 'desktop.context.splitDiff')" @click="split = !sideBySide" />
@@ -213,6 +237,10 @@ function shortcut(event: KeyboardEvent) {
             :language="language" :load="filePreview.load" :refresh="filePreview.refresh" :api="files" @select="select" @open-in-tab="openInTab"
           />
         </template>
+        <WorkspaceRuntimePrompt
+          v-else-if="sidebarGate && sidebarGate.stage !== 'ready'" :gate="sidebarGate" :language="language" compact
+          @run="panel.runtimeGate.run(sidebarGate, $event)" @dismiss="show('files')"
+        />
         <DesktopDirectorySearch
           v-else-if="fileView.sidebar === 'search'" ref="search" :search="fileView.search" :paths="paths"
           :api="files" :target="tab.target" :language="language" @open="select"

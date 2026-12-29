@@ -6,8 +6,9 @@ import type {
 } from '@earendil-works/pi-ai'
 import type { AttachmentService } from '../../../attachments/AttachmentService'
 import type { ProviderExecutionModelResolver } from '../../../providers/ProviderExecutionModelResolver'
-import type { ConversationHistoryRepository } from '../../../storage/conversationHistoryRepository'
+import type { ConversationHistoryRepository, MessageRecord } from '../../../storage/conversationHistoryRepository'
 import type { RunInputRepository } from '../../../storage/runInputRepository'
+import type { RunRecord } from '../../../storage/runRecord'
 import type { RunRepository } from '../../../storage/runRepository'
 import type { UsageRepository } from '../../../storage/usageRepository'
 import { BuddyAgentRunError } from '../../../runs/runError'
@@ -18,6 +19,7 @@ import { createBuddyRecoveryMessages } from './createBuddyRecoveryMessages'
 export type BuddySessionRecoveryPoint
   = | { kind: 'before_message', messageId: string }
     | { kind: 'after_message', messageId: string }
+    | { kind: 'after_turn', messageId: string }
     | { kind: 'branch_head' }
 
 export interface BuddySessionRecoveryResult {
@@ -38,8 +40,8 @@ export interface BuddySessionRecoveryServiceOptions {
   attachments: Pick<AttachmentService, 'resolveRecoveryInputReferences'>
   conversations: Pick<ConversationHistoryRepository, 'listBranchMessages'>
   models: Pick<ProviderExecutionModelResolver, 'resolve'>
-  runInputs: Pick<RunInputRepository, 'findByMessageId'>
-  runs: Pick<RunRepository, 'findById'>
+  runInputs: Pick<RunInputRepository, 'findByMessageIds'>
+  runs: Pick<RunRepository, 'findByIds'>
   usage: Pick<UsageRepository, 'listForRun'>
 }
 
@@ -55,19 +57,17 @@ export class BuddySessionRecoveryService {
       input.conversationId,
       input.branchId,
     )
-    const { point } = input
-    const pointIndex = point.kind === 'branch_head' ? history.length : history.findIndex(message => message.id === point.messageId)
-    if (pointIndex < 0)
-      throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
-    const boundary = pointIndex + (input.point.kind === 'after_message' ? 1 : 0)
-    const messages = history.slice(0, boundary).filter((message) => {
-      if (!input.threadId)
-        return true
-      const runId = message.role === 'user'
-        ? this.#options.runInputs.findByMessageId(message.id)?.runId
-        : message.runId
-      return !!runId && this.#options.runs.findById(runId)?.threadId === input.threadId
-    })
+    const prefix = history.slice(0, recoveryBoundary(history, input.point))
+    const inputs = this.#options.runInputs.findByMessageIds(input.conversationId, prefix.filter(message => message.role === 'user').map(message => message.id))
+    const owner = (message: MessageRecord) => message.role === 'user' ? inputs.get(message.id)?.runId : message.runId
+    const runIds = new Set(prefix.map(owner).filter(id => id != null))
+    const runs = this.#options.runs.findByIds(input.conversationId, [...runIds])
+    const messages = input.threadId
+      ? prefix.filter((message) => {
+          const id = owner(message)
+          return id && runs.get(id)?.threadId === input.threadId
+        })
+      : prefix
     const rejectedInputs = new Map<string, string>()
 
     const missingAttachmentIds = new Set<string>()
@@ -82,10 +82,10 @@ export class BuddySessionRecoveryService {
     for (const message of messages) {
       if (message.role !== 'user')
         continue
-      const storedInput = this.#options.runInputs.findByMessageId(message.id)
+      const storedInput = inputs.get(message.id)
       if (!storedInput)
         continue
-      const run = this.#options.runs.findById(storedInput.runId)
+      const run = runs.get(storedInput.runId)
       if (run?.status === 'failed' && isRejectedModelInput(run.errorCode)
         && !this.#options.usage.listForRun(run.id).some(record => record.totalTokens > 0)
         && !history.some(candidate => candidate.runId === run.id && (candidate.role === 'tool'
@@ -115,7 +115,7 @@ export class BuddySessionRecoveryService {
       messages: createBuddyRecoveryMessages({
         fallbackModel: input.fallbackModel,
         messages,
-        resolveRunModel: runId => this.#resolveRunModel(runId),
+        resolveRunModel: runId => this.#resolveRunModel(runs.get(runId)),
         resolveUserInput: messageId => recoveredUserInputs.get(messageId) ?? null,
         triggeringMessageId: null,
       }).map((message) => {
@@ -128,8 +128,7 @@ export class BuddySessionRecoveryService {
     }
   }
 
-  #resolveRunModel(runId: string): Model<Api> | null {
-    const run = this.#options.runs.findById(runId)
+  #resolveRunModel(run: RunRecord | undefined): Model<Api> | null {
     if (!run)
       return null
     try {
@@ -144,6 +143,19 @@ export class BuddySessionRecoveryService {
       return null
     }
   }
+}
+
+function recoveryBoundary(history: MessageRecord[], point: BuddySessionRecoveryPoint): number {
+  if (point.kind === 'branch_head')
+    return history.length
+  const index = history.findIndex(message => message.id === point.messageId)
+  if (point.kind === 'after_turn') {
+    const next = history.findIndex((message, i) => i > index && message.role === 'user')
+    return next < 0 ? history.length : next
+  }
+  if (index < 0)
+    throw new BuddyAgentRunError('CONVERSATION_BINDING_MISMATCH')
+  return point.kind === 'after_message' ? index + 1 : index
 }
 
 function hasMessageText(content: unknown): boolean {

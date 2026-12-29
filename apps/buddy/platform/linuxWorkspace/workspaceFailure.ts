@@ -9,6 +9,7 @@ export function workspaceFailure(error: unknown): WslConnectionError {
     WSL_LOCAL_PACKAGE_INVALID: 'localPackage',
     WSL_LOCAL_VERIFICATION_UNAVAILABLE: 'verification',
     WSL_HOST_CACHE_STORAGE: 'hostStorage',
+    WORKSPACE_PROTOCOL_INVALID: 'execution',
     WSL_RUNTIME_EXECUTION: 'execution',
     WSL_RUNTIME_STORAGE: 'storage',
     WSL_RUNTIME_TIMEOUT: 'timeout',

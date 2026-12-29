@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import process from 'node:process'
 import { z } from 'zod'
 import { ApplicationEvents } from '../../shared/observability/ApplicationEvents'
+import { runtimePreferencesRpc, runtimePreferencesSchema } from '../../shared/runtime/runtimePreferences'
 import { BUDDY_SERVICE_PROTOCOL_VERSION } from '../../shared/runtime/runtimeProtocol'
 import { createRpcRuntimePlatform } from './platform/createRpcRuntimePlatform'
 import { nodeServiceConfigSchema, prepareNodeService } from './platform/nodeServiceConfig'
@@ -95,7 +96,11 @@ export function startInheritedService() {
 
   async function start(config: z.infer<typeof nodeServiceConfigSchema>) {
     const builtinSkillsDirectories = await prepareNodeService(config)
-    const preferences = structuredClone(config.preferences)
+    let preferences = config.preferences
+    host.onNotification((method, params) => {
+      if (method === runtimePreferencesRpc.changed)
+        preferences = runtimePreferencesSchema.parse(params)
+    })
     const service = await startServiceRuntime({
       events,
       buddyHome: config.buddyHome,
@@ -103,7 +108,7 @@ export function startInheritedService() {
       proxy: config.proxy,
       storageAuthority: config.storageAuthority,
       forceEventRecovery: process.env.LEXORA_BUDDY_EVENT_RECOVERY === 'full',
-      platform: createRpcRuntimePlatform(host, { display: config.display, preferences: { get: async () => structuredClone(preferences), subscribe: () => () => {} } }),
+      platform: createRpcRuntimePlatform(host, { display: config.display, getPreferences: async () => structuredClone(preferences) }),
       notify: (method, params) => host.notify(method, params),
       onFatalFailure: fail,
     })

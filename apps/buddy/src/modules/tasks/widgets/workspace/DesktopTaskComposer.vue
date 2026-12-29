@@ -14,7 +14,7 @@ import { useTaskComposer } from './useTaskComposer'
 const props = defineProps<TaskComposerHostProps>()
 defineSlots<{ leadingContext?: () => unknown, decoration?: () => unknown }>()
 const router = useRouter()
-const { chat } = useDesktopUi()
+const { chat, mentionMultiSelectShortcut, platform } = useDesktopUi()
 const composerRef = useTemplateRef<InstanceType<typeof DesktopChatComposer>>('composerRef')
 defineExpose({
   focus: () => composerRef.value?.focus(),
@@ -55,6 +55,9 @@ function manageSkills() {
     :speech-enabled="focusReady"
     :paste-text-as-attachment="chat.pasteTextAsAttachment"
     :chinese-input-triggers="chat.chineseInputTriggers"
+    :composer-reference-reedit="chat.composerReferenceReedit"
+    :mention-multi-select-shortcut="mentionMultiSelectShortcut"
+    :mention-platform="platform"
     :deep-search="chat.deepSearch"
     :manage-skills="manageSkills"
     :has-queued-messages="execution.queuedMessages.value.length > 0"

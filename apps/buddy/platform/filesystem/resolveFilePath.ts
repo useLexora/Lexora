@@ -6,6 +6,7 @@ export interface ResolvedFilePath {
   requestedPath: string
   isDirectory: boolean
   isFile: boolean
+  sizeBytes: number
 }
 
 export class FilePathResolutionError extends Error {
@@ -40,6 +41,7 @@ export async function resolveFilePath(
           requestedPath,
           isDirectory: missingSegments.length === 0 && metadata.isDirectory(),
           isFile: missingSegments.length === 0 && metadata.isFile(),
+          sizeBytes: metadata.isFile() ? metadata.size : 0,
         }
       }
       catch (error) {

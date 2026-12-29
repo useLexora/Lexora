@@ -1,5 +1,7 @@
 package app.uselexora.mobile.ui
 
+import app.uselexora.mobile.R
+import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.network.ProductClient
 import app.uselexora.mobile.session.MobileOperationFailure
 import org.json.JSONObject
@@ -11,38 +13,38 @@ internal class TaskDiscoveryController(
     private val work: (() -> Unit) -> Unit,
     private val onUi: (() -> Unit) -> Unit,
 ) {
-    private var searchGeneration = 0L
+    @Volatile private var searchGeneration = 0L
     private var memberGeneration = 0L
     private fun cursor(page: JSONObject) = (page.opt("nextCursor") as? String)?.takeIf { it.isNotBlank() }
     private fun items(page: JSONObject) = page.getJSONArray("items").let { values -> (0 until values.length()).map { values.getJSONObject(it) } }
     private fun message(error: Exception) = MobileFailurePresentation.message(MobileOperationFailure.from(error))
 
-    fun search(query: String, more: Boolean = false) {
-        val current = client()?.takeIf { it.isConnected && it.supports("conversations.search") } ?: return
-        val target = state.discovery
-        if (more && (target.loading || target.query != query || target.cursor == null)) return
+    fun search(text: String, more: Boolean = false) {
+        val query = state.searchQuery(searchInput(text).trim()) ?: return
+        val current = client()?.takeIf { it.supports(query.source.method) } ?: return
+        val previous = state.discovery.search?.takeIf { it.query == query }
+        if (more && (previous?.cursor == null || previous.loading)) return
+        val search = previous ?: TaskHistorySearch(query).also { state.discovery.search = it }
         val captured = owner()
         val request = ++searchGeneration
-        val params = JSONObject().put("query", query).put("scope", if (target.archived) "archived" else "active").put("limit", 50)
-        state.selectedSpaceId?.let { params.put("spaceId", if (it.isEmpty()) JSONObject.NULL else it) }
-        if (more) params.put("cursor", target.cursor)
-        target.query = query; target.loading = true; target.error = ""
-        target.resultScope = "${target.archived}:${app.uselexora.mobile.protocol.workbenchOverviewTopic(state.selectedSpaceId)}"
-        if (!more) { target.results = emptyList(); target.cursor = null; target.partial = false; target.skippedOversized = 0 }
+        val params = query.params(if (more) search.cursor else null)
+        search.loading = true
+        search.error = ""
         work {
-            try {
-                val page = current.call("conversations.search", params)
-                onUi {
-                    if (state.discovery !== target || owner() != captured || client() !== current || searchGeneration != request) return@onUi
-                    target.results = ((if (more) target.results else emptyList()) + items(page)).distinctBy { "${it.optString("kind")}:${it.optString("conversationId")}:${it.optString("branchId")}:${it.optString("messageId")}" }
-                    target.skippedOversized += page.optInt("skippedOversized")
-                    target.cursor = cursor(page); target.partial = target.cursor != null || target.skippedOversized > 0
-                    target.loading = false
+            if (request != searchGeneration) return@work
+            val response = runCatching { current.call(query.source.method, params) }
+            onUi {
+                if (state.discovery.search !== search || owner() != captured || client() !== current || request != searchGeneration) return@onUi
+                response.mapCatching { search.accept(it, more) }.onFailure { error ->
+                    val failure = MobileOperationFailure.from(error)
+                    if (!more || failure.code == "CURSOR_EXPIRED" || failure.code == "PROTOCOL_INCOMPATIBLE") search.cursor = null
+                    search.loading = false
+                    search.error = if (failure.code == "CURSOR_EXPIRED") mobileText(R.string.workbench_list_changed)
+                        else MobileFailurePresentation.message(failure, R.string.mobile_search_failed)
                 }
-            } catch (error: Exception) { onUi { if (state.discovery === target && owner() == captured && searchGeneration == request) { target.loading = false; target.error = message(error) } } }
+            }
         }
     }
-
 
     fun members() {
         val task = state.selectedTask ?: return

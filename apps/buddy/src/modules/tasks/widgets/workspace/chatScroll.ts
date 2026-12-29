@@ -65,18 +65,19 @@ export function observeChatScroll(
     > CHAT_SCROLL_POSITION_EPSILON_PX
   const movedUp = metrics.scrollTop < expectedTop - CHAT_SCROLL_POSITION_EPSILON_PX
   const movedByReader = (options?.userInitiated ?? movedByPosition) && (movedUp || !isTail)
-  const returnedByReader = (options?.userInitiated ?? movedByPosition)
+  const returnedByReader = options?.userInitiated
     && metrics.scrollTop > expectedTop + CHAT_SCROLL_POSITION_EPSILON_PX
+    && isAtChatTail(metrics)
 
   let ownership: ChatScrollOwnership
   if (movedByReader) {
     ownership = 'detached'
   }
-  else if (isTail && (state.ownership !== 'detached' || returnedByReader || isAtChatTail(metrics))) {
+  else if (returnedByReader) {
     ownership = 'following'
   }
   else {
-    ownership = state.ownership
+    ownership = resolveChatTailOwnership(state.ownership, metrics)
   }
 
   return {
@@ -103,19 +104,19 @@ export function reconcileChatScrollOwnership(
   metrics: ChatMessageScrollMetrics,
 ): ChatScrollState {
   const ownership = resolveChatTailOwnership(state.ownership, metrics)
-  return ownership === state.ownership
-    ? state
-    : { observedTop: metrics.scrollTop, ownership }
+  if (ownership !== state.ownership)
+    return { observedTop: metrics.scrollTop, ownership }
+  const observedTop = Math.min(state.observedTop, Math.max(0, metrics.scrollHeight - metrics.clientHeight))
+  return observedTop === state.observedTop ? state : { observedTop, ownership }
 }
 
 function resolveChatTailOwnership(
   ownership: ChatScrollOwnership,
   metrics: ChatMessageScrollMetrics,
 ): ChatScrollOwnership {
-  const reachedTail = ownership === 'detached' ? isAtChatTail(metrics) : isNearChatTail(metrics)
-  return reachedTail ? 'following' : ownership
+  return ownership === 'returning' && isNearChatTail(metrics) ? 'following' : ownership
 }
 
-function isAtChatTail(metrics: ChatMessageScrollMetrics): boolean {
+export function isAtChatTail(metrics: ChatMessageScrollMetrics): boolean {
   return metrics.scrollHeight - metrics.clientHeight - metrics.scrollTop <= CHAT_SCROLL_POSITION_EPSILON_PX
 }

@@ -2,12 +2,12 @@ import type { SshHost, SshHostOption, SshHostUpdate, SshWorkspace } from '../../
 import type { ManualSshHost, SshHostKey } from '../../shared/spaces/sshPassword.ts'
 import type { SshLogin } from './sshPassword.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { glob, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { glob, link, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { workspaceRuntimeTargets } from '../../shared/releases/workspaceRuntime.ts'
-import { linuxWorkspaceKey, openSshAliasSchema, updateSshHostRpc } from '../../shared/spaces/linuxWorkspace.ts'
+import { linuxWorkspaceKey, openSshAliasSchema, sshHostBindingSchema, updateSshHostRpc } from '../../shared/spaces/linuxWorkspace.ts'
 import { manualAliasSchema, manualSshSchema, sshAddress, sshKeySchema } from '../../shared/spaces/sshPassword.ts'
 import { bindSshLogin, sshFingerprint } from './sshPassword.ts'
 
@@ -52,12 +52,12 @@ async function readConfig(path: string) {
       throw error
   })
   if (!file)
-    return ''
+    return
   try {
     const stat = await file.stat()
     if (!stat.isFile() || stat.size > 1024 * 1024)
       throw new Error('SSH_CONFIG_LIMIT')
-    return await file.readFile('utf8')
+    return { text: await file.readFile('utf8'), modifiedAt: stat.mtimeMs }
   }
   finally {
     await file.close()
@@ -81,14 +81,19 @@ async function discoverSshHosts(home: string) {
   const directory = join(home, '.ssh')
   const seen = new Set<string>()
   const aliases = new Map<string, HostHint>()
+  let configModifiedAt = 0
   async function visit(path: string, depth: number) {
     if (seen.has(path))
       return
     if (seen.size >= 256 || depth > 16)
       throw new Error('SSH_CONFIG_LIMIT')
     seen.add(path)
+    const config = await readConfig(path)
+    if (!config)
+      return
+    configModifiedAt = Math.max(configModifiedAt, config.modifiedAt)
     let block: HostHint[] = []
-    for (const line of (await readConfig(path)).split(/\r?\n/)) {
+    for (const line of config.text.split(/\r?\n/)) {
       const directive = /^\s*(host|include|match|hostname|user|port)(?=[\s=])/i.exec(line)
       if (!directive)
         continue
@@ -141,13 +146,13 @@ async function discoverSshHosts(home: string) {
     }
   }
   await visit(join(directory, 'config'), 0)
-  return aliases
+  return { aliases, configModifiedAt }
 }
 
 const storedHost = z.object({
   alias: openSshAliasSchema,
   enabled: z.boolean(),
-  binding: z.string().regex(/^[a-f0-9]{64}$/),
+  binding: sshHostBindingSchema,
   target: z.enum(workspaceRuntimeTargets).optional(),
 }).strict()
 const manualHost = storedHost.extend({ alias: manualAliasSchema, host: manualSshSchema, key: sshKeySchema })
@@ -198,6 +203,35 @@ export class SshHostStore {
     this.#home = home
   }
 
+  async fileOwner(profileId: string, workspace: SshWorkspace) {
+    const directory = join(this.#home, '.lexora-locations', 'ssh-owners', z.uuid().parse(profileId))
+    const path = join(directory, binding(workspace))
+    const read = async () => z.uuid().parse(await readFile(path, 'utf8'))
+    try {
+      return await read()
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw error
+    }
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const owner = randomUUID()
+    const temporary = join(directory, `.${owner}`)
+    await writeFile(temporary, owner, { flag: 'wx', mode: 0o600, flush: true })
+    try {
+      await link(temporary, path)
+      return owner
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST')
+        throw error
+      return read()
+    }
+    finally {
+      await rm(temporary)
+    }
+  }
+
   private async saved() {
     const content = await readFile(this.#path, 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT')
@@ -211,29 +245,31 @@ export class SshHostStore {
     const saved = await this.saved()
     if (!saved.size)
       return []
-    const configured = [...saved.values()].some(entry => !('host' in entry)) ? await discoverSshHosts(this.#home) : new Map<string, HostHint>()
+    const config = [...saved.values()].some(entry => !('host' in entry)) ? await discoverSshHosts(this.#home) : undefined
     return Promise.all(Array.from(saved, async ([alias, entry]) => {
-      const { enabled, target } = entry
-      const base = { alias, enabled, ...target && { target } }
-      if (!('host' in entry))
-        return { ...base, ...hostOption(alias, configured.get(alias)), available: configured.has(alias) }
+      const { binding, enabled, target } = entry
+      const base = { alias, binding, enabled, ...target && { target } }
+      if (!('host' in entry)) {
+        const hint = config?.aliases.get(alias)
+        return { ...base, ...hostOption(alias, hint), available: !!hint, configModifiedAt: config?.configModifiedAt }
+      }
       const passwordSaved = await this.#passwords?.has?.(sshCredentialId(entry)) ?? false
       return { ...base, available: true, manual: entry.host, name: entry.host.name, address: sshAddress(entry.host), fingerprint: sshFingerprint(entry.key), passwordSaved }
     }))
   }
 
   async candidates() {
-    const [configured, saved] = await Promise.all([discoverSshHosts(this.#home), this.saved()])
+    const [{ aliases, configModifiedAt }, saved] = await Promise.all([discoverSshHosts(this.#home), this.saved()])
     const candidates = []
-    for (const [alias, hint] of configured) {
+    for (const [alias, hint] of aliases) {
       if (!saved.has(alias))
-        candidates.push(hostOption(alias, hint))
+        candidates.push({ ...hostOption(alias, hint), configModifiedAt })
     }
     return candidates
   }
 
   async requireConfigured(alias: string) {
-    if (!(await discoverSshHosts(this.#home)).has(alias))
+    if (!(await discoverSshHosts(this.#home)).aliases.has(alias))
       throw new Error('SSH_HOST_DISABLED')
   }
 
@@ -254,8 +290,10 @@ export class SshHostStore {
     checkDuplicate(await this.saved(), host.name, host)
   }
 
-  async login(alias: string, requireEnabled = true, password?: string): Promise<SshLogin | undefined> {
-    const entry = await this.requireImported(alias, requireEnabled)
+  async login(target: string | Pick<SshHost, 'alias' | 'binding'>, requireEnabled = true, password?: string): Promise<SshLogin | undefined> {
+    const entry = await this.requireImported(typeof target === 'string' ? target : target.alias, requireEnabled)
+    if (typeof target !== 'string' && target.binding !== entry.binding)
+      throw new Error('SSH_IDENTITY_CHANGED')
     if ('host' in entry)
       return this.#login(entry, requireEnabled, password)
   }
@@ -285,9 +323,9 @@ export class SshHostStore {
     }
   }
 
-  async authorize(workspace: SshWorkspace, requireEnabled = true) {
+  async authorize(workspace: SshWorkspace, requireEnabled = true, expectedBinding?: string) {
     const host = await this.requireImported(workspace.alias, requireEnabled)
-    if (host.binding !== binding(workspace))
+    if ((expectedBinding !== undefined && host.binding !== expectedBinding) || host.binding !== binding(workspace))
       throw new Error('SSH_IDENTITY_CHANGED')
     if ('host' in host && requireEnabled)
       bindSshLogin(workspace, await this.#login(host, true))

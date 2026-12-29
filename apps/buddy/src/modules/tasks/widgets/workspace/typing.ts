@@ -1,11 +1,18 @@
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
-import type { TaskChatWorkspace, TaskComposer, TaskExecution, TaskResultIntent, TaskStatus } from '../../contracts'
+import type { TaskChatWorkspace, TaskComposer, TaskExecution, TaskIndex, TaskMessageTarget, TaskResultIntent, TaskStatus } from '../../contracts'
+import type { ConversationSearchScope } from '../task-index/useTaskHistorySearch'
 import type { ChatReadingPositions } from '../transcript/chatMessageViewport'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { DesktopSettingsCategory } from '@/shared/navigation/desktopRoutes'
 
+export interface ChatFindRequest {
+  scope: ConversationSearchScope
+  search: TaskIndex['history']['search']
+}
+
 export interface ChatWorkspaceProps {
+  find?: ChatFindRequest
   workspaceUnavailable?: boolean
   checkWorkspace?: () => Promise<boolean>
   active?: boolean
@@ -14,11 +21,12 @@ export interface ChatWorkspaceProps {
   viewMode?: 'chat' | 'canvas'
   unseenRunIds?: ReadonlySet<string>
   resultIntent?: TaskResultIntent | null
-  revealMessageId: string | null
+  revealTarget: TaskMessageTarget | null
   workspace: TaskChatWorkspace
 }
 
 export interface ChatWorkspaceEmits {
+  closeSearch: []
   ready: []
   showCanvas: []
   openNodeArtifact: [artifact: LocalArtifact]

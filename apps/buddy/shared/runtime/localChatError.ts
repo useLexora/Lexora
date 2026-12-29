@@ -91,6 +91,7 @@ const errorCode = z.enum([
   'RUNTIME_PROTOCOL_ERROR',
   'RUNTIME_RECONNECTING',
   'RUNTIME_UNAVAILABLE',
+  'CURSOR_EXPIRED',
   'VALIDATION_FAILED',
 ])
 export type LocalChatErrorCode = z.infer<typeof errorCode>

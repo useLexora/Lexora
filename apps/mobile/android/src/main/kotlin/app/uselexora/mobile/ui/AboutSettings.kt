@@ -49,6 +49,9 @@ internal fun AboutSettings(close: () -> Unit) {
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Column { UpdateSettings() }
+                    }
+                    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                         Column {
                             SettingsRow(mobileText(R.string.mobile_about_website), Icons.Outlined.Language, kind = SettingsRowKind.ExternalLink, tag = "about-website") { openLink("https://uselexora.app/") }
                             SettingsRow(mobileText(R.string.mobile_about_source), Icons.Outlined.Code, kind = SettingsRowKind.ExternalLink, tag = "about-source") { openLink("https://github.com/useLexora/Lexora") }

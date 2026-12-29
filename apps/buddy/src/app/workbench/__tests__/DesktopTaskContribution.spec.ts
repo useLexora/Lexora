@@ -87,6 +87,7 @@ function createTask(id: string, loading: boolean) {
       restoration: { state: restorationState },
       status: {
         isLoading,
+        conversationLoadFailed: shallowRef(false),
         errorMessage: shallowRef<string | null>(null),
         dismissError: vi.fn(),
       },
@@ -115,6 +116,7 @@ function createHarness(
       updateView: vi.fn(),
     },
     taskWindows: { entry: () => null },
+    taskSearch: shallowRef(null),
     pool: { open },
     language: shallowRef('en-US'),
     readingPositions: {},
