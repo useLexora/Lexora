@@ -7,7 +7,6 @@ import { computed, h, nextTick, onBeforeUnmount, useId, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useContentWindowPopup } from '@/platform/desktop/useContentWindowPopup'
 import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
-import { getDirectSelectionReferenceTarget } from './workbenchSelectionReferences'
 
 const props = defineProps<{ selection: ResourceSelectionQuote, language: BuddyLocale }>()
 const { t } = useBuddyI18n(() => props.language)
@@ -34,21 +33,6 @@ watch(() => props.selection.pending.value, async (request) => {
     menuDocument.value.getElementById(menuId)?.focus({ preventScroll: true })
 }, { flush: 'post' })
 onBeforeUnmount(restoreFocus)
-const options = computed<DropdownOption[]>((previous) => {
-  const request = props.selection.pending.value
-  // The dropdown still renders its options during the leave transition.
-  if (!request)
-    return previous ?? []
-  if (!request.targets.length)
-    return [{ key: 'unavailable', label: t('desktop.chat.quoteNoTarget'), disabled: true }]
-  const preferred = request.targets.find(target => target.id === request.defaultId)
-  const others = request.targets.filter(target => target.id !== preferred?.id)
-  const children = others.map(target => ({ key: target.id, label: target.label }))
-  return [
-    ...(preferred ? [{ key: preferred.id, label: getDirectSelectionReferenceTarget(request) ? t('desktop.chat.quoteToCurrent') : t('desktop.chat.quoteToTarget', { title: preferred.label }) }] : []),
-    ...(children.length ? [{ key: 'targets', label: t(preferred ? 'desktop.chat.quoteOtherTarget' : 'desktop.chat.quoteChooseTarget'), children }] : []),
-  ]
-})
 function renderLabel(option: DropdownOption) {
   const label = String(option.label ?? '')
   return h('span', { class: 'resource-selection-menu-option flex w-full min-w-0 items-center gap-5' }, [
@@ -70,8 +54,7 @@ function menuProps(option?: DropdownOption) {
 
 <template>
   <NDropdown
-    :to="overlayTarget"
-    trigger="manual" placement="bottom-start" :show="selection.pending.value !== null" :x="selection.position.value.x" :y="selection.position.value.y" :options="options"
+    v-bind="selection.dropdown.value" :to="overlayTarget" placement="bottom-start"
     size="small" :menu-props="menuProps" :render-label="renderLabel"
     :node-props="option => ({ 'role': 'menuitem', 'aria-label': String(option.label ?? '') })"
     @select="selection.select" @clickoutside="event => event.button !== 2 && selection.close()"

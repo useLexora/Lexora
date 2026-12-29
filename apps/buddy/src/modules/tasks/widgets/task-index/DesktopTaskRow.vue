@@ -18,6 +18,7 @@ import DesktopOverflowingLabel from '@/modules/tasks/widgets/task-index/DesktopO
 import { contentWindows } from '@/platform/desktop/contentWindows'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { DetachWindowIcon, ReturnToMainWindowIcon } from '@/shared/ui/icon/windowTransferIcons'
+import { useContextMenu } from '@/shared/ui/useContextMenu'
 import { useTaskTitleDrag } from '@/workbench/browser/useTaskTitleDrag'
 import BuddyChatActivitySpinner from '../transcript/BuddyChatActivitySpinner.vue'
 import DesktopTaskActivity from './DesktopTaskActivity.vue'
@@ -159,21 +160,8 @@ function handleAction(action: string | number) {
     emit('archive')
 }
 
-// 右键行弹出与“更多”相同的菜单，位置跟随鼠标。
-// 位置单独保存：关闭时保留最后的坐标，菜单才会在原位消失，而不是飞到左上角。
-const contextMenuOpen = shallowRef(false)
-const contextMenuPosition = shallowRef({ x: 0, y: 0 })
-function openContextMenu(event: MouseEvent) {
-  contextMenuPosition.value = { x: event.clientX, y: event.clientY }
-  contextMenuOpen.value = true
-}
-function closeContextMenu() {
-  contextMenuOpen.value = false
-}
-function handleContextAction(action: string | number) {
-  handleAction(action)
-  closeContextMenu()
-}
+const contextMenu = useContextMenu()
+const menuDropdown = contextMenu.dropdown(() => actions.value)
 
 const dragId = useId()
 const element = useTemplateRef<HTMLElement>('row')
@@ -212,18 +200,14 @@ useTaskHistoryDrag({
       'pl-[var(--buddy-task-sidebar-scrollbar-gutter,_0)]': !spaceTask,
       'is-reorderable cursor-grab': reorderable,
     }"
-    @contextmenu.prevent="openContextMenu"
+    @contextmenu.prevent="contextMenu.open"
   >
     <NDropdown
+      v-bind="menuDropdown"
       class="buddy-spaced-submenus"
-      trigger="manual"
       placement="bottom-start"
-      :show="contextMenuOpen"
-      :x="contextMenuPosition.x"
-      :y="contextMenuPosition.y"
-      :options="actions"
-      @clickoutside="closeContextMenu"
-      @select="handleContextAction"
+      @clickoutside="contextMenu.close"
+      @select="handleAction"
     />
     <div
       class="desktop-task-row__surface relative flex h-full min-w-0 items-center pl-[6px] rounded-[var(--buddy-task-sidebar-state-radius,_8px)] transition-state-colors"

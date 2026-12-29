@@ -611,12 +611,33 @@ test('connection map context menu opens standalone terminal and task windows wit
   await phone.click({ button: 'right' })
   await expect(page.locator('.n-dropdown-menu')).toHaveCount(0)
 
-  await disabledSsh.click({ button: 'right' })
   const menu = page.locator('.n-dropdown-menu')
+  async function dismissInPlace(dismiss) {
+    await expect(menu).toHaveCSS('opacity', '1')
+    const motion = await menu.evaluateHandle((element) => {
+      const start = element.getBoundingClientRect()
+      const result = { maxDistance: 0 }
+      function sample() {
+        const rect = element.getBoundingClientRect()
+        if (!rect.width || !rect.height)
+          return
+        if (Number(getComputedStyle(element).opacity) > 0)
+          result.maxDistance = Math.max(result.maxDistance, Math.hypot(rect.x - start.x, rect.y - start.y))
+        requestAnimationFrame(sample)
+      }
+      requestAnimationFrame(sample)
+      return result
+    })
+    await dismiss()
+    await expect(menu).toHaveCount(0)
+    expect((await motion.jsonValue()).maxDistance).toBeLessThan(2)
+    await motion.dispose()
+  }
+
+  await disabledSsh.click({ button: 'right' })
   await expect(menu).toBeVisible()
   await expect(menu.locator('.n-dropdown-option-body--disabled')).toHaveCount(2)
-  await page.keyboard.press('Escape')
-  await expect(menu).toHaveCount(0)
+  await dismissInPlace(() => page.keyboard.press('Escape'))
 
   await activeSsh.click({ button: 'right' })
   await expect(menu).toBeVisible()
@@ -630,7 +651,7 @@ test('connection map context menu opens standalone terminal and task windows wit
 
   const terminalWindowPromise = app.waitForEvent('window')
   await local.click({ button: 'right' })
-  await menu.getByText('新建终端', { exact: true }).click()
+  await dismissInPlace(() => menu.getByText('新建终端', { exact: true }).click())
   const terminalWindow = await terminalWindowPromise
   await expect(terminalWindow.locator('[data-content-window="terminal"]')).toBeVisible()
   await expect(terminalWindow.getByTestId('device-terminal-title')).toBeVisible()
@@ -651,7 +672,7 @@ test('connection map context menu opens standalone terminal and task windows wit
   await nav.getByRole('button', { name: '连接', exact: true }).click()
   const taskWindowPromise = app.waitForEvent('window')
   await local.click({ button: 'right' })
-  await menu.getByText('新建任务', { exact: true }).click()
+  await dismissInPlace(() => menu.getByText('新建任务', { exact: true }).click())
   const taskWindow = await taskWindowPromise
   await expect(taskWindow.locator('[data-content-window="task"]')).toBeVisible()
   await expect(page.getByTestId('connection-map')).toBeVisible()

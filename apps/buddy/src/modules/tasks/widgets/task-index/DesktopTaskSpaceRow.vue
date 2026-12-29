@@ -13,13 +13,14 @@ import {
   MoreHorizontal20Regular,
 } from '@vicons/fluent'
 import { NDropdown } from 'naive-ui'
-import { computed, h, shallowRef, useId, useTemplateRef } from 'vue'
+import { computed, h, useId, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopOverflowingLabel from '@/modules/tasks/widgets/task-index/DesktopOverflowingLabel.vue'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import SkillIcon from '@/shared/ui/icon/SkillIcon.vue'
+import { useContextMenu } from '@/shared/ui/useContextMenu'
 import DesktopSpaceIcon from '../space/DesktopSpaceIcon.vue'
 import DesktopTaskActivity from './DesktopTaskActivity.vue'
 import { useTaskHistoryDrag } from './useTaskHistoryDrag'
@@ -96,17 +97,8 @@ function handleMenuAction(action: string | number): void {
     emit('menu', action)
 }
 
-// 右键空间行弹出与“更多”相同的菜单；位置单独保存，关闭时才会在原位消失。
-const contextMenuOpen = shallowRef(false)
-const contextMenuPosition = shallowRef({ x: 0, y: 0 })
-function openContextMenu(event: MouseEvent): void {
-  contextMenuPosition.value = { x: event.clientX, y: event.clientY }
-  contextMenuOpen.value = true
-}
-function handleContextMenuAction(action: string | number): void {
-  contextMenuOpen.value = false
-  handleMenuAction(action)
-}
+const contextMenu = useContextMenu()
+const menuDropdown = contextMenu.dropdown(() => menuOptions.value)
 
 const dragId = useId()
 const element = useTemplateRef<HTMLElement>('row')
@@ -137,19 +129,15 @@ useTaskHistoryDrag({
       'is-drop-before': dropPosition === 'before',
       'is-reorderable': reorderable,
     }"
-    @contextmenu.prevent="openContextMenu"
+    @contextmenu.prevent="contextMenu.open"
   >
     <NDropdown
-      trigger="manual"
+      v-bind="menuDropdown"
       placement="bottom-start"
       size="small"
-      :show="contextMenuOpen"
-      :x="contextMenuPosition.x"
-      :y="contextMenuPosition.y"
-      :options="menuOptions"
       :theme-overrides="menuThemeOverrides"
-      @clickoutside="contextMenuOpen = false"
-      @select="handleContextMenuAction"
+      @clickoutside="contextMenu.close"
+      @select="handleMenuAction"
     />
     <button
       ref="handle"

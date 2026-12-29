@@ -4,10 +4,11 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { buddyMessageQuoteSchema, buddyResourceQuoteSchema, isBuddyMessageQuote } from '@buddy-shared/conversation/buddyUserContent'
 import { useEventListener } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
-import { onScopeDispose, readonly, shallowRef, watch } from 'vue'
+import { onScopeDispose, readonly, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { contentOverlayTarget } from '@/platform/desktop/contentOverlay'
 import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
+import { useContextMenu } from '@/shared/ui/useContextMenu'
 import { getDirectSelectionReferenceTarget, useSelectionReferences } from './workbenchSelectionReferences'
 
 export type PrepareResourceQuote<T extends BuddySelectionQuote = BuddyResourceQuote> = (quote: T, x: number, y: number, intent: 'menu' | 'quote') => (() => void) | null
@@ -27,14 +28,24 @@ export function useResourceSelectionQuote(options: {
   const references = useSelectionReferences()
   const message = useMessage()
   const { t } = useBuddyI18n(options.language)
-  const pending = shallowRef<SelectionReferenceRequest | null>(null)
-  const position = shallowRef({ x: 0, y: 0 })
+  const menu = useContextMenu<SelectionReferenceRequest>()
+  const pending = menu.target
+  const dropdown = menu.dropdown((request) => {
+    if (!request.targets.length)
+      return [{ key: 'unavailable', label: t('desktop.chat.quoteNoTarget'), disabled: true }]
+    const preferred = request.targets.find(target => target.id === request.defaultId)
+    const children = request.targets.filter(target => target.id !== preferred?.id).map(target => ({ key: target.id, label: target.label }))
+    return [
+      ...(preferred ? [{ key: preferred.id, label: getDirectSelectionReferenceTarget(request) ? t('desktop.chat.quoteToCurrent') : t('desktop.chat.quoteToTarget', { title: preferred.label }) }] : []),
+      ...(children.length ? [{ key: 'targets', label: t(preferred ? 'desktop.chat.quoteOtherTarget' : 'desktop.chat.quoteChooseTarget'), children }] : []),
+    ]
+  }, close)
   let disposed = false
   let generation = 0
 
   function close() {
     generation++
-    pending.value = null
+    menu.close()
     if (activeMenuClose === close)
       activeMenuClose = null
   }
@@ -65,8 +76,7 @@ export function useResourceSelectionQuote(options: {
       message.warning(t('desktop.chat.quoteTargetChanged'))
       return
     }
-    position.value = { x, y }
-    pending.value = request
+    menu.open({ x, y }, request)
     activeMenuClose = close
   }
 
@@ -121,7 +131,7 @@ export function useResourceSelectionQuote(options: {
     close()
   })
 
-  return { enabled: !!references, pending: readonly(pending), position: readonly(position), prepare, openRequest, select, close }
+  return { enabled: !!references, pending: readonly(pending), dropdown, prepare, openRequest, select, close }
 }
 
 export type ResourceSelectionQuote = ReturnType<typeof useResourceSelectionQuote>

@@ -23,7 +23,7 @@ const emit = defineEmits<{
 
 const { ownerDocument, ownerWindow } = useContentWindowScope()
 const { menu, preview, showPreview, hidePreview, dismiss } = useDesktopLinkOverlay(ownerDocument)
-const { overlayTarget, marker } = useContentWindowPopup(computed(() => !!menu.value), dismiss)
+const { overlayTarget, marker } = useContentWindowPopup(computed(() => !!menu.target.value), dismiss)
 const instance = getCurrentInstance()
 let menuGeneration = 0
 
@@ -42,14 +42,15 @@ function dropdownOptions(actions: readonly FileLinkMenuAction[]): DropdownOption
       options.push({ key: action.key, type: 'divider' })
       continue
     }
+    const { label, shortcut } = action
     options.push({
       key: action.key,
-      label: action.shortcut
+      label: shortcut
         ? () => h('span', { class: 'flex w-full items-center justify-between gap-4' }, [
-            h('span', action.label),
-            h('kbd', { class: 'text-muted font-[inherit] text-[0.72rem]' }, action.shortcut),
+            h('span', label),
+            h('kbd', { class: 'text-muted font-[inherit] text-[0.72rem]' }, shortcut),
           ])
-        : action.label,
+        : label,
       disabled: action.disabled,
       children: action.children?.length ? dropdownOptions(action.children) : undefined,
     })
@@ -57,7 +58,7 @@ function dropdownOptions(actions: readonly FileLinkMenuAction[]): DropdownOption
   return options
 }
 
-const menuOptions = computed(() => dropdownOptions(menu.value?.actions ?? []))
+const menuDropdown = menu.dropdown(dropdownOptions, dismiss)
 
 async function openLinkMenu(event: MouseEvent | KeyboardEvent) {
   if (event.defaultPrevented)
@@ -76,20 +77,21 @@ async function openLinkMenu(event: MouseEvent | KeyboardEvent) {
   menuGeneration++
   const host = event.currentTarget as HTMLElement
   const position = 'key' in event ? anchor.getBoundingClientRect() : { left: event.clientX, bottom: event.clientY }
-  const request = { x: position.left, y: position.bottom, actions: [] }
-  menu.value = request
+  const point = { x: position.left, y: position.bottom }
+  const pending: FileLinkMenuAction[] = []
+  menu.open(point, pending)
   try {
     const actions = await provider(href)
-    if (menu.value !== request)
+    if (menu.target.value !== pending)
       return
     if (!anchor.isConnected || !host.contains(anchor) || !actions.length) {
       dismiss()
       return
     }
-    menu.value = { ...request, actions }
+    menu.open(point, actions)
   }
   catch {
-    if (menu.value === request)
+    if (menu.target.value === pending)
       dismiss()
   }
 }
@@ -110,7 +112,7 @@ function findMenuAction(actions: readonly FileLinkMenuAction[], key: string | nu
 }
 
 function selectAction(key: string | number) {
-  const action = findMenuAction(menu.value?.actions ?? [], key)
+  const action = findMenuAction(menu.target.value ?? [], key)
   if (!action?.run)
     return
   dismiss()
@@ -209,20 +211,15 @@ function handleLinkAuxClick(event: MouseEvent) {
   >
     <slot />
     <NDropdown
-      v-if="menu && menuOptions.length"
+      v-if="menuDropdown.show"
+      v-bind="menuDropdown"
       class="buddy-spaced-submenus"
-      :show="true"
-      :x="menu.x"
-      :y="menu.y"
-      :options="menuOptions"
       :to="overlayTarget ?? ownerDocument.body"
       :menu-props="() => ({ ...marker, role: 'menu' })"
       :node-props="option => option.type === 'divider' ? {} : { 'role': 'menuitem', 'aria-disabled': option.disabled ? 'true' : 'false' }"
-      trigger="manual"
       placement="bottom-start"
       @select="selectAction"
       @clickoutside="dismiss"
-      @update:show="show => { if (!show) dismiss() }"
     />
     <Teleport v-if="preview" :to="overlayTarget ?? ownerDocument.body">
       <div

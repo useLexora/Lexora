@@ -11,6 +11,7 @@ import { formatArtifactFileSize } from '@/modules/tasks/model/artifacts/artifact
 import { useContentWindowPopup } from '@/platform/desktop/useContentWindowPopup'
 import { FileIcon, FolderIcon } from '@/shared/ui/file-icon'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { useContextMenu } from '@/shared/ui/useContextMenu'
 import { useArtifactActions } from './artifactActionsContext'
 
 const props = defineProps<{
@@ -27,11 +28,9 @@ const nameId = useId()
 const card = useTemplateRef<HTMLElement>('card')
 const busy = shallowRef(false)
 const menuOpen = shallowRef(false)
-const contextMenuOpen = shallowRef(false)
-const { overlayTarget, marker } = useContentWindowPopup(computed(() => menuOpen.value || contextMenuOpen.value), closeMenus)
+const contextMenu = useContextMenu()
 const hoveredHint = shallowRef<string | null>(null)
 const focusedHint = shallowRef<string | null>(null)
-const contextPosition = shallowRef({ x: 0, y: 0 })
 const failedPreviewUrl = shallowRef<string | null>(null)
 const previewUrl = computed(() => props.artifact.kind === 'file' && props.artifact.mimeType.startsWith('image/')
   ? `lexora-artifact://preview/${encodeURIComponent(props.artifact.artifactId)}?v=${encodeURIComponent(props.artifact.updatedAt)}`
@@ -51,6 +50,27 @@ const renderMenuLabel: DropdownProps['renderLabel'] = option => h('span', { clas
   option.label as string,
   option.disabledReason ? h(DesktopIcon, { component: Info16Regular, size: 14 }) : null,
 ])
+const menuOptions = computed<DropdownOption[]>(() => [
+  {
+    key: 'reference',
+    label: t('desktop.artifacts.reference'),
+    disabledReason: !actions?.canReference(props.artifact) ? t('desktop.artifacts.referenceUnavailable') : undefined,
+    icon: () => h(DesktopIcon, { component: TextQuote20Regular }),
+    disabled: busy.value || !actions?.canReference(props.artifact),
+  },
+  {
+    key: 'locate',
+    label: t('desktop.artifacts.locate'),
+    disabledReason: !actions?.canLocate(props.artifact) ? t('desktop.artifacts.locateUnavailable') : undefined,
+    icon: () => h(DesktopIcon, { component: Folder20Regular }),
+    disabled: busy.value || !actions?.canLocate(props.artifact),
+  },
+  { key: 'reveal', show: actions?.canReveal(props.artifact), label: t('desktop.artifacts.reveal'), icon: () => h(DesktopIcon, { component: FolderOpen20Regular }), disabled: busy.value || !actions },
+  { key: 'copyPath', label: t('desktop.artifacts.copyPath'), icon: () => h(DesktopIcon, { component: Copy20Regular }), disabled: busy.value || !actions },
+])
+const menuDropdown = contextMenu.dropdown(() => menuOptions.value, closeMenus)
+const anyMenuOpen = computed(() => menuOpen.value || menuDropdown.value.show)
+const { overlayTarget, marker } = useContentWindowPopup(anyMenuOpen, closeMenus)
 const renderMenuOption: DropdownProps['renderOption'] = ({ node, option }) => {
   const reason = option.disabledReason
   if (!option.disabled || typeof reason !== 'string')
@@ -58,7 +78,7 @@ const renderMenuOption: DropdownProps['renderOption'] = ({ node, option }) => {
   const key = String(option.key)
   return h(NTooltip, {
     trigger: 'manual',
-    show: (menuOpen.value || contextMenuOpen.value) && (hoveredHint.value === key || focusedHint.value === key),
+    show: anyMenuOpen.value && (hoveredHint.value === key || focusedHint.value === key),
     placement: 'right',
     themeOverrides: overlayTheme,
   }, {
@@ -85,27 +105,9 @@ const renderMenuOption: DropdownProps['renderOption'] = ({ node, option }) => {
     default: () => h('span', { class: 'block max-w-56 text-[12px] leading-relaxed' }, reason),
   })
 }
-const menuOptions = computed<DropdownOption[]>(() => [
-  {
-    key: 'reference',
-    label: t('desktop.artifacts.reference'),
-    disabledReason: !actions?.canReference(props.artifact) ? t('desktop.artifacts.referenceUnavailable') : undefined,
-    icon: () => h(DesktopIcon, { component: TextQuote20Regular }),
-    disabled: busy.value || !actions?.canReference(props.artifact),
-  },
-  {
-    key: 'locate',
-    label: t('desktop.artifacts.locate'),
-    disabledReason: !actions?.canLocate(props.artifact) ? t('desktop.artifacts.locateUnavailable') : undefined,
-    icon: () => h(DesktopIcon, { component: Folder20Regular }),
-    disabled: busy.value || !actions?.canLocate(props.artifact),
-  },
-  { key: 'reveal', show: actions?.canReveal(props.artifact), label: t('desktop.artifacts.reveal'), icon: () => h(DesktopIcon, { component: FolderOpen20Regular }), disabled: busy.value || !actions },
-  { key: 'copyPath', label: t('desktop.artifacts.copyPath'), icon: () => h(DesktopIcon, { component: Copy20Regular }), disabled: busy.value || !actions },
-])
 function closeMenus() {
   menuOpen.value = false
-  contextMenuOpen.value = false
+  contextMenu.close()
   hoveredHint.value = null
   focusedHint.value = null
 }
@@ -121,10 +123,9 @@ async function selectAction(action: string) {
     busy.value = false
   }
 }
-function openContextMenu(event: MouseEvent) {
+function openContextMenu(point: { x: number, y: number }) {
   menuOpen.value = false
-  contextPosition.value = { x: event.clientX, y: event.clientY }
-  contextMenuOpen.value = true
+  contextMenu.open(point)
 }
 function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
@@ -136,11 +137,8 @@ function handleKeydown(event: KeyboardEvent) {
   event.preventDefault()
   event.stopPropagation()
   const rect = card.value?.getBoundingClientRect()
-  if (rect) {
-    menuOpen.value = false
-    contextPosition.value = { x: rect.left, y: rect.bottom }
-    contextMenuOpen.value = true
-  }
+  if (rect)
+    openContextMenu({ x: rect.left, y: rect.bottom })
 }
 </script>
 
@@ -180,7 +178,7 @@ function handleKeydown(event: KeyboardEvent) {
     </div>
     <div
       class="buddy-artifact-collection__actions pointer-events-none absolute z-2 flex items-center border-1 border-solid border-border rounded-micro bg-[rgb(from_var(--buddy-surface-raised)_r_g_b_/_0.96)] p-[1px] text-muted opacity-0 transition-opacity duration-120 motion-reduce:transition-none"
-      :class="[compact ? 'top-1 right-1' : 'top-2 right-2', { 'is-open': menuOpen || contextMenuOpen }]"
+      :class="[compact ? 'top-1 right-1' : 'top-2 right-2', { 'is-open': anyMenuOpen }]"
     >
       <NButton
         class="buddy-icon-button buddy-artifact-collection__open focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-focus"
@@ -195,7 +193,7 @@ function handleKeydown(event: KeyboardEvent) {
         v-model:show="menuOpen" :to="overlayTarget"
         :menu-props="() => marker" trigger="click" placement="bottom-end" size="small" :options="menuOptions" :theme-overrides="menuTheme"
         :render-label="renderMenuLabel" :render-option="renderMenuOption"
-        @select="selectAction" @update:show="contextMenuOpen = false"
+        @select="selectAction" @update:show="contextMenu.close"
       >
         <NButton
           v-bind="marker"
@@ -214,10 +212,9 @@ function handleKeydown(event: KeyboardEvent) {
     </div>
     <NDropdown
       :to="overlayTarget" :menu-props="() => marker"
-      :show="contextMenuOpen" trigger="manual" placement="bottom-start" size="small"
-      :x="contextPosition.x" :y="contextPosition.y" :options="menuOptions" :theme-overrides="menuTheme"
+      v-bind="menuDropdown" placement="bottom-start" size="small" :theme-overrides="menuTheme"
       :render-label="renderMenuLabel" :render-option="renderMenuOption"
-      @select="selectAction" @clickoutside="closeMenus" @update:show="contextMenuOpen = $event"
+      @select="selectAction" @clickoutside="closeMenus"
     />
   </div>
 </template>
