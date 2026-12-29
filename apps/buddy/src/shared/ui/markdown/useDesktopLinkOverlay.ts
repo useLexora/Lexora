@@ -1,13 +1,8 @@
 import type { Ref } from 'vue'
 import type { FileLinkMenuAction } from './fileLinkMenu'
 import { shallowRef, watch } from 'vue'
+import { useContextMenu } from '@/shared/ui/useContextMenu'
 import { isWebLinkUrl } from './fileLinkMenu'
-
-interface LinkMenu {
-  x: number
-  y: number
-  actions: readonly FileLinkMenuAction[]
-}
 
 interface LinkPreview {
   anchor: HTMLAnchorElement
@@ -23,12 +18,12 @@ export function linkAnchor(event: Event) {
 }
 
 export function useDesktopLinkOverlay(ownerDocument: Readonly<Ref<Document>>) {
-  const menu = shallowRef<LinkMenu | null>(null)
+  const menu = useContextMenu<readonly FileLinkMenuAction[]>()
   const preview = shallowRef<LinkPreview | null>(null)
 
   function dismiss() {
     preview.value = null
-    menu.value = null
+    menu.close()
   }
 
   function showPreview(event: MouseEvent | FocusEvent) {
@@ -53,7 +48,7 @@ export function useDesktopLinkOverlay(ownerDocument: Readonly<Ref<Document>>) {
       preview.value = null
   }
 
-  watch(() => menu.value ? 'menu' : preview.value ? 'preview' : null, (kind, _, onCleanup) => {
+  watch(() => menu.target.value ? 'menu' : preview.value ? 'preview' : null, (kind, _, onCleanup) => {
     if (!kind)
       return
     if (kind === 'menu')
@@ -71,12 +66,12 @@ export function useDesktopLinkOverlay(ownerDocument: Readonly<Ref<Document>>) {
     view.addEventListener('blur', dismiss, { signal: events.signal })
     doc.addEventListener('contextmenu', dismiss, capture)
     doc.addEventListener('pointerdown', () => {
-      if (!menu.value?.actions.length)
+      if (!menu.target.value?.length)
         dismiss()
     }, capture)
     doc.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' || event.key === 'Tab' || event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-        if (event.key === 'Escape' && menu.value)
+        if (event.key === 'Escape' && menu.target.value)
           event.preventDefault()
         dismiss()
       }

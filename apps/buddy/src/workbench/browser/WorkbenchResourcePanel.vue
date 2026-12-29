@@ -75,7 +75,7 @@ const tabMenuPlacement = computed(() => {
   const host = tabsScrollRoot.value?.ownerDocument.defaultView
   if (!host)
     return 'bottom-start'
-  const { x, y } = tabMenu.position.value
+  const { x, y } = tabMenu.dropdown.value
   return y > host.innerHeight / 2
     ? x > host.innerWidth / 2 ? 'top-end' : 'top-start'
     : x > host.innerWidth / 2 ? 'bottom-end' : 'bottom-start'
@@ -208,7 +208,7 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
 
 <template>
   <section class="desktop-task-context-panel flex w-full min-w-0 min-h-0 flex-col bg-surface" :class="groupId && groupId !== 'main' ? 'flex-1' : 'flex-none'" data-testid="task-context-panel" :data-context-group="groupId ?? 'main'" data-theme-surface="layout">
-    <NDropdown :to="overlayTarget" :menu-props="() => marker" class="resource-panel-menu" role="menu" trigger="manual" :placement="tabMenuPlacement" :flip="!overlayTarget" :show="tabMenu.show.value" :x="tabMenu.position.value.x" :y="tabMenu.position.value.y" :options="tabMenu.entries.value" @clickoutside="tabMenu.clickOutside" @select="tabMenu.select" @update:show="show => !show && tabMenu.dismiss()" />
+    <NDropdown v-bind="tabMenu.dropdown.value" :to="overlayTarget" :menu-props="() => marker" class="resource-panel-menu" role="menu" :placement="tabMenuPlacement" :flip="!overlayTarget" @clickoutside="tabMenu.clickOutside" @select="tabMenu.select" />
     <header v-content-window-drop="{ kind: 'context', acceptsTab }" data-content-tab-strip="context" class="desktop-task-context-panel__header flex min-w-0 flex-none items-stretch border-b-1 border-b-solid border-b-border bg-surface h-region-header" :style="{ '--tab-count': tabs.length }" data-theme-surface="header">
       <div v-if="tabs.length" ref="tabsScrollRoot" class="desktop-task-context-panel__tabs-scroll min-w-0 overflow-x-auto" @wheel="scrollWheelHorizontally">
         <DragDropProvider :sensors="sensors" :plugins="plugins" @drag-start="dragStart" @drag-move="dragMove" @drag-end="dragEnd">

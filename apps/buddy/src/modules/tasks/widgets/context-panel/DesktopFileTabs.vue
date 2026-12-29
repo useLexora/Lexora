@@ -10,6 +10,7 @@ import { scrollWheelHorizontally } from '@/shared/lib/scrollWheelHorizontally'
 import { FileIcon } from '@/shared/ui/file-icon'
 import DesktopFileAction from '@/shared/ui/files/DesktopFileAction.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { useContextMenu } from '@/shared/ui/useContextMenu'
 import { documentKey } from '../../model/context-panel/fileDocuments'
 
 const props = defineProps<{
@@ -28,8 +29,7 @@ const compact = computed(() => width.value < 460)
 const scrolling = shallowRef(false)
 const list = useTemplateRef<HTMLElement>('list')
 const closingWidths = shallowRef<number[]>()
-const pathMenu = shallowRef<{ x: number, y: number, item?: FileDocument }>({ x: 0, y: 0 })
-const menuOpen = shallowRef(false)
+const pathMenu = useContextMenu<{ item?: FileDocument }>()
 const activeKey = computed(() => documentKey(props.active))
 const activePath = computed(() => typeof props.active === 'string' ? props.active : props.active.path)
 const tabs = computed(() => {
@@ -56,8 +56,8 @@ const crumbs = computed(() => {
     segments.splice(1, segments.length - 5, { name: '…', path: segments.at(-5)!.path })
   return segments
 })
-const options = computed(() => {
-  const tools = pathMenu.value.item || !compact.value
+const menuDropdown = pathMenu.dropdown(({ item }) => {
+  const tools = item || !compact.value
     ? []
     : [
         ...width.value < 245 && bar.value?.querySelector('[data-file-find]') ? [{ key: 'find', label: t('desktop.files.find') }] : [],
@@ -66,7 +66,7 @@ const options = computed(() => {
       ]
   return [
     ...tools,
-    { key: 'openInTab', label: t('desktop.files.openInTab'), show: typeof (pathMenu.value.item ?? props.active) === 'string' },
+    { key: 'openInTab', label: t('desktop.files.openInTab'), show: typeof (item ?? props.active) === 'string' },
     { key: 'copy', label: t('desktop.artifacts.copyPath') },
     { key: 'close-divider', type: 'divider' as const },
     { key: 'close', label: t('desktop.context.closeCurrent') },
@@ -75,13 +75,14 @@ const options = computed(() => {
   ]
 })
 function openPathMenu(event: MouseEvent, item?: FileDocument) {
-  pathMenu.value = { x: event.clientX, y: event.clientY, item }
-  menuOpen.value = true
+  pathMenu.open(event, { item })
 }
 function menuAction(key: string) {
-  const item = pathMenu.value.item ?? props.active
+  if (!pathMenu.target.value)
+    return
+  const item = pathMenu.target.value.item ?? props.active
   const path = typeof item === 'string' ? item : item.path
-  menuOpen.value = false
+  pathMenu.close()
   if (key === 'find')
     bar.value?.querySelector<HTMLButtonElement>('[data-file-find]')?.click()
   else if (key === 'wrap')
@@ -170,7 +171,7 @@ defineExpose({ cycle })
       </template>
       <slot name="outline" />
     </div>
-    <ContentWindowDropdown v-model:show="menuOpen" :x="pathMenu.x" :y="pathMenu.y" :options="options" trigger="manual" placement="bottom-end" @select="menuAction" @clickoutside="menuOpen = false" />
+    <ContentWindowDropdown v-bind="menuDropdown" placement="bottom-end" @select="menuAction" @clickoutside="pathMenu.close" />
   </header>
 </template>
 

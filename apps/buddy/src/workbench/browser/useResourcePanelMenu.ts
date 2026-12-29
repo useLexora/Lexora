@@ -7,6 +7,7 @@ import { computed, h, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { DetachWindowIcon, ExistingWindowIcon, ReturnToMainWindowIcon } from '@/shared/ui/icon/windowTransferIcons'
+import { useContextMenu } from '@/shared/ui/useContextMenu'
 
 interface MenuTab { id: string, pinned?: boolean, movable?: boolean }
 interface Preview { closing?: ReadonlySet<string>, move?: { id: string, edge: 'left' | 'right' } }
@@ -41,11 +42,8 @@ export function useResourcePanelMenu(options: {
   transferGroup: (target: string) => void
 }) {
   const { t } = useBuddyI18n(options.language)
-  const targetId = shallowRef<string | null>(null)
-  let anchor: HTMLElement | null = null
-  const position = shallowRef({ x: 0, y: 0 })
-  const target = computed(() => options.tabs().find(tab => tab.id === targetId.value))
-  const show = computed(() => !!target.value)
+  const menu = useContextMenu<{ id: string, anchor: HTMLElement }>()
+  const target = computed(() => options.tabs().find(tab => tab.id === menu.target.value?.id))
   const preview = shallowRef<Preview>()
   function clearPreview() {
     preview.value = undefined
@@ -62,7 +60,7 @@ export function useResourcePanelMenu(options: {
   const unpinned = computed(() => options.tabs().filter(tab => !tab.pinned))
   const ranges = computed(() => {
     const tabs = options.tabs()
-    const index = tabs.findIndex(tab => tab.id === targetId.value)
+    const index = tabs.findIndex(tab => tab.id === menu.target.value?.id)
     const left = tabs.slice(0, index).filter(tab => !tab.pinned).map(tab => tab.id)
     const right = tabs.slice(index + 1).filter(tab => !tab.pinned).map(tab => tab.id)
     return { closeLeft: left, closeRight: right, closeOthers: [...left, ...right] }
@@ -121,7 +119,7 @@ export function useResourcePanelMenu(options: {
       props: { 'role': 'menuitem', 'data-testid': `context-${group ? 'group' : 'tab'}-${id === 'new' ? 'new-window' : id === 'main' ? 'main' : `to-${id}`}` },
     }))
   }
-  const entries = computed<DropdownOption[]>(() => {
+  const dropdown = menu.dropdown(() => {
     const tab = target.value
     if (!tab)
       return []
@@ -148,7 +146,8 @@ export function useResourcePanelMenu(options: {
     if (closeLeft.length && closeRight.length)
       rows.push(batch('closeLeft', closeLeft), batch('closeRight', closeRight))
     return rows
-  })
+  }, dismiss)
+  const show = computed(() => dropdown.value.show)
   const groupMenu = computed<ResourceGroupMenu>(() => {
     const entries = transfers(true)
     const ids = unpinned.value.map(tab => tab.id)
@@ -170,27 +169,25 @@ export function useResourcePanelMenu(options: {
   })
   function dismiss() {
     clearPreview()
-    anchor = null
-    targetId.value = null
+    menu.close()
   }
   function clickOutside(event: MouseEvent) {
-    if (event.button === 2 && event.target && anchor?.contains(event.target as Node))
+    if (event.button === 2 && event.target && menu.target.value?.anchor.contains(event.target as Node))
       return
     dismiss()
   }
   function open(id: string, event: MouseEvent | KeyboardEvent) {
     event.preventDefault()
     clearPreview()
-    anchor = event.currentTarget as HTMLElement
+    const anchor = event.currentTarget as HTMLElement
     const rect = (anchor.closest('[data-resource-tab]') ?? anchor).getBoundingClientRect()
     const width = anchor.ownerDocument.documentElement.clientWidth
     const x = rect.left > width / 2 ? Math.min(rect.right, width - 6) : Math.max(rect.left, 6)
-    position.value = { x, y: rect.bottom + 4 }
-    targetId.value = id
+    menu.open({ x, y: rect.bottom + 4 }, { id, anchor })
   }
   function select(action: string) {
     const tab = target.value
-    if (!tab || !entries.value.some(entry => entry.key === action && !entry.disabled))
+    if (!tab || !dropdown.value.options.some(entry => entry.key === action && !entry.disabled))
       return
     const ids = action === 'closeOthers' || action === 'closeLeft' || action === 'closeRight' ? ranges.value[action] : []
     const adjacent = action === 'moveLeft' ? neighbor(-1) : action === 'moveRight' ? neighbor(1) : undefined
@@ -207,5 +204,5 @@ export function useResourcePanelMenu(options: {
       options.closeMany(ids)
   }
   watch(() => options.tabs().map(tab => `${tab.id}:${!!tab.pinned}`).join('\n'), dismiss)
-  return { show, position, entries, groupMenu, preview, open, dismiss, clickOutside, select }
+  return { show, dropdown, groupMenu, preview, open, dismiss, clickOutside, select }
 }

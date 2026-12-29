@@ -16,6 +16,7 @@ import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import SshSessionDialog from '@/shared/ui/ssh/SshSessionDialog.vue'
 import DesktopExperimentalTag from '@/shared/ui/tag/DesktopExperimentalTag.vue'
+import { useContextMenu } from '@/shared/ui/useContextMenu'
 import { useConnections } from '../connectionsContext'
 import { isActionableConnectionNode, nodeTerminalTarget, planNodeNewTask } from '../model/connectionNodeMenu'
 import { mobileNode, sshNode } from '../model/connectionNodes'
@@ -45,7 +46,7 @@ const page = shallowRef<'map' | 'pair'>('map')
 const dialog = shallowRef<'ssh' | 'wsl' | 'enable'>()
 const selectedId = shallowRef<string | undefined>(useRoute().query.runtime === '1' ? 'runtime' : undefined)
 const highlight = shallowRef<string>()
-const contextMenu = shallowRef<{ node: ActionableConnectionNode, x: number, y: number } | null>(null)
+const contextMenu = useContextMenu<ActionableConnectionNode>()
 const menuTaskPlan = shallowRef<ConnectionTaskPlan | null>(null)
 const openingTerminals = shallowReactive(new Set<string>())
 const terminalAuth = shallowRef<{ nodeId: string, alias: string, name: string, target: Extract<DeviceTerminalTarget, { kind: 'ssh' }> } | null>(null)
@@ -83,7 +84,7 @@ const nodes = computed<ConnectionNode[]>(() => [
 ])
 const selected = computed(() => nodes.value.find(node => node.id === selectedId.value))
 const menuNode = computed<ActionableConnectionNode | null>(() => {
-  const original = contextMenu.value?.node
+  const original = contextMenu.target.value
   if (!original)
     return null
   const found = nodes.value.find(node => node.id === original.id)
@@ -93,22 +94,22 @@ const menuNode = computed<ActionableConnectionNode | null>(() => {
     return null
   return found
 })
-watch([contextMenu, actions.spaces], async ([menu, spaces], _, onCleanup) => {
+watch([contextMenu.target, actions.spaces], async ([node, spaces], _, onCleanup) => {
   menuTaskPlan.value = null
-  if (!menu)
+  if (!node)
     return
   let current = true
   onCleanup(() => {
     current = false
   })
   try {
-    const plan = await planNodeNewTask(menu.node, spaces)
+    const plan = await planNodeNewTask(node, spaces)
     if (current)
       menuTaskPlan.value = plan
   }
   catch {
     if (current) {
-      contextMenu.value = null
+      contextMenu.close()
       message.error(t('desktop.command.failed'))
     }
   }
@@ -123,11 +124,11 @@ const menuDisabled = computed(() => {
     return workspace.busy.value
   return false
 })
-const menuOptions = computed<DropdownOption[]>((previous) => {
+const menuDropdown = contextMenu.dropdown(() => {
   const node = menuNode.value
   const plan = menuTaskPlan.value
   if (!node || !plan)
-    return previous ?? []
+    return []
   const unavailableTarget = menuDisabled.value
   const terminalDisabled = unavailableTarget || openingTerminals.has(node.id)
   const taskOption: DropdownOption = plan.kind === 'chooseSpace'
@@ -174,14 +175,11 @@ const titles = computed<Record<ConnectionKind, string>>(() => ({
   wsl: 'WSL',
 }))
 
-watch([page, dialog], () => {
-  contextMenu.value = null
-})
+watch([page, dialog], contextMenu.close)
 
 function openContextMenu(node: ConnectionNode, point: Point) {
-  if (!isActionableConnectionNode(node))
-    return
-  contextMenu.value = { node, ...point }
+  if (isActionableConnectionNode(node))
+    contextMenu.open(point, node)
 }
 
 async function openNodeTerminal(nodeId: string, target: DeviceTerminalTarget, title: string, wsl?: WslDistribution) {
@@ -227,7 +225,7 @@ function selectMenuAction(key: string | number) {
   const node = menuNode.value
   const plan = menuTaskPlan.value
   const disabled = menuDisabled.value
-  contextMenu.value = null
+  contextMenu.close()
   if (!node || !plan || disabled || typeof key !== 'string')
     return
   if (key === 'terminal') {
@@ -295,8 +293,8 @@ function addedWsl(id: string) {
 useEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || dialog.value || terminalAuth.value || terminalWsl.value || event.defaultPrevented || event.isComposing || document.querySelector('[aria-modal="true"], .n-popconfirm'))
     return
-  if (contextMenu.value) {
-    contextMenu.value = null
+  if (contextMenu.target.value) {
+    contextMenu.close()
   }
   else if (!document.querySelector('.n-dropdown-menu')) {
     if (page.value === 'pair')
@@ -342,19 +340,14 @@ onMounted(() => {
         </NButton>
       </NAlert>
       <div class="relative flex min-h-0 flex-1 overflow-hidden">
-        <ConnectionMap :nodes="nodes" :selected="selected?.id" :highlight="highlight" @select="select" @contextmenu="openContextMenu" @dismiss-menu="contextMenu = null" />
+        <ConnectionMap :nodes="nodes" :selected="selected?.id" :highlight="highlight" @select="select" @contextmenu="openContextMenu" @dismiss-menu="contextMenu.close" />
         <NDropdown
-          trigger="manual"
+          v-bind="menuDropdown"
           placement="bottom-start"
-          :show="!!menuNode && !!menuTaskPlan"
-          :x="contextMenu?.x ?? 0"
-          :y="contextMenu?.y ?? 0"
-          :options="menuOptions"
           :menu-props="() => ({ role: 'menu' })"
           :node-props="option => ({ 'role': 'menuitem', 'aria-label': String(option.label ?? '') })"
           @select="selectMenuAction"
-          @clickoutside="event => event.button !== 2 && (contextMenu = null)"
-          @update:show="show => !show && (contextMenu = null)"
+          @clickoutside="event => event.button !== 2 && contextMenu.close()"
         />
         <aside v-if="selected" :key="selected.id" class="inspector flex flex-none flex-col min-h-0 bg-surface border-l border-l-solid border-l-border" :aria-label="titles[selected.kind]" data-testid="connection-details">
           <header class="flex flex-none items-center gap-2 px-5 h-14 border-b border-b-solid border-b-border">

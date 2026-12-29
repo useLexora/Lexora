@@ -5,7 +5,7 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ExplorerNode } from '@/shared/ui/explorer/treeCollection'
 import { ArrowClockwise16Regular, Dismiss20Regular, DocumentAdd20Regular, FolderAdd20Regular, SubtractSquare20Regular } from '@vicons/fluent'
 import { NSpin } from 'naive-ui'
-import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
+import { onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowDropdown } from '@/platform/desktop/contentWindowOverlays'
 import { loadDesktopAppInfo } from '@/platform/desktop/desktopCapabilities'
@@ -13,6 +13,7 @@ import ExplorerTree from '@/shared/ui/explorer/ExplorerTree.vue'
 import DesktopFileAction from '@/shared/ui/files/DesktopFileAction.vue'
 import DesktopFileLoading from '@/shared/ui/loading/DesktopFileLoading.vue'
 import { useDelayedLoading } from '@/shared/ui/loading/useDelayedLoading'
+import { useContextMenu } from '@/shared/ui/useContextMenu'
 import ExplorerNameDialog from './ExplorerNameDialog.vue'
 import ExplorerRecovery from './ExplorerRecovery.vue'
 import { useExplorerCommands } from './useExplorerCommands'
@@ -31,8 +32,7 @@ const props = defineProps<{
 const emit = defineEmits<{ select: [key: string], openInTab: [path: string] }>()
 const { t } = useBuddyI18n(() => props.language)
 const expandedKeys = defineModel<string[]>('expandedKeys', { required: true })
-const menu = shallowRef<{ node: ExplorerNode | null } | null>(null)
-const menuPosition = shallowRef({ x: 0, y: 0 })
+const menu = useContextMenu<{ node: ExplorerNode | null }>()
 const recoveryFailed = shallowRef(false)
 const recoveryOperations = shallowRef<SpaceFileOperation[]>([])
 const platform = shallowRef<string | null>(null)
@@ -52,8 +52,7 @@ onMounted(async () => {
   }
   catch { error.value = labels.value.failure }
 })
-const menuOptions = computed(() => {
-  const node = menu.value?.node
+const menuDropdown = menu.dropdown(({ node }) => {
   const file = node?.kind === 'file'
   const text = labels.value
   return [
@@ -99,14 +98,14 @@ onScopeDispose(props.api.onFilesChanged((event) => {
 }))
 onScopeDispose(() => clearTimeout(timer))
 function contextmenu(node: ExplorerNode | null, event: MouseEvent) {
-  if (!busy.value && !node?.disabled) {
-    menuPosition.value = { x: event.clientX, y: event.clientY }
-    menu.value = { node }
-  }
+  if (!busy.value && !node?.disabled)
+    menu.open(event, { node })
 }
 function selectCommand(command: string) {
-  const node = menu.value?.node ?? null
-  menu.value = null
+  if (!menu.target.value)
+    return
+  const { node } = menu.target.value
+  menu.close()
   if (command === 'preview' && node?.kind === 'file')
     emit('openInTab', node.key)
   else
@@ -137,7 +136,7 @@ async function acknowledge(operation: SpaceFileOperation) {
       <ExplorerTree v-model:expanded-keys="expandedKeys" :loading-keys="loadingKeys" :aria-busy="loadingKeys.has('')" :nodes="nodes" :selected-key="target.path || null" :language="language" :load="load" @select="emit('select', $event)" @contextmenu="contextmenu" @command="commands.command" />
     </div>
     <ExplorerRecovery v-if="recoveryOperations.length" :operations="recoveryOperations" :language="language" :busy="!!busy" @acknowledge="acknowledge" />
-    <ContentWindowDropdown :show="!!menu" :x="menuPosition.x" :y="menuPosition.y" :options="menuOptions" trigger="manual" placement="bottom-start" @select="selectCommand" @clickoutside="menu = null" @update:show="show => !show && (menu = null)" />
+    <ContentWindowDropdown v-bind="menuDropdown" placement="bottom-start" @select="selectCommand" @clickoutside="menu.close" />
     <ExplorerNameDialog :request="nameRequest" :error="nameError" :busy="!!busy" :language="language" :platform="environment === 'wsl' || environment === 'ssh' ? 'linux' : platform" @finish="commands.finishName" @edit="commands.clearNameError" />
   </div>
 </template>
