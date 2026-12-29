@@ -2,7 +2,7 @@
 import type { ThemeDescriptor } from '@buddy-shared/theme/themeDocument'
 import type { SelectGroupOption, SelectOption } from 'naive-ui'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { computed, h } from 'vue'
+import { computed, h, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopSelect from '@/shared/ui/select/DesktopSelect.vue'
 import { useThemePreference } from '@/theme/useThemePreference'
@@ -19,7 +19,8 @@ interface ThemeOption extends SelectOption {
 
 const props = defineProps<{ language: BuddyLocale }>()
 const { t } = useBuddyI18n(() => props.language)
-const { snapshot, pending, update } = useThemePreference(() => props.language)
+const themeSelect = useTemplateRef('themeSelect')
+const { snapshot, pending, update } = useThemePreference(() => props.language, () => themeSelect.value?.$el)
 const { registry } = useSettingsContext()
 const options = computed<Array<SelectGroupOption | SelectOption>>(() => {
   const groups = (['light', 'dark'] as const).map(appearance => ({
@@ -55,6 +56,7 @@ function renderLabel(option: ThemeOption | SelectGroupOption) {
   <DesktopSettingsGroup>
     <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.settings.theme')">
       <DesktopSelect
+        ref="themeSelect"
         v-bind="controlAttrs"
         data-testid="desktop-theme-select"
         filterable

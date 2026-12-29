@@ -17,6 +17,7 @@ test('theme selector follows system appearance, searches the catalog and persist
     nativeTheme.emit('updated')
   }, systemDark)
   await expect(page.locator('html')).toHaveAttribute('data-buddy-theme', systemDark ? 'light' : 'dark')
+  expect(await page.evaluate(() => !!document.activeViewTransition)).toBe(false)
   await selectTheme(`lexora.themes.classic-${systemDark ? 'dark' : 'light'}`)
   await app.evaluate(({ nativeTheme }) => {
     Object.defineProperty(nativeTheme, 'shouldUseDarkColors', globalThis.systemThemeDescriptor)
@@ -58,6 +59,86 @@ test('theme selector follows system appearance, searches the catalog and persist
   ;({ app, page, diagnostics } = await instance.launch())
   await expect.poll(readWindowColor).toBe(selectedCanvas)
   await expect(page.locator('html')).toHaveAttribute('data-buddy-theme-id', 'lexora.themes.violet-dark')
+  expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
+})
+
+test('manual appearance changes reveal the dark surface from the theme control in both directions', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('theme-eclipse')
+  const { app, page, diagnostics } = await instance.launch()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.evaluate(() => window.lexoraDesktop.themes.request({ action: 'preference', preference: { id: 'lexora.themes.classic-light' } }))
+  await expect(page.locator('html')).toHaveAttribute('data-buddy-theme', 'light')
+  const menu = page.locator('.desktop-account-menu')
+  const moon = menu.getByRole('button', { name: '深色', exact: true })
+  const sun = menu.getByRole('button', { name: '浅色', exact: true })
+  async function captureEclipse(trigger, origin, dark, file) {
+    const [animation] = await Promise.all([
+      page.waitForFunction((appearance) => {
+        if (document.documentElement.dataset.buddyTheme !== appearance)
+          return
+        const animation = document.getAnimations().find(item => item.id === 'buddy-theme-eclipse' && item.playState === 'running')
+        if (!animation)
+          return
+        animation.pause()
+        animation.currentTime = animation.effect.getTiming().duration / 3
+        return animation
+      }, dark ? 'dark' : 'light', { timeout: 5000 }),
+      trigger.click(),
+    ])
+    const { start, end, x, y, width, height } = await animation.evaluate((animation) => {
+      const [from, to] = animation.effect.getKeyframes()
+      const [x, y] = from['--buddy-eclipse-center'].split(' ').map(Number.parseFloat)
+      return {
+        start: Number.parseFloat(from['--buddy-eclipse-radius']),
+        end: Number.parseFloat(to['--buddy-eclipse-radius']),
+        x,
+        y,
+        width: innerWidth,
+        height: innerHeight,
+      }
+    })
+    await page.screenshot({ path: testInfo.outputPath(file) })
+    const box = await origin.boundingBox()
+    expect(Math.abs(x - box.x - box.width / 2)).toBeLessThan(2)
+    expect(Math.abs(y - box.y - box.height / 2)).toBeLessThan(2)
+    const radius = Math.hypot(Math.max(x, width - x), Math.max(y, height - y))
+    if (dark) {
+      expect(start).toBe(0)
+      expect(end).toBeGreaterThanOrEqual(radius)
+    }
+    else {
+      expect(start).toBeGreaterThan(0)
+      expect(start).toBeLessThan(radius)
+      expect(end).toBe(0)
+    }
+    return animation
+  }
+  await page.locator('.desktop-app-sidebar__profile:visible').click()
+  await expect(moon).toBeVisible()
+  await captureEclipse(moon, moon, true, '01-menu-night.png')
+  const returning = await captureEclipse(sun, moon, false, '02-menu-day.png')
+  await returning.evaluate(animation => animation.play())
+  await page.waitForFunction(() => !document.activeViewTransition, null, { timeout: 3000 })
+  await expect(sun).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.press('Escape')
+  await (await app.browserWindow(page)).evaluate(window => window.setSize(...window.getMinimumSize()))
+  await page.evaluate(() => window.location.hash = '/settings/appearance')
+  const select = page.getByTestId('desktop-theme-select')
+  await select.click()
+  await select.locator('input').fill('鸢尾')
+  const settings = await captureEclipse(page.locator('.n-base-select-option').filter({ hasText: '鸢尾 · 深色' }), select, true, '03-settings-night.png')
+  await settings.evaluate(animation => animation.play())
+  await page.waitForFunction(() => !document.activeViewTransition, null, { timeout: 3000 })
+  await select.click()
+  await select.locator('input').fill('经典')
+  await page.locator('.n-base-select-option').filter({ hasText: '经典 · 深色' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-buddy-theme-id', 'lexora.themes.classic-dark')
+  expect(await page.evaluate(() => !!document.activeViewTransition)).toBe(false)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.locator('.desktop-app-sidebar__profile:visible').click()
+  await sun.press('Enter')
+  await expect(page.locator('html')).toHaveAttribute('data-buddy-theme', 'light')
+  expect(await page.evaluate(() => !!document.activeViewTransition)).toBe(false)
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 

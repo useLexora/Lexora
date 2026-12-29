@@ -1,3 +1,44 @@
+@property --buddy-eclipse-radius {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+:root:active-view-transition-type(buddy-theme-live) {
+  view-transition-name: none;
+}
+
+:root:active-view-transition-type(buddy-theme) {
+  .n-select-menu.fade-in-scale-up-transition-leave-active,
+  .n-tooltip {
+    visibility: hidden;
+  }
+
+  &::view-transition {
+    pointer-events: none;
+  }
+
+  &::view-transition-group(root),
+  &::view-transition-old(root) {
+    animation: none;
+  }
+
+  &::view-transition-old(root) {
+    --buddy-eclipse-inner: transparent;
+    --buddy-eclipse-outer: black;
+    mask-image: radial-gradient(
+      circle at var(--buddy-eclipse-center),
+      var(--buddy-eclipse-inner) calc(var(--buddy-eclipse-radius) - 0.5px),
+      var(--buddy-eclipse-outer) calc(var(--buddy-eclipse-radius) + 0.5px)
+    );
+  }
+
+  &[data-buddy-theme='light']::view-transition-old(root) {
+    --buddy-eclipse-inner: black;
+    --buddy-eclipse-outer: transparent;
+  }
+}
+
 .buddy-shimmer-text {
   --buddy-shimmer-resolved-base: var(
     --buddy-shimmer-base,
