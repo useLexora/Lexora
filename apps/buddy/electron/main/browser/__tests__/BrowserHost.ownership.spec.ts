@@ -1,11 +1,115 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { browserAgentTabId } from '../../../../shared/browser'
+import { BROWSER_OPERATION_TIMEOUT_MS } from '../BrowserDebugger'
 import { configureSemanticObservation, createFixture } from './browserHostFixture'
 
 const ownerA = { runId: 'run-a', buddyId: 'actor-a' }
 const ownerB = { runId: 'run-b', buddyId: 'actor-b' }
 
 describe('browser execution ownership', () => {
+  it.each(['finish', 'cancel', 'disconnect'] as const)('reclaims only temporary pages on %s', async (reason) => {
+    const f = createFixture()
+    const { host } = f
+    const scope = { conversationId: 'task', owner: { ...ownerA, turn: { branchId: 'main', generation: 1 } } }
+    host.workspace({ ...scope, action: 'begin' })
+    const owner = { ...scope.owner, tabId: 't0123456789ab' }
+    const temp = host.ensureAgentSession('task', owner)
+    const shown = host.ensureAgentSession('task', { ...owner, tabId: 't0123456789ac' })
+    const paused = host.ensureAgentSession('task', { ...owner, tabId: 't0123456789ad' })
+    const manual = host.ensureSession(null, 'manual')
+    try {
+      await host.navigate(temp.sessionId, 'https://example.test/research')
+      expect(temp.background).toBe(true)
+      expect(() => host.revealAgentPage({ ...temp, pageId: shown.pageId })).toThrow()
+      expect(() => host.revealAgentPage(manual)).toThrow()
+      const lease = host.acquireControl({ ...shown, owner: shown.owner })
+      const revealed = host.revealAgentPage(shown)
+      expect(revealed.background).toBeUndefined()
+      expect(revealed).toMatchObject({ pageId: shown.pageId, controller: 'agent', controlEpoch: lease.controlEpoch, visible: false })
+      host.takeControl(paused.sessionId)
+      if (reason === 'disconnect') {
+        host.releaseRuntimeControl()
+      }
+      else {
+        if (reason === 'cancel')
+          await host.cancelExecution('task', owner)
+        host.workspace({ ...scope, action: 'finish' })
+      }
+      expect(f.webContents.destroyed).toBe(true)
+      expect(host.listGuests().map(g => g.sessionId)).toEqual([shown.sessionId, paused.sessionId, manual.sessionId])
+      expect(host.getState(shown.sessionId).controller).toBe('human')
+      expect(host.getState(paused.sessionId).workState).toBe('user_controlled')
+      expect(() => host.revealAgentPage(temp)).toThrow()
+    }
+    finally {
+      host.dispose()
+      await host.whenIdle()
+    }
+  })
+
+  it('removes an unresponsive work page before a new list or late reply can reuse it', async () => {
+    vi.useFakeTimers()
+    const f = createFixture()
+    const { host } = f
+    const scope = { conversationId: 'task', owner: { ...ownerA, turn: { branchId: 'child', generation: 1 } } }
+    const owner = { ...scope.owner, tabId: 't0123456789ab' }
+    const late = Promise.withResolvers<unknown>()
+    try {
+      host.workspace({ ...scope, action: 'begin' })
+      const state = host.ensureAgentSession('task', owner)
+      await host.navigate(state.sessionId, 'https://example.test/research')
+      f.webContents.debugger.sendCommand.mockImplementation(() => late.promise)
+      const failure = expect(host.observe({ sessionId: state.sessionId, pageId: state.pageId, owner })).rejects.toMatchObject({ code: 'BROWSER_PAGE_UNRESPONSIVE' })
+      await vi.advanceTimersByTimeAsync(BROWSER_OPERATION_TIMEOUT_MS)
+      await failure
+      expect(host.workspace({ ...scope, action: 'list' })).toEqual([])
+      expect(host.findAgentSession('task', owner)).toBeNull()
+      late.resolve({})
+      await vi.advanceTimersByTimeAsync(0)
+      expect(host.listGuests()).toEqual([])
+      expect(f.webContents.destroyed).toBe(true)
+    }
+    finally {
+      late.resolve({})
+      host.dispose()
+      await host.whenIdle()
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops a dead background guest immediately but keeps a revealed tab recoverable', async () => {
+    const f = createFixture()
+    const { host } = f
+    const scope = { conversationId: 'task', owner: { ...ownerA, turn: { branchId: 'main', generation: 1 } } }
+    host.workspace({ ...scope, action: 'begin' })
+    const first = host.ensureAgentSession('task', { ...scope.owner, tabId: 't0123456789ab' })
+    const second = host.ensureAgentSession('task', { ...scope.owner, tabId: 't0123456789ac' })
+    try {
+      host.revealAgentPage(second)
+      await host.navigate(second.sessionId, 'https://example.test/kept')
+      f.webContents.emit('render-process-gone')
+      expect(host.hasPage(first)).toBe(false)
+      expect(host.listGuests().map(g => g.sessionId)).toEqual([second.sessionId])
+      const page = f.webContentsInstances[1]!
+      page.close()
+      const failed = host.getState(second.sessionId)
+      expect(failed).toMatchObject({ status: 'error', url: 'https://example.test/kept' })
+      expect(host.hasPage(failed)).toBe(false)
+      expect(host.workspace({ ...scope, action: 'list' })).toMatchObject([{ tabId: second.owner!.tabId, canControl: false }])
+      expect(host.findAgentSession('task', second.owner!)).toBeNull()
+      expect(() => host.acquireControl({ ...failed, owner: second.owner })).toThrow()
+      host.takeControl(second.sessionId)
+      await host.reload(second.sessionId)
+      expect(host.hasPage(second)).toBe(false)
+      expect(host.hasPage(host.getState(second.sessionId))).toBe(true)
+      expect(f.webContentsInstances[2]!.currentUrl).toBe('https://example.test/kept')
+    }
+    finally {
+      host.dispose()
+      await host.whenIdle()
+    }
+  })
+
   it('rebinds a live tab on the same branch without transferring observations or control across turns', async () => {
     const fixture = createFixture()
     const { host } = fixture
@@ -15,7 +119,7 @@ describe('browser execution ownership', () => {
     const scope = { conversationId: 'task', owner: first }
     host.workspace({ ...scope, action: 'begin' })
     const owner = { ...first, tabId }
-    const { sessionId, pageId } = host.ensureAgentSession('task', owner)
+    const { sessionId, pageId } = host.revealAgentPage(host.ensureAgentSession('task', owner))
     configureSemanticObservation(fixture.webContents)
     await host.navigate(sessionId, 'https://example.com/draft')
     const page = { sessionId, pageId, owner }
@@ -172,7 +276,7 @@ describe('browser execution ownership', () => {
     host.workspace({ ...scope, action: 'begin' })
     const tabId = 't0123456789ab'
     const owner = { ...first, tabId }
-    const { sessionId, pageId } = host.ensureAgentSession('task', owner)
+    const { sessionId, pageId } = host.revealAgentPage(host.ensureAgentSession('task', owner))
     await host.navigate(sessionId, 'https://example.com/draft')
     const lease = host.acquireControl({ sessionId, pageId, owner })
     const pending = Promise.withResolvers<void>()

@@ -237,23 +237,28 @@ export class SemanticBrowserDriver {
       this.#assertActive()
       this.#ensureDebugger()
       const revision = this.#documentRevision
+      const documentTask = this.#connection.sendCommand('DOM.getDocument', { depth: 0, pierce: true })
+        .then(value => cdpDocumentSchema.safeParse(value).data, () => undefined)
+      const regionBackendNodeId = input.selector
+        ? await resolveBrowserRegion(this.#connection, (await documentTask)?.root.nodeId, input.selector)
+        : undefined
+      // Both the privacy snapshot and captured pixels must reflect the scrolled viewport.
+      if (input.mode === 'screenshot' && !input.fullPage && regionBackendNodeId !== undefined)
+        await this.#connection.sendCommand('DOM.scrollIntoViewIfNeeded', { backendNodeId: regionBackendNodeId }).catch(() => {})
+      const frameAvailable = input.mode !== 'screenshot' || !this.#feedback
+        || await this.#feedback.waitForPaint().then(() => true, () => false)
       const [
         frameTreeResult,
-        documentResult,
         domSnapshotResult,
         layoutMetricsResult,
       ] = await Promise.allSettled([
         this.#connection.sendCommand('Page.getFrameTree'),
-        this.#connection.sendCommand('DOM.getDocument', {
-          depth: 0,
-          pierce: true,
-        }),
         this.#connection.sendCommand('DOMSnapshot.captureSnapshot', {
           computedStyles: [],
         }),
         this.#connection.sendCommand('Page.getLayoutMetrics'),
       ])
-      const document = documentResult.status === 'fulfilled' ? cdpDocumentSchema.safeParse(documentResult.value) : undefined
+      const document = await documentTask
       const domResult = domSnapshotResult.status === 'fulfilled' ? cdpDomSnapshotSchema.safeParse(domSnapshotResult.value) : undefined
       const domSnapshot = domResult?.success ? domResult.data : undefined
       if (!domSnapshot && input.mode !== 'screenshot')
@@ -263,7 +268,7 @@ export class SemanticBrowserDriver {
       const frameTree = frameTreeResult.status === 'fulfilled'
         ? collectFrameIds(frameTreeResult.value)
         : { frameIds: [], truncated: false }
-      const mainFrameId = (document?.success ? document.data.root.frameId : undefined) ?? frameTree.frameIds[0]
+      const mainFrameId = document?.root.frameId ?? frameTree.frameIds[0]
       const observedFrameIds = mainFrameId
         ? [mainFrameId, ...frameTree.frameIds.filter(frameId => frameId !== mainFrameId)].slice(0, MAX_OBSERVED_FRAMES)
         : []
@@ -311,11 +316,8 @@ export class SemanticBrowserDriver {
         url: redactBrowserRuntimeUrl(input.url),
       }
       const maxElements = normalizeElementLimit(input.maxElements)
-      if (input.selector && (!domSnapshot || !mainFrameId || !document?.success))
+      if (input.selector && (!domSnapshot || !mainFrameId))
         throw new SemanticBrowserDriverError()
-      const regionBackendNodeId = input.selector && domSnapshot && mainFrameId && document?.success
-        ? await resolveBrowserRegion(this.#connection, document.data.root.nodeId, input.selector)
-        : undefined
       const region = regionBackendNodeId !== undefined && domSnapshot && mainFrameId
         ? collectBrowserRegionNodes(domSnapshot, mainFrameId, regionBackendNodeId)
         : undefined
@@ -360,7 +362,10 @@ export class SemanticBrowserDriver {
       let screenshotIssue: BrowserObservation['screenshotIssue']
       let screenshot: { bytes: Uint8Array, clipped?: boolean, fullPage?: boolean, height: number, screenshotId: string, width: number } | undefined
       if (screenshotReasons.length > 0) {
-        if (input.fullPage) {
+        if (!frameAvailable) {
+          screenshotIssue = 'capture-failed'
+        }
+        else if (input.fullPage) {
           const full = await captureBrowserFullPage({
             connection: this.#connection,
             feedback: this.#feedback,
@@ -582,8 +587,12 @@ export class SemanticBrowserDriver {
         showCursor: point => this.#showCursor(point),
       }
       this.#ensureDebugger()
-      if (!target && action.kind === 'scroll')
-        return await executeScrollAction(context, action)
+      if (action.kind === 'scroll') {
+        await this.#feedback?.waitForPaint()
+        assertCurrent()
+        if (!target)
+          return await executeScrollAction(context, action)
+      }
       const frameId = target?.frameId ?? mainFrameId
       if (!frameId)
         throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
@@ -882,7 +891,6 @@ export class SemanticBrowserDriver {
     viewport: { height: number, width: number, x: number, y: number } | undefined,
     zoom: number,
   ): Promise<{ height: number, width: number, x: number, y: number }> {
-    await this.#connection.sendCommand('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => {})
     const { model } = cdpBoxModelSchema.parse(
       await this.#connection.sendCommand('DOM.getBoxModel', { backendNodeId }),
     )

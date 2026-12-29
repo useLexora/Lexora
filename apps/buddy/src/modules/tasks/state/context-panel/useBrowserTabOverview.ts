@@ -4,6 +4,7 @@ import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserG
 import { INCOGNITO_TAB_PREFIX } from '@buddy-shared/browser/browserDesktopApi'
 import { computed, onScopeDispose, shallowRef } from 'vue'
 import { browserTaskId } from '../../model/context-panel/browserTabRestore'
+import { agentBrowserTab } from '../../model/context-panel/taskContextPanel'
 
 export function useBrowserTabOverview(panel: TaskResourcePanel, guests: Pick<DesktopBrowserGuestSurfaceHost, 'presentations'>, t: BuddyTranslate) {
   const tasks = panel.browserTabTasks
@@ -14,17 +15,22 @@ export function useBrowserTabOverview(panel: TaskResourcePanel, guests: Pick<Des
   const tabs = computed(() => {
     const live = panel.browserGuestSnapshot.value
     const presentations = guests.presentations
-    return panel.allTabs.value.flatMap((tab) => {
-      if (tab.kind !== 'browser' || tab.browserKey?.startsWith(INCOGNITO_TAB_PREFIX))
+    const browsers = panel.allTabs.value.filter(tab => tab.kind === 'browser')
+    for (const [id, state] of Object.entries(panel.browserStates.value)) {
+      if (state.background && state.owner && state.conversationId && !panel.hasTab(id))
+        browsers.push(agentBrowserTab({ conversationId: state.conversationId, runId: state.owner.runId, tabId: state.owner.tabId }))
+    }
+    return browsers.flatMap((tab) => {
+      if (tab.browserKey?.startsWith(INCOGNITO_TAB_PREFIX))
         return []
       const state = panel.browserStates.value[tab.id]
-      if (state?.profileMode !== 'default' || (live && !live.some(guest => guest.sessionId === state.sessionId)))
+      if (state?.profileMode !== 'default' || (live && !live.some(guest => guest.sessionId === state.sessionId && (!guest.pageId || guest.pageId === state.pageId))))
         return []
       const { sessionId, pageId, documentVersion, controlEpoch } = state
       const location = presentations?.location(sessionId) ?? 'main'
       const moving = presentations?.isMoving(sessionId) ?? false
       const group = panel.groupOf(tab.id)
-      const active = location === 'window' || ((group !== 'main' || panel.isOpen.value) && panel.groupActiveTab(group)?.id === tab.id)
+      const active = !state.background && (location === 'window' || ((group !== 'main' || panel.isOpen.value) && panel.groupActiveTab(group)?.id === tab.id))
       const taskId = browserTaskId(tab)
       const hiddenIndependent = group === 'main' && location === 'main' && (tab.scope === 'independent' || tab.scope === 'workspace')
         && !panel.tabs.value.some(item => item.id === tab.id)
@@ -56,6 +62,7 @@ export function useBrowserTabOverview(panel: TaskResourcePanel, guests: Pick<Des
         group,
         location,
         active,
+        background: state.background,
         hiddenIndependent,
         moving,
         taskId,
@@ -98,6 +105,8 @@ export function useBrowserTabOverview(panel: TaskResourcePanel, guests: Pick<Des
     }
     if (tab.hiddenIndependent)
       return panel.revealIndependentBrowser(id, () => !!current(tab)?.hiddenIndependent)
+    if (tab.background && (!await panel.revealAgentPage({ sessionId, pageId }) || !current(tab)))
+      return false
     if (group === 'main' && !panel.tabs.value.some(item => item.id === id)) {
       if (!tasks)
         return false

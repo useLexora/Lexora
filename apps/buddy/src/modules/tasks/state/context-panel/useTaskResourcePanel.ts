@@ -1,5 +1,6 @@
 import type { DesktopBrowserApi, DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
+import type { DesktopBrowserPageIdentity } from '@buddy-shared/browser/browserDesktopApi'
 import type { BrowserPreferences } from '@buddy-shared/browser/browserPreferences'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
@@ -73,7 +74,7 @@ interface TaskResourcePanelOptions extends UseTaskContextPanelOptions {
   closeFileViews?: (tabId: string, paths: readonly string[], windowId: string) => Promise<boolean>
   closeContextViews?: (tabIds: readonly string[], signal?: AbortSignal, windowId?: string) => Promise<boolean>
   prepareContextMove?: PrepareContextMove
-  browser: Pick<DesktopBrowserApi, 'setManualTabTask' | 'ensureSession' | 'close' | 'openArtifact' | 'openFile' | 'chooseHtml' | 'onStateChanged' | 'onChildTabOpened' | 'onDetachedPageClosed' | 'onGuestsChanged' | 'listGuests' | 'listDetachedSessions' | 'navigate'>
+  browser: Parameters<typeof useTaskBrowserSessions>[0]['browser'] & Pick<DesktopBrowserApi, 'chooseHtml' | 'onGuestsChanged' | 'listGuests' | 'listDetachedSessions'>
 }
 
 export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
@@ -596,6 +597,10 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     browserTabTasks: options.browserTabTasks,
     browserGuestSnapshot: options.guestCatalog.snapshot,
     browserStates: readonly(browserStates),
+    async revealAgentPage(page: DesktopBrowserPageIdentity) {
+      const isCurrent = currentOperation()
+      return await browserSessions.revealAgentPage(page) && isCurrent()
+    },
     fileSpacePickerOpen: readonly(fileSpacePickerOpen),
     fileSpacePickerGroup: readonly(fileSpacePickerGroup),
     setFileSpacePickerOpen,

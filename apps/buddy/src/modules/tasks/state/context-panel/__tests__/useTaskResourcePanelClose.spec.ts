@@ -38,6 +38,7 @@ function fixture(overrides: Partial<PanelOptions> = {}) {
       onGuestsChanged: () => () => {},
       listGuests: async () => [],
       listDetachedSessions: async () => [],
+      revealAgentPage: async () => { throw new Error('Unexpected browser handoff') },
       onChildTabOpened: () => () => {},
       onDetachedPageClosed: () => () => {},
       chooseHtml: async () => null,

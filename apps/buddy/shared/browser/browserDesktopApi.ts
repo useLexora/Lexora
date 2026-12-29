@@ -72,6 +72,7 @@ export interface DesktopBrowserState {
   favicon?: string
   notice?: { id: string, kind: BrowserNoticeKind }
   owner?: BrowserPageOwner
+  background?: boolean
   documentVersion?: number
   devToolsOpen?: boolean
   pendingUrl?: string
@@ -217,6 +218,7 @@ export interface DesktopBrowserApi {
   goBack: (sessionId: string) => Promise<void>
   goForward: (sessionId: string) => Promise<void>
   listGuests: () => Promise<DesktopBrowserGuestDescriptor[]>
+  revealAgentPage: (input: DesktopBrowserPageIdentity) => Promise<DesktopBrowserState>
   navigate: (sessionId: string, url: string) => Promise<DesktopBrowserState>
   onGuestsChanged: (listener: () => void) => () => void
   onStateChanged: (listener: (state: DesktopBrowserState) => void) => () => void

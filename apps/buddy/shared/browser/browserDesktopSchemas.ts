@@ -131,9 +131,12 @@ export const browserCertificateResponseSchema = z.object({
   id: z.uuid(),
 }).strict()
 
-export const browserSetDevToolsOpenInputSchema = z.object({
+export const browserPageIdentitySchema = z.object({
   sessionId: browserSessionIdSchema,
   pageId: z.uuid(),
+}).strict()
+
+export const browserSetDevToolsOpenInputSchema = browserPageIdentitySchema.extend({
   open: z.boolean(),
 }).strict()
 
@@ -174,6 +177,7 @@ export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.objec
     kind: z.enum(BROWSER_NOTICE_KINDS),
   }).strict().optional(),
   owner: browserPageOwnerSchema.optional(),
+  background: z.literal(true).optional(),
   documentVersion: z.number().int().nonnegative().optional(),
   devToolsOpen: z.boolean().optional(),
   pendingUrl: browserPageUrlSchema.optional(),
@@ -198,7 +202,7 @@ export const desktopBrowserStateSchema: z.ZodType<DesktopBrowserState> = z.objec
   title: z.string().max(512),
   url: z.union([z.literal('about:blank'), browserPageUrlSchema]),
   visible: z.boolean(),
-}).strict()
+}).strict().refine(state => !state.background || !!state.owner)
 
 const browserPresentationRectSchema = z.object({
   x: z.number().finite().min(-100_000).max(100_000),

@@ -94,7 +94,7 @@ describe('windows file consumers with simulated filesystem', () => {
   it.each(['D:\\outside\\index.html', 'C:\\Workspace\\index.html'])('rejects browser targets outside the canonical root: %s', async (entry) => {
     const policy = createPolicy()
     try {
-      await expect(policy.authorizeLocalFile(entry, 'C:\\workspace'))
+      await expect(policy.authorizeLocalFile({ entryPath: entry, rootPath: 'C:\\workspace' }, 'open'))
         .rejects
         .toMatchObject({ reason: 'INVALID_TARGET' })
     }
@@ -106,9 +106,9 @@ describe('windows file consumers with simulated filesystem', () => {
   it('allows a browser document inside its canonical root', async () => {
     const policy = createPolicy()
     try {
-      await expect(policy.authorizeLocalFile('C:\\workspace\\index.html', 'C:\\workspace'))
+      await expect(policy.authorizeLocalFile({ entryPath: 'C:\\workspace\\index.html', rootPath: 'C:\\workspace' }, 'open'))
         .resolves
-        .toBe('file:///C:/workspace/index.html')
+        .toEqual({ entryPath: 'C:\\workspace\\index.html', rootPath: 'C:\\workspace', entryOnly: false, url: 'file:///C:/workspace/index.html' })
     }
     finally {
       policy.dispose()

@@ -3,6 +3,7 @@ import type { Event } from '../../../shared/events/Emitter'
 import type { BrowserHostChange } from './BrowserHostEvents'
 import type { BrowserOperationGuard } from './BrowserOperationGuard'
 import type { BrowserPage, BrowserPageSession } from './BrowserPageSession'
+import type { BrowserLocalFileGrant } from './BrowserSecurityPolicy'
 import type { BrowserSessionRegistry } from './BrowserSessionRegistry'
 import { BrowserHostError } from './BrowserHostError'
 import { snapshot } from './BrowserPageSession'
@@ -12,16 +13,11 @@ const BROWSER_NAVIGATION_WAIT_TIMEOUT_MS = 30_000
 const BROWSER_FAILED_NAVIGATION_SETTLE_MS = 200
 const BROWSER_NAVIGATION_SETTLE_TIMEOUT_MS = 15_000
 
-export interface BrowserLocalFileGrant {
-  entryPath: string
-  rootPath: string
-  entryOnly?: boolean
-}
-
 interface BrowserNavigationOptions {
   sessions: Pick<BrowserSessionRegistry<BrowserPageSession>, 'get' | 'touch'>
   operations: Pick<BrowserOperationGuard, 'assertCanMutate'>
   requireSession: (id: string) => BrowserPageSession
+  restorePage: (session: BrowserPageSession) => void
   waitForPage: (session: BrowserPageSession) => Promise<BrowserPage>
   assertCurrentPage: (session: BrowserPageSession, pageId: string, operation: string) => void
   notFound: (id: string) => BrowserHostError
@@ -31,6 +27,7 @@ interface BrowserNavigationOptions {
 
 export class BrowserNavigation {
   readonly #options: BrowserNavigationOptions
+  readonly #localFiles = new WeakMap<BrowserPageSession, BrowserLocalFileGrant>()
   readonly #failedNavigationTargets = new WeakMap<BrowserPageSession, string>()
 
   constructor(options: BrowserNavigationOptions) {
@@ -38,6 +35,7 @@ export class BrowserNavigation {
   }
 
   release(session: BrowserPageSession): void {
+    this.#localFiles.delete(session)
     this.#failedNavigationTargets.delete(session)
   }
 
@@ -45,6 +43,7 @@ export class BrowserNavigation {
     assertControl()
     this.#options.operations.assertCanMutate()
     const session = this.#options.requireSession(sessionId)
+    this.#options.restorePage(session)
     const startedAt = performance.now()
     const navigationSequence = this.#beginPageAction(session, browserNavigationTarget(rawUrl))
     let url: string
@@ -355,6 +354,17 @@ export class BrowserNavigation {
       await this.navigate(sessionId, failedTarget, 'load', assertControl)
       return
     }
+    const grant = this.#localFiles.get(session)
+    if (grant && session.state.url.startsWith('file:') && (!session.page || session.state.error?.reason === 'INVALID_TARGET')) {
+      await this.openLocalFile(sessionId, grant, 'load', assertControl, 'restore')
+      return
+    }
+    if (!session.page) {
+      if (!browserNavigationTarget(session.state.url))
+        throw new BrowserHostError('BROWSER_PAGE_FAILED', 'Browser page has no recoverable navigation target')
+      await this.navigate(sessionId, session.state.url, 'load', assertControl)
+      return
+    }
     if (session.state.url === 'about:blank')
       return
     this.#beginPageAction(session)
@@ -381,10 +391,12 @@ export class BrowserNavigation {
     grant: BrowserLocalFileGrant,
     readiness: 'load' | 'document-ready' = 'load',
     assertControl: () => void = () => {},
+    purpose: 'open' | 'restore' = 'open',
   ): Promise<DesktopBrowserState> {
     assertControl()
     this.#options.operations.assertCanMutate()
     const session = this.#options.requireSession(sessionId)
+    this.#options.restorePage(session)
     const startedAt = performance.now()
     await this.#options.waitForPage(session)
     this.#options.recordTiming(session, 'guest_ready', startedAt)
@@ -393,11 +405,14 @@ export class BrowserNavigation {
     const authorizationStartedAt = performance.now()
     let url: string
     try {
-      url = await session.securityPolicy?.authorizeLocalFile(
-        grant.entryPath,
-        grant.rootPath,
-        grant.entryOnly,
-      ) ?? ''
+      const policy = session.securityPolicy
+      if (!policy)
+        throw new BrowserHostError('BROWSER_PAGE_FAILED', 'Browser guest is not attached')
+      const entry = await policy.authorizeLocalFile(grant, purpose)
+      if (!this.#shouldContinuePageAction(session, navigationSequence))
+        return snapshot(session.state)
+      this.#localFiles.set(session, entry)
+      url = entry.url
       this.#options.recordTiming(session, 'authorized', authorizationStartedAt)
     }
     catch (error) {

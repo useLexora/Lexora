@@ -106,6 +106,7 @@ export const DESKTOP_IPC_CHANNELS = {
   browserGoForward: 'lexora:browser:go-forward',
   browserGuestsChanged: 'lexora:browser:guests-changed',
   browserListGuests: 'lexora:browser:list-guests',
+  browserRevealAgentPage: 'lexora:browser:reveal-agent-page',
   browserNavigate: 'lexora:browser:navigate',
   browserOpenArtifact: 'lexora:browser:open-artifact',
   browserOpenFile: 'lexora:browser:open-file',

@@ -49,6 +49,7 @@ function fixture() {
     onGuestsChanged: () => () => {},
     listGuests: async () => [...sessions].map(sessionId => ({ sessionId, partition: 'default' })),
     listDetachedSessions: async () => [],
+    revealAgentPage: async () => { throw new Error('Unexpected browser handoff') },
     setManualTabTask: async () => {},
     close: async (sessionId: string) => { sessions.delete(sessionId) },
     chooseHtml: async () => null,

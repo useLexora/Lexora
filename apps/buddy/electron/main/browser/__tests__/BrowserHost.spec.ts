@@ -1,3 +1,4 @@
+import { rename, symlink, unlink } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { deferred as createDeferred } from '@buddy-tests/deferred'
 import { describe, expect, it, vi } from 'vitest'
@@ -6,6 +7,60 @@ import { BrowserSecurityPolicy } from '../BrowserSecurityPolicy'
 import { configureSemanticObservation, createFixture, createLocalSite } from './browserHostFixture'
 
 describe('browserHost sessions and navigation', () => {
+  it.each(['web', 'local'] as const)('recovers a destroyed %s page on explicit reload, ignoring the old guest', async (kind) => {
+    const f = createFixture()
+    const { host } = f
+    const initial = host.ensureSession(null, 'preview')
+    const { sessionId } = initial
+    try {
+      const before = kind === 'web'
+        ? await host.navigate(sessionId, 'https://example.test/preview?detail=1#anchor')
+        : await host.openLocalFile(sessionId, { ...await createLocalSite(), entryOnly: true })
+      f.webContents.title = 'Current preview'
+      f.webContents.emit('page-title-updated', {}, f.webContents.title)
+      f.webContents.close()
+      expect(host.getState(sessionId)).toMatchObject({ status: 'error', title: 'Current preview', url: before.url })
+      expect(host.hasPage(initial)).toBe(false)
+      expect(f.webContentsInstances).toHaveLength(1)
+      await host.reload(sessionId)
+      const replacement = host.getState(sessionId)
+      expect(replacement).toMatchObject({ status: 'ready', error: null, url: before.url })
+      expect(replacement.pageId).not.toBe(initial.pageId)
+      expect(f.webContentsInstances[1]!.currentUrl).toBe(before.url)
+      f.webContents.emit('did-navigate', {}, 'https://example.test/stale')
+      f.webContents.emit('destroyed')
+      expect(host.getState(sessionId)).toEqual(replacement)
+    }
+    finally {
+      host.dispose()
+      await host.whenIdle()
+    }
+  })
+
+  it('revalidates a recovered file selection without broadening its original grant', async () => {
+    const f = createFixture()
+    const { host } = f
+    const site = await createLocalSite()
+    const { sessionId } = host.ensureSession(null, 'selected-file')
+    try {
+      const preview = await host.openLocalFile(sessionId, { ...site, entryOnly: true })
+      f.webContents.close()
+      const other = `${site.entryPath}.other.html`
+      await rename(site.entryPath, other)
+      await symlink(other, site.entryPath)
+      await expect(host.reload(sessionId)).rejects.toMatchObject({ code: 'BROWSER_NAVIGATION_BLOCKED', reason: 'INVALID_TARGET' })
+      expect(f.webContentsInstances[1]!.currentUrl).toBe('about:blank')
+      await unlink(site.entryPath)
+      await rename(other, site.entryPath)
+      await host.reload(sessionId)
+      expect(host.getState(sessionId)).toMatchObject({ status: 'ready', error: null, url: preview.url })
+    }
+    finally {
+      host.dispose()
+      await host.whenIdle()
+    }
+  })
+
   it('keeps a completed main document ready during subframe loads and starts a new main navigation independently', async () => {
     const fixture = createFixture()
     try {

@@ -13,7 +13,7 @@ export class BrowserPageFeedback {
   readonly #connection: BrowserDebugger
   #current?: Highlight
   #painted?: Highlight
-  readonly #waitForPaint: () => Promise<void>
+  readonly waitForPaint: () => Promise<void>
   #needsPaint = false
   #enabled = false
   #pending: Promise<unknown> = Promise.resolve()
@@ -21,7 +21,7 @@ export class BrowserPageFeedback {
   #expiry?: ReturnType<typeof setTimeout>
 
   constructor(connection: BrowserDebugger, waitForPaint: () => Promise<void>) {
-    this.#waitForPaint = waitForPaint
+    this.waitForPaint = waitForPaint
     this.#connection = connection
   }
 
@@ -66,7 +66,7 @@ export class BrowserPageFeedback {
       await this.#hide()
       try {
         if (this.#needsPaint) {
-          await this.#waitForPaint()
+          await this.waitForPaint()
           this.#needsPaint = false
         }
         return await read()

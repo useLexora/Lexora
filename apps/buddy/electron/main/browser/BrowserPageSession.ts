@@ -103,8 +103,13 @@ interface BrowserPageSessionOptions {
 }
 
 export class BrowserPageSession {
+  hasFormDraft = false
   manualTaskId?: string
   manualClaim?: { conversationId: string, owner: BrowserPageOwner }
+
+  get temporary(): boolean {
+    return !!this.state.background && !(this.hasFormDraft && this.attached && /^https?:/.test(this.state.url))
+  }
 
   get owner() {
     return this.state.owner ?? this.manualClaim?.owner
@@ -666,6 +671,7 @@ export class BrowserPageSession {
     }
     this.#listen(page, 'did-navigate', (event, url: string) => {
       if (normalizeBrowserUrl(url)) {
+        this.hasFormDraft = false
         this.certificates.commit(url)
         if (this.certificateException || URL.parse(url)?.origin !== URL.parse(this.state.url)?.origin)
           this.passwordGrant.revoke()
@@ -864,6 +870,7 @@ export class BrowserPageSession {
         : 'BROWSER_PAGE_FAILED',
       message: reason.message,
     }
+    const pendingUrl = this.state.pendingUrl
     let resolve!: () => void
     const destroyed = new Promise<void>((resolveDestroyed) => {
       resolve = resolveDestroyed
@@ -908,8 +915,8 @@ export class BrowserPageSession {
           this.state.error = { ...error }
           this.state.pageId = this.#options.createId()
           this.state.status = 'error'
-          this.state.title = ''
-          this.state.url = 'about:blank'
+          if (this.state.url === 'about:blank' && pendingUrl)
+            this.state.url = pendingUrl
           this.publish()
           this.#options.onGuestChanged('detached')
         }
@@ -988,9 +995,13 @@ export class BrowserPageSession {
     this.#securityListeners = []
   }
 
+  get attached(): boolean {
+    return !!this.page && !this.page.isDestroyed() && !!this.#connection && !this.#connection.disposed
+  }
+
   requirePage(): BrowserPage {
     const page = this.page
-    if (!page || page.isDestroyed() || this.#connection?.disposed) {
+    if (!page || !this.attached) {
       throw new BrowserHostError(
         'BROWSER_PAGE_FAILED',
         'Browser guest is not attached',

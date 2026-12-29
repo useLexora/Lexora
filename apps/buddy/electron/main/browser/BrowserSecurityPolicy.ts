@@ -71,6 +71,12 @@ export interface BrowserSecuritySession {
   }
 }
 
+export interface BrowserLocalFileGrant {
+  entryPath: string
+  rootPath: string
+  entryOnly?: boolean
+}
+
 interface BrowserSecurityPolicyOptions {
   authorizeNetwork?: NetworkAuthorizer
   interactions?: BrowserPageInteractions
@@ -362,7 +368,7 @@ export class BrowserSecurityPolicy {
     return url
   }
 
-  async authorizeLocalFile(entryPath: string, rootPath: string, entryOnly = false): Promise<string> {
+  async authorizeLocalFile({ entryPath, rootPath, entryOnly = false }: BrowserLocalFileGrant, purpose: 'open' | 'restore') {
     this.#assertActive()
     await this.prepareNavigation()
     let entry: string
@@ -377,6 +383,7 @@ export class BrowserSecurityPolicy {
       const extension = extname(entry).toLowerCase()
       if (
         !entryResolution.isFile
+        || (purpose === 'restore' && (entry !== entryPath || root !== rootPath))
         || !rootResolution.isDirectory
         || (extension !== '.html' && extension !== '.htm')
         || !containsCanonicalPath(root, entry)
@@ -390,8 +397,9 @@ export class BrowserSecurityPolicy {
         'Browser local file target is invalid',
       )
     }
+    this.#assertActive()
     this.#localFileRoot = entryOnly ? entry : root
-    return pathToFileURL(entry).toString()
+    return { entryPath: entry, rootPath: root, entryOnly, url: pathToFileURL(entry).toString() }
   }
 
   quarantine(): void {
