@@ -2,7 +2,7 @@ import type { Ref } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { onBeforeUnmount, onMounted, onUpdated, shallowRef } from 'vue'
 import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
-import { useChatTranscriptValue } from './chatTranscriptPresentation'
+import { useChatTranscriptValue, userBubbleExpanded } from './chatTranscriptPresentation'
 
 const pending = new Map<HTMLElement, (overflowing: boolean) => void>()
 let frame: number | null = null
@@ -27,7 +27,7 @@ function measurePending() {
 }
 
 export function useChatUserBubbleOverflow(body: Readonly<Ref<HTMLElement | null>>) {
-  const expanded = useChatTranscriptValue('user-bubble:expanded', false)
+  const expanded = useChatTranscriptValue(userBubbleExpanded, false)
   const overflowing = shallowRef(false)
   let disposed = false
 

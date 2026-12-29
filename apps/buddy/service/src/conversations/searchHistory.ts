@@ -7,7 +7,7 @@ import { createConversationHistoryStore } from '../storage/conversationHistoryRe
 import { hasHistorySearchBacklog } from '../storage/historySearchCache'
 import { advanceHistorySearchIndex, continueHistorySearchIndex, historySearchFilter } from '../storage/historySearchIndex'
 import { afterTransactionCommit, withTransaction } from '../storage/transaction'
-import { searchableText } from './publicMessageText'
+import { SEARCH_PUBLIC_MESSAGE_SQL, searchableText } from './publicMessageText'
 
 function readOffset(cursor: string | null, identity: string) {
   if (!cursor)
@@ -23,6 +23,29 @@ function visibleSegments(database: DatabaseSync, conversationId: string, branchI
   if (!database.prepare('SELECT 1 FROM conversation_branches WHERE id = ? AND conversation_id = ?').get(branchId, conversationId))
     throw new ProductProtocolError('OBJECT_DELETED')
   return createConversationHistoryStore(database).lineage.listVisibleSegments(conversationId, branchId).map(({ branchId, throughMessage }) => [branchId, throughMessage?.createdAt, throughMessage?.id])
+}
+
+function segmentJoin(alias: 'd' | 'm') {
+  const id = alias === 'm' ? 'id' : 'source'
+  return `JOIN json_each(:segments) s ON ${alias}.branch_id = s.value ->> 0 AND (
+    (s.value ->> 1) IS NULL OR (${alias}.created_at, ${alias}.${id}) <= (s.value ->> 1, s.value ->> 2))`
+}
+
+function nearestMatch(database: DatabaseSync, conversationId: string, segments: string, anchor: string) {
+  const current = database.prepare(`SELECT r.ordinal - r.matches AS offset FROM history_search_documents d
+    JOIN history_search_results r ON r.document = d.id WHERE d.kind = 'message' AND d.source = ?`).get(anchor)
+  if (current)
+    return Number(current.offset)
+  const row = database.prepare(`WITH visible AS (
+    SELECT m.id, ROW_NUMBER() OVER (ORDER BY s.key, m.created_at, m.id) AS position
+    FROM messages m ${segmentJoin('m')}
+    WHERE m.conversation_id = :conversationId AND ${SEARCH_PUBLIC_MESSAGE_SQL}
+  )
+  SELECT CASE WHEN v.position < a.position THEN r.ordinal - 1 ELSE r.ordinal - r.matches END AS offset
+  FROM history_search_results r JOIN history_search_documents d ON d.id = r.document
+  JOIN visible v ON v.id = d.source JOIN visible a ON a.id = :anchor
+  ORDER BY ABS(v.position - a.position), v.position DESC LIMIT 1`).get({ conversationId, segments, anchor })
+  return Number(row?.offset ?? 0)
 }
 
 const grouped = `ranked AS (
@@ -57,8 +80,7 @@ function rankHistoryHits(database: DatabaseSync, input: HistorySearchQuery, quer
   let lineage = ''
   if (segments) {
     params.segments = segments
-    lineage = `JOIN json_each(:segments) s ON d.branch_id = s.value ->> 0 AND (
-      (s.value ->> 1) IS NULL OR (d.created_at, d.source) <= (s.value ->> 1, s.value ->> 2))`
+    lineage = segmentJoin('d')
   }
   const filter = index.accelerated ? historySearchFilter(query) : null
   let documents = 'history_search_documents d'
@@ -75,40 +97,56 @@ function rankHistoryHits(database: DatabaseSync, input: HistorySearchQuery, quer
   }
   if (!filter || filter.verify)
     where.push('instr(d.folded, :query) > 0')
+  const byMatch = input.matchIndex !== undefined || !!input.nearMessageId
   const order = conversationId ? 'segment DESC, created_at DESC, source DESC' : 'relevance DESC, created_at DESC, conversation_id DESC'
+  const projection = byMatch
+    ? `(length(CAST(d.folded AS BLOB)) - length(CAST(replace(d.folded, :query, '') AS BLOB))) / length(CAST(:query AS BLOB)) AS occurrences`
+    : `CASE WHEN d.kind = 'message' THEN d.role = 'user'
+        WHEN d.folded = :query THEN 4 WHEN instr(d.folded, :query) = 1 THEN 3 ELSE 2 END AS score`
   const sql = `WITH hits AS (
     SELECT d.id, d.kind, d.source, d.conversation_id, d.created_at, ${lineage ? 's.key' : '0'} AS segment,
-      CASE WHEN d.kind = 'message' THEN d.role = 'user'
-        WHEN d.folded = :query THEN 4 WHEN instr(d.folded, :query) = 1 THEN 3 ELSE 2 END AS score
+      ${projection}
     FROM ${documents}
     JOIN conversations c ON c.id = d.conversation_id ${lineage}
     WHERE ${where.join(' AND ')}
-  ), ${conversationId ? 'results AS (SELECT *, 1 AS matches FROM hits)' : grouped}
-  INSERT INTO history_search_results(document, matches)
-  SELECT id, matches FROM results ORDER BY ${order}`
+  )`
+  // A message occupies (ordinal - matches, ordinal] in the occurrence index.
+  const insert = byMatch
+    ? `INSERT INTO history_search_results(ordinal, document, matches)
+       SELECT SUM(occurrences) OVER (ORDER BY segment, created_at, source), id, occurrences FROM hits`
+    : `, ${conversationId ? 'results AS (SELECT *, 1 AS matches FROM hits)' : grouped}
+       INSERT INTO history_search_results(document, matches)
+       SELECT id, matches FROM results ORDER BY ${order}`
   lastRanking.delete(database)
   database.exec('DELETE FROM history_search_results')
-  return Number(database.prepare(sql).run(params).changes)
+  const result = database.prepare(`${sql} ${insert}`).run(params)
+  return byMatch ? Number(database.prepare('SELECT MAX(ordinal) AS total FROM history_search_results').get()!.total) : Number(result.changes)
 }
 
 export function searchHistory(database: DatabaseSync, input: HistorySearchQuery, instance: string): HistorySearchPage {
   return withTransaction(database, () => {
-    const { spaceId, scope, conversationId, branchId, limit } = input
+    const { spaceId, scope, conversationId, branchId, matchIndex, nearMessageId } = input
+    const byMatch = matchIndex !== undefined || !!nearMessageId
     const query = input.query.toLowerCase()
     const index = advanceHistorySearchIndex(database, input.cursor ? undefined : query, conversationId)
     const { indexing, revision, ftsAfter } = index
     if (indexing || ftsAfter !== null || hasHistorySearchBacklog(database))
       continueHistorySearchIndex(database)
-    const identity = Buffer.from(JSON.stringify([instance, revision, query, scope, spaceId === undefined ? [] : spaceId, conversationId, branchId])).toString('base64url')
-    const offset = readOffset(input.cursor, identity)
+    const identity = Buffer.from(JSON.stringify([instance, revision, query, scope, spaceId === undefined ? [] : spaceId, conversationId, branchId])).toString('base64url') + (byMatch ? ':matches' : '')
+    const pageOffset = readOffset(input.cursor, identity)
     const segments = branchId && conversationId ? JSON.stringify(visibleSegments(database, conversationId, branchId)) : undefined
-    const previous = offset ? lastRanking.get(database) : undefined
+    const previous = pageOffset || byMatch ? lastRanking.get(database) : undefined
     const total = previous?.identity === identity ? previous.total : rankHistoryHits(database, input, query, index, segments)
-    const rows = database.prepare(`SELECT page.matches, d.kind, d.source, d.role, d.created_at, c.id, c.title, c.space_id,
+    let offset = pageOffset
+    if (nearMessageId && conversationId && segments && !indexing && total > 1)
+      offset = nearestMatch(database, conversationId, segments, nearMessageId)
+    else if (matchIndex !== undefined)
+      offset = Math.min(matchIndex, Math.max(0, total - 1))
+    const rows = database.prepare(`SELECT page.ordinal, page.matches, d.kind, d.source, d.role, d.created_at, c.id, c.title, c.space_id,
       COALESCE(d.branch_id, c.active_branch_id) AS branch_id,
       CASE WHEN d.kind = 'message' THEN substr(COALESCE(d.original, d.folded), MAX(1, instr(d.folded, :query) - 40), 320) END AS snippet
     FROM history_search_results page JOIN history_search_documents d ON d.id = page.document JOIN conversations c ON c.id = d.conversation_id
-    WHERE page.ordinal > :offset ORDER BY page.ordinal LIMIT :limit`).all({ query, offset, limit })
+    WHERE page.ordinal > :offset ORDER BY page.ordinal LIMIT :limit`).all({ query, offset, limit: byMatch ? 1 : input.limit })
     const items: HistorySearchHit[] = []
     let size = 0
     for (const row of rows) {
@@ -132,15 +170,16 @@ export function searchHistory(database: DatabaseSync, input: HistorySearchQuery,
       items.push(hit)
     }
     const position = offset + items.length
-    const nextCursor = !indexing && position < total ? `${position}.${identity}` : null
+    const nextCursor = !byMatch && !indexing && position < total ? `${position}.${identity}` : null
     if (previous?.identity !== identity) {
       afterTransactionCommit(database, () => {
-        if (nextCursor)
+        if (nextCursor || (byMatch && !indexing))
           lastRanking.set(database, { identity, total })
         else
           lastRanking.delete(database)
       }, () => lastRanking.delete(database))
     }
-    return { items, total, indexing, nextCursor }
+    const match = byMatch && rows[0] ? { start: Number(rows[0].ordinal) - Number(rows[0].matches), index: offset } : undefined
+    return { items, total, indexing, nextCursor, ...(match ? { match } : {}) }
   })
 }

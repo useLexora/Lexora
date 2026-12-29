@@ -12,6 +12,7 @@ import type {
   BuddyChatTranscriptViewportHandle,
   ChatMessageScrollAnchor,
   ChatMessageScrollMetrics,
+  ChatSearchPosition,
 } from './chatMessageViewport'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { useEventListener } from '@vueuse/core'
@@ -191,8 +192,11 @@ function scrollToResult(resultRunId: string, current: () => boolean): ChatMessag
 function scrollToMessage(
   messageId: string,
   behavior?: ScrollBehavior,
+  search?: ChatSearchPosition,
 ): ChatMessageScrollMetrics | null {
-  return transcriptViewport.value?.scrollToMessage(resolveFollowupSourceId(messageId), behavior) ?? null
+  if (search)
+    clearOutlineHighlight()
+  return transcriptViewport.value?.scrollToMessage(resolveFollowupSourceId(messageId), behavior, search) ?? null
 }
 
 function resolveFollowupSourceId(messageId: string) {

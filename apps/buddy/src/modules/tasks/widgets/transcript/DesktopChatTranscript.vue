@@ -11,6 +11,7 @@ import type {
   BuddyChatMessageListHandle,
   ChatMessageScrollAnchor,
   ChatMessageScrollMetrics,
+  ChatSearchPosition,
 } from '@/modules/tasks/widgets/transcript/chatMessageViewport'
 import { computed, useTemplateRef } from 'vue'
 import { projectChatFollowupMessageIds } from '@/modules/tasks/model/transcript/chatMessageActions'
@@ -148,8 +149,9 @@ function scrollToResult(resultRunId: string, current: () => boolean): ChatMessag
 function scrollToMessage(
   messageId: string,
   behavior?: ScrollBehavior,
+  search?: ChatSearchPosition,
 ): ChatMessageScrollMetrics | null {
-  return messageList.value?.scrollToMessage(messageId, behavior) ?? null
+  return messageList.value?.scrollToMessage(messageId, behavior, search) ?? null
 }
 
 function scrollToTail(): ChatMessageScrollMetrics | null {

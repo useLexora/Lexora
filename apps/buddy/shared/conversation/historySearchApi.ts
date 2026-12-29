@@ -19,9 +19,17 @@ export const historySearchInputSchema = z.object({
   spaceId: idSchema.nullable().optional(),
   conversationId: idSchema.optional(),
   branchId: idSchema.optional(),
+  nearMessageId: idSchema.optional(),
+  matchIndex: z.number().int().nonnegative().optional(),
   cursor: cursor.default(null),
   limit: z.number().int().min(1).max(50).default(50),
-}).strict().refine(input => !input.branchId || !!input.conversationId)
+}).strict().refine((input) => {
+  if (input.branchId && !input.conversationId)
+    return false
+  if (!input.nearMessageId && input.matchIndex === undefined)
+    return true
+  return !!input.branchId && !input.cursor && !(input.nearMessageId && input.matchIndex !== undefined)
+})
 
 const hit = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('task'), ...identity }).strict(),
@@ -38,6 +46,7 @@ export const historySearchPageSchema = z.object({
   items: z.array(hit).max(50),
   nextCursor: cursor,
   total: z.number().int().nonnegative(),
+  match: z.object({ start: z.number().int().nonnegative(), index: z.number().int().nonnegative() }).strict().optional(),
   indexing: z.boolean(),
 }).strict()
 

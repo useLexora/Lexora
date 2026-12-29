@@ -42,7 +42,49 @@ function create(search: (input: HistorySearchInput) => Promise<HistorySearchPage
 
 const ids = (state: ReturnType<typeof create>) => state.items.value.map(item => item.conversationId)
 
-describe('all-history search', () => {
+describe('history search', () => {
+  it('steps within a message locally, wraps across messages and invalidates pending navigation on a branch change', async () => {
+    const scope = effectScope()
+    scopes.push(scope)
+    const branchId = shallowRef('fork')
+    const requests: HistorySearchInput[] = []
+    const late = deferred<HistorySearchPage>()
+    const history = scope.run(() => useTaskHistorySearch({
+      show: () => true,
+      conversation: () => ({ conversationId: 'task', branchId: branchId.value, scope: 'archived' }),
+      async search(input) {
+        requests.push(input)
+        if (requests.length === 3)
+          return late.promise
+        const result = page('task')
+        const hit = result.items[0]!
+        if (hit.kind !== 'message')
+          throw new Error('Expected a message')
+        const last = input.matchIndex === 2
+        return { ...result, total: 3, match: { start: last ? 2 : 0, index: input.matchIndex ?? 0 }, items: [{ ...hit, matchCount: last ? 1 : 2, messageId: last ? 'last' : 'first' }] }
+      },
+    }))!
+    history.query.value = 'needle'
+    await vi.advanceTimersByTimeAsync(65)
+    expect(requests[0]).toMatchObject({ query: 'needle', conversationId: 'task', branchId: 'fork', scope: 'archived', matchIndex: 0 })
+    expect(history.match.value).toEqual({ messageId: 'first', position: 0, index: 0 })
+    history.moveMatch(1)
+    expect(history.match.value).toEqual({ messageId: 'first', position: 1, index: 1 })
+    history.moveMatch(-1)
+    history.moveMatch(-1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(requests[1]?.matchIndex).toBe(2)
+    expect(history.match.value).toEqual({ messageId: 'last', position: 2, index: 0 })
+    history.moveMatch(1)
+    expect(requests[2]?.matchIndex).toBe(0)
+    branchId.value = 'main'
+    late.resolve(page('old'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(history.match.value).toBeNull()
+    await vi.advanceTimersByTimeAsync(65)
+    expect(requests[3]).toMatchObject({ branchId: 'main', matchIndex: 0 })
+  })
+
   it('invalidates previous results immediately, before the next debounce expires', async () => {
     const requests: HistorySearchInput[] = []
     const first = deferred<HistorySearchPage>()

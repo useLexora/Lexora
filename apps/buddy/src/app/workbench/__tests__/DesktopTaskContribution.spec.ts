@@ -116,6 +116,7 @@ function createHarness(
       updateView: vi.fn(),
     },
     taskWindows: { entry: () => null },
+    taskSearch: shallowRef(null),
     pool: { open },
     language: shallowRef('en-US'),
     readingPositions: {},

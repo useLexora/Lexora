@@ -40,6 +40,27 @@ export function provideChatTranscriptRowState(rowKey: () => string) {
   provide(rowStateKey, presentation ? { presentation, rowKey, generation: presentation.generation.value } : null)
 }
 
+function setRowValue(presentation: ChatTranscriptPresentation, id: string, key: string, value: unknown) {
+  if (!presentation.rowKeys.value.has(id))
+    return
+  let values = presentation.values.get(id)
+  if (!values) {
+    values = shallowReactive(new Map<string, unknown>())
+    presentation.values.set(id, values)
+  }
+  values.set(key, value)
+}
+
+export const userBubbleExpanded = 'user-bubble:expanded'
+
+export function useExpandChatInput() {
+  const presentation = inject(presentationKey, null)
+  return (rowKey: string) => {
+    if (presentation)
+      setRowValue(presentation, rowKey, userBubbleExpanded, true)
+  }
+}
+
 export function useChatTranscriptValue<T>(key: string | (() => string), initialValue: T): Ref<T> {
   const row = inject(rowStateKey, null)
   if (!row)
@@ -56,15 +77,7 @@ export function useChatTranscriptValue<T>(key: string | (() => string), initialV
     set(value: T) {
       if (row.generation !== row.presentation.generation.value)
         return
-      const id = row.rowKey()
-      if (!row.presentation.rowKeys.value.has(id))
-        return
-      let values = row.presentation.values.get(id)
-      if (!values) {
-        values = shallowReactive(new Map<string, unknown>())
-        row.presentation.values.set(id, values)
-      }
-      values.set(toValue(key), value)
+      setRowValue(row.presentation, row.rowKey(), toValue(key), value)
     },
   })
 }

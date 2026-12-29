@@ -1,7 +1,7 @@
 import type { VirtualItem, Virtualizer } from '@tanstack/vue-virtual'
 import type { ComponentPublicInstance, Ref } from 'vue'
 import type { ChatTranscriptDisplayRow } from '../../model/transcript/chatMessageTime'
-import type { BuddyChatTranscriptViewportHandle, ChatMessageScrollAnchor, ChatMessageScrollMetrics } from './chatMessageViewport'
+import type { BuddyChatTranscriptViewportHandle, ChatMessageScrollAnchor, ChatMessageScrollMetrics, ChatSearchPosition } from './chatMessageViewport'
 import { defaultRangeExtractor, elementScroll, measureElement, observeElementOffset, observeElementRect, useVirtualizer } from '@tanstack/vue-virtual'
 import { useEventListener } from '@vueuse/core'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
@@ -9,7 +9,9 @@ import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { prepareMarkdownLayout } from '@/shared/ui/markdown/prepareMarkdownLayout'
 import { createChatFrameTask } from './chatMessageViewport'
 import { createChatTranscriptEstimator, readChatTranscriptEstimateLayout } from './chatTranscriptEstimates'
+import { useExpandChatInput } from './chatTranscriptPresentation'
 import { chatProjectionViewportKey, projectedTranscriptKey } from './taskTranscriptProjection'
+import { useChatSearchHighlight } from './useChatSearchHighlight'
 import { useChatTranscriptRetention } from './useChatTranscriptRetention'
 
 const OPENING_LAYOUT_TIMEOUT_MS = 800
@@ -108,7 +110,9 @@ export function useChatTranscriptViewport(
       return index === undefined ? visible : [...new Set([...visible, index])].sort((a, b) => a - b)
     }
   })
-  let resultPosition: { key: string, runId: string, current: () => boolean } | null = null
+  const expandInput = useExpandChatInput()
+  const search = useChatSearchHighlight()
+  let rowPosition: { key: string, inset: (row: HTMLElement, height: number) => number } | null = null
   let layoutAnchor: ChatMessageScrollAnchor | null = null
   let width = 0
   let generation = 0
@@ -303,6 +307,7 @@ export function useChatTranscriptViewport(
   }
 
   function reportMetrics() {
+    search.prune()
     let metrics = readScrollMetrics()
     if (!metrics)
       return
@@ -325,19 +330,13 @@ export function useChatTranscriptViewport(
           report.schedule()
           return
         }
-        const position = resultPosition
-        if (position?.key === item.key && position.current()) {
-          // A failure notice or output can follow a long process trace inside
-          // one virtual row. Refine the row-level seek after it has mounted.
-          const marker = [...row.querySelectorAll<HTMLElement>('[data-task-result-run-id]')]
-            .find(el => el.dataset.taskResultRunId === position.runId && el.getBoundingClientRect().height > 0)
-          if (marker) {
-            resultPosition = null
-            const inset = marker.getBoundingClientRect().top - row.getBoundingClientRect().top
-            if (inset > 1) {
-              restoreScrollAnchor({ ...anchor, messageOffsetTop: -inset })
-              return
-            }
+        const position = rowPosition
+        if (position?.key === item.key) {
+          rowPosition = null
+          const inset = Math.max(-item.start, position.inset(row, metrics.clientHeight))
+          if (Math.abs(inset) > 1) {
+            restoreScrollAnchor({ ...anchor, messageOffsetTop: -inset })
+            return
           }
         }
         const tail = items.filter(row => row.index >= item.index)
@@ -457,7 +456,7 @@ export function useChatTranscriptViewport(
   }
 
   function restoreScrollAnchor(anchor: ChatMessageScrollAnchor): ChatMessageScrollMetrics | null {
-    resultPosition = null
+    rowPosition = null
     const index = anchorIndex(anchor)
     if (index === undefined)
       return null
@@ -495,22 +494,49 @@ export function useChatTranscriptViewport(
       return null
     const row = rows.value[index]!
     const result = restoreScrollAnchor({ rowKey: row.key, messageId: row.messageId ?? '', messageOffsetTop: 0, metrics })
-    resultPosition = { key: row.key, runId, current }
+    search.clear()
+    rowPosition = {
+      key: row.key,
+      inset(element) {
+        if (!current())
+          return 0
+        const marker = [...element.querySelectorAll<HTMLElement>('[data-task-result-run-id]')]
+          .find(el => el.dataset.taskResultRunId === runId && el.getBoundingClientRect().height > 0)
+        return marker ? marker.getBoundingClientRect().top - element.getBoundingClientRect().top : 0
+      },
+    }
     report.schedule()
     return result
   }
 
-  function scrollToMessage(id: string, behavior: ScrollBehavior = 'auto'): ChatMessageScrollMetrics | null {
-    resultPosition = null
+  function scrollToMessage(id: string, behavior: ScrollBehavior = 'auto', position?: ChatSearchPosition): ChatMessageScrollMetrics | null {
+    rowPosition = null
+    if (!position?.signal)
+      search.clear()
     const index = indexes.value.messages.get(id)
     const metrics = readScrollMetrics()
     if (index === undefined || !metrics)
       return null
     generation++
     layoutAnchor = null
-    navigationOffset.value = 0
-    requestedAnchor.value = { rowKey: rows.value[index]!.key, messageId: id, messageOffsetTop: 0, metrics }
+    const row = rows.value[index]!
     const instance = virtualizer.value
+    const anchor = { rowKey: row.key, messageId: id, messageOffsetTop: 0, metrics }
+    if (position) {
+      if (row.items.some(item => item.kind === 'message' && item.message.role === 'user'))
+        expandInput(row.key)
+      const item = instance.getVirtualItems().find(item => item.index === index)
+      const element = instance.elementsCache.get(row.key)
+      if (position.signal && item && element && isMeasured(item) && !element.querySelector('.buddy-chat-user-bubble__toggle[aria-expanded="false"]')) {
+        const inset = Math.max(-item.start, search.show(element, position, metrics.clientHeight))
+        return restoreScrollAnchor({ ...anchor, messageOffsetTop: -inset })
+      }
+      search.clear()
+      rowPosition = { key: row.key, inset: (element, height) => search.show(element, position, height) }
+      report.schedule()
+    }
+    navigationOffset.value = 0
+    requestedAnchor.value = anchor
     instance.setOptions({ ...instance.options, scrollPaddingStart: 0 })
     commitContentHeight(instance)
     const target = instance.getOffsetForIndex(index, 'start')?.[0] ?? 0
@@ -521,7 +547,8 @@ export function useChatTranscriptViewport(
   }
 
   function scrollToTail(): ChatMessageScrollMetrics | null {
-    resultPosition = null
+    search.clear()
+    rowPosition = null
     generation++
     layoutAnchor = null
     requestedAnchor.value = null
@@ -531,7 +558,8 @@ export function useChatTranscriptViewport(
   }
 
   function readerIntent(towardTail = false) {
-    resultPosition = null
+    search.clearTransient()
+    rowPosition = null
     generation++
     programmaticTop = null
     requestedAnchor.value = null

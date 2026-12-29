@@ -20,7 +20,7 @@ const props = defineProps<{
   show: boolean
 }>()
 const emit = defineEmits<{
-  'openTask': [hit: HistorySearchHit]
+  'openTask': [hit: HistorySearchHit, query: string]
   'update:show': [show: boolean]
 }>()
 
@@ -77,7 +77,7 @@ function keydown(event: KeyboardEvent) {
   if (event.key === 'Enter') {
     const hit = items.value[selected.value]
     if (hit)
-      emit('openTask', hit)
+      emit('openTask', hit, normalizedQuery.value)
     else if (failed.value)
       void more()
     return
@@ -139,7 +139,7 @@ function keydown(event: KeyboardEvent) {
             v-for="(hit, index) in items" :id="`${listId}-${index}`" :key="hit.conversationId"
             :hit="hit" :pattern="pattern" :language="language" :time="dateFormat.format(new Date(hit.createdAt))"
             :space="hit.spaceId === null ? t('desktop.archive.unbound') : spaceNames.get(hit.spaceId) ?? t('desktop.archive.unknownSpace')"
-            :selected="index === selected" @mousemove="selectedId = hit.conversationId" @mousedown.prevent @click="emit('openTask', hit)"
+            :selected="index === selected" @mousemove="selectedId = hit.conversationId" @mousedown.prevent @click="emit('openTask', hit, normalizedQuery)"
           />
           <div v-if="nextCursor && !failed" :key="nextCursor" ref="endOfResults" aria-hidden="true" class="h-px" />
         </div>

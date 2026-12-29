@@ -27,6 +27,7 @@ import { provideChatBuddyIdentity } from '../transcript/chatBuddyIdentity'
 import DesktopChatTranscript from '../transcript/DesktopChatTranscript.vue'
 import DesktopChatWelcome from '../welcome/DesktopChatWelcome.vue'
 import DesktopWelcomeCompanion from '../welcome/DesktopWelcomeCompanion.vue'
+import DesktopChatFindBar from './DesktopChatFindBar.vue'
 import DesktopChatPageFrame from './DesktopChatPageFrame.vue'
 import DesktopDraftRestorationNotice from './DesktopDraftRestorationNotice.vue'
 import DesktopFollowupContext from './DesktopFollowupContext.vue'
@@ -334,6 +335,10 @@ function openDetailChanges(id: string) {
   >
     <DesktopChatPageFrame ref="page" :class="{ 'is-loading': isLoading, 'is-empty': isEmpty && viewMode !== 'canvas', 'has-node-detail': detailVisible, 'is-foreign-detail': foreignDetail, 'is-canvas-floating-dock': canvasFloatingDock, 'is-detail-only': detailVisible && !dockVisible, 'is-resizing-detail': detailResize.dragging.value }" :style="detailVisible ? { '--conversation-detail-width': `${detailResize.width.value}px` } : undefined" :data-view-mode="viewMode">
       <template #content>
+        <DesktopChatFindBar
+          v-if="find && !contentUnavailable" :request="find" :root="pageRef" :language="language"
+          @reveal="viewport.revealSearchMatch" @close="emit('closeSearch')"
+        />
         <DesktopConversationCanvas
           v-if="canvasVisited"
           v-show="viewMode === 'canvas'"
@@ -456,6 +461,16 @@ function openDetailChanges(id: string) {
 </template>
 
 <style scoped lang="scss">
+.desktop-chat-page :deep(::highlight(buddy-search-match)) {
+  background-color: var(--buddy-text-selection-match);
+  color: var(--buddy-accent-on-surface);
+}
+
+.desktop-chat-page :deep(::highlight(buddy-search-current)) {
+  background-color: oklch(from var(--buddy-accent-text) l calc(c * 2) h / 46%);
+  color: var(--buddy-text-strong);
+}
+
 .desktop-chat-page :deep(::highlight(buddy-message-quote)) {
   background-color: var(--buddy-accent-solid);
   color: var(--buddy-text-on-accent);

@@ -1,5 +1,5 @@
 import type { TaskResultIntent } from '../../contracts'
-import type { BuddyChatMessageListHandle, ChatMessageScrollAnchor, ChatMessageScrollMetrics, ChatReadingPositions } from '@/modules/tasks/widgets/transcript/chatMessageViewport'
+import type { BuddyChatMessageListHandle, ChatMessageScrollAnchor, ChatMessageScrollMetrics, ChatReadingPositions, ChatSearchPosition } from '@/modules/tasks/widgets/transcript/chatMessageViewport'
 import type { ObserveChatScrollOptions } from '@/modules/tasks/widgets/workspace/chatScroll'
 import { computed, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
 import {
@@ -28,6 +28,7 @@ interface UseChatViewportOptions {
   activeConversationId: ValueRef<string | null>
   resultIntent?: ValueRef<TaskResultIntent | null>
   revealMessageId: ValueRef<string | null>
+  searchQuery?: string
   onRevealed?: (found: boolean) => void
   hasOlderMessages: ValueRef<boolean>
   isLoading: ValueRef<boolean>
@@ -45,6 +46,7 @@ interface RevealMessageOptions {
   result?: TaskResultIntent
   behavior?: ScrollBehavior
   highlight?: boolean
+  search?: ChatSearchPosition
   onRevealed?: (found: boolean) => void
 }
 
@@ -207,7 +209,8 @@ export function useChatViewport(options: UseChatViewportOptions) {
       return true
     const result = options.resultIntent?.value ?? undefined
     const onRevealed = result ? undefined : options.onRevealed
-    const revealing = revealMessage(messageId, () => pendingRevealMessageId === messageId && (!result || result.current()), { result, onRevealed, highlight: !!onRevealed })
+    const search = !result && options.searchQuery ? { query: options.searchQuery, index: 0 } : undefined
+    const revealing = revealMessage(messageId, () => pendingRevealMessageId === messageId && (!result || result.current()), { result, onRevealed, search })
     const generation = operationGeneration
     void revealing.then(() => {
       if (generation === operationGeneration)
@@ -467,16 +470,17 @@ export function useChatViewport(options: UseChatViewportOptions) {
       }
     }
     catch {}
-    if (!isActive())
-      return
     await nextTick()
-    if (!isActive())
+    if (!isActive()) {
+      if (isCurrent(operation) && revealOptions.search?.signal?.aborted)
+        finishPositioning()
       return
+    }
     // Loading is keyed by the persisted trigger; the virtual row we reveal must
     // contain the exact terminal result, never the trigger or another run.
     const metrics = revealOptions.result
       ? operation.list?.scrollToResult(revealOptions.result.resultRunId, revealOptions.result.current)
-      : operation.list?.scrollToMessage(messageId, loadedHistory ? 'auto' : revealOptions.behavior)
+      : operation.list?.scrollToMessage(messageId, loadedHistory ? 'auto' : revealOptions.behavior, revealOptions.search)
     if (metrics) {
       if (revealOptions.highlight)
         operation.list?.highlightMessage(messageId)
@@ -485,6 +489,12 @@ export function useChatViewport(options: UseChatViewportOptions) {
     }
     finishPositioning()
     revealOptions.onRevealed?.(!!metrics)
+  }
+
+  function revealSearchMatch(messageId: string, search: ChatSearchPosition) {
+    options.resultIntent?.value?.cancel()
+    pendingRevealMessageId = null
+    return revealMessage(messageId, () => !search.signal?.aborted, { search })
   }
 
   function revealOutlineMessage(messageId: string) {
@@ -514,6 +524,7 @@ export function useChatViewport(options: UseChatViewportOptions) {
     isRestoringPosition,
     resetToTail,
     revealOutlineMessage,
+    revealSearchMatch,
     revealMessage,
     returnToLatest,
     showReturnToLatest,

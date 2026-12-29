@@ -91,13 +91,13 @@ describe('desktop navigation intent', () => {
 
   it('reveals the exact search branch and message without triggering run navigation, and opens titles normally', async () => {
     const f = await fixture(undefined, true)
-    expect(await f.navigation.openSearchHit(hit)).toBe(true)
+    expect(await f.navigation.openSearchHit(hit, 'text')).toBe(true)
     const target = f.navigation.notificationTarget.value!
-    expect(target).toMatchObject({ conversationId: 'a', branchId: 'older-branch', messageId: 'older-message', viewId: 'a' })
+    expect(target).toMatchObject({ conversationId: 'a', branchId: 'older-branch', messageId: 'older-message', searchQuery: 'text', viewId: 'a' })
     expect(f.activeBranchId.value).toBe('older-branch')
     expect(f.activateRunBranch).not.toHaveBeenCalled()
     expect(f.navigation.resultIntent.value).toBeNull()
-    expect(await f.navigation.openSearchHit({ ...hit, kind: 'task', matchCount: 0, conversationId: 'b' })).toBe(true)
+    expect(await f.navigation.openSearchHit({ ...hit, kind: 'task', matchCount: 0, conversationId: 'b' }, 'text')).toBe(true)
     expect(f.activeTaskId.value).toBe('b')
     expect(f.openTask).toHaveBeenLastCalledWith('b', expect.any(AbortSignal), undefined)
     expect(f.navigation.notificationTarget.value).toBeNull()
@@ -107,11 +107,11 @@ describe('desktop navigation intent', () => {
 
   it('reports a missing current search target and cancels stale navigation on a branch change', async () => {
     const f = await fixture(undefined, true)
-    await f.navigation.openSearchHit(hit)
+    await f.navigation.openSearchHit(hit, 'text')
     f.navigation.notificationTarget.value!.onRevealed!(false)
     expect(f.misses).toEqual(['missing'])
     expect(f.navigation.notificationTarget.value).toBeNull()
-    await f.navigation.openSearchHit(hit)
+    await f.navigation.openSearchHit(hit, 'text')
     const old = f.navigation.notificationTarget.value!
     f.activeBranchId.value = 'another'
     expect(f.navigation.notificationTarget.value).toBeNull()

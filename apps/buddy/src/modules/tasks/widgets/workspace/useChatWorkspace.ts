@@ -24,6 +24,7 @@ export function useChatWorkspace(
     activeConversationId: computed(() => session.value.activeConversationId.value),
     revealMessageId: computed(() => props.revealTarget?.messageId ?? null),
     get onRevealed() { return props.revealTarget?.onRevealed },
+    get searchQuery() { return props.revealTarget?.searchQuery },
     resultIntent: computed(() => {
       const intent = props.resultIntent
       const location = intent?.location

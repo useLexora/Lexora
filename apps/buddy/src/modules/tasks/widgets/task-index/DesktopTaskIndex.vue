@@ -35,7 +35,7 @@ const props = defineProps<{
   pinnedItems: ReadonlyArray<DesktopTaskPinnedItem>
   sidebar: TaskIndex['sidebar']
   history: TaskIndex['history']
-  openSearchHit: (hit: HistorySearchHit) => Promise<boolean>
+  openSearchHit: (hit: HistorySearchHit, query: string) => Promise<boolean>
   spaces: ReadonlyArray<LocalSpace>
   selectSpaceDirectory: () => Promise<string | null>
   createSpace: (input: TaskSpaceInput) => Promise<boolean>
@@ -116,9 +116,9 @@ const {
   taskTitleDraft,
 } = controller
 
-async function openSearchTask(hit: HistorySearchHit) {
+async function openSearchTask(hit: HistorySearchHit, query: string) {
   searchOpen.value = false
-  if (await props.openSearchHit(hit))
+  if (await props.openSearchHit(hit, query))
     await controller.revealTask({ id: hit.conversationId, spaceId: hit.spaceId })
 }
 </script>

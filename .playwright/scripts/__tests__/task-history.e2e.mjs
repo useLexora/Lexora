@@ -322,6 +322,24 @@ test('10,000-task history pages ordinary tasks without hiding attention, searche
   }
 })
 
+async function expectSearchHighlight(page, messageId, text, count) {
+  await expect.poll(() => page.evaluate(() => {
+    const range = CSS.highlights.get('buddy-search-current')?.values().next().value
+    const row = range?.startContainer.parentElement?.closest('[data-message-id]')
+    const port = row?.closest('[data-chat-scroll-viewport]')
+    const rect = range?.getClientRects()[0]
+    if (!rect || !port)
+      return null
+    const viewport = port.getBoundingClientRect()
+    const delta = (rect.top + rect.bottom - viewport.top - viewport.bottom) / 2
+    const target = Math.max(0, Math.min(port.scrollHeight - port.clientHeight, port.scrollTop + delta))
+    if (Math.abs(target - port.scrollTop) > 2)
+      return { offCenter: target - port.scrollTop }
+    return [row.dataset.messageId, range.toString(), CSS.highlights.get('buddy-search-match')?.size ?? 0]
+  })).toEqual([messageId, text, count])
+  await expect(page.locator('.is-outline-highlighted')).toHaveCount(0)
+}
+
 test('history search filters tasks, reveals the exact older message and keeps drafts and the default branch intact', async ({ buddy }, testInfo) => {
   const instance = await buddy.createInstance('history-search')
   const { app, page, diagnostics } = await instance.launch()
@@ -338,14 +356,55 @@ test('history search filters tasks, reveals the exact older message and keeps dr
       const task = db.prepare('INSERT INTO conversations (id, title, space_id, active_branch_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
       const branch = db.prepare('INSERT INTO conversation_branches (id, conversation_id, created_at) VALUES (?, ?, ?)')
       const message = db.prepare('INSERT INTO messages (id, conversation_id, branch_id, role, content_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      task.run('history-search', '项目复盘 [A+B]', spaceId, 'current-branch', at(0), at(81))
+      task.run('history-search', '春季版本发布复盘 [A+B]', spaceId, 'current-branch', at(0), at(81))
       task.run('title-only', '[A+B] 会议记录', null, 'title-branch', at(0), at(0))
       branch.run('title-branch', 'title-only', at(0))
       branch.run('current-branch', 'history-search', at(0))
       branch.run('past-branch', 'history-search', at(0))
       message.run('current-message', 'history-search', 'current-branch', 'user', JSON.stringify({ text: '正在整理的笔记' }), at(81))
+      const notes = Array.from({ length: 480 }, (_, i) => `第 ${i + 1} 批 · 已同步客户端配置，等待下一轮指标回传。`)
+      const input = [
+        ...notes,
+        '',
+        '今晚要上线新版本，我把各批次的状态和发布要求放在一起了。',
+        '除了观察客户端指标，也要给客服和运维留出应急时间。',
+        '计划先在小范围验证，确认没有异常后再覆盖全部用户。',
+        '',
+        '以下是今晚需要逐项确认的发布条件：',
+        '',
+        '01  上线前先备份配置，确认上一版本的安装包可以正常下载。',
+        '02  先对内部用户开放，观察崩溃率、登录成功率和启动耗时。',
+        '03  第一次放量控制在 5%，确认无异常后再逐步扩大覆盖范围。',
+        '04  如果晚高峰出现异常，回滚窗口应该预留多长时间？',
+        '05  新旧版本并存时，还需要确认本地数据能否正常打开。',
+        '06  客服需要一份简短的用户说明，避免出现技术术语。',
+        '',
+        '请按风险优先级整理成一份可以直接执行的方案。',
+      ].join('\n')
+      const reply = [
+        ...notes,
+        '## 分批发布与故障恢复',
+        '先小范围验证，再决定是否扩大覆盖。每次放量后至少观察 15 分钟，异常时暂停下一批。',
+        '### 01　发布前检查',
+        '- 保留上一版安装包和配置快照。\n- 用一台测试设备验证升级与恢复流程。\n- 确认值班负责人和通知渠道。',
+        '### 02　异常处理',
+        '首批用户遇到问题时，先暂停下一批发布，保存当时的监控快照，再核对客户端版本。',
+        '建议为本次发布预留 30 分钟的回滚窗口。登录失败率或崩溃率连续两次超过基线，就停止放量。',
+        '### 03　恢复后验证',
+        '优先复查登录、启动和数据读取，再核对异常报告。确认核心指标恢复后，由值班负责人通知团队。',
+        '| 检查项 | 验收方式 | 负责人 |\n| --- | --- | --- |\n| 账号登录 | 新老账号各验证一次 | 测试 |\n| 历史数据 | 打开升级前保存的任务 | 客户端 |\n| 稳定性 | 对照发布前的监控基线 | 运维 |',
+        ...notes.slice(0, 48),
+        '### 04　收尾与交接',
+        '最后一批恢复后，先核对现场记录和客服反馈，再决定是否关闭应急通道。',
+        '在回滚窗口结束前，保留旧版本的下载入口，并确认已升级用户的数据仍能正常访问。',
+        '确认恢复稳定后，将旧版本的安装包、配置快照和故障记录一起归档。',
+        '#### 交接清单',
+        '- 记录实际恢复时间和受影响的客户端版本。\n- 通知客服更新说明，并跟进未解决的反馈。\n- 约定次日复查时间和负责人。',
+        ...notes.slice(48),
+      ].join('\n\n')
+      const samples = new Map([[2, '之前的提问 [a+b]'], [3, '回复中也提到 [A+B]'], [60, input], [61, reply]])
       for (let i = 0; i < 80; i++) {
-        const text = i === 2 ? '之前的提问 [a+b]' : i === 3 ? '回复中也提到 [A+B]' : `复盘记录第 ${i} 项`
+        const text = samples.get(i) ?? `复盘记录第 ${i} 项`
         message.run(`past-${i}`, 'history-search', 'past-branch', i % 2 ? 'assistant' : 'user', JSON.stringify({ text }), at(i + 1))
       }
       db.exec('COMMIT')
@@ -384,12 +443,109 @@ test('history search filters tasks, reveals the exact older message and keeps dr
   await query.press('Enter')
   await expect(dialog).toBeHidden()
   await expect(page.locator('[data-message-id="past-2"]')).toBeInViewport()
+  await expectSearchHighlight(page, 'past-2', '[a+b]', 0)
   await expect(page.locator('[data-message-id="past-79"]')).not.toBeInViewport()
   await expect(editor).toHaveText('')
   expect(await page.evaluate(async () => (await window.lexoraDesktop.localChat.conversations.get('history-search')).activeBranchId)).toBe('current-branch')
+  const browserWindow = await app.browserWindow(page)
+  await browserWindow.evaluate(window => window.setSize(1280, 920))
+  const bar = page.getByRole('search', { name: '在当前对话中查找' })
+  const find = bar.getByRole('textbox')
+  const count = bar.getByRole('status')
+  const next = bar.getByRole('button', { name: /下一个匹配项/ })
+  const previous = bar.getByRole('button', { name: /上一个匹配项/ })
+  const content = page.locator('.desktop-chat-page__content:visible')
+  const capture = async name => testInfo.attach(name, { body: await content.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
+  await editor.focus()
+  await page.keyboard.press('ControlOrMeta+f')
+  await expect(find).toBeFocused()
+  await expect(dialog).toBeHidden()
+  await find.fill('正在整理的笔记')
+  await expect(count).toHaveText('0/0')
+  await expect(next).toBeDisabled()
+  await find.fill('回滚窗口')
+  await expect(count).toHaveText('1/3')
+  await expectSearchHighlight(page, 'past-60', '回滚窗口', 0)
+  await expect(page.locator('[data-message-id="past-60"] .buddy-chat-user-bubble__toggle')).toHaveAttribute('aria-expanded', 'true')
+  await expect(bar).toBeInViewport({ ratio: 1 })
+  const barBox = await bar.boundingBox()
+  expect(barBox.y + barBox.height).toBeLessThanOrEqual((await content.locator('[data-chat-scroll-viewport]').boundingBox()).y)
+  await capture('conversation-input')
+  await find.press('Enter')
+  await expect(count).toHaveText('2/3')
+  await expectSearchHighlight(page, 'past-61', '回滚窗口', 1)
+  await expect(find).toBeFocused()
+  const scrollport = content.locator('[data-chat-scroll-viewport]')
+  const position = await scrollport.evaluate(element => element.scrollTop)
+  await expect(dialog).toBeHidden()
+  await capture('conversation-reply-first')
+  const first = await page.evaluateHandle(() => CSS.highlights.get('buddy-search-current').values().next().value)
+  await next.click()
+  await expect(count).toHaveText('3/3')
+  await expect.poll(() => first.evaluate(range => CSS.highlights.get('buddy-search-match')?.has(range))).toBe(true)
+  await first.dispose()
+  await expectSearchHighlight(page, 'past-61', '回滚窗口', 1)
+  await expect(find).toBeFocused()
+  expect(await scrollport.evaluate((element, start) => (element.scrollTop - start) / element.clientHeight, position)).toBeGreaterThan(2)
+  await capture('conversation-reply-next')
+  await previous.click()
+  await expect(count).toHaveText('2/3')
+  await expectSearchHighlight(page, 'past-61', '回滚窗口', 1)
+  expect(await scrollport.evaluate(element => element.scrollTop)).toBeCloseTo(position, 0)
+  await find.press('Shift+Enter')
+  await expect(count).toHaveText('1/3')
+  await expectSearchHighlight(page, 'past-60', '回滚窗口', 0)
+  await find.press('Shift+F3')
+  await expect(count).toHaveText('3/3')
+  await expectSearchHighlight(page, 'past-61', '回滚窗口', 1)
   await page.evaluate(() => window.lexoraDesktop.themes.request({ action: 'preference', preference: { id: 'lexora.themes.classic-dark' } }))
   await expect(page.locator('html')).toHaveAttribute('data-buddy-theme', 'dark')
-  const browserWindow = await app.browserWindow(page)
+  await expectSearchHighlight(page, 'past-61', '回滚窗口', 1)
+  await capture('conversation-reply-dark')
+  await find.press('F3')
+  await expect(count).toHaveText('1/3')
+  await expectSearchHighlight(page, 'past-60', '回滚窗口', 0)
+  await find.fill('已同步客户端配置')
+  await expect(count).toHaveText('1/1440')
+  await expectSearchHighlight(page, 'past-60', '已同步客户端配置', 199)
+  await find.press('ControlOrMeta+Shift+g')
+  await expect(count).toHaveText('1440/1440')
+  await expectSearchHighlight(page, 'past-61', '已同步客户端配置', 159)
+  await find.press('ControlOrMeta+g')
+  await expect(count).toHaveText('1/1440')
+  await expectSearchHighlight(page, 'past-60', '已同步客户端配置', 199)
+  await find.fill('')
+  await expect(count).toHaveText('')
+  await expect(next).toBeDisabled()
+  await find.fill('回滚窗口')
+  await expect(count).toHaveText('1/3')
+  await expectSearchHighlight(page, 'past-60', '回滚窗口', 0)
+  await editor.focus()
+  await page.keyboard.press('ControlOrMeta+f')
+  await expect(find).toBeFocused()
+  await expect(find).toHaveValue('回滚窗口')
+  expect(await find.evaluate(element => element.selectionEnd - element.selectionStart)).toBe(4)
+  await find.press('Shift+Enter')
+  await expect(count).toHaveText('3/3')
+  await expectSearchHighlight(page, 'past-61', '回滚窗口', 1)
+  await find.press('Escape')
+  await expect(bar).toBeHidden()
+  await editor.focus()
+  await page.keyboard.press('ControlOrMeta+f')
+  await find.fill('回滚窗口')
+  await expect(count).toHaveText('3/3')
+  await expectSearchHighlight(page, 'past-61', '回滚窗口', 1)
+  await find.fill('旧版本')
+  await expect(count).toHaveText('2/3')
+  await expectSearchHighlight(page, 'past-61', '旧版本', 1)
+  const before = await scrollport.evaluate(element => element.scrollTop)
+  await find.press('Enter')
+  await expect(count).toHaveText('3/3')
+  await expectSearchHighlight(page, 'past-61', '旧版本', 1)
+  expect(await scrollport.evaluate(element => element.scrollTop)).toBeGreaterThan(before)
+  await find.press('Escape')
+  await expect(bar).toBeHidden()
+  expect(await page.evaluate(() => CSS.highlights.has('buddy-search-current') || CSS.highlights.has('buddy-search-match'))).toBe(false)
   await browserWindow.evaluate(window => window.setSize(...window.getMinimumSize()))
   await open.click()
   await expect(query).toHaveValue('')

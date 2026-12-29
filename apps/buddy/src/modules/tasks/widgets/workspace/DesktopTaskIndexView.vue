@@ -8,7 +8,7 @@ defineProps<{
   activeTaskId: string | null
   pendingTaskIds?: readonly string[]
   index: TaskIndex
-  openSearchHit: (hit: HistorySearchHit) => Promise<boolean>
+  openSearchHit: (hit: HistorySearchHit, query: string) => Promise<boolean>
 }>()
 const emit = defineEmits<{ openTask: [id: string], newTask: [spaceId?: string | null] }>()
 const { language, appSidebarCollapsed } = useDesktopUi()

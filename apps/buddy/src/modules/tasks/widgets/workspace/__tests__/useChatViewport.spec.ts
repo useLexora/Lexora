@@ -12,6 +12,7 @@ function createList() {
   const metrics: ChatMessageScrollMetrics = { clientHeight: 400, scrollHeight: 1_000, scrollTop: 20 }
   const highlights: string[] = []
   const revealed: string[] = []
+  const searches: Array<[string, string]> = []
   const revealBehaviors: Array<ScrollBehavior | undefined> = []
   const geometry = { anchorTop: 20, replacementHeight: null as number | null }
   const anchorKeys = new Set(['visible'])
@@ -30,7 +31,9 @@ function createList() {
       revealed.push(`result:${id}`)
       return { ...metrics }
     },
-    scrollToMessage: (id, behavior) => {
+    scrollToMessage: (id, behavior, search) => {
+      if (search)
+        searches.push([id, search.query])
       revealed.push(id)
       revealBehaviors.push(behavior)
       metrics.scrollTop = id === 'new-target' ? 300 : 100
@@ -41,13 +44,14 @@ function createList() {
       return { ...metrics }
     },
   }
-  return { anchorKeys, geometry, handle, highlights, metrics, revealed, revealBehaviors }
+  return { anchorKeys, geometry, handle, highlights, metrics, revealed, revealBehaviors, searches }
 }
 
 function createViewport(loadOlderMessages: () => Promise<boolean>, initial: {
   isLoading?: boolean
   listMounted?: boolean
   revealMessageId?: string
+  searchQuery?: string
   onRevealed?: (found: boolean) => void
   seekMessage?: (id: string, current: () => boolean) => Promise<boolean>
   readingPositions?: ChatReadingPositions
@@ -61,6 +65,7 @@ function createViewport(loadOlderMessages: () => Promise<boolean>, initial: {
     revealMessageId: shallowRef<string | null>(initial.revealMessageId ?? null),
     seekMessage: initial.seekMessage,
     onRevealed: initial.onRevealed,
+    searchQuery: initial.searchQuery,
     hasOlderMessages: shallowRef(true),
     isLoading: shallowRef(initial.isLoading ?? false),
     isLoadingOlderMessages: shallowRef(false),
@@ -457,6 +462,7 @@ describe('chat viewport operations', () => {
         sought.push(id)
         return pending.promise
       },
+      searchQuery: 'exact words',
       onRevealed: located => results.push(located),
     })
     if (!found)
@@ -469,7 +475,22 @@ describe('chat viewport operations', () => {
     await nextTick()
     await nextTick()
     expect(results).toEqual([found])
-    expect(fixture.original.highlights).toEqual(found ? ['old-target'] : [])
+    expect(fixture.original.highlights).toEqual([])
+    expect(fixture.original.searches).toEqual(found ? [['old-target', 'exact words']] : [])
+  })
+
+  it('does not scroll to a late match after closing find during a history seek', async () => {
+    const pending = deferred<boolean>()
+    const fixture = createViewport(async () => false, { seekMessage: () => pending.promise })
+    const controller = new AbortController()
+    const seeking = fixture.viewport.revealSearchMatch('older', { query: 'target', index: 2, signal: controller.signal })
+    expect(fixture.viewport.isRestoringPosition.value).toBe(true)
+    controller.abort()
+    pending.resolve(true)
+    await seeking
+    expect(fixture.viewport.isRestoringPosition.value).toBe(false)
+    expect(fixture.original.searches).toEqual([])
+    expect(fixture.original.metrics.scrollTop).toBe(20)
   })
 
   it('releases positioning when loading a notification target fails', async () => {

@@ -172,6 +172,40 @@ describe('product discovery read contracts', () => {
     expect(f.conversations.findById('task')?.activeBranchId).toBe('branch-task')
   })
 
+  it('addresses individual non-overlapping matches in reading order across a branch without materializing a row per occurrence', async () => {
+    const f = fixture()
+    f.message('first', 'A+a a+A')
+    f.message('later', 'hidden a+a')
+    f.conversations.createBranch({ id: 'fork', conversationId: 'task', parentBranchId: 'branch-task', forkedFromMessageId: 'first', createdAt: now, activate: false })
+    f.message('fork-hit', 'a+a'.repeat(100_000), 'fork')
+    const scope = { conversationId: 'task', branchId: 'fork' }
+    const find = (matchIndex: number) => f.history('a+a', { ...scope, matchIndex })
+    await expect.poll(() => find(1).indexing).toBe(false)
+    expect(find(1)).toMatchObject({ total: 100_002, match: { start: 0, index: 1 }, items: [{ messageId: 'first', branchId: 'fork', matchCount: 2 }], nextCursor: null })
+    expect(find(2)).toMatchObject({ match: { start: 2, index: 2 }, items: [{ messageId: 'fork-hit', matchCount: 100_000 }] })
+    expect(find(100_001).match).toEqual({ start: 2, index: 100_001 })
+    expect(f.database.prepare('SELECT COUNT(*) AS rows FROM history_search_results').get()?.rows).toBe(2)
+    expect(f.history('a+a', scope).total).toBe(2)
+    expect(find(0).match?.start).toBe(0)
+    f.message('new', 'a+a', 'fork')
+    expect(find(100_002)).toMatchObject({ total: 100_003, match: { start: 100_002, index: 100_002 }, items: [{ messageId: 'new' }] })
+    expect(() => f.history('a+a', { matchIndex: 1 })).toThrow()
+    expect(() => f.history('a+a', { ...scope, cursor: 'invalid', matchIndex: 0 })).toThrow()
+  })
+
+  it('starts at the nearest visible message and uses the last occurrence when approaching from below', () => {
+    const f = fixture()
+    for (const [id, text] of [['a', 'target target'], ['b', 'before'], ['c', 'between'], ['d', 'after'], ['e', 'target']] as const)
+      f.message(id, text)
+    const scope = { conversationId: 'task', branchId: 'branch-task' }
+    const near = (nearMessageId: string) => f.history('target', { ...scope, nearMessageId })
+    expect(near('b')).toMatchObject({ total: 3, match: { start: 0, index: 1 }, items: [{ messageId: 'a' }] })
+    expect(near('c').match?.index).toBe(2)
+    expect(near('d').match?.index).toBe(2)
+    expect(near('a').match?.index).toBe(0)
+    expect(() => f.history('target', { ...scope, nearMessageId: 'c', matchIndex: 1 })).toThrow()
+  })
+
   it('backfills beyond empty candidate batches and returns long public messages without indexing raw JSON', async () => {
     const f = fixture()
     f.message('early', { text: `${'old '.repeat(70_000)}尾部关键词`, modelId: 'not-indexed' })

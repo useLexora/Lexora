@@ -119,7 +119,7 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
     })
   }
 
-  async function openSearchHit(hit: HistorySearchHit): Promise<boolean> {
+  async function openSearchHit(hit: HistorySearchHit, query: string): Promise<boolean> {
     const { conversationId, branchId } = hit
     let opened = false
     await openWorkspace({ taskId: conversationId }, async (signal) => {
@@ -135,6 +135,7 @@ export function useDesktopNavigation(options: DesktopNavigationOptions) {
           conversationId,
           branchId,
           messageId: hit.messageId,
+          searchQuery: query,
           viewId: options.activeViewId.value ?? undefined,
           onRevealed(found) {
             if (signal.aborted)

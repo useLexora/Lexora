@@ -50,6 +50,7 @@ export interface TaskMessageTarget {
   branchId: string
   messageId: string
   viewId?: string
+  searchQuery?: string
   onRevealed?: (found: boolean) => void
 }
 

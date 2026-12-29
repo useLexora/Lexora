@@ -144,7 +144,12 @@ watch(() => task.value?.session.currentTitle.value, (title) => {
 <template>
   <ContentWindowScope :entry="entry" body-only>
     <DesktopTaskViewProvider v-if="editorTask" :context="context">
-      <DesktopTaskEditor v-model:view-mode="viewMode" :active="visible" :view-id="view.id" :reading-positions="workbench.readingPositions" @ready="workbench.controller.navigation.ready(view.id)">
+      <DesktopTaskEditor
+        v-model:view-mode="viewMode" :active="visible" :view-id="view.id" :reading-positions="workbench.readingPositions"
+        :search-request="workbench.taskSearch.value?.viewId === view.id ? workbench.taskSearch.value : null"
+        @close-search="workbench.taskSearch.value = null"
+        @ready="workbench.controller.navigation.ready(view.id)"
+      >
         <template #title>
           <WorkbenchPaneTitle :view="view" :detached="!!entry" :move-window="moveWindow" />
         </template>

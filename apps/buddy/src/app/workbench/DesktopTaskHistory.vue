@@ -18,9 +18,9 @@ function openTask(id: string) {
   emit('navigate')
   void props.bindings.workbench.openTask(id)
 }
-function openSearchHit(hit: HistorySearchHit) {
+function openSearchHit(hit: HistorySearchHit, query: string) {
   emit('navigate')
-  return props.bindings.navigation.openSearchHit(hit)
+  return props.bindings.navigation.openSearchHit(hit, query)
 }
 function newTask(spaceId: string | null = null) {
   emit('navigate')

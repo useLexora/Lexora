@@ -15,6 +15,12 @@ export interface ChatMessageScrollAnchor {
 
 export type ChatReadingPositions = Map<string, ChatMessageScrollAnchor | null>
 
+export interface ChatSearchPosition {
+  query: string
+  index: number
+  signal?: AbortSignal
+}
+
 interface ChatMessageViewportHandle {
   prepareTurnReplacement: (messageId: string, following: boolean) => void
   finishTurnReplacement: () => void
@@ -23,7 +29,7 @@ interface ChatMessageViewportHandle {
   readScrollMetrics: () => ChatMessageScrollMetrics | null
   restoreScrollAnchor: (anchor: ChatMessageScrollAnchor) => ChatMessageScrollMetrics | null
   scrollToResult: (resultRunId: string, current: () => boolean) => ChatMessageScrollMetrics | null
-  scrollToMessage: (messageId: string, behavior?: ScrollBehavior) => ChatMessageScrollMetrics | null
+  scrollToMessage: (messageId: string, behavior?: ScrollBehavior, search?: ChatSearchPosition) => ChatMessageScrollMetrics | null
   scrollToTail: () => ChatMessageScrollMetrics | null
 }
 
