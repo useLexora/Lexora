@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application android:name=".MobileApplication" android:label="Lexora" android:icon="@mipmap/ic_lexora" android:theme="@style/Theme.Lexora" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:usesCleartextTraffic="false" android:supportsRtl="true">
@@ -32,6 +33,7 @@
         <activity android:name=".ui.PairingCaptureActivity" android:screenOrientation="portrait" android:exported="false" android:clearTaskOnLaunch="true" android:stateNotNeeded="true" android:theme="@style/zxing_CaptureTheme" android:windowSoftInputMode="stateAlwaysHidden" />
         <activity android:name=".preview.PreviewActivity" android:exported="false" />
         <service android:name=".preview.PreviewService" android:exported="false" android:isolatedProcess="true" android:process=":preview" />
+        <service android:name=".update.AppUpdateService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".watch.MobileWatchService" android:exported="false" android:foregroundServiceType="remoteMessaging" />
         <receiver android:name=".watch.WatchBootReceiver" android:exported="true">
             <intent-filter>

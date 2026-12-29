@@ -490,6 +490,7 @@ internal fun SkinnedAlertDialog(
     onNeutral: (() -> Unit)? = null,
     neutralEnabled: Boolean = true,
     neutralTag: String? = null,
+    onClose: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val skin = rememberMobileDialogSkin()
@@ -513,6 +514,7 @@ internal fun SkinnedAlertDialog(
                             subtitle = subtitle,
                             icon = icon,
                             tone = if (confirmDestructive && iconTone == colors.primary) colors.error else iconTone,
+                            onClose = onClose,
                             skin = skin,
                         )
                     }

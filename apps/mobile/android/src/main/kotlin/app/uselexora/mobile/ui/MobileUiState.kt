@@ -149,6 +149,7 @@ class MobileUiState {
     internal var overview by mutableStateOf<WorkbenchCounts?>(null)
     internal var overviewError by mutableStateOf("")
     internal var workbenchUnsupported by mutableStateOf(false)
+    internal var serviceUpgrade by mutableStateOf<ServiceUpgrade?>(null)
     internal val taskPage = WorkbenchTaskPage()
     internal val materialPage = WorkbenchTaskPage()
     var taskFilter by mutableStateOf(MobileTaskFilter.All)
