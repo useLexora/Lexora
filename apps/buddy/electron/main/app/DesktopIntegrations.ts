@@ -156,7 +156,8 @@ export class DesktopIntegrations {
     const service = runtime.service
     const { appIcon } = this.#environment
     const iconError = (error: unknown) => diagnostics.record({ scope: 'desktop', level: 'warn', event: 'app_icon.unavailable', ...readDiagnosticError(error) })
-    await appIcon.initialize(this.#environment.isSmokeTest, iconError)
+    const { onboardingCompleted, appIconGuideSeen } = runtime.config!.desktop
+    await appIcon.initialize({ isSmokeTest: this.#environment.isSmokeTest, inheritClassic: onboardingCompleted && !appIconGuideSeen }, iconError)
     if (!appIcon.usesDefault && process.platform !== 'darwin') {
       const applyWindowIcon = (_event: Electron.Event, window: BrowserWindow) => {
         if (process.platform === 'win32' && appIcon.systemIcon) {

@@ -97,8 +97,8 @@ function remove(id: AppIconId) {
     grid-auto-columns: minmax(0, 1fr);
 
     .app-icon-add {
-      padding-inline: 0.875rem 0;
-      border-inline: 0;
+      position: relative;
+      inset-inline-start: calc(0.375rem + 1px);
     }
   }
 }
