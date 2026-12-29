@@ -75,13 +75,18 @@ export class DesktopAppIconService {
     return this.#active === 'default'
   }
 
-  async initialize(isSmokeTest: boolean, report: (error: unknown) => void) {
+  async initialize({ isSmokeTest, inheritClassic }: { isSmokeTest: boolean, inheritClassic: boolean }, report: (error: unknown) => void) {
     try {
       const raw = await readStorageJson(this.#preferencePath, 4096)
-      if (raw === null)
-        return
-      this.#configured = true
-      this.#library = savedAppIcons.parse(raw)
+      if (raw === null) {
+        if (!inheritClassic)
+          return
+        await this.#save({ id: 'classic', custom: [] }, 'upgrade')
+      }
+      else {
+        this.#configured = true
+        this.#library = savedAppIcons.parse(raw)
+      }
     }
     catch (error) {
       this.#warning = 'load'
@@ -173,9 +178,9 @@ export class DesktopAppIconService {
     }
   }
 
-  async #save(next: AppIconLibrary) {
+  async #save(next: AppIconLibrary, source: 'upgrade' | 'user' = 'user') {
     await writeStorageJson(this.#preferencePath, next)
-    this.#configured = true
+    this.#configured = source === 'user'
     this.#library = next
     if (this.#warning === 'load')
       this.#warning = undefined

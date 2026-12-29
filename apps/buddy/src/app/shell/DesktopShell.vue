@@ -30,6 +30,7 @@ const startupVisible = computed(() => !hasBeenReady.value && route.meta.requires
 const { pending: onboardingPending, iconGuideOpen, iconRestartPreview } = bindings.onboarding
 const onboardingVisible = computed(() => onboardingPending.value && hasBeenReady.value)
 const blocked = computed(() => startupVisible.value || onboardingVisible.value)
+const canRemind = computed(() => hasBeenReady.value && bindings.taskIndex.tasks.value.every(task => task.activity === 'idle'))
 const activeView = computed(() => bindings.pages.current.value)
 const navigation = computed(() => bindings.pages.navigation.value)
 const navigationLayout = bindings.navigationLayout
@@ -139,9 +140,12 @@ function showTasks() {
         />
       </Transition>
     </div>
-    <DesktopAppIconGuide v-if="hasBeenReady && !blocked && iconGuideOpen && bindings.featureDiscovery.initialized.value" :controller="bindings.onboarding" :language="language" />
+    <DesktopAppIconGuide
+      v-if="hasBeenReady && !blocked && iconGuideOpen && bindings.featureDiscovery.initialized.value"
+      :controller="bindings.onboarding" :language="language" :can-remind="canRemind && !bindings.featureDiscovery.opened.value && !bindings.featureDiscovery.active.value"
+    />
     <DesktopAppIconRestart v-model="iconRestartPreview" :language="language" :app-info="bindings.appInfo.value" />
-    <DesktopFeatureDiscovery v-if="!blocked && !iconGuideOpen && !iconRestartPreview" :controller="bindings.featureDiscovery" :language="language" :can-remind="hasBeenReady && bindings.taskIndex.tasks.value.every(task => task.activity === 'idle')" />
+    <DesktopFeatureDiscovery v-if="!blocked && !iconRestartPreview" :controller="bindings.featureDiscovery" :language="language" :can-remind="canRemind && !iconGuideOpen" />
   </div>
 </template>
 
