@@ -1,0 +1,30 @@
+<resources>
+    <string name="update_channel">App updates</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_auto">Check automatically</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_current">Lexora is up to date</string>
+    <string name="update_check_failed">Could not check for updates. Tap to retry.</string>
+    <string name="update_available">Update available</string>
+    <string name="update_version">%1$s → %2$s  ·  %3$s</string>
+    <string name="update_changelog">Full changelog</string>
+    <string name="update_now">Update now</string>
+    <string name="update_later">Remind me later</string>
+    <string name="update_skip">Skip this version</string>
+    <string name="update_downloading">Downloading update</string>
+    <string name="update_background">Keep downloading</string>
+    <string name="update_ready">Update ready to install</string>
+    <string name="update_install">Install now</string>
+    <string name="update_install_failed">Could not open the system installer. Please try again.</string>
+    <string name="update_download_error">Could not download the update. Check your connection and available storage, then retry.</string>
+    <string name="update_invalid">The update package could not be verified. Download it again.</string>
+    <string name="update_official_only">Only the official Lexora app can install this update.</string>
+    <string name="update_service_title">Service update recommended</string>
+    <string name="update_service_workbench">Connected, but this service cannot show the task overview or task lists. Update Lexora on your desktop.</string>
+    <string name="update_service_defaults">Connected, but this service cannot provide defaults for new tasks. Update Lexora on your desktop.</string>
+    <string name="update_continue">Continue</string>
+    <string name="update_service_help">How to update</string>
+    <string name="update_service_steps">Open Settings → About → Check for updates on your desktop. After updating, reconnect to the service.</string>
+    <string name="update_incompatible">Incompatible versions</string>
+    <string name="update_incompatible_help">This app and the service cannot connect. Check for updates on both devices, then scan a new code.</string>
+</resources>

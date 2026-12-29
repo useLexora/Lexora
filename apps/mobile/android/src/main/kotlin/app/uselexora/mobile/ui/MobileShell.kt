@@ -213,7 +213,19 @@ fun MobileShell(
     state.resourceMenu?.let { menu ->
         ResourceActionsSheet(menu, state.downloadRecords, onDownloadAction) { state.resourceMenu = null }
     }
-    if (state.pairingPhase != null) PairingStatusPanel(state, act)
+    val updates = appUpdates()
+    val idle = state.screen == MobileScreen.Workbench && !appearanceSettings && sheet == null && !state.servicesOpen &&
+        state.pairingPrompt == null && state.relayDeviceId == null && state.incomingMaterial == null && !state.importingMaterial
+    val upgrade = state.serviceUpgrade.takeIf { state.connected && (idle || state.pairingPhase == "ready") }
+    when {
+        state.pairingPhase != null && (state.pairingPhase != "ready" || upgrade == null) -> PairingStatusPanel(state, act)
+        updates.visible -> AppUpdateDialog(updates)
+        upgrade != null -> ServiceUpgradeDialog(upgrade, state.deviceLabel) {
+            state.serviceUpgrade = null
+            if (state.pairingPhase != null) act(MobileAction.ClosePairing)
+        }
+        idle && updates.pending && updates.preferences.automatic && LocalWindowInfo.current.isWindowFocused -> LaunchedEffect(updates) { updates.open() }
+    }
     if (state.membersOpen) TaskMembersPanel(state, avatarContext, onAction)
     if (state.executionPickerOpen) ConversationPermissionPicker(state, onAction)
     if (state.modelPickerOpen) ConversationModelPicker(state, onAction)

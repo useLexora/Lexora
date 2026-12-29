@@ -37,6 +37,7 @@ import android.widget.*
 import app.uselexora.mobile.R
 import app.uselexora.mobile.BuildConfig
 import app.uselexora.mobile.MobileApplication
+import app.uselexora.mobile.update.AppUpdateService
 import app.uselexora.mobile.notifications.NotificationSettings
 import app.uselexora.mobile.preview.PreviewPolicy
 import app.uselexora.mobile.preview.PreviewActivity
@@ -113,6 +114,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var schemas: ProtocolSchemas
     private lateinit var avatars: ReaderAvatars
     private lateinit var connection: MobileConnection
+    private val updates get() = (application as MobileApplication).updates
     private var pairingActive = false
     private lateinit var transfers: TransferStore
     private lateinit var files: MobileFiles
@@ -270,6 +272,7 @@ class MainActivity : ComponentActivity() {
             metadataChanged = ::refreshDevices,
             allowHandoff = { NotificationSettings(this).read().watchEnabled },
             released = {
+                ui.serviceUpgrade = null
                 if (foreground && !demo) WatchRuntime.display.reportForeground(WatchStatus.Offline())
                 taskFeed?.close(); taskFeed = null
                 resultReadKey = null; ui.resultRead = null
@@ -286,6 +289,7 @@ class MainActivity : ComponentActivity() {
                 if (partition != identity.partition) restoreNavigation(identity.partition)
                 partition = identity.partition; restoreInput(); refreshDevices(); refreshSpaces(); refreshPendingOperations()
                 if (ui.notice == MobileFailurePresentation.NETWORK_UNAVAILABLE_NOTICE || ui.notice == mobileText(R.string.error_not_connected)) ui.notice = ""
+                ui.serviceUpgrade = serviceUpgrade(this, identity.serviceId, authenticated::supports)
                 bindPrimary(); bindQuestions(); if (conversationTarget != null) loadBranches()
                 if (ui.screen == MobileScreen.Tasks) loadTaskPage()
                 startTaskFeed(authenticated, identity.partition)
@@ -2580,9 +2584,15 @@ class MainActivity : ComponentActivity() {
             } finally { onUi { if (partition == owner && scope == destination) restoreInput() } }
         }
     }
+    private fun openUpdateNotification(intent: Intent) {
+        if (intent.action != AppUpdateService.OPEN) return
+        intent.action = null
+        updates.openTransfer()
+    }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        openUpdateNotification(intent)
         receiveMaterial(intent)
         app.uselexora.mobile.notifications.NotificationTarget.read(intent)?.let { target ->
             pendingNotification = target
@@ -2728,6 +2738,7 @@ class MainActivity : ComponentActivity() {
                     else -> failure.connectionMessage()
                 }
                 if (ui.pairingPhase == null) ui.notice = message
+                else if (failure.code == "PROTOCOL_INCOMPATIBLE") ui.pairingPhase = "incompatible"
                 else if (origin != null && failure.code == "RELAY_LOGIN_REQUIRED") {
                     ui.pairingPhase = null
                     promptRelayPairing(value)
@@ -2778,6 +2789,10 @@ class MainActivity : ComponentActivity() {
         previewHold?.cancel()
         previewHold = null
         if (!session.foreground) session.start(!demo)
+        if (!demo) {
+            openUpdateNotification(intent)
+            updates.foreground()
+        }
     }
     override fun onResume() { super.onResume(); readerResumed = true }
     override fun onPause() { readerResumed = false; super.onPause() }

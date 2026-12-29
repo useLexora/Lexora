@@ -12,6 +12,7 @@ import app.uselexora.mobile.notifications.NotificationSettings
 import app.uselexora.mobile.preview.PreviewActivity
 import app.uselexora.mobile.protocol.ProtocolSchemas
 import app.uselexora.mobile.ui.MobileAppearance
+import app.uselexora.mobile.update.AppUpdates
 import app.uselexora.mobile.watch.MobileWatchService
 import app.uselexora.mobile.watch.WatchRuntime
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
 class MobileApplication : Application() {
+    internal val updates by lazy { AppUpdates(this) }
     internal val connection by lazy { MobileConnection(this, schemas(this), BuildConfig.VERSION_NAME) }
     internal val inForeground get() = startedActivities > 0
     private val handler = Handler(Looper.getMainLooper())
