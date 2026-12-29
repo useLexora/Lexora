@@ -13,7 +13,7 @@ it('updates an open password list when other pages start or stop autofill, keepi
   const notify = () => listeners.forEach(listener => listener())
   const api: BrowserPasswordsApi = {
     list: async () => accounts,
-    settings: async () => ({ configured: true, enabled: true, authorized: [...active] }),
+    settings: async () => ({ enabled: true, authorized: [...active] }),
     onAutofillChanged(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)

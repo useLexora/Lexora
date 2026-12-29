@@ -1,7 +1,5 @@
 import type { SshPasswordAccess } from '../../../platform/ssh/sshHosts'
 import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
-import type { SshManagementError, SshProtection } from '../../../shared/spaces/sshPassword'
-import type { BrowserPasswords } from '../browser/BrowserPasswords'
 import type { CredentialVault } from '../secrets/CredentialVault'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -12,16 +10,14 @@ import { credentialFileName } from '../secrets/credentialFile'
 export class SshPasswords implements SshPasswordAccess {
   readonly helper: string
   readonly #vault: Pick<CredentialVault, 'read' | 'write' | 'delete' | 'safeStorageAvailable'>
-  readonly #manager: BrowserPasswords | undefined
   readonly #root: string
   readonly #sessions = new Map<string, string>()
   readonly #blocked = new Set<string>()
   readonly #revisions = new Map<string, symbol>()
 
-  constructor(home: string, helper: string, vault: Pick<CredentialVault, 'read' | 'write' | 'delete' | 'safeStorageAvailable'>, manager?: BrowserPasswords) {
+  constructor(home: string, helper: string, vault: Pick<CredentialVault, 'read' | 'write' | 'delete' | 'safeStorageAvailable'>) {
     this.#root = join(home, 'secrets', 'ssh')
     this.#vault = vault
-    this.#manager = manager
     this.helper = helper
   }
 
@@ -41,18 +37,8 @@ export class SshPasswords implements SshPasswordAccess {
     }
   }
 
-  async configured() {
-    const state = await this.#manager?.manage({ action: 'settings' })
-    if (!state || typeof state !== 'object' || !('configured' in state))
-      throw new Error('SSH_VAULT_UNAVAILABLE')
-    return state.configured
-  }
-
-  async authorize(protection: SshProtection, allowCreate: boolean): Promise<SshManagementError | undefined> {
-    const result = await this.#manager?.authorizeSsh(protection.passphrase, allowCreate && protection.create).catch(() => 'unavailable')
-    if (result === 'ok')
-      return
-    return result === 'locked' || result === 'invalid' ? result : 'unavailable'
+  get canSave() {
+    return this.#vault.safeStorageAvailable?.() !== false
   }
 
   async has(id: string) {
@@ -70,7 +56,7 @@ export class SshPasswords implements SshPasswordAccess {
       return true
     if (!await this.has(id))
       return false
-    if (this.#vault.safeStorageAvailable?.() === false)
+    if (!this.canSave)
       throw new Error('SSH_VAULT_UNAVAILABLE')
     return true
   }

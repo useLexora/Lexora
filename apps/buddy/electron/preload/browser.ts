@@ -17,7 +17,7 @@ function createPasswordsApi(): BrowserPasswordsApi {
     settings: () => passwords({ action: 'settings' }),
     onAutofillChanged: listener => subscribe<void>(DESKTOP_IPC_CHANNELS.browserAutofillChanged, listener),
     change: passwords,
-    reveal: (id, passphrase) => passwords({ action: 'reveal', id, passphrase }),
+    reveal: id => passwords({ action: 'reveal', id }),
     respond: reply => passwords({ action: 'respond', reply }),
   }
 }

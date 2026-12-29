@@ -1,7 +1,6 @@
 import type { SshHostStore } from '../../../platform/ssh/sshHosts'
 import type { SshLogin } from '../../../platform/ssh/sshPassword'
 import type { SshHostUpdate, SshImportDecision, SshImportProgress, SshImportResult, SshWorkspace } from '../../../shared/spaces/linuxWorkspace'
-import type { SshManagementError } from '../../../shared/spaces/sshPassword'
 import type { SshPasswords } from './SshPasswords'
 import { randomUUID } from 'node:crypto'
 import { posix } from 'node:path'
@@ -12,13 +11,12 @@ import { manualCredentialId, sshCredentialId } from '../../../platform/ssh/sshHo
 import { scanHostKey, sshFingerprint } from '../../../platform/ssh/sshPassword'
 import { probeSshWorkspace } from '../../../platform/ssh/sshTransport'
 import { openSshAliasSchema } from '../../../shared/spaces/linuxWorkspace'
-import { manualSshSchema, sshPasswordSchema, sshProtectionSchema } from '../../../shared/spaces/sshPassword'
+import { manualSshSchema, sshPasswordSchema } from '../../../shared/spaces/sshPassword'
 
 const sourceSchema = z.union([openSshAliasSchema, manualSshSchema.extend({ remember: z.boolean() })])
 const decisionSchema = z.union([
   z.literal('install'),
   z.object({ action: z.literal('trust'), password: sshPasswordSchema }).strict(),
-  z.object({ action: z.literal('protect'), protection: sshProtectionSchema }).strict(),
 ])
 
 export function sshImportJob(id: string, shutdown: AbortSignal, notify: (state: SshImportProgress) => void) {
@@ -30,7 +28,7 @@ export function sshImportJob(id: string, shutdown: AbortSignal, notify: (state: 
     signal.throwIfAborted()
     notify(state)
   }
-  async function ask<T extends 'install' | 'trust' | 'protect'>(action: T, message: SshImportProgress) {
+  async function ask<T extends 'install' | 'trust'>(action: T, message: SshImportProgress) {
     type Answer = T extends 'install' ? 'install' : Extract<SshImportDecision, { action: T }>
     const result = Promise.withResolvers<Answer>()
     const abort = () => result.reject(signal.reason)
@@ -100,16 +98,6 @@ export function sshImportJob(id: string, shutdown: AbortSignal, notify: (state: 
     await inspectLinuxDirectory(workspace, '', null, runtime.bootstrap, signal)
     if (!login)
       await hosts.requireConfigured(alias)
-    if (remember) {
-      const configured = await passwords.configured().catch(() => undefined)
-      if (configured === undefined)
-        return { status: 'failed', reason: 'unavailable' }
-      let failure: SshManagementError | undefined
-      do {
-        const { protection } = await ask('protect', { stage: 'protect', configured, failure })
-        failure = await passwords.authorize(protection, !configured)
-      } while (failure)
-    }
     progress({ stage: 'saving' })
     saving = true
     const target = ready.release.target

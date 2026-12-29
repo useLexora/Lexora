@@ -65,7 +65,7 @@ export function useSshImport(added: (alias: string) => void, close: () => void) 
       canceling.value = true
     }
     else {
-      stage.value = { stage: decision === 'install' ? 'installing' : decision.action === 'trust' ? 'connecting' : 'saving' }
+      stage.value = { stage: decision === 'install' ? 'installing' : 'connecting' }
     }
     try {
       await api.decideImport(id, decision)

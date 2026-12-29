@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { SshHostOption } from '@buddy-shared/spaces/linuxWorkspace'
-import type { ManualSshHost, SshProtection } from '@buddy-shared/spaces/sshPassword'
+import type { ManualSshHost } from '@buddy-shared/spaces/sshPassword'
 import type { SshHostsState } from '../../state/useSshHosts'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { sshAddress } from '@buddy-shared/spaces/sshPassword'
@@ -17,7 +17,6 @@ import { sshError } from '../../state/useSshHosts'
 import { useSshImport } from '../../state/useSshImport'
 import ConnectionOpenSshPicker from './ConnectionOpenSshPicker.vue'
 import SshManualForm from './SshManualForm.vue'
-import SshProtectionFields from './SshProtectionFields.vue'
 
 const props = defineProps<{ language: BuddyLocale, state: SshHostsState, copy?: ManualSshHost }>()
 const emit = defineEmits<{ close: [], added: [host: SshHostOption] }>()
@@ -37,7 +36,6 @@ const source = shallowRef(0)
 const triedImport = shallowRef(false)
 const selected = shallowRef<SshHostOption>()
 const form = useTemplateRef('manualForm')
-const protection = shallowRef<SshProtection>()
 const title = computed(() => {
   if (stage.value?.stage === 'trust')
     return t('connectionSsh.trust')
@@ -84,9 +82,6 @@ function submit() {
   }
   else if (stage.value.stage === 'confirm') {
     void decide('install')
-  }
-  else if (stage.value.stage === 'protect' && protection.value) {
-    void decide({ action: 'protect', protection: protection.value })
   }
 }
 </script>
@@ -140,6 +135,9 @@ function submit() {
             <span class="text-muted">{{ stage.type }}</span>
             <code class="select-text break-all text-[13px] font-mono">{{ stage.fingerprint }}</code>
           </div>
+          <p v-if="form?.remember" class="m-0 text-muted">
+            {{ t('connectionSsh.saveHint') }}
+          </p>
         </template>
         <template v-else-if="stage.stage === 'confirm'">
           <strong>{{ t('desktop.ssh.confirmInstall') }}</strong>
@@ -154,13 +152,6 @@ function submit() {
               {{ stage.location }}
             </dd>
           </dl>
-        </template>
-        <template v-else-if="stage.stage === 'protect'">
-          <span class="text-muted">{{ t('connectionSsh.protect') }}</span>
-          <SshProtectionFields v-model="protection" :language="language" :configured="stage.configured" />
-          <p v-if="stage.failure" role="alert" class="m-0 text-danger">
-            {{ t(sshError(stage.failure)) }}
-          </p>
         </template>
         <div v-else role="status" class="flex items-center gap-2 text-muted">
           <NSpin :size="16" /> {{ t(stage.stage === 'scan' ? 'connectionSsh.scan' : `desktop.ssh.${stage.stage}`) }}
@@ -184,9 +175,6 @@ function submit() {
         </NButton>
         <NButton v-else-if="stage.stage === 'confirm'" type="primary" :disabled="canceling" @click="submit">
           {{ t('desktop.ssh.install') }}
-        </NButton>
-        <NButton v-else-if="stage.stage === 'protect'" attr-type="submit" type="primary" :disabled="!protection || canceling">
-          {{ t('connectionSsh.addAndSave') }}
         </NButton>
       </footer>
     </form>

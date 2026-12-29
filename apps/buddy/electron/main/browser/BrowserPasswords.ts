@@ -2,8 +2,7 @@ import type { BrowserPrivateReply } from '../../../shared/browser/browserInterac
 import type { PasswordChange, PasswordChangeResult, PasswordCommand, PasswordReply, SavedAccount } from '../../../shared/browser/browserPasswords'
 import type { CredentialVault } from '../secrets/CredentialVault'
 import type { BrowserHost } from './BrowserHost'
-import { Buffer } from 'node:buffer'
-import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { matchesBrowserPrivateReply } from '../../../shared/browser/browserInteraction'
 import { passwordOriginSchema, savedAccountSchema } from '../../../shared/browser/browserPasswords'
@@ -14,21 +13,10 @@ const dataSchema = z.object({
   lock: z.object({ salt: z.hex().length(32), hash: z.hex().length(64) }).strict().optional(),
   accounts: z.array(savedAccountSchema.extend({ profileId: z.uuid().optional(), password: z.string().min(1).max(4096) })),
   never: z.array(z.object({ profileId: z.uuid().optional(), origin: passwordOriginSchema }).strict()).optional(),
-}).strict().refine(data => data.lock || !data.accounts.length)
+}).strict().transform(({ lock: _legacyLock, ...data }) => data)
 type Data = z.infer<typeof dataSchema>
 type Save = Extract<PasswordChange, { action: 'save' }>
 type Target = Pick<SavedAccount, 'origin'>
-
-function derive(passphrase: string, salt: string) {
-  return new Promise<Buffer>((resolve, reject) => {
-    scrypt(passphrase, salt, 32, { N: 32768, maxmem: 64 * 1024 * 1024 }, (error, key) => error ? reject(error) : resolve(key))
-  })
-}
-
-async function createLock(passphrase: string) {
-  const salt = randomBytes(16).toString('hex')
-  return { salt, hash: (await derive(passphrase, salt)).toString('hex') }
-}
 
 function matches(a: Data['accounts'][number], b: Target) {
   return a.origin === b.origin && !a.profileId
@@ -39,8 +27,6 @@ export class BrowserPasswords {
   readonly #grants = new Map<string, Set<() => void>>()
   readonly #onAutofillChanged?: () => void
   #queue = Promise.resolve()
-  #attempts = 0
-  #blockedUntil = 0
 
   constructor(vault: Pick<CredentialVault, 'read' | 'write'>, onAutofillChanged?: () => void) {
     this.#vault = vault
@@ -124,22 +110,6 @@ export class BrowserPasswords {
     this.#grants.get(id)?.forEach(revoke => revoke())
   }
 
-  authorizeSsh(passphrase: string, create: boolean) {
-    const next = this.#queue.then(async (): Promise<PasswordChangeResult> => {
-      if (passphrase.length < 8 || passphrase.length > 256)
-        return 'invalid'
-      const data = await this.#read()
-      if (data.lock)
-        return this.#authenticate(data, passphrase)
-      if (!create)
-        return 'invalid'
-      data.lock = await createLock(passphrase)
-      return this.#write(data)
-    })
-    this.#queue = next.then(() => {}, () => {})
-    return next
-  }
-
   async #read(): Promise<Data> {
     const value = await this.#vault.read('browser', 'accounts')
     return value === null ? { version: 1, enabled: true, accounts: [] } : dataSchema.parse(value)
@@ -150,36 +120,15 @@ export class BrowserPasswords {
     return 'ok'
   }
 
-  async #authenticate(data: Data, passphrase: string): Promise<PasswordChangeResult> {
-    if (Date.now() < this.#blockedUntil)
-      return 'locked'
-    if (!data.lock || !timingSafeEqual(await derive(passphrase, data.lock.salt), Buffer.from(data.lock.hash, 'hex'))) {
-      if (++this.#attempts >= 5) {
-        this.#blockedUntil = Date.now() + 30_000
-        this.#attempts = 0
-        return 'locked'
-      }
-      return 'invalid'
-    }
-    this.#attempts = 0
-    return 'ok'
-  }
-
-  async #save(data: Data, input: Save): Promise<PasswordChangeResult> {
+  #save(data: Data, input: Save): PasswordChangeResult {
     const account = data.accounts.find(entry => entry.id === input.id)
     if (input.id && (!account || !matches(account, input)))
       return 'expired'
     if (data.accounts.some(entry => entry !== account && matches(entry, input) && entry.username === input.username))
       return 'duplicate'
-    if (data.lock) {
-      const auth = await this.#authenticate(data, input.passphrase)
-      if (auth !== 'ok')
-        return auth
-    }
-    else {
-      data.lock = await createLock(input.passphrase)
-    }
-    const { origin, username, password } = input
+    const { origin, username, password = account?.password } = input
+    if (!password)
+      return 'expired'
     if (account) {
       this.#revoke(account.id)
       Object.assign(account, { username, password })
@@ -201,35 +150,26 @@ export class BrowserPasswords {
         return data.accounts.filter(account => !account.profileId && (!input.origin || input.origin === account.origin))
           .map(({ id, username, origin }) => ({ id, username, origin }))
       case 'settings':
-        return { enabled: data.enabled, configured: !!data.lock, ...(this.#grants.size && { authorized: [...this.#grants.keys()] }) }
+        return { enabled: data.enabled, ...(this.#grants.size && { authorized: [...this.#grants.keys()] }) }
       case 'enable':
         data.enabled = input.enabled
         break
       case 'save': {
-        const result = await this.#save(data, input)
+        const result = this.#save(data, input)
         if (result !== 'ok')
           return result
         break
       }
       case 'reveal': {
-        const result = await this.#authenticate(data, input.passphrase)
-        if (result !== 'ok')
-          return { result }
         const account = data.accounts.find(item => !item.profileId && item.id === input.id)
-        return account ? { result, password: account.password } : { result: 'expired' }
+        return account ? { result: 'ok', password: account.password } : { result: 'expired' }
       }
-      case 'remove':
-      case 'rotate': {
-        const auth = await this.#authenticate(data, input.passphrase)
-        if (auth !== 'ok')
-          return auth
-        if (input.action === 'rotate') {
-          data.lock = await createLock(input.next)
-        }
-        else {
-          this.#revoke(input.id)
-          data.accounts = data.accounts.filter(account => account.profileId || account.id !== input.id)
-        }
+      case 'remove': {
+        const index = data.accounts.findIndex(item => !item.profileId && item.id === input.id)
+        if (index === -1)
+          return 'expired'
+        this.#revoke(input.id)
+        data.accounts.splice(index, 1)
         break
       }
     }
@@ -246,7 +186,7 @@ export class BrowserPasswords {
     }
     if (!data.enabled)
       return 'expired'
-    const result = await this.#save(data, { ...input, ...target, action: 'save' })
+    const result = this.#save(data, { ...input, ...target, action: 'save' })
     if (result !== 'ok')
       return result
     if (!await accept(input.password))

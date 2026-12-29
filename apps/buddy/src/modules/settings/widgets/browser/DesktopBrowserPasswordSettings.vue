@@ -16,7 +16,7 @@ const route = useRoute()
 const router = useRouter()
 const message = useMessage()
 const open = shallowRef(false)
-const edit = shallowRef<{ mode: 'edit' | 'add' | 'remove' | 'rotate', account?: SavedAccount }>()
+const edit = shallowRef<{ mode: 'edit' | 'add' | 'remove', account?: SavedAccount }>()
 const busy = shallowRef(false)
 const loading = shallowRef(false)
 const query = shallowRef('')
@@ -109,7 +109,7 @@ async function update(change: { action: 'enable', enabled: boolean } | { action:
       </template>
     </DesktopSettingsGroup>
     <NModal v-if="open" show preset="card" :title="t('desktop.browser.pwSaved')" :style="{ width: 'min(560px, calc(100vw - 32px))' }" :mask-closable="!busy" :close-on-esc="!busy" :closable="!busy" @update:show="show => !show && !busy && close()">
-      <DesktopPasswordEditor v-if="edit && settings" v-model:busy="busy" :mode="edit.mode" :account="edit.account" :origin="passwordOriginSchema.safeParse(query).data" :configured="settings.configured" :api="api" :language="language" @close="edit = undefined" @changed="edit = undefined; refresh++" />
+      <DesktopPasswordEditor v-if="edit && settings" v-model:busy="busy" :mode="edit.mode" :account="edit.account" :origin="passwordOriginSchema.safeParse(query).data" :api="api" :language="language" @close="edit = undefined" @changed="edit = undefined; refresh++" />
       <div v-else class="grid min-w-0 gap-3 text-[0.82rem]">
         <NInput v-model:value="query" clearable :placeholder="t('desktop.browser.pwSearch')" :input-props="{ 'aria-label': t('desktop.browser.pwSearch') }" />
         <p v-if="!settings" role="status">
@@ -140,9 +140,6 @@ async function update(change: { action: 'enable', enabled: boolean } | { action:
             </div>
           </NScrollbar>
           <div class="flex flex-wrap justify-end gap-2">
-            <NButton v-if="settings.configured" @click="edit = { mode: 'rotate' }">
-              {{ t('desktop.browser.pwChange') }}
-            </NButton>
             <NButton type="primary" data-testid="browser-password-add" @click="edit = { mode: 'add' }">
               {{ t('desktop.browser.pwAdd') }}
             </NButton>

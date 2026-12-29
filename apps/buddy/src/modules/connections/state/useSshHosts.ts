@@ -1,18 +1,15 @@
 import type { SshConnectionError, SshHost, SshHostChange, SshHostOption } from '@buddy-shared/spaces/linuxWorkspace'
-import type { SshManagementError, SshPasswordChange, SshProtection } from '@buddy-shared/spaces/sshPassword'
+import type { SshManagementError, SshPasswordChange } from '@buddy-shared/spaces/sshPassword'
 import type { SshTestResult } from '../model/connectionNodes'
 import type { BuddyI18nKey } from '@/i18n/buddyI18n'
 import { shallowReactive, shallowRef } from 'vue'
 import { z } from 'zod'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { setSshHostNames } from '@/platform/desktop/sshHostNames'
-import { passwordError } from '@/shared/ui/browser/passwordActions'
 
 export function sshError(reason: SshConnectionError | SshManagementError): BuddyI18nKey {
   switch (reason) {
-    case 'invalid':
-    case 'locked': return passwordError(reason)
-    case 'unavailable': return 'desktop.browser.pwUnavailable'
+    case 'unavailable': return 'connectionSsh.storageUnavailable'
     case 'saveFailed': return 'desktop.ssh.saveFailed'
     case 'unconfirmed':
     case 'invalidInput':
@@ -174,9 +171,9 @@ export function useSshHosts() {
     }
   }
 
-  function update(host: SshHost, action: SshHostChange['action'], protection?: SshProtection) {
+  function update(host: SshHost, action: SshHostChange['action']) {
     const change = { alias: host.alias, action }
-    return save(change, () => api.updateHost(change, protection))
+    return save(change, () => api.updateHost(change))
   }
 
   function change(input: SshPasswordChange) {

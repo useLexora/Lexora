@@ -13,7 +13,7 @@ import { BrowserPasswords } from '../BrowserPasswords'
 import { createFixture } from './browserHostFixture'
 
 const origin = 'https://example.test'
-const input = { action: 'save', origin, username: 'tester', password: 'test-only-value', passphrase: 'test-only-passphrase' } as const
+const input = { action: 'save', origin, username: 'tester', password: 'test-only-value' } as const
 const request = { sessionId: randomUUID(), requestId: randomUUID() }
 
 async function setup(available = true, onAutofillChanged?: () => void) {
@@ -57,7 +57,28 @@ describe('browser passwords', () => {
     host.dispose()
   })
 
-  it('serializes changes, scopes accounts and requires authentication for every disclosure and mutation', async () => {
+  it('keeps legacy accounts, preferences and exclusions on the first write without the obsolete lock', async () => {
+    const { host, passwords, vault } = await setup()
+    const id = randomUUID()
+    const account = { id, origin, username: input.username, password: input.password }
+    const legacy = {
+      version: 1,
+      enabled: false,
+      accounts: [account],
+      never: [{ origin: 'https://other.test' }],
+      lock: { salt: '0'.repeat(32), hash: '1'.repeat(64) },
+    }
+    await vault.write('browser', 'accounts', legacy)
+    expect(await passwords.manage({ action: 'settings' })).toMatchObject({ enabled: false })
+    expect(await passwords.privateAccounts(origin)).toEqual([{ id, username: input.username }])
+    expect(await passwords.passwordForAccount(origin, id)).toBe(input.password)
+    expect(await vault.read('browser', 'accounts')).toEqual(legacy)
+    expect(await passwords.manage({ action: 'enable', enabled: true })).toBe('ok')
+    expect(await vault.read('browser', 'accounts')).toEqual({ version: 1, enabled: true, accounts: [account], never: legacy.never })
+    host.dispose()
+  })
+
+  it('serializes changes, lists metadata only and preserves the secret on a username-only edit', async () => {
     const { host, passwords, vault } = await setup()
     expect(await Promise.all([passwords.execute(host, input), passwords.execute(host, { ...input, username: 'other' })])).toEqual(['ok', 'ok'])
     const manager = new BrowserPasswords(vault)
@@ -66,19 +87,21 @@ describe('browser passwords', () => {
     const id = list[0]!.id
     expect(list[0]).toEqual({ origin, username: 'tester', id })
     expect(await manager.manage({ action: 'list', origin: 'https://other.test' })).toEqual([])
-    const wrong = 'wrong-passphrase'
-    expect(await manager.manage({ action: 'reveal', id, passphrase: wrong })).toEqual({ result: 'invalid' })
-    expect(await manager.manage({ ...input, id, username: 'edited', passphrase: wrong })).toBe('invalid')
-    expect(await manager.manage({ action: 'remove', id, passphrase: wrong })).toBe('invalid')
+    const rename = { action: 'save', id, origin, username: 'edited' } as const
+    expect(passwordCommandSchema.safeParse({ ...rename, id: undefined }).success).toBe(false)
+    expect(await manager.manage({ ...rename, origin: 'https://other.test' })).toBe('expired')
+    expect(await manager.manage({ ...rename, username: 'other' })).toBe('duplicate')
+    expect(await manager.manage(rename)).toBe('ok')
+    expect(await manager.accountForOrigin(origin, id)).toEqual({ username: 'edited', password: input.password })
     expect(await manager.manage({ ...input, id, password: 'updated' })).toBe('ok')
-    expect(await manager.manage({ action: 'reveal', id, passphrase: input.passphrase })).toEqual({ result: 'ok', password: 'updated' })
+    expect(await manager.manage({ action: 'reveal', id })).toEqual({ result: 'ok', password: 'updated' })
     const fills: string[] = []
     const accept = (password: string) => !!fills.push(password)
     const use = { ...request, choice: 'use', id } as const
     expect(await manager.respond({ origin: `${origin}.other` }, use, accept)).toBe('expired')
     expect(await manager.respond({ origin }, use, accept)).toBe('ok')
     expect(fills).toEqual(['updated'])
-    expect(await manager.manage({ action: 'remove', id, passphrase: input.passphrase })).toBe('ok')
+    expect(await manager.manage({ action: 'remove', id })).toBe('ok')
     expect(await manager.respond({ origin }, use, accept)).toBe('expired')
     host.dispose()
   })
@@ -105,7 +128,7 @@ describe('browser passwords', () => {
     }
     expect(messages.slice(1).every(message => !JSON.stringify(message).includes(account!.id))).toBe(true)
     const deleted = new BrowserPasswordPrompt(interaction, async () => {
-      await passwords.manage({ action: 'remove', id: account!.id, passphrase: input.passphrase })
+      await passwords.manage({ action: 'remove', id: account!.id })
       return { kind: 'account', id: account!.id }
     })
     expect(await deleted.wait(() => {}, passwords)).toBeNull()
@@ -224,7 +247,7 @@ describe('browser passwords', () => {
     const other = { ...data.accounts[0], profileId: randomUUID() }
     await vault.write('browser', 'accounts', { ...data, accounts: [other], never: [{ origin }] })
     expect(await passwords.manage({ action: 'list' })).toEqual([])
-    expect(await passwords.manage({ action: 'reveal', id, passphrase: input.passphrase })).toEqual({ result: 'expired' })
+    expect(await passwords.manage({ action: 'reveal', id })).toEqual({ result: 'expired' })
     expect(await passwords.respond({ origin }, { ...request, choice: 'use', id }, () => true)).toBe('expired')
     expect(await passwords.manage(input)).toBe('ok')
     expect(await vault.read('browser', 'accounts')).toMatchObject({ accounts: [other, { username: input.username }] })
@@ -234,7 +257,7 @@ describe('browser passwords', () => {
   it('does not save rejected or stale requests or save when disabled', async () => {
     const { host, vault } = await setup()
     const manager = new BrowserPasswords(vault)
-    const save = { ...request, choice: 'save', username: input.username, password: input.password, passphrase: input.passphrase } as const
+    const save = { ...request, choice: 'save', username: input.username, password: input.password } as const
     expect(await manager.respond({ origin }, save, () => false)).toBe('expired')
     expect(await manager.manage({ action: 'list' })).toEqual([])
     expect(await manager.respond({ origin }, save, () => true)).toBe('ok')

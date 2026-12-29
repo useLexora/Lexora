@@ -406,8 +406,15 @@ export function registerBrowserDesktopIpc(
     if (event.senderFrame !== event.sender.mainFrame || !result.success)
       throw new Error('BROWSER_PASSWORD_UNAVAILABLE')
     try {
-      if (passwords)
-        return await passwords.execute(host, result.data)
+      if (passwords) {
+        if (result.data.action !== 'reveal')
+          return await passwords.execute(host, result.data)
+        const focused = () => event.sender.isFocused() && event.sender.focusedFrame === event.senderFrame
+        if (!focused())
+          return { result: 'expired' }
+        const reply = await passwords.execute(host, result.data)
+        return focused() ? reply : { result: 'expired' }
+      }
       if (result.data.action !== 'respond' || result.data.reply.choice !== 'input')
         throw new Error('BROWSER_PASSWORD_UNAVAILABLE')
       const { sessionId, requestId, reply } = result.data.reply

@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import type { DesktopBrowserApi, DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { BrowserCertificateInteraction } from '@buddy-shared/browser/browserInteraction'
-import type { BrowserPasswordSettings, PasswordReply, SavedAccount } from '@buddy-shared/browser/browserPasswords'
+import type { PasswordReply, SavedAccount } from '@buddy-shared/browser/browserPasswords'
 import type { InputInst } from 'naive-ui'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { NButton, NCheckbox, NInput, NScrollbar, useMessage } from 'naive-ui'
-import { computed, onBeforeUnmount, onMounted, shallowRef, useId, useTemplateRef } from 'vue'
+import { NButton, NCheckbox, NInput, useMessage } from 'naive-ui'
+import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, useId, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useTaskEnvironment } from '@/modules/tasks/taskContext'
 import { passwordError, passwordInputProps } from '@/shared/ui/browser/passwordActions'
+import DesktopBrowserAccountPicker from './DesktopBrowserAccountPicker.vue'
 import { browserPasswordTitle } from './useBrowserPasswordPanels'
 
 const props = defineProps<{
@@ -22,6 +23,8 @@ const props = defineProps<{
 const api = props.api ?? useTaskEnvironment().browser
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
+const panel = useTemplateRef('panel')
+const usernameInput = useTemplateRef<InputInst>('usernameInput')
 const input = useTemplateRef<InputInst>('input')
 const confirmButton = useTemplateRef<InstanceType<typeof NButton>>('confirmButton')
 const inputId = useId()
@@ -43,18 +46,19 @@ const inputProps = computed(() => ({
 }))
 const hasPassword = shallowRef(false)
 const action = shallowRef<'submit' | 'cancel' | 'closed'>()
-const settings = shallowRef<BrowserPasswordSettings>()
+const canList = !otp.value && !props.privateMode && !props.certificate && props.request.origin.startsWith('https:') && !!api.passwords
+const view = shallowRef<'loading' | 'accounts' | 'manual'>(canList ? 'loading' : 'manual')
 const accounts = shallowRef<SavedAccount[]>([])
+const canSave = shallowRef(false)
 const username = shallowRef('')
-const passphrase = shallowRef('')
-const confirm = shallowRef('')
 const save = shallowRef(false)
-const reuse = shallowRef(false)
 const existing = computed(() => accounts.value.find(item => item.username === username.value.trim()))
-const canSave = computed(() => !otp.value && settings.value?.enabled)
-const canReuse = computed(() => login.value && props.request.allowReuse && accounts.value.length > 0)
-const ready = computed(() => hasPassword.value && (!login.value || !!username.value.trim()) && (!save.value
-  || (!!username.value.trim() && passphrase.value.length >= 8 && (settings.value?.configured || passphrase.value === confirm.value))))
+const switchLabel = computed(() => {
+  if (view.value === 'manual')
+    return t('desktop.context.browserAuthBack')
+  return t(login.value ? 'desktop.context.browserAuthOtherAccount' : 'desktop.context.browserAuthManualPassword')
+})
+const ready = computed(() => hasPassword.value && (!(login.value || save.value) || !!username.value.trim()))
 const submitLabel = computed(() => {
   if (!save.value)
     return t(props.request.submit ? 'desktop.context.browserAuthSubmit' : 'desktop.context.browserPasswordSubmit')
@@ -68,26 +72,36 @@ const intent = computed(() => ({
   ...(props.request.submit ? { submit: true } : {}),
 }))
 onMounted(async () => {
-  if (otp.value || props.privateMode || props.certificate || !props.request.origin.startsWith('https:') || !api.passwords)
+  if (!canList)
     return
   try {
     const [preferences, entries] = await Promise.all([
       api.passwords.settings(),
       api.passwords.list(props.request.origin),
     ])
-    if (input.value) {
-      settings.value = preferences
-      accounts.value = entries.slice(0, 100)
-    }
+    if (!panel.value)
+      return
+    canSave.value = preferences.enabled
+    accounts.value = entries.slice(0, 100)
+    view.value = accounts.value.length ? 'accounts' : 'manual'
   }
   catch {
-    settings.value = undefined
+    view.value = 'manual'
   }
 })
 
-function useSaved(id: string) {
-  const grant = canReuse.value && reuse.value ? { reuse: true } : {}
-  return submitPrivate({ ...target.value, ...intent.value, ...grant, choice: 'use', id })
+function switchView() {
+  if (view.value === 'manual') {
+    clearInput()
+    view.value = 'accounts'
+    return
+  }
+  view.value = 'manual'
+  void nextTick(() => (usernameInput.value ?? input.value)?.focus())
+}
+
+function useSaved(id: string, reuse: boolean) {
+  return submitPrivate({ ...target.value, ...intent.value, choice: 'use', id, ...(reuse && { reuse }) })
 }
 
 async function submitPrivate(reply: PasswordReply) {
@@ -96,7 +110,7 @@ async function submitPrivate(reply: PasswordReply) {
   action.value = 'submit'
   try {
     const result = await api.passwords.respond(reply)
-    if (!input.value)
+    if (!panel.value)
       return
     if (result !== 'ok')
       message.warning(t(passwordError(result)))
@@ -109,7 +123,7 @@ async function submitPrivate(reply: PasswordReply) {
     }
   }
   catch {
-    if (!input.value)
+    if (!panel.value)
       return
     action.value = undefined
     message.error(t('desktop.browser.pwError'))
@@ -117,46 +131,47 @@ async function submitPrivate(reply: PasswordReply) {
 }
 
 function clearInput() {
-  username.value = passphrase.value = confirm.value = ''
-  hasPassword.value = reuse.value = false
+  username.value = ''
+  hasPassword.value = save.value = false
   if (input.value?.inputElRef)
     input.value.inputElRef.value = ''
   input.value?.clear()
 }
 onBeforeUnmount(clearInput)
 
-async function respond(choice: 'submit' | 'cancel') {
-  const field = input.value?.inputElRef
-  if (!field || action.value || (choice === 'submit' && (!field.value || !ready.value)))
+function submitManual() {
+  const password = input.value?.inputElRef?.value
+  if (!password || !ready.value || action.value)
     return
-  if (choice === 'submit') {
-    const password = field.value
-    if (canSave.value && save.value)
-      return submitPrivate({ ...target.value, ...intent.value, choice: 'save', username: username.value, password, passphrase: passphrase.value, id: existing.value?.id })
-    if (login.value || otp.value || props.request.submit) {
-      const submit = !!props.request.submit
-      const reply = login.value
-        ? { kind: 'login' as const, username: username.value.trim(), password, submit }
-        : otp.value ? { kind: 'otp' as const, code: password, submit } : { kind: 'password' as const, password, submit }
-      return submitPrivate({ ...target.value, choice: 'input', reply })
-    }
-  }
-  action.value = choice
-  const password = choice === 'submit' ? field.value : null
+  if (canSave.value && save.value)
+    return submitPrivate({ ...target.value, ...intent.value, choice: 'save', username: username.value, password, id: existing.value?.id })
+  const submit = !!props.request.submit
+  if (!login.value && !otp.value && !submit)
+    return respond(password)
+  const reply = login.value
+    ? { kind: 'login' as const, username: username.value.trim(), password, submit }
+    : otp.value ? { kind: 'otp' as const, code: password, submit } : { kind: 'password' as const, password, submit }
+  return submitPrivate({ ...target.value, choice: 'input', reply })
+}
+
+async function respond(password: string | null) {
+  if (action.value)
+    return
+  action.value = password === null ? 'cancel' : 'submit'
   clearInput()
   try {
     const accepted = await api.respondToPassword(props.sessionId, props.request.id, password)
-    if (!input.value)
+    if (!panel.value)
       return
     action.value = 'closed'
     if (!accepted)
       message.warning(t('desktop.context.browserPasswordExpired'))
   }
   catch {
-    if (!input.value)
+    if (!panel.value)
       return
     action.value = undefined
-    message.error(t(choice === 'cancel' ? 'desktop.context.browserPasswordCancelFailed' : 'desktop.context.browserPasswordFailed'))
+    message.error(t(password === null ? 'desktop.context.browserPasswordCancelFailed' : 'desktop.context.browserPasswordFailed'))
   }
 }
 
@@ -178,67 +193,57 @@ function handleKeydown(event: KeyboardEvent) {
     confirmButton.value?.$el.focus()
     return
   }
-  void respond(event.key === 'Escape' ? 'cancel' : 'submit')
+  if (event.key === 'Escape')
+    void respond(null)
+  else
+    void submitManual()
 }
 </script>
 
 <template>
   <div
-    v-if="action !== 'closed'"
-    class="desktop-browser-password-request grid w-full min-w-0 flex-none gap-1 text-fg text-[0.75rem] leading-normal px-3 pt-1 pb-3"
+    v-if="action !== 'closed'" ref="panel"
+    class="desktop-browser-password-request grid w-full min-w-0 flex-none gap-1.5 text-fg text-[0.75rem] leading-normal px-3 pt-1 pb-3"
     data-testid="browser-password-request"
-    role="group" :aria-labelledby="`${inputId}-label`" :aria-busy="!!action"
+    role="group" :aria-labelledby="`${inputId}-label`" :aria-describedby="`${inputId}-hint`" :aria-busy="!!action || view === 'loading'"
     @keydown.exact="handleKeydown" @paste="handlePaste"
   >
-    <label :id="`${inputId}-label`" :for="inputId" class="min-w-0 font-600">
-      <span class="sr-only">{{ t(browserPasswordTitle(request.mode)) }} · </span>
-      {{ t('desktop.context.browserPasswordFor') }}
+    <div :id="`${inputId}-label`" class="min-w-0 font-600">
+      <span class="sr-only">{{ t(browserPasswordTitle(request.mode)) }} · {{ t('desktop.context.browserPasswordFor') }}</span>
       <bdi dir="ltr" class="font-mono [overflow-wrap:anywhere]">{{ request.origin }}</bdi>
-    </label>
+    </div>
     <span :id="`${inputId}-hint`" class="text-muted">
       {{ t(request.submit ? 'desktop.context.browserAuthSubmitHint' : 'desktop.context.browserPasswordHint') }}
       <span v-if="certificate" class="font-600 text-warning">{{ t('desktop.context.browserPasswordCertificate') }} <bdi dir="ltr" class="font-mono [overflow-wrap:anywhere]">{{ certificate.error }} · SHA-256 {{ certificate.fingerprint }}</bdi></span>
       <span v-else-if="request.origin.startsWith('http:')" class="font-600 text-warning">{{ t('desktop.context.browserPasswordHttp') }}</span>
     </span>
-    <div v-if="accounts.length" class="grid min-w-0 gap-1.5 border-b border-b-solid border-border py-2 mb-1">
-      <span>{{ t(login ? 'desktop.context.browserAuthUseLogin' : 'desktop.browser.pwSelect') }}</span>
-      <NCheckbox v-if="canReuse" v-model:checked="reuse" :disabled="!!action" size="small" data-testid="browser-password-reuse">
-        {{ t(request.submit ? 'desktop.context.browserAuthReuseSubmit' : 'desktop.context.browserAuthReuse') }}
+    <span v-if="view === 'loading'" role="status" class="text-muted">{{ t('common.loading') }}</span>
+    <DesktopBrowserAccountPicker
+      v-else-if="view === 'accounts'" :accounts="accounts" :language="language" :busy="!!action"
+      :submit="request.submit" :allow-reuse="login && request.allowReuse" @select="useSaved"
+    />
+    <template v-else>
+      <NInput
+        v-if="login || save" ref="usernameInput" v-model:value="username" size="small" :disabled="!!action" :maxlength="320" :placeholder="t('desktop.browser.pwUser')"
+        :input-props="usernameProps"
+      />
+      <NInput
+        ref="input" type="password" show-password-on="click" size="small" class="min-w-0" :placeholder="inputLabel"
+        :input-props="inputProps" :disabled="!!action"
+        @update:value="hasPassword = !!$event"
+      />
+      <NCheckbox v-if="canSave" v-model:checked="save" :disabled="!!action" size="small" data-testid="browser-password-save">
+        {{ t(existing ? 'desktop.browser.pwUpdate' : 'desktop.browser.pwSave') }}
       </NCheckbox>
-      <span v-if="canReuse && reuse" class="text-muted">{{ t('desktop.context.browserAuthReuseHint') }}</span>
-      <NScrollbar style="max-height: 8rem" content-class="flex flex-wrap gap-1.5">
-        <NButton v-for="item in accounts" :key="item.id" :disabled="!!action" size="small" class="max-w-full !h-auto min-h-7 py-1" data-testid="browser-password-use" @click="useSaved(item.id)">
-          <span class="whitespace-normal break-all">
-            <bdi>{{ item.username }}</bdi>
-            <span v-if="request.submit"> · {{ t('desktop.context.browserAuthSubmit') }}</span>
-          </span>
-        </NButton>
-      </NScrollbar>
-    </div>
-    <NInput
-      v-if="login || save" v-model:value="username" size="small" :disabled="!!action" :maxlength="320" :placeholder="t('desktop.browser.pwUser')"
-      :input-props="usernameProps"
-    />
-    <NInput
-      ref="input" type="password" show-password-on="click" size="small" class="min-w-0" :placeholder="inputLabel"
-      :input-props="inputProps" :disabled="!!action"
-      @update:value="hasPassword = !!$event"
-    />
-    <NCheckbox v-if="canSave" v-model:checked="save" :disabled="!!action" size="small">
-      {{ t(existing ? 'desktop.browser.pwUpdate' : 'desktop.browser.pwSave') }}
-    </NCheckbox>
-    <template v-if="canSave && save">
-      <div class="flex flex-wrap gap-2">
-        <NInput v-model:value="passphrase" type="password" class="min-w-0 flex-[1_1_10rem]" size="small" :disabled="!!action" :maxlength="256" :placeholder="t(settings?.configured ? 'desktop.browser.pwLock' : 'desktop.browser.pwCreateLock')" :input-props="{ ...passwordInputProps, 'aria-label': t('desktop.browser.pwLock') }" />
-        <NInput v-if="!settings?.configured" v-model:value="confirm" type="password" class="min-w-0 flex-[1_1_9rem]" size="small" :maxlength="256" :disabled="!!action" :placeholder="t('desktop.browser.pwConfirm')" :input-props="{ ...passwordInputProps, 'aria-label': t('desktop.browser.pwConfirm') }" />
-      </div>
-      <span v-if="!settings?.configured" class="text-muted">{{ t(confirm && passphrase !== confirm ? 'desktop.browser.pwMismatch' : 'desktop.browser.pwLockHint') }}</span>
     </template>
-    <div class="flex flex-wrap justify-end gap-2 mt-1">
-      <NButton size="small" data-testid="browser-password-cancel" :disabled="!!action" :loading="action === 'cancel'" @click="respond('cancel')">
+    <div class="flex flex-wrap items-center justify-end gap-2">
+      <NButton v-if="accounts.length" size="small" text type="primary" class="mr-auto" data-testid="browser-password-switch" :disabled="!!action" @click="switchView">
+        {{ switchLabel }}
+      </NButton>
+      <NButton size="small" data-testid="browser-password-cancel" :disabled="!!action" :loading="action === 'cancel'" @click="respond(null)">
         {{ t('common.cancel') }}
       </NButton>
-      <NButton ref="confirmButton" size="small" type="primary" data-testid="browser-password-submit" :disabled="!!action || !ready" :loading="action === 'submit'" @click="respond('submit')">
+      <NButton v-if="view === 'manual'" ref="confirmButton" size="small" type="primary" data-testid="browser-password-submit" :disabled="!!action || !ready" :loading="action === 'submit'" @click="submitManual">
         {{ submitLabel }}
       </NButton>
     </div>

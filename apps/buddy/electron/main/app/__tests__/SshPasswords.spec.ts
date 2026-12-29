@@ -8,8 +8,6 @@ import { BrowserPasswords } from '../../browser/BrowserPasswords'
 import { createCredentialVault } from '../../secrets/CredentialVault'
 import { SshPasswords } from '../SshPasswords'
 
-const passphrase = 'test-only-passphrase'
-const protection = { create: false, passphrase }
 const id = randomBytes(32).toString('hex')
 
 async function fixture(available = true) {
@@ -28,35 +26,26 @@ async function fixture(available = true) {
     },
   })
   const browser = new BrowserPasswords(vault)
-  const passwords = new SshPasswords(home, 'helper', vault, browser)
+  const passwords = new SshPasswords(home, 'helper', vault)
   return { home, browser, passwords, vault }
 }
 
-it('shares password-manager verification and lockout without exposing SSH credentials as browser accounts', async () => {
+it('persists encrypted SSH credentials independently of the browser vault', async () => {
   const { passwords, browser, vault, home } = await fixture()
-  expect(await passwords.configured()).toBe(false)
-  expect(await passwords.authorize(protection, false)).toBe('invalid')
-  expect(await passwords.authorize({ ...protection, create: true }, true)).toBeUndefined()
-  expect(await passwords.configured()).toBe(true)
   const secret = randomUUID()
   await passwords.save(id, secret, true)
   const root = join(home, 'secrets', 'ssh')
   const [file] = await readdir(root)
   expect(await readFile(join(root, file!), 'utf8')).not.toContain(secret)
   expect(await browser.manage({ action: 'list' })).toEqual([])
-  const reopened = new SshPasswords(home, 'helper', vault, browser)
+  expect(await vault.read('browser', 'accounts')).toBeNull()
+  const reopened = new SshPasswords(home, 'helper', vault)
   expect(await reopened.available(id)).toBe(true)
   expect(await reopened.read(id)).toBe(secret)
-  expect(await browser.manage({ action: 'rotate', passphrase, next: 'new-fixture-passphrase' })).toBe('ok')
-  for (let attempt = 0; attempt < 4; attempt++)
-    expect(await reopened.authorize(protection, false)).toBe('invalid')
-  expect(await browser.manage({ action: 'rotate', passphrase, next: 'other-passphrase' })).toBe('locked')
-  expect(await reopened.authorize({ create: false, passphrase: 'new-fixture-passphrase' }, false)).toBe('locked')
 })
 
 it('keeps a session-only password usable without a secure backend and never falls back to plain text', async () => {
   const { passwords, vault, home } = await fixture(false)
-  expect(await passwords.authorize({ ...protection, create: true }, true)).toBe('unavailable')
   await expect(passwords.save(id, 'secret', true)).rejects.toThrow()
   await passwords.save(id, 'secret', false)
   expect(await passwords.read(id)).toBe('secret')

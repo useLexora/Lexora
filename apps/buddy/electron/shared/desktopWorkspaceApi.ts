@@ -1,6 +1,6 @@
 import type { WorkspaceRuntimeCache, WorkspaceRuntimeCacheAction, WorkspaceRuntimeCacheResult, WslDistribution, WslPreparationResult } from '../../shared/releases/workspaceRuntime'
 import type { SshBrowseResult, SshConnectionError, SshHost, SshHostChange, SshHostOption, SshImportDecision, SshImportProgress, SshImportResult, SshImportSource, SshWorkspace, WslBrowseResult, WslConnectionError, WslWorkspace } from '../../shared/spaces/linuxWorkspace'
-import type { SshManagementError, SshPasswordChange, SshProtection } from '../../shared/spaces/sshPassword'
+import type { SshManagementError, SshPasswordChange } from '../../shared/spaces/sshPassword'
 import type { RuntimeAccessRequest, RuntimeAccessResult } from '../../shared/spaces/workspaceRuntimeAccess'
 
 export interface DesktopSshApi {
@@ -8,9 +8,8 @@ export interface DesktopSshApi {
   candidates: () => Promise<SshHostOption[]>
   importHost: (source: SshImportSource, id: string, progress: (state: SshImportProgress) => void) => Promise<SshImportResult>
   decideImport: (id: string, decision: SshImportDecision) => Promise<void>
-  passwordConfigured: () => Promise<boolean>
   passwordChange: (change: SshPasswordChange) => Promise<SshManagementError | SshConnectionError | null>
-  updateHost: (change: SshHostChange, protection?: SshProtection) => Promise<SshManagementError | null>
+  updateHost: (change: SshHostChange) => Promise<SshManagementError | null>
   test: (alias: string, password?: string) => Promise<SshConnectionError | null>
   browse: (input: { alias: string, binding?: string, path?: string, offset?: number, expected?: SshWorkspace }) => Promise<SshBrowseResult>
   checkBinding: (input: { expected: SshWorkspace, path: string }) => Promise<SshConnectionError | null>

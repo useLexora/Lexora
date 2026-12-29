@@ -1,6 +1,6 @@
 import type { WorkspaceRuntimeTarget, WslPreparationError } from '../releases/workspaceRuntime.ts'
 import type { RuntimeRequestContract } from '../runtime/apiContract.ts'
-import type { ManualSshHost, SshManagementError, SshProtection } from './sshPassword.ts'
+import type { ManualSshHost, SshManagementError } from './sshPassword.ts'
 import { z } from 'zod'
 import { releaseVersionSchema } from '../releases/version.ts'
 import { workspaceRuntimeTargets } from '../releases/workspaceRuntime.ts'
@@ -72,12 +72,11 @@ export interface SshHost extends SshHostOption {
 }
 
 export type SshImportSource = string | (ManualSshHost & { remember: boolean })
-export type SshImportDecision = 'install' | 'cancel' | { action: 'trust', password: string } | { action: 'protect', protection: SshProtection }
+export type SshImportDecision = 'install' | 'cancel' | { action: 'trust', password: string }
 
 export type SshImportProgress
   = | { stage: 'confirm', user: string, version: string, target: WorkspaceRuntimeTarget, size: number, location: string }
     | { stage: 'trust', type: string, fingerprint: string }
-    | { stage: 'protect', configured: boolean, failure?: SshManagementError }
     | { stage: 'checking' | 'verifying' | 'saving' | 'connecting' }
 
 export type SshImportResult

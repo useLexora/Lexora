@@ -55,7 +55,6 @@ export const DESKTOP_IPC_CHANNELS = {
   sshImportDecision: 'lexora:app:ssh:import-decision',
   sshUpdateHost: 'lexora:app:ssh:update-host',
   sshPasswordChange: 'lexora:app:ssh:password-change',
-  sshPasswordConfigured: 'lexora:app:ssh:password-configured',
   sshTest: 'lexora:app:ssh:test',
   sshBrowse: 'lexora:app:ssh:browse',
   sshCheckBinding: 'lexora:app:ssh:check-binding',
