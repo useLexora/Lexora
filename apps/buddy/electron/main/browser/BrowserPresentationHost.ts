@@ -3,9 +3,11 @@ import type { DesktopBrowserGuestDescriptor, DesktopBrowserMovePresentationInput
 import type { BrowserFindInput, BrowserFindResult, BrowserPageCommand } from '../../../shared/browser/browserPageTools'
 import type { DetachedNavigation } from './DetachedBrowserWindow'
 import { randomUUID } from 'node:crypto'
+import process from 'node:process'
 import { BrowserWindow, Menu, View, WebContentsView } from 'electron'
 import { canDetachBrowserPage, canKeepBrowserPageDetached } from '../../../shared/browser/browserDesktopApi'
 import { ContentOverlay } from '../ContentOverlay'
+import { supportsWindowPosition } from '../contentWindowPlacement'
 import { browserPagePreferences } from './BrowserSecurityPolicy'
 import { DetachedBrowserWindow } from './DetachedBrowserWindow'
 
@@ -18,6 +20,7 @@ interface OwnedPage {
   contents: WebContents
   view: WebContentsView
   clip: View
+  needsMappedCompositor: boolean
   parent: ElectronWindow | null
   presentation: PagePresentation | null
   revision: number
@@ -51,13 +54,17 @@ export class BrowserPresentationHost {
     if (this.#pages.has(descriptor.sessionId))
       throw new Error('Browser page already exists')
     this.#parking ??= new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
-    const view = new WebContentsView({ ...(webContents && { webContents }), webPreferences: browserPagePreferences(descriptor.partition) })
+    const needsMappedCompositor = !!descriptor.owner?.turn && !webContents && process.platform === 'linux' && !supportsWindowPosition()
+    const webPreferences = browserPagePreferences(descriptor.partition)
+    if (needsMappedCompositor)
+      webPreferences.focusOnNavigation = false
+    const view = new WebContentsView({ ...(webContents && { webContents }), webPreferences })
     const clip = new View()
     clip.addChildView(view)
     clip.setBounds({ x: 0, y: 0, width: 1280, height: 800 })
     view.setBounds({ x: 0, y: 0, width: 1280, height: 800 })
-    const page: OwnedPage = { sessionId: descriptor.sessionId, contents: view.webContents, view, clip, parent: null, presentation: null, revision: 0, generation: 0 }
-    this.#place(page, this.#parking)
+    const page: OwnedPage = { sessionId: descriptor.sessionId, contents: view.webContents, view, clip, needsMappedCompositor, parent: null, presentation: null, revision: 0, generation: 0 }
+    this.#park(page)
     this.#pages.set(page.sessionId, page)
     page.contents.once('destroyed', () => {
       if (this.#pages.get(page.sessionId) !== page)
@@ -114,6 +121,10 @@ export class BrowserPresentationHost {
       return
     this.detachWindow()
     this.#window = window
+    for (const page of this.#pages.values()) {
+      if (page.parent === this.#parking)
+        this.#park(page)
+    }
     const contents = window.webContents
     const invalidate = () => this.#revoke()
     const rendererGone = () => {
@@ -258,7 +269,7 @@ export class BrowserPresentationHost {
     const page = this.#pages.get(sessionId)
     if (page) {
       this.#unbindContext(page)
-      this.#place(page, this.#parking)
+      this.#park(page)
       if (this.#releaseDetached(page))
         this.#options?.locationsChanged()
     }
@@ -297,7 +308,7 @@ export class BrowserPresentationHost {
     else
       this.#unbindContext(page)
     if (!input.visible && !input.occluded) {
-      this.#place(page, this.#parking)
+      this.#park(page)
       this.#setSurface(input.sessionId, false)
       return Promise.resolve(null)
     }
@@ -325,7 +336,7 @@ export class BrowserPresentationHost {
     if (!page || page.presentation?.kind === 'detached')
       return
     this.#unbindContext(page)
-    this.#place(page, this.#parking)
+    this.#park(page)
     this.#setSurface(sessionId, false)
   }
 
@@ -373,6 +384,16 @@ export class BrowserPresentationHost {
     } }
   }
 
+  #park(page: OwnedPage) {
+    // Unmapped Wayland windows stop receiving compositor frames, even without throttling.
+    if (page.needsMappedCompositor && this.#window && !this.#window.isDestroyed()) {
+      page.clip.setBounds({ x: 0, y: 0, width: 0, height: 0 })
+      this.#place(page, this.#window, false)
+      return
+    }
+    this.#place(page, this.#parking)
+  }
+
   #visibleWindow(page: OwnedPage): ElectronWindow | null {
     const { parent } = page
     return parent && parent !== this.#parking && !parent.isDestroyed() && page.clip.getVisible() ? parent : null
@@ -412,19 +433,19 @@ export class BrowserPresentationHost {
   #returnDetached(page: OwnedPage): void {
     if (page.presentation?.kind !== 'detached')
       return
-    this.#place(page, this.#parking)
+    this.#park(page)
     this.#releaseDetached(page)
     this.#setSurface(page.sessionId, false)
     this.#options?.locationsChanged()
   }
 
   detachWindow(): void {
+    this.#window = null
     this.#revoke()
     for (const page of this.#pages.values())
       this.#returnDetached(page)
     this.#unbind?.()
     this.#unbind = null
-    this.#window = null
   }
 
   dispose(): void {

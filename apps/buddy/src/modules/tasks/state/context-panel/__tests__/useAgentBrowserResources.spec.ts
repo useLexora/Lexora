@@ -5,6 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { effectScope, nextTick, shallowRef } from 'vue'
 import { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog'
 import { browserTabId } from '../../../model/context-panel/taskContextPanel'
+import { useBrowserTabOverview } from '../useBrowserTabOverview'
 import { useTaskResourcePanel } from '../useTaskResourcePanel'
 import { contextPanelFixture } from './contextPanelFixture'
 
@@ -35,6 +36,14 @@ function tabId(runId: string, conversationId = 'task') {
   return browserTabId(conversationId, browserAgentTabId(runId))
 }
 
+function backgroundState(sessionId = 'worker', conversationId = 'task'): DesktopBrowserState {
+  return {
+    ...agentState('run', sessionId, conversationId),
+    owner: { runId: 'run', buddyId: 'agent', tabId: 't0123456789ab', turn: { generation: 1, branchId: 'branch' } },
+    background: true,
+  }
+}
+
 function fixture(mode: 'task' | 'space' | 'independent' = 'task') {
   const activeConversationId = shallowRef<string | null>('task')
   const f = contextPanelFixture({
@@ -45,6 +54,7 @@ function fixture(mode: 'task' | 'space' | 'independent' = 'task') {
   const sessions = new Map<string, DesktopBrowserState>()
   let stateListener: (state: DesktopBrowserState) => void = () => {}
   let guestListener = () => {}
+  let detachedClose!: Parameters<PanelOptions['browser']['onDetachedPageClosed']>[0]
   const browser: PanelOptions['browser'] = {
     onStateChanged: (listener) => {
       stateListener = listener
@@ -54,17 +64,29 @@ function fixture(mode: 'task' | 'space' | 'independent' = 'task') {
       guestListener = listener
       return () => guestListener = () => {}
     },
-    listGuests: async () => [...sessions.values()].map(state => ({ sessionId: state.sessionId, partition: 'test', owner: state.owner, conversationId: state.conversationId ?? undefined })),
+    listGuests: async () => [...sessions.values()].map(state => ({ sessionId: state.sessionId, pageId: state.pageId, partition: 'test', owner: state.owner, conversationId: state.conversationId ?? undefined })),
     listDetachedSessions: async () => [],
     onChildTabOpened: () => () => {},
-    onDetachedPageClosed: () => () => {},
+    onDetachedPageClosed: (listener) => {
+      detachedClose = listener
+      return () => detachedClose = () => {}
+    },
     chooseHtml: async () => null,
     setManualTabTask: async () => {},
     ensureSession: async (conversationId, key) => {
-      const state = [...sessions.values()].find(state => state.conversationId === conversationId && state.owner && browserAgentTabId(state.owner.runId) === key)
+      const state = [...sessions.values()].find(state => state.conversationId === conversationId && state.owner && browserAgentTabId(state.owner.runId, state.owner.tabId) === key)
       if (!state)
         throw new Error('BROWSER_SESSION_NOT_FOUND')
       return state
+    },
+    revealAgentPage: async ({ sessionId, pageId }) => {
+      const state = sessions.get(sessionId)
+      if (!state?.owner || state.pageId !== pageId)
+        throw new Error('BROWSER_TAB_GONE')
+      const { background: _, ...next } = state
+      sessions.set(sessionId, next)
+      stateListener(next)
+      return next
     },
     close: async (sessionId) => {
       sessions.delete(sessionId)
@@ -80,15 +102,27 @@ function fixture(mode: 'task' | 'space' | 'independent' = 'task') {
     guestCatalog,
     ...f.options,
     browser,
+    browserTabTasks: {
+      title: id => `Task ${id}`,
+      loadTitles: async () => new Map(),
+      revealTask: async (id) => { activeConversationId.value = id },
+      revealDraft: async () => false,
+    },
     autoCollapse: shallowRef(false),
     linkOpening: shallowRef('in-app'),
     files: { resolve: async () => { throw new Error('Unexpected file') } },
     openFile: async () => { throw new Error('Unexpected file') },
   }
-  const panel = f.scope.run(() => useTaskResourcePanel(panelOptions))!
+  function mount(scope = effectScope()) {
+    onTestFinished(() => scope.stop())
+    const panel = scope.run(() => useTaskResourcePanel(panelOptions))!
+    const overview = scope.run(() => useBrowserTabOverview(panel, { presentations: null }, key => key))!
+    return { panel, overview }
+  }
   return {
     ...f,
-    panel,
+    ...mount(f.scope),
+    mount,
     panelOptions,
     browser,
     sessions,
@@ -98,11 +132,147 @@ function fixture(mode: 'task' | 'space' | 'independent' = 'task') {
       stateListener(state)
     },
     lateState: (state: DesktopBrowserState) => stateListener(state),
+    lateClose: (state: DesktopBrowserState) => detachedClose(state),
     guestsChanged: () => guestListener(),
   }
 }
 
 describe('agent browser resources', () => {
+  it.each(['task', 'space', 'independent'] as const)('keeps background pages out of the %s tab strip until the user locates the original page', async (mode) => {
+    const f = fixture(mode)
+    const state = backgroundState('worker', 'other')
+    f.publish(state)
+    await vi.waitFor(() => expect(f.overview.tabs.value).toHaveLength(1))
+    expect(f.panel.allTabs.value).toEqual([])
+    expect(f.panel.tabs.value).toEqual([])
+    expect(f.panel.activeTab.value).toBeNull()
+    expect(f.panel.isOpen.value).toBe(false)
+    expect(f.operations).toEqual([])
+    expect(f.panel.snapshot()).toEqual({ tabs: [], selections: [] })
+    const [entry] = f.overview.tabs.value
+    expect(entry).toMatchObject({ sessionId: 'worker', owner: 'Task other', active: false, canClose: false, working: true })
+    f.panel.openView('document', 'Report')
+    f.publish({ ...state, title: 'Updated in background' })
+    expect(f.panel.allTabs.value.map(tab => tab.id)).toEqual(['document'])
+    expect(f.panel.activeTab.value?.id).toBe('document')
+    expect(f.overview.tabs.value[0]?.title).toBe('Updated in background')
+    expect(await f.overview.locate(entry!)).toBe(true)
+    expect(f.activeConversationId.value).toBe(mode === 'task' ? 'other' : 'task')
+    expect(f.panel.isOpen.value).toBe(true)
+    expect(f.panel.activeTab.value?.id).toBe(entry!.id)
+    expect(f.panel.activeBrowserState.value).toMatchObject({ sessionId: state.sessionId, pageId: state.pageId, title: 'Updated in background', controller: 'agent', controlEpoch: 1 })
+    expect(f.panel.activeBrowserState.value?.background).toBeUndefined()
+    expect(f.overview.tabs.value).toHaveLength(1)
+    expect(f.overview.tabs.value[0]?.active).toBe(true)
+    f.lateState(state)
+    expect(f.panel.activeBrowserState.value?.title).toBe('Updated in background')
+    expect(f.sessions.size).toBe(1)
+  })
+
+  it('rediscovers both background and handed-off pages on remount and promotes only the requested page', async () => {
+    const f = fixture()
+    const hidden = backgroundState()
+    const visible = { ...agentState('shown'), controller: 'human' as const, workState: 'user_controlled' as const }
+    f.publish(hidden)
+    f.publish(visible)
+    await vi.waitFor(() => expect(f.overview.tabs.value).toHaveLength(2))
+    f.scope.stop()
+    const { panel, overview } = f.mount()
+    await vi.waitFor(() => expect(overview.tabs.value).toHaveLength(2))
+    expect(panel.allTabs.value.map(tab => tab.id)).toEqual([tabId('shown')])
+    expect(panel.activeTab.value).toBeNull()
+    expect(panel.isOpen.value).toBe(false)
+    const entry = overview.tabs.value.find(item => item.sessionId === hidden.sessionId)!
+    f.browser.revealAgentPage = async () => {
+      const { background: _, ...next } = hidden
+      f.sessions.set(next.sessionId, next)
+      return next
+    }
+    expect(await overview.locate(entry)).toBe(true)
+    expect(panel.activeBrowserState.value?.pageId).toBe(hidden.pageId)
+    panel.selectTab(tabId('shown'))
+    expect(panel.activeBrowserState.value).toEqual(visible)
+    panel.selectTab(entry.id)
+    expect(panel.activeBrowserState.value?.sessionId).toBe(hidden.sessionId)
+    expect(panel.tabs.value).toHaveLength(2)
+  })
+
+  it('handles explicit presentation, guest replacement with an error, and retry on the same session', async () => {
+    const f = fixture()
+    const state = backgroundState()
+    f.publish(state)
+    await vi.waitFor(() => expect(f.overview.tabs.value).toHaveLength(1))
+    const original = f.overview.tabs.value[0]!
+    const { background: _, ...shown } = state
+    f.publish(shown)
+    const source = { conversationId: 'task', runId: 'run', tabId: shown.owner!.tabId }
+    await f.host.execute({ action: 'open', target: { kind: 'browser', source } }, 'harness')
+    await vi.waitFor(() => expect(f.panel.activeBrowserState.value).toEqual(shown))
+    expect(f.panel.isOpen.value).toBe(true)
+    const failure: DesktopBrowserState = { ...shown, pageId: 'replacement', status: 'error', error: { code: 'BROWSER_PAGE_CRASHED', message: 'Page crashed' } }
+    f.publish(failure)
+    f.lateClose(shown)
+    f.guestsChanged()
+    await vi.waitFor(() => expect(f.panel.activeBrowserState.value).toEqual(failure))
+    expect(await f.overview.locate(original)).toBe(false)
+    const retry: DesktopBrowserState = { ...failure, status: 'loading', error: null }
+    f.publish(retry)
+    f.lateClose(shown)
+    f.lateState(shown)
+    await f.panelOptions.guestCatalog.refresh()
+    await nextTick()
+    expect(f.panel.activeBrowserState.value).toEqual(retry)
+    expect(f.panel.tabs.value.map(tab => tab.id)).toEqual([original.id])
+  })
+
+  it('does not resurrect a destroyed background page through a late reveal, state or descriptor lookup', async () => {
+    const f = fixture()
+    const state = backgroundState()
+    const { background: _, ...shown } = state
+    f.publish(state)
+    await vi.waitFor(() => expect(f.overview.tabs.value).toHaveLength(1))
+    const pending = deferred<DesktopBrowserState>()
+    f.browser.revealAgentPage = () => pending.promise
+    const locating = f.overview.locate(f.overview.tabs.value[0]!)
+    f.sessions.delete(state.sessionId)
+    f.guestsChanged()
+    await vi.waitFor(() => expect(f.panel.browserStates.value).toEqual({}))
+    pending.resolve(shown)
+    expect(await locating).toBe(false)
+    f.lateState(shown)
+    f.lateState(state)
+    f.publish(agentState('still-live'))
+    await vi.waitFor(() => expect(f.overview.tabs.value.map(tab => tab.sessionId)).toEqual(['still-live']))
+    expect(f.panel.allTabs.value.map(tab => tab.id)).toEqual([tabId('still-live')])
+    expect(f.panel.activeTab.value).toBeNull()
+    expect(f.panel.isOpen.value).toBe(false)
+  })
+
+  it('does not navigate back or take focus if the task changes while revealing a live page', async () => {
+    const f = fixture('space')
+    const state = backgroundState()
+    f.publish(state)
+    await vi.waitFor(() => expect(f.overview.tabs.value).toHaveLength(1))
+    const pending = deferred<void>()
+    const reveal = f.browser.revealAgentPage
+    f.browser.revealAgentPage = async (page) => {
+      await pending.promise
+      return reveal(page)
+    }
+    const locating = f.overview.locate(f.overview.tabs.value[0]!)
+    f.activeConversationId.value = 'other'
+    f.panel.openView('document', 'Report')
+    pending.resolve()
+    expect(await locating).toBe(false)
+    expect(f.activeConversationId.value).toBe('other')
+    expect(f.panel.activeTab.value?.id).toBe('document')
+    f.panel.discardConversation('task')
+    f.lateState(state)
+    f.guestsChanged()
+    f.publish(agentState('next', 'next', 'other'))
+    await vi.waitFor(() => expect(f.overview.tabs.value.map(tab => tab.sessionId)).toEqual(['next']))
+  })
+
   it('rediscovers live owner pages after remount without waiting for new state events', async () => {
     const f = fixture()
     const first = agentState('first')

@@ -91,6 +91,10 @@ export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
       listGuests: (): Promise<DesktopBrowserGuestDescriptor[]> => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserListGuests,
       ),
+      revealAgentPage: ({ sessionId, pageId }: DesktopBrowserPageIdentity): Promise<DesktopBrowserState> => ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.browserRevealAgentPage,
+        { sessionId, pageId },
+      ),
       navigate: (sessionId: string, url: string): Promise<DesktopBrowserState> => ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserNavigate,
         { sessionId, url },

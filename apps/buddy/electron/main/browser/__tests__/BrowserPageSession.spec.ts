@@ -101,6 +101,7 @@ class Guest extends EventEmitter {
   focus = vi.fn()
   insertText = vi.fn(async () => {})
   sendInputEvent = vi.fn()
+  executeJavaScriptInIsolatedWorld = vi.fn(async () => true)
   reload = vi.fn()
   stop = () => { this.stopped = true }
   capturePage = vi.fn(async () => ({ getSize: () => ({ width: 1, height: 1 }), toPNG: () => new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) }))
@@ -492,7 +493,7 @@ describe('browser page session cleanup', () => {
     expect(session.semanticDriver).toBeNull()
   })
 
-  it('disposes observation caches before a late screenshot can repopulate them', async () => {
+  function screenshotFixture() {
     const { guest, session } = fixture()
     guest.debugger.sendCommand.mockImplementation(async (method) => {
       if (method === 'Page.getFrameTree')
@@ -512,6 +513,28 @@ describe('browser page session cleanup', () => {
       title: 'Page',
       url: guest.url,
     }
+    return { guest, session, driver, input }
+  }
+
+  it('refuses capture and wheel dispatch without fresh frames, then reuses the same live page', async () => {
+    const { guest, session, driver, input } = screenshotFixture()
+    guest.executeJavaScriptInIsolatedWorld.mockResolvedValue(false)
+    const failed = await driver.observe(input)
+    expect(failed.screenshotIssue).toBe('capture-failed')
+    expect(failed.screenshot).toBeUndefined()
+    const dispatched: string[] = []
+    const scroll = { ...failed, action: { kind: 'scroll', direction: 'down', amount: 'page' } } as const
+    await expect(driver.executeAction(scroll, undefined, () => dispatched.push('scroll'))).rejects.toMatchObject({ code: 'BROWSER_PAGE_FAILED' })
+    expect(dispatched).toEqual([])
+    expect(guest.destroyed).toBe(false)
+    guest.executeJavaScriptInIsolatedWorld.mockResolvedValue(true)
+    expect((await driver.observe(input)).screenshot).toBeDefined()
+    session.releasePage()
+    await session.whenIdle()
+  })
+
+  it('disposes observation caches before a late screenshot can repopulate them', async () => {
+    const { guest, session, driver, input } = screenshotFixture()
     const initial = await driver.observe(input)
     expect(initial.screenshot).toBeDefined()
     driver.assertObservation(initial)

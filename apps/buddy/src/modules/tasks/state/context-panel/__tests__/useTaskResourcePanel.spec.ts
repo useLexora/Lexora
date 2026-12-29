@@ -38,6 +38,7 @@ function fixture(spaces: readonly LocalSpace[] = []) {
     onGuestsChanged: () => () => {},
     listGuests: async () => [],
     listDetachedSessions: async () => [],
+    revealAgentPage: async () => { throw new Error('Unexpected browser handoff') },
     chooseHtml: async () => null,
     setManualTabTask: async () => {},
     ensureSession: () => gate.promise,

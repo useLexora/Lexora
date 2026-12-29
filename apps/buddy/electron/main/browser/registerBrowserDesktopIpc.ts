@@ -21,6 +21,7 @@ import {
   browserNavigateInputSchema,
   browserOpenArtifactInputSchema,
   browserOpenFileInputSchema,
+  browserPageIdentitySchema,
   browserPasswordResponseSchema,
   browserPresentationInputSchema,
   browserReturnControlInputSchema,
@@ -301,6 +302,9 @@ export function registerBrowserDesktopIpc(
   })
   handle(DESKTOP_IPC_CHANNELS.browserListGuests, host => (
     desktopBrowserGuestDescriptorsSchema.parse(host.listGuests())
+  ))
+  handle(DESKTOP_IPC_CHANNELS.browserRevealAgentPage, (host, input) => (
+    desktopBrowserStateSchema.parse(host.revealAgentPage(browserPageIdentitySchema.parse(input)))
   ))
   handle(DESKTOP_IPC_CHANNELS.browserNavigate, async (host, input) => {
     const { sessionId, url } = browserNavigateInputSchema.parse(input)

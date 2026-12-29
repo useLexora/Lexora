@@ -1,4 +1,5 @@
 import type { DesktopBrowserState } from '../../../../shared/browser/browserDesktopApi'
+import process from 'node:process'
 import { BrowserWindow } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { BrowserPresentationHost } from '../BrowserPresentationHost'
@@ -86,7 +87,7 @@ vi.mock('electron', async () => {
       this.emit('closed')
     }
   }
-  return { BrowserWindow: Window, Menu: { buildFromTemplate: () => ({ popup() {} }) }, View, WebContentsView: class extends View {
+  return { app: { commandLine: { getSwitchValue: () => 'wayland' } }, BrowserWindow: Window, Menu: { buildFromTemplate: () => ({ popup() {} }) }, View, WebContentsView: class extends View {
     private readonly contents = new Contents()
     get webContents() { return this.contents.isDestroyed() ? undefined : this.contents }
   } }
@@ -122,6 +123,37 @@ function fixture() {
 }
 
 describe('browser presentation ownership', () => {
+  it.runIf(process.platform === 'linux')('parks Wayland agent pages in a hidden zero-area clip across presentation and window changes', async () => {
+    const { host, main, token } = fixture()
+    const owner = { runId: 'test', buddyId: 'fixture', tabId: 't000000000001', turn: { branchId: 'branch', generation: 1 } }
+    const page = host.createPage({ sessionId: 'session', partition: 'persist:isolated-fixture', owner })
+    const [clip] = main.contentView.children
+    const expectParked = () => {
+      expect(clip!.getVisible()).toBe(false)
+      expect(clip!.getBounds()).toMatchObject({ width: 0, height: 0 })
+      expect(clip!.children[0]).toMatchObject({ webContents: page })
+      const shortcuts: string[] = []
+      host.pageShortcut('session', 'find', () => shortcuts.push('find'))
+      expect(shortcuts).toEqual([])
+    }
+    expectParked()
+    expect(clip!.children[0]!.getBounds()).toMatchObject({ width: 1280, height: 800 })
+    await host.present(main, input(token))
+    expect(clip!.getVisible()).toBe(true)
+    expect(clip!.getBounds()).toMatchObject({ width: 375, height: 250 })
+    host.hide('session')
+    expectParked()
+    expect(clip!.children[0]!.getBounds()).toMatchObject({ width: 500, height: 375 })
+    host.detachWindow()
+    expect(main.contentView.children).toEqual([])
+    const next = new BrowserWindow()
+    host.bindWindow(next)
+    expect(next.contentView.children).toEqual([clip])
+    expectParked()
+    host.dispose()
+    expect(page.isDestroyed()).toBe(true)
+  })
+
   it('reparents to registered context windows only, uses their viewport, and rejects stale layouts', async () => {
     const { create, groups, host, main, surface, token } = fixture()
     const first = create('first')
