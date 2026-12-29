@@ -16,7 +16,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "axios": "^1.20.0",
+    "axios": "^1.23.0",
     "typescript": "catalog:",
     "vue-tsc": "^3.3.13"
   }
