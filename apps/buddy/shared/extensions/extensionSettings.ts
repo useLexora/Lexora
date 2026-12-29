@@ -2,6 +2,7 @@ import type { EventSnapshot } from '../events/eventTypes'
 import { z } from 'zod'
 import { OPERATING_SYSTEM } from '../platform/identifiers.ts'
 import { builtinSettingsModuleIds, publicSettingsGroups, relocatedSettingsModules } from '../settings/settingsCatalog.ts'
+import { workspaceProgramNameSchema } from '../spaces/workspaceProgram.ts'
 import { extensionConditionReferenceSchema } from './extensionConditions.ts'
 
 export const extensionSettingIdSchema = z.string().max(180).regex(/^[a-z][a-z0-9.-]+$/)
@@ -27,7 +28,7 @@ export const extensionSettingsGroups = publicSettingsGroups
 const itemBase = { enabledWhen: extensionConditionReferenceSchema.optional(), id: extensionSettingIdSchema, key: extensionSettingKeySchema, group: extensionSettingIdSchema, title: z.string().min(1).max(100), description: z.string().max(500).default(''), order: z.number().int().min(-1000).max(1000).default(0) }
 export const extensionSettingItemSchema = z.discriminatedUnion('type', [
   z.object({ ...itemBase, type: z.literal('boolean'), default: z.boolean() }).strict(),
-  z.object({ ...itemBase, type: z.literal('string'), default: z.string().max(8192) }).strict(),
+  z.object({ ...itemBase, type: z.literal('string'), default: z.string().max(8192), program: workspaceProgramNameSchema.optional() }).strict(),
   z.object({ ...itemBase, type: z.literal('number'), default: z.number().finite(), min: z.number().finite().optional(), max: z.number().finite().optional() }).strict(),
   z.object({ ...itemBase, type: z.literal('select'), default: z.string(), options: z.array(z.object({ label: z.string().min(1).max(100), value: z.string().max(200) }).strict()).min(1).max(64) }).strict(),
   z.object({ ...itemBase, type: z.literal('model'), default: extensionModelSelectionSchema.nullable().default(null) }).strict(),

@@ -212,6 +212,8 @@ export class DesktopIntegrations {
     this.#subscriptions.push(() => themes.dispose())
     await themes.initialize(runtime.config!.desktop.theme, nativeTheme.shouldUseDarkColors)
     const extensions = registerExtensionIpc({
+      programDefaults: { get git() { return runtime.config?.desktop.gitExecutable } },
+      workspaceProgram: async (input, signal) => spaceFilesRpc.workspaceProgram.response.parse(await service.request(spaceFilesRpc.workspaceProgram.method, input, { signal, timeoutMs: null })),
       documents: {
         commit: async (input, signal) => localDocumentRpc.commit.response.parse(await service.request(localDocumentRpc.commit.method, input, { signal, timeoutMs: null })),
         query: async input => localDocumentRpc.query.response.parse(await service.request(localDocumentRpc.query.method, input, { timeoutMs: null })),

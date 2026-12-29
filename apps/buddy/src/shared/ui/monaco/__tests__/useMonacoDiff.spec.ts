@@ -2,7 +2,7 @@
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, shallowRef } from 'vue'
-import { deferred } from '../../../../../../__tests__/deferred'
+import { deferred } from '../../../../../__tests__/deferred'
 import { useMonacoDiff } from '../useMonacoDiff'
 
 const integration = vi.hoisted(() => ({ load: vi.fn(), theme: vi.fn(), layout: vi.fn(() => () => {}) }))

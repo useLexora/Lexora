@@ -301,6 +301,41 @@ it('invalidates in-flight requests and old generation brokers on disable and cra
   ])
 })
 
+it('routes only declared programs from a bound launcher and aborts them when its session ends', async () => {
+  const started = deferred<AbortSignal>()
+  const viewType = 'tests.reader.local'
+  const extensionId = 'tests.reader'
+  const directory = { ...target, path: '' as const }
+  const operation = { kind: 'run', program: 'rg', args: ['--files'] }
+  const { service } = await fixture({
+    workspaceProgram: async (request, signal) => {
+      expect(request).toEqual({ target: directory, operation })
+      started.resolve(signal)
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      return { code: 0, stdout: 'example', stderr: '', binary: false, truncated: false }
+    },
+  }, manifest({
+    apiVersion: 5,
+    permissions: { programs: ['rg'] },
+    contributes: {
+      views: [{ id: viewType, entry: 'view.js', resource: 'none', title: 'Local' }],
+      launchers: [{ id: 'tests.reader.show', view: viewType, target: 'resource.menu', title: 'Show' }],
+    },
+  }))
+  const input = { extensionId, viewType, resource: null, state: {}, stateVersion: 1 }
+  const unbound = await service.openView({ ...input, viewId: randomUUID() })
+  await expect(service.viewRequest(unbound.id, unbound.generation, unbound.token, 'workspace.execute', operation)).rejects.toThrow('EXTENSION_METHOD_DENIED')
+  const view = await service.openView({ ...input, directory, viewId: randomUUID() })
+  const run = (params: unknown) => service.viewRequest(view.id, view.generation, view.token, 'workspace.execute', params)
+  await expect(run({ ...operation, program: 'git' })).rejects.toThrow('EXTENSION_METHOD_DENIED')
+  await expect(run({ ...operation, executable: '/tmp/rg' })).rejects.toThrow('EXTENSION_INVALID_ARGUMENT')
+  const pending = run(operation)
+  const signal = await started.promise
+  service.closeView(view.id, view.generation, view.token)
+  expect(signal.aborted).toBe(true)
+  await expect(pending).rejects.toThrow('EXTENSION_VIEW_EXPIRED')
+})
+
 it('binds every view to its token and resource, and acknowledges only persisted state', async () => {
   let failSave = false
   const { service, hosts, events } = await fixture({ workbench: async (event) => {

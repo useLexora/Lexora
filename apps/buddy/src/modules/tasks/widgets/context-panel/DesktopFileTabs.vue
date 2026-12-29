@@ -37,7 +37,7 @@ const tabs = computed(() => {
     const path = typeof item === 'string' ? item : item.path
     const group = typeof item === 'string' ? undefined : item.group
     const label = path.split('/').at(-1)!
-    const suffix = typeof item === 'string' ? '' : ` (${t(`desktop.files.${item.status ?? item.group}`)})`
+    const suffix = typeof item === 'string' ? '' : ` (${item.group === 'extension' ? item.label : t(`desktop.files.${item.status ?? item.group}`)})`
     return { key: documentKey(item), item, path, group, label, suffix, name: label + suffix }
   })
   const seen = new Set<string>()

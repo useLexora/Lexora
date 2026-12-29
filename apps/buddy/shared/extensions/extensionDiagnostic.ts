@@ -20,6 +20,7 @@ const methods = new Set([
   'agent.cancel',
   'agent.request',
   'bootstrap',
+  'workspace.execute',
   'window.styles.set',
   'window.styles.remove',
   'themes.request',

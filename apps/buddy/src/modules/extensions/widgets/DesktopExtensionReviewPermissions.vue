@@ -169,6 +169,15 @@ const resources = computed<ReviewResource[]>(() => {
       scope: english.value ? 'Send model inputs to these services; usage may incur costs. Credentials stay in Lexora.' : '将模型输入发送至这些服务，可能产生费用；凭据由 Lexora 保管。',
     },
     {
+      key: 'programs',
+      title: english.value ? 'Run local programs' : '运行本机程序',
+      icon: Settings20Regular,
+      operations: (p.programs ?? []).map(name => ({ key: name, label: name, permissions: [`programs:${name}`] })),
+      scope: english.value
+        ? 'Runs with your account permissions. Programs can read or change files outside this workspace and access credentials and the network.'
+        : '以当前账户权限运行，可读写工作区外的文件、访问凭据和网络。',
+    },
+    {
       key: 'shells',
       title: english.value ? 'Interpreters' : '命令解释器',
       icon: Settings20Regular,

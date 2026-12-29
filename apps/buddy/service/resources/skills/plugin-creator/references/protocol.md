@@ -72,6 +72,8 @@
 
 `executionScope` 省略时为 `desktop`，随桌面运行。旧 API 1–4 不会因声明 Agent 工具而获得后台寿命。
 
+在绑定本机目录的桌面视图运行用户授权的程序，使用 API 5、`executionScope: "desktop"` 和 [programs](programs.md)。该能力需要支持本机程序权限的宿主，已发布的 0.27.1 不支持。
+
 需要在桌面关闭后继续服务任务的插件，声明 `apiVersion: 5`、`executionScope: "service"` 和 `entry`。全部运行依赖也必须为 service 包。API 5 拒绝未知权限，service 包不能申请 `schedules`。升级为 service 会在安装审核中显示；仍使用隔离的浏览器模块入口，不提供 Node 或任意系统访问。
 
 service 的 `activate` 只注册能力、读取配置并初始化私有数据。模型、任务、网络等操作放在本次有效的工具或用户交互调用中，遵守其 signal；调用结束后，缓存的闭包和计时器不能继续使用权限。UI 贡献可选，窗口、选择器和选区操作在没有桌面时返回 `EXTENSION_DESKTOP_REQUIRED`。后端按使用关系启动，无任务或界面使用时停止，打开视图不会再次 activate。

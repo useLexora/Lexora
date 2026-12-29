@@ -22,7 +22,9 @@ async function choose(choice: CloseConfirmation['choices'][number]) {
 
 <template>
   <ContentWindowModal :overlay="prompt.entry?.overlay" show preset="dialog" type="warning" :title="prompt.title" @close="cancel" @mask-click="cancel" @esc="cancel">
-    {{ prompt.content }}
+    <div class="max-h-[50vh] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+      {{ prompt.content }}
+    </div>
     <template #action>
       <NButton size="small" @click="cancel">
         {{ prompt.cancel }}

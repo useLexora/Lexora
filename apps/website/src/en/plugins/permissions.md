@@ -21,6 +21,7 @@ Declare permissions in `extension.json`; users review them during installation. 
 | Request models during an invocation | `models: true` |
 | Provide a native inference backend | `inference: true` |
 | Inference GPU and service requests | `inferenceGpu: true`, separate `inferenceNetwork: ["https://api.example.com"]` |
+| Run a local program | API 5, `programs: ["git"]`; see [Local programs and workspaces](./views#local-programs-and-workspaces) |
 | Read bound statistics or context usage | `data: ["task.metrics", "context.usage"]`, selecting only needed sources |
 | Access the invoking task title or message text | `tasks: "read"` / `"title"`, separate `taskMessages: true` |
 | HTTPS GET, downloads and external links | `network: ["https://example.com"]` |
@@ -35,6 +36,8 @@ Declaring Skills, MCP connections or NPCs needs neither `agent` nor additional p
 ## Runtime boundaries
 
 Use network APIs for approved HTTPS origins. Direct external fetches or scripts cannot bypass approval. Browser login state is not shared, and model credentials stay with the host.
+
+Users review each newly declared program at install or update time. These programs run with the current account's privileges and can access files outside the workspace, credentials and the network. This permission is independent of shell detection and Agent command execution.
 
 Native inference has [separate permissions and platform boundaries](./inference#permissions-and-platform-boundaries): ordinary downloads use `network`, while inference service requests use `inferenceNetwork`. Windows x64 and experimental macOS ARM64 native processes run under the current account with supervision, not OS file or network isolation. Browser backgrounds, views and Workers retain their restrictions.
 

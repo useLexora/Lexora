@@ -121,6 +121,17 @@ async function initialize() {
       document.head.append(link)
     })))
     const entry = await import(`/__package/${initial.entry}`)
+    let readDiff
+    events.on('workspace:diff:requested', async ({ data: { id, key, path } }) => {
+      let result = 'unavailable'
+      try {
+        if (readDiff)
+          result = await readDiff({ key, path })
+      }
+      catch {}
+      if (!controller.signal.aborted)
+        await request('workspace.diffReply', { id, result }).catch(() => {})
+    })
     const api = Object.freeze({
       workers,
       clipboard: Object.freeze({ read: () => request('clipboard.read'), write: data => request('clipboard.write', data) }),
@@ -134,6 +145,23 @@ async function initialize() {
       instanceId: initial.instanceId,
       interaction: interactionId ? Object.freeze({ id: interactionId, setRegions: regions => request('interaction.setRegions', regions), onActivate: listener => events.on('interaction:activated', ({ data }) => listener({ id: data.regionId, x: data.x, y: data.y })) }) : null,
       onMessage: listener => events.on('view:message:received', event => listener(event.data.message)),
+      workspace: Object.freeze({
+        run: async (program, args, options = {}) => {
+          const result = await request('workspace.execute', { ...options, kind: 'run', program, args })
+          if (result === 'unsaved')
+            throw new Error('unsaved')
+          return result
+        },
+        stat: paths => request('workspace.execute', { kind: 'stat', paths }),
+        readText: path => request('workspace.execute', { kind: 'readText', path }),
+        onDidChange: listener => events.on('workspace:changed', () => listener()),
+        confirm: input => request('workspace.confirm', input),
+        openFile: path => request('workspace.openFile', { path }),
+        openDiff: input => request('workspace.openDiff', input),
+        setDiffProvider: (provider) => { readDiff = provider },
+        previewDiff: input => request('workspace.previewDiff', input),
+        closePreview: () => request('workspace.closePreview'),
+      }),
       data: createExtensionDataViewClient(request, events, controller.signal, initial.dataSources ?? []),
       get workbench() { return state.snapshot.workbench },
       onWorkbenchChange: listener => events.on('workbench:context:changed', event => listener(event.data.context)),

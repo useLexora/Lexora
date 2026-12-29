@@ -30,6 +30,7 @@ description: 创建、修改并验证可安装的 Lexora 桌面插件，包括�
 | Agent 工具、任务动作、模型调用 | [Agent](references/agent.md)、[事件](references/events.md) |
 | 原生设置、配置热应用、条件函数 | [设置](references/settings.md)、[条件](references/conditions.md) |
 | 配色、图标、窗口样式和装饰 | [主题](references/themes.md)、[图标](references/file-icon-themes.md)、[样式](references/styles.md) |
+| 本机程序、工作区读写与文本比较 | [本机程序](references/programs.md) |
 | Worker/WASM、插件 Skills、解释器候选 | [计算](references/workers.md)、[Skills](references/skills.md)、[Shell](references/shells.md) |
 | 随插件提供远端 MCP 连接 | [MCP 连接](references/mcp-connectors.md) |
 | 随插件提供专业 NPC | [伙伴：NPC](references/buddies.md) |

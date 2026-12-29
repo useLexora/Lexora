@@ -489,6 +489,39 @@ export interface LegacyTaskCleanupCommandApi {
     summary: LegacyTaskCleanupProgress
   }>
 }
+export type TextComparison = { before: string, after: string } | 'clean' | 'identical' | 'conflict' | 'binary' | 'large' | 'unavailable'
+export interface WorkspaceProgramResult {
+  code: number
+  stdout: string
+  stderr: string
+  binary: boolean
+  truncated: boolean
+}
+export interface WorkspaceProgramOptions {
+  stdin?: string
+  env?: Record<string, string>
+  /** Paths affected by this call, relative to the bound directory. */
+  write?: string[]
+}
+export interface WorkspaceEntry {
+  kind: 'file' | 'directory' | 'missing' | 'other'
+  size: number
+  modified: string
+  executable: boolean
+}
+export interface WorkspaceApi {
+  run: (program: string, args: string[], options?: WorkspaceProgramOptions) => Promise<WorkspaceProgramResult>
+  stat: (paths: string[]) => Promise<WorkspaceEntry[]>
+  readText: (path: string) => Promise<{ text: string } | 'binary' | 'large'>
+  onDidChange: (listener: () => void) => Disposable
+  confirm: (input: { title: string, content: string, accept: string, destructive?: boolean }) => Promise<boolean>
+  openFile: (path: string) => Promise<boolean>
+  setDiffProvider: (provider: (item: { key: string, path: string }) => Promise<TextComparison>) => void
+  openDiff: (item: { key: string, path: string, label: string }) => Promise<boolean>
+  /** Resolves when the read-only comparison pane is closed or replaced. */
+  previewDiff: (input: { path: string, result: TextComparison, description?: string, backLabel?: string, share?: number }) => Promise<void>
+  closePreview: () => Promise<void>
+}
 export interface ViewContext {
   readonly documents: DocumentApi
   readonly clipboard: {
@@ -510,6 +543,7 @@ export interface ViewContext {
   onMessage: (listener: (message: Json) => void) => Disposable
   readonly instanceId: string | null
   readonly data: ExtensionDataApi
+  readonly workspace: WorkspaceApi
   readonly workbench: WorkbenchContextSnapshot
   onWorkbenchChange: (listener: (snapshot: WorkbenchContextSnapshot) => void) => Disposable
   readonly visible: boolean
@@ -559,6 +593,8 @@ export interface ExtensionDataEvents {
   'data:changed': { readonly id: string, readonly snapshot: ExtensionDataSnapshot | null }
 }
 export interface ViewStateEvents {
+  'workspace:changed': Record<string, never>
+  'workspace:diff:requested': { readonly id: string, readonly key: string, readonly path: string }
   'view:settings-header-action:activated': { readonly id: string }
   'view:visibility:changed': { readonly visible: boolean }
   'view:environment:changed': { readonly environment: ViewEnvironment }

@@ -1,6 +1,7 @@
 import type { BrowserWindow, IpcMainEvent } from 'electron'
 import type { ExtensionInferencePorts } from '../../../platform/extensions/ExtensionInference'
 import type { ExtensionLaunchLocation } from '../../../platform/extensions/extensionLaunchDirectory'
+import type { ExtensionServicePorts } from '../../../platform/extensions/ExtensionService'
 import type { ExtensionDocumentPorts } from '../../../platform/extensions/ExtensionWorkingCopyStore'
 import type { InferenceInvocation } from '../../../platform/extensions/NativeInferenceProcess'
 import type { FileIconThemeService } from '../../../platform/icons/FileIconThemeService'
@@ -50,6 +51,8 @@ import { SandboxedExtensionHost } from './SandboxedExtensionHost'
 
 export function registerExtensionIpc(options: {
   documents: ExtensionDocumentPorts
+  workspaceProgram: NonNullable<ExtensionServicePorts['workspaceProgram']>
+  programDefaults: Readonly<Record<string, string | undefined>>
   conversationCleanup?: ConversationCleanup
   inferenceAdmission: ExtensionInferencePorts['admit']
   inferenceRequest: ExtensionInferencePorts['request']
@@ -81,7 +84,7 @@ export function registerExtensionIpc(options: {
   conditionRuntime?: (input: { models: boolean, task: boolean, taskId: string | null, runId: string | null }, signal: AbortSignal) => Promise<ExtensionConditionRuntime>
   agentRequest?: (input: { invocationId: string, method: string, params: JsonValue }, signal: AbortSignal) => Promise<JsonValue>
 }): { detachDesktop: () => Promise<void>, speech?: SpeechBackend, shells: { list: ExtensionService['shellContributions'] }, skills: { list: ExtensionService['skillContributions'] }, capabilities: { list: ExtensionService['capabilityContributions'] }, inference: { imageReaders: ExtensionService['inferenceImageReaders'], imageModels: ExtensionService['inferenceImageModels'], models: ExtensionService['inferenceModels'], list: ExtensionService['inferenceContributions'], prepare: ExtensionService['prepareInference'], invoke: (extensionId: string, revision: string, input: InferenceInvocation) => Promise<void>, reset: () => Promise<void> }, withStoppedStorage: ExtensionService['withStoppedStorage'], themesReady: Promise<void>, conditions: ExtensionService['conditions'], dispose: () => Promise<void>, reviewPackage: (path: string) => Promise<void>, inspect: (id: string) => Promise<ExtensionInspection>, agent: { releaseAllRuns: ExtensionService['releaseAllRuns'], releaseRun: ExtensionService['releaseRun'], readResource: ExtensionService['readAgentResource'], list: () => Promise<ExtensionAgentDescriptor[]>, invoke: (input: ExtensionAgentInvocation, signal: AbortSignal) => Promise<JsonValue> } } {
-  const store = new ExtensionPackageStore(join(options.home, 'extensions'), options.version, processExtensionPackageInBackground)
+  const store = new ExtensionPackageStore(join(options.home, 'extensions'), options.version, processExtensionPackageInBackground, options.programDefaults)
   async function reviewResult(operation: () => Promise<ExtensionReview>): Promise<ExtensionReviewResult> {
     try {
       return await operation()
@@ -114,6 +117,7 @@ export function registerExtensionIpc(options: {
   const service = new ExtensionService(store, {
     desktopAvailable: () => false,
     documents: options.documents,
+    workspaceProgram: options.workspaceProgram,
     clipboard: createExtensionClipboard(getDesktopOwner),
     ...createExtensionPickers(getDesktopOwner),
     taskCleanup: options.conversationCleanup ? createExtensionTaskCleanup(options.conversationCleanup) : undefined,
@@ -306,6 +310,7 @@ export function registerExtensionIpc(options: {
         case 'prepareReferenceOpening': return await service.prepareReferenceOpening(input.input)
         case 'unavailable': return store.unavailable
         case 'detectShells': return await service.detectShells(input.id)
+        case 'selectProgramExecutable': return await service.selectProgramExecutable(input.id, input.program)
         case 'selectShellExecutable': return await service.selectShellExecutable(input.id, input.candidate)
         case 'configuration': return await service.configuration(input.id)
         case 'configurationSnapshot': return await service.configurationSnapshot(input.id)

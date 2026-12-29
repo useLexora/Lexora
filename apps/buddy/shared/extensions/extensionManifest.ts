@@ -2,6 +2,7 @@ import { satisfies, valid, validRange } from 'semver'
 import { z } from 'zod'
 import { fileOpeningExtensionSchema, fileOpeningLocationSchema } from '../files/fileOpening.ts'
 import { fileIconThemeContributionSchema } from '../icons/fileIconTheme.ts'
+import { workspaceProgramNameSchema } from '../spaces/workspaceProgram.ts'
 import { themeContributionSchema } from '../theme/themeDocument.ts'
 import { workbenchSlashSchema } from '../workbench/workbenchCommand.ts'
 import { workbenchConditionSchema } from '../workbench/workbenchContext.ts'
@@ -83,6 +84,7 @@ export const extensionPlacementSchema = z.discriminatedUnion('kind', [
 })
 export type ExtensionPlacement = z.infer<typeof extensionPlacementSchema>
 export const extensionPermissionsSchema = z.object({
+  programs: z.array(workspaceProgramNameSchema).max(16).refine(names => new Set(names).size === names.length).optional(),
   shells: z.boolean().default(false),
   inference: z.boolean().default(false),
   inferenceGpu: z.boolean().default(false),
@@ -238,6 +240,17 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
     if (!view || view.location !== 'context' || view.resource === 'selected-file')
       issue('Launchers require an owned context view accepting no resource')
   }
+  const programs = manifest.permissions.programs ?? []
+  if (programs.length && (manifest.apiVersion < 5 || manifest.executionScope !== 'desktop' || !manifest.contributes.launchers.some(item => item.target)))
+    issue('Local programs require API 5 and a directory-bound desktop launcher')
+  const executableSettings = new Set<string>()
+  for (const item of settings.items) {
+    if (item.type !== 'string' || !item.program)
+      continue
+    if (!programs.includes(item.program) || item.default !== '' || executableSettings.has(item.program))
+      issue('Each declared program accepts one executable setting with an empty default')
+    executableSettings.add(item.program)
+  }
   const shells = manifest.contributes.shells
   if ((shells || manifest.permissions.shells) && (manifest.apiVersion < 4 || !shells || !manifest.permissions.shells))
     issue('Shell contributions require API 4 and shells permission')
@@ -368,6 +381,7 @@ export function extensionCompatible(manifest: ExtensionManifest, version: string
 
 export function addedExtensionPermissions(previous: ExtensionPermissions | undefined, next: ExtensionPermissions): string[] {
   return [
+    ...(next.programs ?? []).filter(name => !previous?.programs?.includes(name)).map(name => `programs:${name}`),
     ...(next.shells && !previous?.shells ? ['shells'] : []),
     ...(next.inferenceGpu && !previous?.inferenceGpu ? ['inferenceGpu'] : []),
     ...(next.inference && !previous?.inference ? ['inference'] : []),

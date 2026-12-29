@@ -18,7 +18,8 @@ import type { ExtensionTaskCleanup } from '../../shared/extensions/extensionTask
 import type { FileOpeningChoice, FileOpeningSnapshot } from '../../shared/files/fileOpening'
 import type { TaskFileTarget } from '../../shared/files/taskFileApi'
 import type { ShellCandidate, ShellCandidateId } from '../../shared/shell/shellProgram'
-import type { SpaceFileTarget } from '../../shared/spaces/spaceFileApi'
+import type { SpaceFileTarget, WorkspaceProgramRequest } from '../../shared/spaces/spaceFileApi'
+import type { WorkspaceProgramResult } from '../../shared/spaces/workspaceProgram'
 import type { WorkbenchPaneSnapshot } from '../../shared/workbench/workbenchInteraction'
 import type { JsonValue } from '../../shared/workbench/workbenchState'
 import type { ThemeService } from '../themes/ThemeService'
@@ -32,7 +33,9 @@ import type { ExtensionDocumentPorts } from './ExtensionWorkingCopyStore'
 import type { InferenceInvocation } from './NativeInferenceProcess'
 import { Buffer } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
+import { access, constants, stat } from 'node:fs/promises'
+import { basename, isAbsolute } from 'node:path'
+import process from 'node:process'
 import { z } from 'zod'
 import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from '../../shared/conversation/attachmentPolicy'
 import { buddyViewQuoteSchema } from '../../shared/conversation/buddyUserContent'
@@ -60,6 +63,7 @@ import { extensionSkillRoots } from '../../shared/extensions/extensionSkills'
 import { EXTENSION_UNO_STYLESHEET } from '../../shared/extensions/extensionStyles'
 import { windowStyleIdSchema, windowStyleSchema } from '../../shared/extensions/extensionWindowStyles'
 import { fileOpeningExtension } from '../../shared/files/fileOpening'
+import { workspaceProgramOperationSchema } from '../../shared/spaces/workspaceProgram'
 import { themeRequestSchema, themeTransportSchema } from '../../shared/theme/themeApi'
 import { workbenchHitRegionsSchema } from '../../shared/workbench/workbenchInteraction'
 import { controlProposalSchema, extensionPresentationRequestSchema } from '../../shared/workbench/workbenchUi'
@@ -90,6 +94,7 @@ export interface ExtensionHost {
 }
 export interface ExtensionServicePorts {
   desktopAvailable?: () => boolean
+  workspaceProgram?: (request: WorkspaceProgramRequest, signal: AbortSignal) => Promise<WorkspaceProgramResult>
   documents?: ExtensionDocumentPorts
   clipboard?: {
     read: (session: ExtensionViewSession, assertCurrent: () => void) => Promise<ExtensionClipboardData>
@@ -558,6 +563,25 @@ export class ExtensionService {
     await this.initialize()
     await this.#mutating
     return (await this.#detectShells(id, true)).candidates
+  }
+
+  async selectProgramExecutable(id: string, program: string): Promise<string | null> {
+    await this.initialize()
+    await this.#mutating
+    const pkg = this.store.installed[id]?.current
+    if (!pkg?.manifest.permissions.programs?.includes(program) || !this.#ports.selectShellExecutable)
+      throw new Error('EXTENSION_PERMISSION_DENIED')
+    const selected = await this.#ports.selectShellExecutable(pkg.manifest.name)
+    if (!selected)
+      return null
+    const matches = process.platform === 'win32' ? basename(selected).toLowerCase() === `${program}.exe` : basename(selected) === program
+    if (!isAbsolute(selected) || !matches || !(await stat(selected)).isFile())
+      throw new Error('EXTENSION_INVALID_ARGUMENT')
+    await access(selected, constants.X_OK)
+    await this.#mutating
+    if (this.#disposed || this.store.installed[id]?.current.revision !== pkg.revision)
+      throw new Error('EXTENSION_HOST_STOPPED')
+    return selected
   }
 
   async selectShellExecutable(id: string, candidate: ShellCandidateId): Promise<string | null> {
@@ -1389,6 +1413,26 @@ export class ExtensionService {
     let result: JsonValue
     if (method === 'bootstrap') {
       result = { apiVersion: view.running.package.manifest.apiVersion, instanceId: view.input.instanceId ?? null, interactionId: view.input.interactionId ?? null, interactionMode: placement?.kind === 'view' ? placement.interaction ?? null : null, entry: contribution.entry, styles: view.running.package.manifest.styles?.uno ? [EXTENSION_UNO_STYLESHEET] : [], location: placement?.kind === 'view' ? 'mount' : contribution.location, presentation: placement?.kind ?? (contribution.location === 'window-overlay' ? 'decoration' : 'view'), resource: view.input.resource, state: view.input.state, stateVersion: view.input.stateVersion, expectedStateVersion: contribution.stateVersion }
+    }
+    else if (method === 'workspace.execute') {
+      const { manifest } = view.running.package
+      const target = view.input.directory
+      const operation = workspaceProgramOperationSchema.parse(params)
+      if (!target || !this.#ports.workspaceProgram || !manifest.permissions.programs?.length
+        || !manifest.contributes.launchers.some(item => item.target && item.view === contribution.id)
+        || placement || view.input.interactionId || view.input.resource
+        || (operation.kind === 'run' && !manifest.permissions.programs.includes(operation.program))) {
+        throw new Error('EXTENSION_METHOD_DENIED')
+      }
+      const field = operation.kind === 'run' && manifest.contributes.settings.items.find(item => item.type === 'string' && item.program === operation.program)
+      const configured = field && (await this.store.configuration(manifest.id))[field.key]
+      assertView()
+      result = await this.#ports.workspaceProgram({
+        target,
+        operation,
+        executable: typeof configured === 'string' && configured ? configured : undefined,
+      }, AbortSignal.any([view.abort.signal, view.running.abort.signal]))
+      assertView()
     }
     else if (method === 'clipboard.read' || method === 'clipboard.write') {
       const permission = method === 'clipboard.read' ? 'clipboardRead' : 'clipboardWrite'

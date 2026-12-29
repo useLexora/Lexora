@@ -60,7 +60,7 @@ function commit(value: ExtensionSettingValue) {
         <DesktopPluginModelSetting v-else-if="item.type === 'model'" :value="value && typeof value === 'object' ? value : null" :models="models" :providers="providers" :language="language" :disabled="disabled" :label-id="labelId" :description-id="controlAttrs['aria-describedby']" @change="emit('change', $event)" />
         <NSelect v-else-if="item.type === 'select'" :value="typeof value === 'string' ? value : null" :options="item.options" :disabled="disabled" v-bind="controlAttrs" @update:value="emit('change', $event)" />
         <NInputNumber v-else-if="item.type === 'number'" :value="typeof draft === 'number' ? draft : null" :update-value-on-input="false" :min="item.min" :max="item.max" :disabled="disabled" v-bind="controlAttrs" @update:value="$event !== null && commit($event)" />
-        <NInput v-else :value="String(draft ?? '')" :maxlength="8192" :disabled="disabled" v-bind="controlAttrs" @update:value="draft = $event; emit('draft', $event)" @change="commit" @keydown.enter="!$event.isComposing && commit(String(draft ?? ''))" />
+        <NInput v-else-if="item.type === 'string' && !item.program" :value="String(draft ?? '')" :maxlength="8192" :disabled="disabled" v-bind="controlAttrs" @update:value="draft = $event; emit('draft', $event)" @change="commit" @keydown.enter="!$event.isComposing && commit(String(draft ?? ''))" />
       </slot>
     </template>
   </component>

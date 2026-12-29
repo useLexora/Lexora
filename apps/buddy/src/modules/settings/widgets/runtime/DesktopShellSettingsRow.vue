@@ -3,8 +3,8 @@ import type { ShellCandidate, ShellCandidateId } from '@buddy-shared/shell/shell
 import type { ShellSettingsRow } from '../../model/settingsRegistry'
 import { computed } from 'vue'
 import { useSettingsContext } from '../../settingsContext'
+import DesktopPluginExecutableSetting from '../plugins/DesktopPluginExecutableSetting.vue'
 import DesktopPluginSetting from '../plugins/DesktopPluginSetting.vue'
-import DesktopShellExecutableSetting from './DesktopShellExecutableSetting.vue'
 
 const props = defineProps<{ row: ShellSettingsRow, candidate?: ShellCandidate, detecting: boolean, failed: boolean }>()
 const { pluginSettings, applicationSettings: { language } } = useSettingsContext()
@@ -56,9 +56,9 @@ const reason = computed(() => {
     <td class="min-w-68">
       <DesktopPluginSetting :field="row.executable" compact>
         <template #control="{ value, disabled, controlAttrs, save }">
-          <DesktopShellExecutableSetting
+          <DesktopPluginExecutableSetting
             :value="typeof value === 'string' ? value : ''"
-            :detected-path="candidate?.executable"
+            :detected-path="candidate?.executable ?? null"
             :disabled="disabled || detecting"
             :language="language"
             :control-attrs="controlAttrs"

@@ -41,6 +41,22 @@ The `when` condition uses public page context. Visibility callbacks report wheth
 
 For slots and controls, show/hide changes availability in the current background lifecycle. Store persistent preferences separately. `setActive(false)` yields to the host's default content when the plugin has nothing to display.
 
+## Local programs and workspaces
+
+For an API 5 desktop plugin, declare `permissions.programs: ["git"]` and explicitly target `files.sidebar`, `resource.header` or `resource.menu` in the launcher. The view stays bound to the local folder it opened with. This requires a host with program permissions, not available in 0.27.1 or earlier. WSL and SSH folders never fall back to local execution.
+
+```ts
+const result = await context.workspace.run('git', ['--version'])
+if (result.code === 0)
+  root.textContent = result.stdout.trim()
+```
+
+Pass arguments as an array and the program name without a path or extension. A setting item with `type: "string", program: "git", default: ""` lets users pick the executable or restore automatic discovery. Review the [runtime boundaries](./permissions#runtime-boundaries) first.
+
+Use `stat` and `readText` with relative paths and `onDidChange` for folder changes. When confirmation is appropriate, call `confirm` and recheck the state before acting. List affected paths in the `write` option to coordinate file locks and unsaved edits.
+
+In a file sidebar, call `openFile` for the original file or register `setDiffProvider` and call `openDiff` for a file comparison tab. In a resource view, `await context.workspace.previewDiff({ path, result: { before, after } })` shows a read-only comparison on the left while the plugin keeps the right pane. The promise resolves when the comparison closes or is replaced.
+
 ## Read-only data and bound scope
 
 Presentation, data sources and authorization are independent. Declare each source needed in the manifest:

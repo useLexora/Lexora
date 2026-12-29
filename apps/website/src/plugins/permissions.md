@@ -22,6 +22,7 @@ description: "按能力声明最小权限，区分 API 版本、宿主版本和�
 | 提供原生推理后端 | `inference: true` |
 | 推理 GPU 与服务请求 | `inferenceGpu: true`、独立的 `inferenceNetwork: ["https://api.example.com"]` |
 | 读取绑定范围的统计或上下文用量 | `data: ["task.metrics", "context.usage"]`，按需选择来源 |
+| 在本机目录运行程序 | API 5，`programs: ["git"]`，见[本机程序与工作区](./views#本机程序与工作区) |
 | 读取绑定目录的变更与历史 | `data: ["repository.changes", "repository.history"]`，按需选择来源 |
 | 暂存、取消暂存、丢弃或提交 | `repositoryWrite: true`，同时声明 `repository.changes` 数据源和 `files.sidebar` 入口，见[仓库操作](./views#只读数据与绑定范围) |
 | 当前任务标题与消息文本 | `tasks: "read"` / `"title"`、独立的 `taskMessages: true` |
@@ -37,6 +38,8 @@ Skills、MCP 和 NPC 的声明不要求 `agent` 或额外插件权限，但不�
 ## 运行环境
 
 通过 `network` 访问已批准的 HTTPS 来源，不能用直接外网 `fetch` 或远程脚本绕过。安装不共享浏览器登录态，模型凭据留在宿主。
+
+安装或更新时，用户审核插件新增的程序名称。获准的本机程序以当前账户权限运行，可以读写工作区外的文件、访问凭据和网络。此权限与命令解释器候选检测、Agent 命令执行相互独立。
 
 原生推理使用[独立权限与平台边界](./inference#权限与平台边界)：普通下载走 `network`，推理服务走 `inferenceNetwork`。Windows x64 与实验性 macOS ARM64 的受监督原生进程以当前账户运行，不提供操作系统文件和网络隔离；浏览器后台、视图及 Worker 的限制不变。
 

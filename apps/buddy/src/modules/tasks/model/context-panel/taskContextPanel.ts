@@ -2,6 +2,7 @@ import type { DesktopContextPanelMode } from '@buddy-electron/shared/desktopApi'
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
+import type { TextComparison, WorkspaceComparison } from '@buddy-shared/extensions/extensionWorkspace'
 import type { LocalRunOutput } from '@buddy-shared/runs/runApi'
 import type { RepositoryGroup } from '@buddy-shared/spaces/repository'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
@@ -61,12 +62,10 @@ export interface TaskBrowserContextTab extends ContextTabSource {
   restore?: BrowserRestore
 }
 
-export interface FileComparison {
-  path: string
-  group: RepositoryGroup
-  status?: 'deleted' | 'untracked'
-  viewId: string
-}
+export type FileComparison = { viewId: string } & (
+  | { path: string, group: RepositoryGroup, status?: 'deleted' | 'untracked' }
+  | (WorkspaceComparison & { group: 'extension', read: () => Promise<TextComparison> })
+)
 export type FileDocument = string | FileComparison
 
 export interface TaskFilesContextTab extends ContextTabSource {
