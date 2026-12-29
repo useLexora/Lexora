@@ -2,6 +2,9 @@
 // an independent heartbeat, never by pausing deadlines for this method list.
 const ioMethods = new Set([
   'data.applyChange',
+  'workspace.execute',
+  'workspace.confirm',
+  'workspace.previewDiff',
   'inference.credentials.set',
   'inference.credentials.remove',
   'inference.resources.prepare',

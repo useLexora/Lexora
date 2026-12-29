@@ -6,7 +6,7 @@ import { attachmentHostRpc } from '../../shared/runtime/attachmentHostProtocol'
 
 export const readPartMethod = 'service.readResultPart'
 export const releaseReadMethod = 'service.releaseReadResult'
-export const pagedServiceInputs = new Set(['buddies.create', 'buddies.update'])
+export const pagedServiceInputs = new Set(['buddies.create', 'buddies.update', 'spaceFiles.workspaceProgram'])
 export const pagedServiceReads = new Set<string>([
   ...pagedServiceInputs,
   'buddies.list',

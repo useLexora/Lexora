@@ -7,7 +7,7 @@ import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { FileIcon } from '@/shared/ui/file-icon'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
-import DesktopMonacoDiff from './DesktopMonacoDiff.vue'
+import DesktopMonacoDiff from '@/shared/ui/monaco/DesktopMonacoDiff.vue'
 
 const props = defineProps<{ file: ChangeFilePresentation, collapsed: boolean, observe: ObserveChangeFile, language: BuddyLocale, wrap: boolean, sideBySide: boolean }>()
 defineEmits<{ toggle: [] }>()

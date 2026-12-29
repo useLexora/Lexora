@@ -5,7 +5,7 @@ import type { TaskResourcePanel } from '../../state/context-panel/useTaskResourc
 import type { RuntimeGate } from '../../state/context-panel/useWorkspaceRuntimeGate'
 import type { useWorkspaceFilePreview, WorkspaceFilesApi } from './useWorkspaceFilePreview'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { ArrowClockwise20Regular, Box24Regular, DocumentCopy20Regular, TextColumnOne20Regular, TextColumnTwo20Regular } from '@vicons/fluent'
+import { ArrowClockwise20Regular, Box24Regular, DocumentCopy20Regular } from '@vicons/fluent'
 import { useElementSize } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
@@ -15,6 +15,7 @@ import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopContextSplit from '@/shared/ui/files/DesktopContextSplit.vue'
 import DesktopFileAction from '@/shared/ui/files/DesktopFileAction.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { diffLayoutIcon } from '@/shared/ui/icon/diffLayoutIcon'
 import { useWorkbenchLaunchers } from '@/workbench/browser/useWorkbenchLaunchers'
 import { useWorkbench } from '@/workbench/browser/workbenchContext'
 import WorkbenchLauncherIcon from '@/workbench/browser/WorkbenchLauncherIcon.vue'
@@ -211,7 +212,7 @@ function shortcut(event: KeyboardEvent) {
             <DesktopFileOutline v-if="!comparison && activeView" :key="activeView.id" ref="outline" :resource="activeView.resource" :view-key="activeView.id" :host="content" :language="language" @jump="jumpToOutline" />
           </template>
           <template v-if="comparison">
-            <DesktopFileAction :icon="sideBySide ? TextColumnTwo20Regular : TextColumnOne20Regular" :label="t(sideBySide ? 'desktop.context.inlineDiff' : 'desktop.context.splitDiff')" @click="split = !sideBySide" />
+            <DesktopFileAction :icon="diffLayoutIcon(sideBySide)" :label="t(sideBySide ? 'desktop.context.inlineDiff' : 'desktop.context.splitDiff')" @click="split = !sideBySide" />
             <DesktopFileAction :icon="ArrowClockwise20Regular" :label="t('desktop.files.refreshDiff')" @click="diff?.refresh()" />
           </template>
           <slot v-else name="file-toolbar" :tab="tab" />

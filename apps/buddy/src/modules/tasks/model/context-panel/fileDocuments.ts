@@ -20,7 +20,9 @@ export function openDocument(tab: TaskFilesContextTab, path: string, selection?:
 }
 
 export function documentKey(item: FileDocument) {
-  return typeof item === 'string' ? item : `\0${item.group}:${item.path}`
+  if (typeof item === 'string')
+    return item
+  return item.group === 'extension' ? `\0extension:${JSON.stringify([item.viewId, item.key, item.path])}` : `\0${item.group}:${item.path}`
 }
 
 export function openComparison(tab: TaskFilesContextTab, active: FileComparison): TaskFilesContextTab {

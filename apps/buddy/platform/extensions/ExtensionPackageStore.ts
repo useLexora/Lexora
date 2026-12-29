@@ -53,7 +53,10 @@ export class ExtensionPackageStore {
   #reviewing = 0
   readonly processPackage: ExtensionPackageProcessor
 
-  constructor(root: string, appVersion: string, processPackage: ExtensionPackageProcessor = processExtensionPackage) {
+  readonly #programDefaults?: Readonly<Record<string, string | undefined>>
+
+  constructor(root: string, appVersion: string, processPackage: ExtensionPackageProcessor = processExtensionPackage, programDefaults?: Readonly<Record<string, string | undefined>>) {
+    this.#programDefaults = programDefaults
     this.root = root
     this.appVersion = appVersion
     this.processPackage = processPackage
@@ -517,6 +520,10 @@ export class ExtensionPackageStore {
     if (!manifest)
       throw new Error('EXTENSION_NOT_INSTALLED')
     const stored = await this.#storedConfiguration(id)
+    for (const item of manifest.contributes.settings.items) {
+      if (item.type === 'string' && item.program && !Object.hasOwn(stored, item.key) && this.#programDefaults && Object.hasOwn(this.#programDefaults, item.program))
+        stored[item.key] = this.#programDefaults[item.program] ?? ''
+    }
     return resolveExtensionConfiguration(manifest.contributes.settings.items, stored)
   }
 

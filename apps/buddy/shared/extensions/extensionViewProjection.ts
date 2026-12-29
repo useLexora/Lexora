@@ -78,6 +78,8 @@ export function projectExtensionViewEvent(snapshot: ExtensionViewSnapshot, input
       if (!policy.interaction)
         return null
       break
+    case 'workspace:changed':
+    case 'workspace:diff:requested':
     case 'view:settings-header-action:activated':
       if (policy.decoration || policy.control)
         return null

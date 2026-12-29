@@ -20,6 +20,7 @@ import { z } from 'zod'
 import { fileOpeningChoiceSchema, fileOpeningLocationSchema } from '../files/fileOpening'
 import { shellCandidateIdSchema } from '../shell/shellProgram'
 import { spaceFileTargetSchema } from '../spaces/spaceFileApi'
+import { workspaceProgramNameSchema, workspaceProgramOperationSchema } from '../spaces/workspaceProgram'
 import { themeTransportSchema } from '../theme/themeApi.ts'
 import { workbenchPanesSchema } from '../workbench/workbenchInteraction'
 import { workbenchMenuSchema } from '../workbench/workbenchUi'
@@ -48,6 +49,8 @@ const referenceTransportSchema = z.json().refine(value => new TextEncoder().enco
 export function parseExtensionRequestParams(method: string, params: unknown): JsonValue {
   if (Object.hasOwn(extensionDataRequestSchemas, method))
     return extensionDataRequestSchemas[method as keyof typeof extensionDataRequestSchemas].parse(params)
+  if (method === 'workspace.execute')
+    return workspaceProgramOperationSchema.parse(params)
   if (method === 'clipboard.write')
     return extensionClipboardWriteSchema.parse(params)
   if (method === 'references.add' || method === 'references.capture')
@@ -66,6 +69,7 @@ export const extensionViewInputSchema = z.object({
   interactionId: z.string().uuid().optional(),
   instanceId: z.string().uuid().optional(),
   resource: extensionResourceSchema.nullable(),
+  directory: spaceFileTargetSchema.extend({ path: z.literal('') }).optional(),
   state: extensionJsonSchema,
   stateVersion: z.number().int().min(0).max(10000),
 }).strict()
@@ -167,6 +171,7 @@ export const extensionManagementSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('prepareReferenceOpening'), input: extensionReferenceOpeningSchema }).strict(),
   z.object({ action: z.literal('unavailable') }).strict(),
   z.object({ action: z.literal('detectShells'), id: extensionIdSchema }).strict(),
+  z.object({ action: z.literal('selectProgramExecutable'), id: extensionIdSchema, program: workspaceProgramNameSchema }).strict(),
   z.object({ action: z.literal('selectShellExecutable'), id: extensionIdSchema, candidate: shellCandidateIdSchema }).strict(),
   z.object({ action: z.literal('configuration'), id: extensionIdSchema }).strict(),
   z.object({ action: z.literal('configurationSnapshot'), id: extensionIdSchema }).strict(),
@@ -204,6 +209,7 @@ export interface ExtensionApi {
   prepareFileOpening: (input: ExtensionFileOpeningInput) => Promise<ExtensionPreparedFileOpening>
   prepareReferenceOpening: (input: ExtensionReferenceOpening) => Promise<ExtensionPreparedFileOpening>
   detectShells: (id: string) => Promise<ShellCandidate[]>
+  selectProgramExecutable: (id: string, program: string) => Promise<string | null>
   selectShellExecutable: (id: string, candidate: ShellCandidateId) => Promise<string | null>
   settingConditions: (id: string, items: string[], form?: ExtensionConfiguration) => Promise<Record<string, ExtensionConditionState>>
   onConditionsChanged: (listener: (event: ExtensionConditionsChanged) => void) => () => void

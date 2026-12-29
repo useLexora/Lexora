@@ -18,6 +18,7 @@ import { extensionErrorCode } from '../state/useExtensionState'
 import { ExtensionCloseRequests } from './ExtensionCloseRequests'
 import { ExtensionReferenceRequests } from './ExtensionReferenceRequests'
 import { ExtensionViewProjection } from './ExtensionViewProjection'
+import { createExtensionWorkspace } from './extensionWorkspace'
 import { resolveViewFileIcons } from './resolveViewFileIcons'
 import { useExtensionFrameEvents } from './useExtensionFrameEvents'
 
@@ -32,6 +33,7 @@ interface Frame {
   visible: boolean
   projection: ExtensionViewProjection
   data: ReturnType<typeof createExtensionDataClient>
+  workspace: ReturnType<typeof createExtensionWorkspace>
   started: number
   ping: { id: string, time: number } | null
 }
@@ -111,6 +113,7 @@ function resetDocument(frame: Frame) {
 }
 function disposeFrame(frame: Frame) {
   frame.replies?.close()
+  frame.workspace.dispose()
   frame.data.dispose()
   frame.projection.dispose()
   frame.hitRegions?.dispose()
@@ -186,6 +189,8 @@ function sync() {
     }
     const existing = frames.get(session.token)
     if (existing) {
+      if (!options.visible)
+        existing.workspace.reset()
       existing.surface = surface
       existing.layout.update(options)
       existing.hitRegions?.update({ ...options, visible: options.visible && surface.ready, onLayout: undefined }, surface.regions)
@@ -210,7 +215,8 @@ function sync() {
       : null
     const projection = new ExtensionViewProjection({ workbench: workbench.value, environment: environment(), visible: false, anchor: null, mount: null, control: surface.control?.snapshot() ?? null, data: {} }, { decoration: overlay, control: !!surface.control, interaction: !!surface.input.interactionId, data: extensionDataGrants(context, surface) })
     const data = createExtensionDataClient(context, surface, update => projection.publish({ type: 'data:changed', data: update }))
-    const frame: Frame = { data, element, hitRegions, surface, layout: props.layout.attach(element, options), geometry: null, mount: null, visible: false, projection, started: performance.now(), ping: null }
+    const workspace = createExtensionWorkspace(context, surface, event => projection.publish(event))
+    const frame: Frame = { data, workspace, element, hitRegions, surface, layout: props.layout.attach(element, options), geometry: null, mount: null, visible: false, projection, started: performance.now(), ping: null }
     projection.onDidChange(event => send(session.token, frame, event))
     frames.set(session.token, frame)
     element.src = session.url
@@ -287,6 +293,7 @@ async function receive(event: MessageEvent) {
       delete frame.replies
       frame.started = performance.now()
       frame.ping = null
+      frame.workspace.reset()
       frame.data.clearObservations()
       resetDocument(frame)
       sync()
@@ -333,6 +340,9 @@ async function receive(event: MessageEvent) {
     }
     else if (data.method === 'view.resolveFileIcons') {
       value = await resolveViewFileIcons(data.params)
+    }
+    else if (data.method.startsWith('workspace.')) {
+      value = await frame.workspace.request(data.method, data.params, () => assertFocusedView(frame, 'EXTENSION_METHOD_DENIED'))
     }
     else if (data.method === 'data.applyChange') {
       assertFocusedView(frame, 'EXTENSION_METHOD_DENIED')

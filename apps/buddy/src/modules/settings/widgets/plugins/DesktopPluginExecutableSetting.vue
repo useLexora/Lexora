@@ -6,7 +6,7 @@ import { onScopeDispose, shallowRef } from 'vue'
 
 const props = defineProps<{
   value: string
-  detectedPath?: string
+  detectedPath?: string | null
   disabled: boolean
   language: BuddyLocale
   controlAttrs: { 'aria-labelledby': string, 'aria-describedby': string | undefined }
@@ -34,8 +34,8 @@ async function choose() {
 </script>
 
 <template>
-  <div class="grid min-w-0 gap-2">
-    <output v-bind="controlAttrs" class="block min-w-0">
+  <div v-bind="controlAttrs" role="group" class="grid min-w-0 gap-2">
+    <output v-if="value || detectedPath !== undefined" class="block min-w-0">
       <code v-if="value || detectedPath" class="block text-[12px] break-all">{{ value || detectedPath }}</code>
       <span v-else class="text-[12px] text-muted">{{ language === 'zh-CN' ? '未找到路径' : 'No path found' }}</span>
     </output>
@@ -44,7 +44,7 @@ async function choose() {
       <NButton size="tiny" :disabled="disabled || picking" :loading="picking" @click="choose">
         {{ language === 'zh-CN' ? '选择文件' : 'Choose file' }}
       </NButton>
-      <NButton v-if="value" text size="tiny" :disabled="disabled || picking" @click="save('')">
+      <NButton v-if="value" text size="tiny" :disabled="disabled || picking" @click="error = false; save('')">
         {{ language === 'zh-CN' ? '恢复自动检测' : 'Use automatic detection' }}
       </NButton>
     </div>

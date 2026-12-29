@@ -5,6 +5,7 @@ import { directoryPageSchema, fileEntrySchema, filePreviewSchema } from '../file
 import { mediaPreviewLocationSchema } from '../files/mediaPreview'
 import { idSchema } from '../runtime/apiValidation'
 import { gitProgramSchema, repositoryActionResultSchema, repositoryActionSchema, repositoryDiffSchema, repositoryGroupSchema, repositorySnapshotSchema, repositoryStampSchema } from './repository'
+import { workspaceProgramOperationSchema, workspaceProgramResultSchema } from './workspaceProgram'
 
 export const spaceFileTargetSchema = z.object({
   spaceId: idSchema,
@@ -124,7 +125,23 @@ export { repositorySnapshotSchema }
 export type RepositoryRequest = z.infer<typeof repositoryRequestSchema>
 export type RepositorySnapshot = z.infer<typeof repositorySnapshotSchema>
 
+const workspaceProgramRequestSchema = z.object({
+  target: spaceFileTargetSchema.extend({ path: z.literal('') }),
+  operation: workspaceProgramOperationSchema,
+  executable: z.string().min(1).max(4096).optional(),
+}).strict().refine(({ operation, executable }) => {
+  if (executable === undefined)
+    return true
+  if (operation.kind !== 'run' || executable.includes('\0'))
+    return false
+  if (/^[a-z]:[\\/]/i.test(executable))
+    return executable.split(/[\\/]/).at(-1)?.toLowerCase() === `${operation.program}.exe`
+  return executable.startsWith('/') && executable.split('/').at(-1) === operation.program
+})
+export type WorkspaceProgramRequest = z.infer<typeof workspaceProgramRequestSchema>
+
 export const spaceFilesRpc = {
+  workspaceProgram: { method: 'spaceFiles.workspaceProgram', input: workspaceProgramRequestSchema, response: workspaceProgramResultSchema },
   gitProgram: { method: 'spaceFiles.gitProgram', input: gitProgramRequestSchema, response: gitProgramSchema.nullable() },
   repositoryDiff: { method: 'spaceFiles.repositoryDiff', input: repositoryDiffRequestSchema.extend(gitProgramRequestSchema.shape), response: repositoryDiffSchema },
   repositoryAction: { method: 'spaceFiles.repositoryAction', input: repositoryActionRequestSchema.extend(gitProgramRequestSchema.shape), response: repositoryActionResultSchema },

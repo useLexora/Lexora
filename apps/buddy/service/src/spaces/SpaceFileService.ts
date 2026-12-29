@@ -2,7 +2,7 @@ import type { LinuxUploadSource } from '../../../platform/linuxWorkspace/fileUpl
 import type { LinuxFileReadVersion } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import type { SpaceExecutionContext } from '../../../shared/conversation/space'
 import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
-import type { FileSearch, FileSearchResult, LocalSpaceDirectoryPage, LocalSpaceFilePreview, RepositoryActionRequest, RepositoryDiffRequest, RepositoryRequest, SpaceDirectoryRequest, SpaceFileMutation, SpaceFileOperation, SpaceFilesChange, SpaceFileTarget, SpaceSaveDocument, SpaceSaveResult, SpaceTextDocument } from '../../../shared/spaces/spaceFileApi'
+import type { FileSearch, FileSearchResult, LocalSpaceDirectoryPage, LocalSpaceFilePreview, RepositoryActionRequest, RepositoryDiffRequest, RepositoryRequest, SpaceDirectoryRequest, SpaceFileMutation, SpaceFileOperation, SpaceFilesChange, SpaceFileTarget, SpaceSaveDocument, SpaceSaveResult, SpaceTextDocument, WorkspaceProgramRequest } from '../../../shared/spaces/spaceFileApi'
 import type { FileAction, NativeFileEngine, NativeFileOperation } from '../files/NativeFileEngine'
 import type { SpaceRepository } from '../storage/spaceRepository'
 import type { LinuxFileSearch, LinuxWorkspaceRuntime } from './LinuxWorkspaceRuntime'
@@ -16,6 +16,7 @@ import { validateLinuxUploadSource } from '../../../platform/linuxWorkspace/file
 import bootstrap from '../../../platform/linuxWorkspace/workspace-runtime.sh?raw'
 import { containsPrivateLinuxPath, isPrivateLinuxPath, privateRoots, resolveLinuxDirectory } from '../../../platform/linuxWorkspace/workspaceDirectories'
 import { statLinuxPath } from '../../../platform/linuxWorkspace/workspaceRuntime'
+import { BoundedSemaphore } from '../../../shared/async/BoundedSemaphore'
 import { Emitter } from '../../../shared/events/Emitter'
 import { inferFileMimeType, isImageMimeType, mediaKindForMimeType } from '../../../shared/files/fileMimeTypes'
 import { FILE_IMAGE_PREVIEW_MAX_BYTES } from '../../../shared/files/filePreview'
@@ -32,6 +33,7 @@ import { createLinuxBinaryFile, validateLinuxBinaryWrite } from './linuxBinaryWr
 import { isLinuxFileMissing, mutateLinuxText } from './linuxFileMutation'
 import { requireActiveSpace } from './requireActiveSpace'
 import { matchesSpaceExecutionContext } from './spaceExecutionContext'
+import { executeWorkspaceProgram } from './workspaceProgram'
 
 export type SpaceFileChange = SpaceFilesChange
 type LinuxFileRuntime = Pick<LinuxWorkspaceRuntime, 'authorize' | 'prepare' | 'files' | 'searchFiles' | 'dispose'>
@@ -51,6 +53,8 @@ export class SpaceFileService {
   readonly #roots = new Map<string, SpaceFileTarget>()
   readonly #operations = new Map<string, { input: SpaceFileTarget, target: FileRoute, engine: NativeFileEngine }>()
   readonly #pending = new Set<Promise<unknown>>()
+  readonly #programs = new Map<AbortController, string>()
+  readonly #programSlots = new BoundedSemaphore(4, 16)
   readonly #subscriptions = new Map<NativeFileEngine, { dispose: () => void }>()
   readonly #rootEngines = new Map<string, NativeFileEngine>()
   readonly #linuxRuntime?: LinuxFileRuntime
@@ -133,12 +137,50 @@ export class SpaceFileService {
     return this.#engine.gitProgram(executable)
   }
 
+  workspaceProgram(input: WorkspaceProgramRequest, signal?: AbortSignal) {
+    return this.track(async () => {
+      const { target } = input
+      const expected = this.route(target)
+      if (target.path !== '' || expected.workspace || expected.root.startsWith('\\\\'))
+        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      const controller = new AbortController()
+      const active = AbortSignal.any([controller.signal, AbortSignal.timeout(25_000), ...(signal ? [signal] : [])])
+      this.#programs.set(controller, target.directoryId)
+      let release: (() => void) | undefined
+      try {
+        release = await this.#programSlots.acquire(active)
+        const authorize = async () => {
+          active.throwIfAborted()
+          requirePublicRoot(expected)
+          const registered = await this.root({ ...target, expected }, 'existing', active)
+          active.throwIfAborted()
+          return registered
+        }
+        const { root, engine } = await authorize()
+        const result = await executeWorkspaceProgram(input, {
+          root,
+          cwd: expected.root,
+          requestedRoot: expected.directory.root,
+          engine,
+          signal: active,
+          authorize,
+        })
+        await authorize()
+        if (input.operation.kind === 'run' && input.operation.write?.length && typeof result === 'object' && 'code' in result && result.code !== -1)
+          this.publish(target, '', 'changed')
+        return result
+      }
+      finally {
+        release?.()
+        this.#programs.delete(controller)
+      }
+    })
+  }
+
   private async repositoryRoot(input: SpaceFileTarget) {
     const { root, engine, target } = await this.root(input)
-    const { workspace } = target
-    if (workspace ? containsPrivateLinuxPath(workspace, target.root) : resolveSensitivePathRoots().some(path => containsCanonicalPath(filePaths.sensitiveKey(target.root), filePaths.sensitiveKey(path))))
-      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-    return { root, engine, target, workspace }
+    requirePublicRoot(target)
+    return { root, engine, target, workspace: target.workspace }
   }
 
   async repositoryAction(input: RepositoryActionRequest, executable?: string) {
@@ -509,6 +551,10 @@ export class SpaceFileService {
   }
 
   revoke(directoryIds: readonly string[]): void {
+    for (const [controller, directoryId] of this.#programs) {
+      if (directoryIds.includes(directoryId))
+        controller.abort(new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED'))
+    }
     for (const [key, input] of this.#roots) {
       if (directoryIds.includes(input.directoryId)) {
         void this.#rootEngines.get(key)?.revoke(key).catch(() => {})
@@ -520,6 +566,7 @@ export class SpaceFileService {
 
   async dispose(): Promise<void> {
     this.#disposed = true
+    for (const controller of this.#programs.keys()) controller.abort()
     await Promise.allSettled(this.#pending)
     for (const subscription of this.#subscriptions.values())
       subscription.dispose()
@@ -535,7 +582,7 @@ export class SpaceFileService {
     return pending
   }
 
-  private async root(input: SpaceFileTarget, mode: 'existing' | 'create' | 'linux-upload' = 'create', signal?: AbortSignal) {
+  private async root(input: SpaceFileTarget & { expected?: FileRoute }, mode: 'existing' | 'create' | 'linux-upload' = 'create', signal?: AbortSignal) {
     const target = await this.resolve(input, mode === 'linux-upload' ? 'create' : mode, signal)
     const key = JSON.stringify([input.directoryId, input.revision])
     const engine = await this.engine(input, target, signal)
@@ -664,6 +711,11 @@ async function waitForLinuxEngine(pending: Promise<NativeFileEngine>, signal: Ab
   finally {
     subscription[Symbol.dispose]()
   }
+}
+
+function requirePublicRoot({ workspace, root }: FileRoute) {
+  if (workspace ? containsPrivateLinuxPath(workspace, root) : resolveSensitivePathRoots().some(path => containsCanonicalPath(filePaths.sensitiveKey(root), filePaths.sensitiveKey(path))))
+    throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
 }
 
 function requirePublicTree(target: ResolvedFile) {

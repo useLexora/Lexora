@@ -41,6 +41,22 @@ context.subscriptions.add(
 
 插槽和控件的 `show/hide` 表示当前宿主生命周期中的启用状态。持久偏好由插件保存，`setActive(false)` 可表示当前没有可展示内容，宿主随后呈现默认内容。
 
+## 本机程序与工作区
+
+在 API 5 桌面插件中，将 `permissions.programs` 设为 `["git"]`，为入口明确指定 `files.sidebar`、`resource.header` 或 `resource.menu`。视图绑定到打开时的本机目录。此能力需要支持程序权限的新版本，0.27.1 及更早版本不可用。WSL 和 SSH 不会回退到本机执行。
+
+```ts
+const result = await context.workspace.run('git', ['--version'])
+if (result.code === 0)
+  root.textContent = result.stdout.trim()
+```
+
+参数按数组传递，程序名称不含路径或扩展名。添加 `type: "string", program: "git", default: ""` 的设置项，用户即可选择本机程序或恢复自动检测。调用前请了解[程序权限](./permissions#运行环境)。
+
+用 `stat` 和 `readText` 读取相对路径，用 `onDidChange` 监听目录变化。需要确认时先调用 `confirm`，再检查数据是否仍然有效。运行程序时通过 `write` 列出受影响的相对路径，以协调文件锁和未保存编辑。
+
+文件侧栏可用 `openFile` 打开原件，或注册 `setDiffProvider` 后调用 `openDiff` 打开独立的差异页签。在资源视图调用 `await context.workspace.previewDiff({ path, result: { before, after } })`，左侧显示只读比较，右侧仍由插件使用。关闭或替换比较时，等待结束。
+
 ## 只读数据与绑定范围
 
 视图呈现位置、数据来源与访问权限相互独立。先在清单逐项声明：

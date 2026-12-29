@@ -180,6 +180,57 @@ export function createWorkbenchDataPort(options: { api: LocalChatApi, copies?: W
   }
   return {
     binding,
+    workspace(input) {
+      const root = directory(input)
+      const bound = input.directory
+      if (!root || !bound || bound.spaceId !== root.target.spaceId || bound.directoryId !== root.target.directoryId || bound.revision !== root.target.revision)
+        return
+      const { owner, target, panel } = root
+      const tabId = typeof owner === 'string' ? owner : panel.allTabs.value.find(item => item.kind === 'view' && item.viewId === input.viewId)?.id
+      const group = tabId && panel.groupOf(tabId)
+      const active = () => !!group && panel.groupActiveTab(group)?.id === tabId
+      const space = panel.fileSpaces.value.find(item => item.id === target.spaceId)
+      return {
+        local: !!space && !space.ssh && !space.wsl,
+        dirty(paths) {
+          return [...options.copies?.copies.values() ?? []].some(({ resource, dirty }) => {
+            const { directoryId, revision, path } = resource.data
+            return dirty && directoryId === target.directoryId && revision === target.revision
+              && typeof path === 'string' && paths.some(entry => path === entry || path.startsWith(`${entry}/`))
+          })
+        },
+        async confirm(prompt, signal) {
+          if (!active())
+            return false
+          const accepted = await confirmViewClose({
+            title: prompt.title,
+            content: prompt.content,
+            cancel: options.language?.() === 'en-US' ? 'Cancel' : '取消',
+            choices: [{ label: prompt.accept, type: prompt.destructive ? 'error' : 'primary' }],
+          }, group, signal)
+          return accepted && active() && directory(input)?.key === root.key
+        },
+        async openFile(path) {
+          if (typeof owner !== 'string' || !group || !active())
+            return false
+          const contextTarget = { fileTabId: owner, groupId: group, scope: panel.scope.value }
+          const result = await controller.commands.execute('file.openInTab', { contextTarget, arguments: path })
+          return result.status === 'completed' && !!result.result
+        },
+        openDiff(item, read) {
+          if (typeof owner !== 'string' || !active())
+            return false
+          panel.selectComparison(owner, { ...item, group: 'extension', viewId: input.viewId, read })
+          return true
+        },
+        closeDiffs() {
+          const tab = panel.allTabs.value.find(tab => tab.id === owner)
+          const items = tab?.kind === 'files' && tab.comparisons?.items.filter(item => item.group === 'extension' && item.viewId === input.viewId)
+          if (items && items.length)
+            panel.removeComparisons(tab.id, items)
+        },
+      }
+    },
     observeChanges(input, listener) {
       const revision = shallowRef(0)
       const invalidate = () => {

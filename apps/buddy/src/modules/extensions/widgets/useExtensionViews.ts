@@ -8,6 +8,7 @@ import type { WorkbenchHitRegion } from '@buddy-shared/workbench/workbenchIntera
 import type { JsonValue } from '@buddy-shared/workbench/workbenchState'
 import type { ControlProposal, ControlSnapshot, WorkbenchMountTarget } from '@buddy-shared/workbench/workbenchUi'
 import type { Ref } from 'vue'
+import type { ExtensionPreview } from './extensionWorkspace'
 import type { SemanticAnchor } from '@/shared/ui/contributions/workbenchUiContext'
 import { extensionSettingsHeaderActionsSchema } from '@buddy-shared/extensions/extensionSettingsHeaderActions'
 import { matchesWorkbenchContext } from '@buddy-shared/workbench/workbenchContext'
@@ -22,6 +23,7 @@ export interface ExtensionControlBinding {
   propose: (proposal: ControlProposal) => boolean
 }
 export interface ExtensionSurface {
+  preview?: ExtensionPreview
   documentInfo?: ExtensionDocumentInfo
   pendingWrites?: Map<string | symbol, (() => void) | null>
   settingsHeaderActions?: readonly ExtensionSettingsHeaderAction[]
@@ -54,7 +56,7 @@ interface ControlFailure {
 }
 
 function identity(input: ExtensionViewInput): string {
-  return JSON.stringify([input.extensionId, input.viewType, input.placementId, input.interactionId, input.resource])
+  return JSON.stringify([input.extensionId, input.viewType, input.placementId, input.interactionId, input.resource, input.directory])
 }
 
 export function useExtensionViews(api: ExtensionApi, installed: Readonly<Ref<ExtensionStatus[]>>, context: Readonly<Ref<WorkbenchContextValues>>) {

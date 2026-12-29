@@ -21,6 +21,44 @@ afterEach(async () => {
 })
 
 describe('extension package contract', () => {
+  it('reviews each new program and preserves a deliberate return to automatic discovery', async () => {
+    const { root, store } = await fixture()
+    const view = 'tests.reader.local'
+    const item = { id: 'tests.reader.executable', key: 'executable', group: 'tests.reader.paths', title: 'Executable', type: 'string' as const, program: 'git', default: '' }
+    const value = manifest({
+      apiVersion: 5,
+      permissions: { programs: ['git'] },
+      contributes: {
+        views: [{ id: view, entry: 'view.js', resource: 'none', title: 'Local' }],
+        launchers: [{ id: 'tests.reader.show', view, target: 'files.sidebar', title: 'Show' }],
+        settings: {
+          modules: [{ id: 'tests.reader.settings', title: 'Reader' }],
+          groups: [{ id: item.group, module: 'tests.reader.settings', title: 'Paths' }],
+          items: [item],
+        },
+      },
+    })
+    const first = await reviewPackage(root, store, value)
+    expect(first.addedPermissions).toEqual(['programs:git'])
+    await store.install(first.token)
+    const update = { ...value, version: '1.1.0', permissions: { ...value.permissions, programs: ['git', 'rg'] } }
+    expect((await reviewPackage(root, store, update)).addedPermissions).toEqual(['programs:rg'])
+    for (const invalid of [
+      { apiVersion: 4 },
+      { executionScope: 'service' },
+      { permissions: { programs: ['git', 'git'] } },
+      { permissions: { programs: ['rg'] } },
+      { contributes: { ...value.contributes, launchers: [] } },
+      { contributes: { ...value.contributes, settings: { ...value.contributes.settings, items: [{ ...item, default: '/bin/git' }] } } },
+    ])
+      expect(extensionManifestSchema.safeParse({ ...value, ...invalid }).success).toBe(false)
+    const loaded = new ExtensionPackageStore(store.root, store.appVersion, undefined, { git: '/custom/git' })
+    await loaded.load()
+    expect(await loaded.configuration(value.id)).toEqual({ executable: '/custom/git' })
+    await loaded.saveConfiguration(value.id, { executable: '' })
+    expect(await loaded.configuration(value.id)).toEqual({ executable: '' })
+  })
+
   it('installs and reloads known contributions while ignoring unsupported declarations without granting them', async () => {
     const { root, store } = await fixture()
     const value = manifest()
