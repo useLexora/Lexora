@@ -60,6 +60,42 @@ function split(node: WorkbenchNode) {
 }
 
 describe('task view window ownership', () => {
+  it('distinguishes native creation failure from a draft that can retry loading in its window', async () => {
+    let failWindow = true
+    const { tasks, controller, host } = fixture(async () => {
+      if (failWindow)
+        throw new Error('CONTENT_WINDOW_UNAVAILABLE')
+    })
+    const draft = draftResource('new', 'space')
+    const initialize = async () => {
+      throw new Error('TASK_RESTORATION_FAILED')
+    }
+    expect(await tasks.openDraft(draft, initialize)).toBe('windowFailed')
+    expect(tasks.resourceView(draft)).toBeNull()
+    expect(host.windows.value).toHaveLength(0)
+
+    failWindow = false
+    expect(await tasks.openDraft(draft, initialize)).toBe('initializationFailed')
+    const id = tasks.resourceView(draft)!
+    expect(controller.layout.views[id]?.resource).toEqual(draft)
+    expect(tasks.entry(id)).toBe(host.windows.value[0])
+    expect(await tasks.openDraft(draft, async () => {})).toBe('opened')
+    expect(host.windows.value).toHaveLength(1)
+    expect(tasks.resourceView(draft)).toBe(id)
+  })
+
+  it('does not report a retryable failure after the draft was closed during initialization', async () => {
+    const { tasks, controller, host } = fixture(undefined, async () => true)
+    const draft = draftResource('closing')
+    const result = await tasks.openDraft(draft, async () => {
+      await controller.close(tasks.resourceView(draft)!)
+      throw new Error('TASK_UNAVAILABLE')
+    })
+    await nextTick()
+    expect(result).toBe('closed')
+    expect(host.windows.value).toHaveLength(0)
+  })
+
   it.each(['left', 'right', 'up', 'down'] as const)('returns to the original %s slot, not the active pane, preserving split ids and ratios', async (direction) => {
     const { controller, tasks } = fixture()
     const sibling = (await controller.open(taskResource('task', 'main'), 'Main'))!

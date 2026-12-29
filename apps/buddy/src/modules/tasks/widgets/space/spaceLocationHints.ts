@@ -7,6 +7,7 @@ export interface LinuxTarget {
   kind: 'wsl' | 'ssh'
   id: string
   name: string
+  binding?: string
 }
 
 export function linuxTarget(workspace: LinuxWorkspace): LinuxTarget {

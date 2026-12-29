@@ -1,5 +1,5 @@
 import type { PreparedLinuxRuntime } from '../../../platform/linuxWorkspace/workspaceRuntime'
-import type { TerminalTarget } from '../../../shared/terminal/desktopTerminal'
+import type { TaskTerminalTarget } from '../../../shared/terminal/desktopTerminal'
 import type { TerminalLaunchTarget } from '../../../shared/terminal/terminalLaunch'
 import type { LinuxWorkspaceRuntime } from '../spaces/LinuxWorkspaceRuntime'
 import type { BuddyDataPaths } from '../storage/BuddyDataPaths'
@@ -22,7 +22,7 @@ interface TerminalLaunchOptions {
   paths: BuddyDataPaths
 }
 
-export async function resolveTaskTerminalLaunch(options: TerminalLaunchOptions, target: TerminalTarget): Promise<TerminalLaunchTarget | null> {
+export async function resolveTaskTerminalLaunch(options: TerminalLaunchOptions, target: TaskTerminalTarget): Promise<TerminalLaunchTarget | null> {
   const binding = readBinding(options, target)
   if (binding === null)
     return null
@@ -78,7 +78,7 @@ export async function resolveTaskTerminalLaunch(options: TerminalLaunchOptions, 
   return launch
 }
 
-function readBinding({ conversations, drafts, spaces, paths }: TerminalLaunchOptions, target: TerminalTarget) {
+function readBinding({ conversations, drafts, spaces, paths }: TerminalLaunchOptions, target: TaskTerminalTarget) {
   if (target.kind === 'directory')
     return null
   let spaceId: string | null

@@ -17,8 +17,8 @@ export function contentWindowBounds(owner: BrowserWindow, kind: ContentWindowKin
     ? { ...placement, x: placement.x, y: placement.y }
     : null
   const workArea = screen.getDisplayMatching(position ?? owner.getBounds()).workArea
-  const width = Math.min(workArea.width, Math.max(320, placement?.width ?? (kind === 'task' ? 1040 : 900)))
-  const height = Math.min(workArea.height, Math.max(240, placement?.height ?? 720))
+  const width = Math.min(workArea.width, Math.max(320, placement?.width ?? (kind === 'task' ? 1040 : kind === 'terminal' ? 860 : 900)))
+  const height = Math.min(workArea.height, Math.max(240, placement?.height ?? (kind === 'terminal' ? 560 : 720)))
   if (!position || !isWindowPlacementVisible(position, workArea))
     return { width, height }
   return {

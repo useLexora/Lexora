@@ -1,12 +1,22 @@
 import { z } from 'zod'
+import { sshAliasSchema, sshHostBindingSchema } from '../spaces/linuxWorkspace'
 
 const targetId = z.string().min(1).max(128).regex(/^[\w-]+$/u)
 const sessionId = z.uuid()
 
-export const terminalTargetSchema = z.discriminatedUnion('kind', [
+export const taskTerminalTargetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('conversation'), id: targetId }).strict(),
   z.object({ kind: z.literal('draft'), id: targetId, spaceId: targetId.nullable() }).strict(),
   z.object({ kind: z.literal('directory') }).strict(),
+])
+export const deviceTerminalTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('local') }).strict(),
+  z.object({ kind: z.literal('ssh'), alias: sshAliasSchema, binding: sshHostBindingSchema }).strict(),
+  z.object({ kind: z.literal('wsl'), distributionId: z.uuid() }).strict(),
+])
+export const terminalTargetSchema = z.discriminatedUnion('kind', [
+  ...taskTerminalTargetSchema.options,
+  ...deviceTerminalTargetSchema.options,
 ])
 export const TERMINAL_INPUT_CHUNK = 32 * 1024
 export const terminalRequestSchema = z.discriminatedUnion('action', [
@@ -17,6 +27,8 @@ export const terminalRequestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('close'), id: sessionId }).strict(),
 ])
 
+export type TaskTerminalTarget = z.infer<typeof taskTerminalTargetSchema>
+export type DeviceTerminalTarget = z.infer<typeof deviceTerminalTargetSchema>
 export type TerminalTarget = z.infer<typeof terminalTargetSchema>
 export type TerminalEvent
   = | { id: string, seq: number, type: 'data', data: string }
@@ -37,7 +49,7 @@ export interface TerminalSnapshot {
   exitCode: number | null
 }
 
-export const terminalLaunchFailureSchema = z.enum(['directory', 'limit', 'timeout', 'wslIdentity', 'wslDirectory', 'wslRuntime', 'wslShell', 'sshDisabled', 'sshIdentity', 'sshRuntime', 'failed'])
+export const terminalLaunchFailureSchema = z.enum(['directory', 'limit', 'timeout', 'wslIdentity', 'wslDirectory', 'wslRuntime', 'wslShell', 'sshDisabled', 'sshIdentity', 'sshPasswordRequired', 'sshRuntime', 'failed'])
 export type TerminalLaunchFailure = z.infer<typeof terminalLaunchFailureSchema>
 
 export interface DesktopTerminalApi {

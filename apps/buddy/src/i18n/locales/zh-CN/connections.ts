@@ -45,4 +45,9 @@ export default {
   'connections.testing': '正在测试',
   'connections.failed': '连接失败',
   'connections.untested': '已启用，未测试',
+  'connections.newTerminal': '新建终端',
+  'connections.newTask': '新建任务',
+  'connections.taskWindowFailed': '无法打开任务窗口，请重试。',
+  'connections.taskInitializationFailed': '新任务加载失败，请在已打开的任务窗口中重试。',
+  'connections.openingTerminal': '正在打开终端…',
 }

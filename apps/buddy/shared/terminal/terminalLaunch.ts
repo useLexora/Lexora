@@ -1,7 +1,7 @@
 import type { RuntimeRequestContract } from '../runtime/apiContract'
 import { z } from 'zod'
 import { sshWorkspaceSchema, workspaceRuntimeReleaseSchema, wslWorkspaceSchema } from '../spaces/linuxWorkspace'
-import { terminalTargetSchema } from './desktopTerminal'
+import { taskTerminalTargetSchema } from './desktopTerminal'
 
 const linuxLaunch = {
   cwd: z.string().startsWith('/').max(4096).refine(path => !path.includes('\0')),
@@ -18,6 +18,6 @@ export type TerminalLaunchTarget = z.infer<typeof terminalLaunchSchema>
 
 export const terminalLaunchRpc = {
   method: 'desktopTerminal.resolveLaunch',
-  input: terminalTargetSchema,
+  input: taskTerminalTargetSchema,
   response: terminalLaunchSchema.nullable(),
 } as const satisfies RuntimeRequestContract

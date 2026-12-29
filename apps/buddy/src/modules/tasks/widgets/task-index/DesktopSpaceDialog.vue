@@ -32,6 +32,7 @@ const props = defineProps<{
   selectDirectory: () => Promise<string | null>
   save: (input: TaskSpaceInput) => Promise<boolean>
   show: boolean
+  initialTarget?: LinuxTarget
 }>()
 const emit = defineEmits<{ 'update:show': [show: boolean] }>()
 const { t } = useBuddyI18n(() => props.language)
@@ -229,7 +230,7 @@ function submit() {
   if (submitEnabled.value && !picker.value)
     void confirm()
 }
-watch([() => props.show, () => props.space?.id], ([show]) => {
+watch([() => props.show, () => props.space?.id, () => props.initialTarget], ([show]) => {
   session++
   reset()
   picker.value = undefined
@@ -239,12 +240,14 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
   appearanceOpen.value = false
   targetOpen.value = false
   localDirectoryError.value = ''
-  const previous = show && wslSupported && !props.space ? lastWslLocation() : null
-  expected.value = linuxWorkspaceOf(props.space) ?? previous?.workspace
-  rememberedPath.value = previous?.directory ?? ''
-  environment.value = expected.value ? linuxTarget(expected.value).kind : 'local'
+  const initial = !props.space ? props.initialTarget : undefined
+  const previous = show && wslSupported && !props.space && (!initial || initial.kind === 'wsl') ? lastWslLocation() : null
+  const matchingPrevious = previous && (!initial || previous.workspace.distributionId === initial.id) ? previous : null
+  expected.value = linuxWorkspaceOf(props.space) ?? matchingPrevious?.workspace
+  rememberedPath.value = matchingPrevious?.directory ?? ''
+  environment.value = initial ? initial.kind : expected.value ? linuxTarget(expected.value).kind : 'local'
   if (show && remote.value)
-    void load(remote.value, expected.value)
+    void load(remote.value, expected.value, undefined, initial)
 }, { immediate: true })
 </script>
 
@@ -297,7 +300,7 @@ watch([() => props.show, () => props.space?.id], ([show]) => {
               <NButton v-if="issue === 'desktop.wsl.empty'" tag="a" role="link" text type="primary" size="tiny" href="https://learn.microsoft.com/windows/wsl/install" target="_blank" rel="noreferrer">
                 {{ t('desktop.wsl.installGuide') }}
               </NButton>
-              <NButton text type="primary" size="tiny" @click="load(remote, expected)">
+              <NButton text type="primary" size="tiny" @click="load(remote, expected, undefined, initialTarget?.kind === remote ? initialTarget : undefined)">
                 {{ t('desktop.wsl.refresh') }}
               </NButton>
             </div>

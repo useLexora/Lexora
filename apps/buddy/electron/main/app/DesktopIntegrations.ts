@@ -8,7 +8,7 @@ import type { DesktopRuntimeHost } from './DesktopRuntimeHost'
 import type { DesktopWindowHost } from './DesktopWindowHost'
 import type { DesktopEnvironment } from './typing'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, posix } from 'node:path'
 import process from 'node:process'
 import { app, dialog, nativeTheme, Notification, shell } from 'electron'
 import { z } from 'zod'
@@ -33,6 +33,7 @@ import { extensionSkillsRpc } from '../../../shared/extensions/extensionSkills'
 import { localDocumentRpc } from '../../../shared/files/localDocumentApi'
 import { taskFilesRpc } from '../../../shared/files/taskFileApi'
 import { providerNotifications, providersRpc } from '../../../shared/providers/providerApi'
+import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/workspaceRuntime'
 import { runNotifications } from '../../../shared/runs/runApi'
 import { inferenceLeaseRpc } from '../../../shared/runtime/desktopHostRequests'
 import { spaceFilesRpc, spaceTextDocumentSchema } from '../../../shared/spaces/spaceFileApi'
@@ -41,6 +42,7 @@ import { createLocalPreviewReader } from '../attachmentProtocol'
 import { registerBrowserDesktopIpc } from '../browser/registerBrowserDesktopIpc'
 import { registerContextPanelIpc } from '../context-panel/registerContextPanelIpc'
 import { createDesktopCommandExecutor } from '../desktopCommands'
+import { translateDesktopNative } from '../desktopNativeI18n'
 import { DesktopNotificationService } from '../DesktopNotificationService'
 import { ApplicationLogReader } from '../diagnostics/ApplicationLogReader'
 import { readAuthorizedFileResource, readSpaceFileResource } from '../extensions/readSpaceFileResource'
@@ -366,6 +368,36 @@ export class DesktopIntegrations {
         pickDirectory: async () => {
           const result = await dialog.showOpenDialog(window, { properties: ['openDirectory'] })
           return result.canceled ? null : result.filePaths[0] ?? null
+        },
+        device: {
+          homeDirectory: homedir,
+          sshHosts,
+          get: runtime.network.get,
+          settings: runtime.config?.downloads,
+          async confirmSshInstall(workspace, arch, size, version) {
+            const language = runtime.language
+            const prompt = {
+              type: 'question' as const,
+              message: translateDesktopNative(language, 'sshTerminalInstall'),
+              detail: [
+                translateDesktopNative(language, 'sshTerminalInstallDetail'),
+                `${workspace.user}@${workspace.name ?? workspace.alias}`,
+                posix.join(workspace.home, '.local/share/lexora/workspace-runtime'),
+                `${version} · ${arch} · ${size.toLocaleString(language)} B`,
+              ].join('\n'),
+              buttons: [translateDesktopNative(language, 'cancel'), translateDesktopNative(language, 'installAndContinue')],
+              defaultId: 0,
+              cancelId: 0,
+              noLink: true,
+              signal,
+            }
+            const result = await (window.isVisible() ? dialog.showMessageBox(window, prompt) : dialog.showMessageBox(prompt))
+            return result.response === 1
+          },
+          runtimeDirectory: join(paths.buddyHome, '..', 'cache', 'workspace-runtime'),
+          developmentDirectory: app.isPackaged ? undefined : join(app.getAppPath(), workspaceRuntimeChecksumDirectory),
+          version: buddyVersion.version,
+          signal,
         },
       }),
     })

@@ -32,6 +32,8 @@ import type { TaskSpaceInput } from './state/task-index/typing'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatComposerSubmitPayload } from '@/modules/prompt-input'
 
+export type { ChatAgentTurn } from './model/transcript/chatAgentTurn'
+
 type State<T> = Readonly<Ref<DeepReadonly<T>>>
 
 // Present from the start of notification navigation, before the task/branch is opened.
@@ -362,7 +364,8 @@ export interface TaskCapability {
   flushDrafts: () => Promise<boolean>
   dispose: () => void
 }
-export type { ChatAgentTurn } from './model/transcript/chatAgentTurn'
-
 export type { DesktopTerminalShell } from './model/transcript/typing'
+
 export type { TaskResourcePanel } from './state/context-panel/useTaskResourcePanel'
+
+export type { TaskSpaceInput }

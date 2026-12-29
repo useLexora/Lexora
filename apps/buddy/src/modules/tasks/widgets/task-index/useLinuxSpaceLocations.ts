@@ -41,7 +41,7 @@ export function useLinuxSpaceLocations() {
     loading.value = false
   }
 
-  async function load(kind: LinuxTarget['kind'], expected?: LinuxWorkspace, name?: string) {
+  async function load(kind: LinuxTarget['kind'], expected?: LinuxWorkspace, name?: string, preferred?: LinuxTarget) {
     reset()
     const token = generation
     loading.value = true
@@ -53,23 +53,26 @@ export function useLinuxSpaceLocations() {
         if (token !== generation)
           return
         setSshHostNames(hosts)
-        targets.value = hosts.filter(host => host.available && host.enabled).map(({ alias, name }) => ({ kind, id: alias, name: name ?? alias }))
-        const bound = binding && hosts.find(host => host.alias === binding.id)
-        if (binding && !bound?.available)
+        targets.value = hosts.filter(host => host.available && host.enabled).map(({ alias, name, binding }) => ({ kind, id: alias, name: name ?? alias, binding }))
+        const requested = binding ?? preferred
+        const host = requested && hosts.find(host => host.alias === requested.id)
+        if (requested && !host?.available)
           issue.value = 'desktop.ssh.missing'
-        else if (binding && !bound?.enabled)
+        else if (requested && !host?.enabled)
           issue.value = 'desktop.ssh.error.disabled'
+        else if (requested?.binding && host?.binding !== requested.binding)
+          issue.value = 'desktop.ssh.error.replaced'
         else if (!targets.value.length)
           issue.value = 'desktop.ssh.noEnabledHosts'
         else
-          targetId.value = binding?.id ?? targets.value[0]!.id
+          targetId.value = requested?.id ?? targets.value[0]!.id
         return
       }
       const items = await wsl.listDistributions()
       if (token !== generation)
         return
       targets.value = items.map(item => ({ ...item, kind }))
-      const id = name ? items.find(item => item.name.toLowerCase() === name.toLowerCase())?.id : binding?.id ?? items[0]?.id
+      const id = name ? items.find(item => item.name.toLowerCase() === name.toLowerCase())?.id : binding?.id ?? preferred?.id ?? items[0]?.id
       if (id && items.some(item => item.id === id))
         targetId.value = id
       else

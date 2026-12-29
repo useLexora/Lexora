@@ -2,7 +2,7 @@ import type { ContentOverlayRegion, ContentWindowDragGeometry, ContentWindowDrag
 import type { DesktopCommandId } from './desktopCommands'
 import type { DesktopWindowControls } from './desktopWindowControls'
 
-export type ContentWindowKind = 'task' | 'context'
+export type ContentWindowKind = 'task' | 'context' | 'terminal'
 export interface ContentWindowPlacementChange { name: string, bounds: ContentWindowPlacement }
 
 export interface DesktopWindowState {

@@ -76,6 +76,8 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     onScopeDispose(contentWindows.bindHost(api.contentWindows, {
       read: id => contentWindowPlacementSchema.safeParse(placements()[id]).data,
       write(id, bounds) {
+        if (contentWindows.windows.value.find(entry => entry.id === id)?.kind === 'terminal')
+          return
         if (!bounds && controller.windowRoot(id))
           return
         const next = { ...placements() }
@@ -303,6 +305,9 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
   async function newTask(destination: { spaceId?: string | null, paneId?: string, direction?: SplitDirection } = {}): Promise<void> {
     const { spaceId = null, paneId = center(), direction } = destination
     await pool.newDraft(spaceId, resource => activateTask(resource, labels().newTask, { paneId, direction }))
+  }
+  function newTaskWindow(spaceId: string | null = null) {
+    return pool.newDraft(spaceId, resource => taskWindows.openDraft(resource, () => pool.open(resource)))
   }
   async function prepareNewTaskInput(sourceViewId: string, prepare: (viewId: string) => Promise<boolean>, signal: AbortSignal): Promise<boolean> {
     let accepted = false
@@ -677,7 +682,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
       contentWindows.focus('main')
     }
   }, openFile: (target, current) => createFile(target, { current }), browser: api.browser, resources: options.resources, ready: () => initialized.value, independent: () => stores.applicationSettings.config.value?.desktop.contextPanelMode === 'independent', locateFile: target => api.localChat.spaces.readFile(target), navigationVersion: () => navigation.version })
-  return { taskWindows, selectionReferences, api, renderers, autoSave, fileOperations, fileToolbarTargets, fileView, closeFileViews, closeContextViews, readingPositions, discardTask, prepareTaskDeletion, focusedTask: activity.focused, activeViewId: activity.viewId, activeTask, activeTaskId, backupError, controller, copies, models, editors, pool, persistence, initialize, flush, dispose, openTask, revealTask, openRecoveredDraft, newTask, prepareNewTaskInput, showTaskInput, showReferencePage, startTaskWithSkill, openFile, dropResource, language, get initialized() {
+  return { taskWindows, selectionReferences, api, renderers, autoSave, fileOperations, fileToolbarTargets, fileView, closeFileViews, closeContextViews, readingPositions, discardTask, prepareTaskDeletion, focusedTask: activity.focused, activeViewId: activity.viewId, activeTask, activeTaskId, backupError, controller, copies, models, editors, pool, persistence, initialize, flush, dispose, openTask, revealTask, openRecoveredDraft, newTask, newTaskWindow, prepareNewTaskInput, showTaskInput, showReferencePage, startTaskWithSkill, openFile, dropResource, language, get initialized() {
     return initialized.value
   }, get navigationVersion() {
     return navigation.version

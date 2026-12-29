@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { DesktopTerminalApi } from '@buddy-shared/terminal/desktopTerminal'
-import type { TaskTerminalContextTab } from '../../../model/context-panel/taskContextPanel'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { WindowConsole20Regular } from '@vicons/fluent'
 import { NButton } from 'naive-ui'
@@ -9,11 +8,11 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { useTerminalViewport } from './useTerminalViewport'
 
-const props = defineProps<{ tab: TaskTerminalContextTab, api: DesktopTerminalApi, language: BuddyLocale, restarting: boolean }>()
-defineEmits<{ restart: [id: string] }>()
+const props = defineProps<{ sessionId: string, focusNew?: boolean, api: DesktopTerminalApi, language: BuddyLocale, restarting: boolean }>()
+defineEmits<{ restart: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const viewport = useTemplateRef<HTMLElement>('viewport')
-const state = useTerminalViewport(viewport, props.api, props.tab.sessionId!, () => t('desktop.context.terminal'), !!props.tab.cwd)
+const state = useTerminalViewport(viewport, props.api, props.sessionId, () => t('desktop.context.terminal'), Boolean(props.focusNew))
 </script>
 
 <template>
@@ -27,14 +26,14 @@ const state = useTerminalViewport(viewport, props.api, props.tab.sessionId!, () 
         <p class="m-0 text-muted">
           {{ t('desktop.terminal.restartHint') }}
         </p>
-        <NButton type="primary" :loading="restarting" @click="$emit('restart', tab.id)">
+        <NButton type="primary" :loading="restarting" @click="$emit('restart')">
           {{ t('desktop.terminal.restart') }}
         </NButton>
       </div>
     </div>
     <div v-else-if="state.kind === 'exited'" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs text-muted bg-surface border-b border-b-solid border-b-border">
       <span role="status" data-testid="terminal-status">{{ t('desktop.terminal.exited', { code: state.code }) }}</span>
-      <NButton text type="primary" size="small" :loading="restarting" @click="$emit('restart', tab.id)">
+      <NButton text type="primary" size="small" :loading="restarting" @click="$emit('restart')">
         {{ t('desktop.terminal.restart') }}
       </NButton>
     </div>

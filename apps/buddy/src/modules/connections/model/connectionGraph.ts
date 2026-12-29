@@ -11,7 +11,8 @@ export type ConnectionNode = {
   description: string
   status: NodeStatus
 } & (
-  | { kind: 'local' | 'runtime' }
+  | { kind: 'local' }
+  | { kind: 'runtime' }
   | { kind: 'mobile', device: PairedDevice, tablet: boolean, routeLabels: string[], relayNode?: string }
   | { kind: 'ssh', host: SshHost }
   | { kind: 'wsl', distribution: WslDistribution }
