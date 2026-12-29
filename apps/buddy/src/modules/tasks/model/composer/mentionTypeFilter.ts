@@ -4,6 +4,12 @@ export const mentionTabs = ['all', 'files', 'actors', 'sessions', 'quotes'] as c
 export type MentionTab = typeof mentionTabs[number]
 export type MentionEntryKindFilter = NonNullable<ChatPromptContextOption['entryKind']>
 
+export const mentionCategories = ['actors', 'current', 'space', 'external', 'history', 'artifact', 'sessions', ''] as const
+
+export function isFileTab(tab: MentionTab) {
+  return tab === 'all' || tab === 'files'
+}
+
 export function parseMentionTypeFilter(query: string): { entryKind?: MentionEntryKindFilter, filterQuery: string } {
   const prefix = /^(fi|fo):/iu.exec(query)
   if (!prefix)

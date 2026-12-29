@@ -7,16 +7,17 @@ import { mentionTabs, parseMentionTypeFilter } from '../../model/composer/mentio
 
 interface MentionPickerOptions {
   trigger: Readonly<Ref<ChatComposerTrigger | null>>
-  sessionScope: Readonly<Ref<ChatComposerSessionScope | undefined>>
+  sessionScope: Ref<ChatComposerSessionScope | undefined>
   getEditor: () => Editor | undefined
-  resetSelection: () => void
+  resetNavigation: () => void
   reload: (query: string) => void
 }
 
 export function useComposerMentionPicker(options: MentionPickerOptions) {
   const tab = shallowRef<MentionTab>('all')
   const filter = shallowRef<MentionEntryKindFilter>()
-  const isReediting = shallowRef(false)
+  const editingResourceId = shallowRef<string>()
+  const isReediting = computed(() => Boolean(editingResourceId.value))
   const query = computed<ReturnType<typeof parseMentionTypeFilter>>(() => {
     const trigger = options.trigger.value
     if (trigger?.kind !== 'mention')
@@ -41,14 +42,15 @@ export function useComposerMentionPicker(options: MentionPickerOptions) {
 
   function choose(next: MentionTab, kind?: MentionEntryKindFilter) {
     const trigger = options.trigger.value
-    if (trigger?.kind !== 'mention' || options.sessionScope.value || isReediting.value)
+    if (trigger?.kind !== 'mention' || isReediting.value)
       return
     const previous = mentionFilter.value
     const previousTab = mentionTab.value
     const prefixLength = trigger.query.length - query.value.filterQuery.length
+    options.sessionScope.value = undefined
     tab.value = next
     filter.value = kind
-    options.resetSelection()
+    options.resetNavigation()
     if (prefixLength) {
       const editor = options.getEditor()
       if (editor) {
@@ -72,7 +74,7 @@ export function useComposerMentionPicker(options: MentionPickerOptions) {
   }
 
   function switchTab(event: KeyboardEvent) {
-    if (options.trigger.value?.kind !== 'mention' || options.sessionScope.value || isReediting.value
+    if (options.trigger.value?.kind !== 'mention' || isReediting.value
       || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
       || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) {
       return false
@@ -83,5 +85,5 @@ export function useComposerMentionPicker(options: MentionPickerOptions) {
     return true
   }
 
-  return { query, mentionTab, mentionFilter, setMentionTab, setMentionFilter, isReediting, switchTab }
+  return { query, mentionTab, mentionFilter, setMentionTab, setMentionFilter, editingResourceId, isReediting, switchTab }
 }

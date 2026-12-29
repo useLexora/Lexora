@@ -12,7 +12,7 @@ import { DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT } from '@buddy-shared/sho
 import { formatKeybinding } from '@buddy-shared/shortcuts/keybinding'
 import { EditorContent } from '@tiptap/vue-3'
 import { useEventListener } from '@vueuse/core'
-import { computed, shallowRef, toRef, useTemplateRef, watch } from 'vue'
+import { computed, h, shallowRef, toRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { DesktopModelSelector } from '@/modules/models/ui'
 import { chatComposerDocumentToUserContent, createChatComposerContentFromText } from '@/modules/prompt-input'
@@ -22,9 +22,11 @@ import { SpeechRecorderButton, SpeechRecordingToolbar } from '@/modules/speech/u
 import ChatContextUsage from '@/modules/tasks/widgets/composer/ChatContextUsage.vue'
 import DesktopChatComposerInteractionHost from '@/modules/tasks/widgets/composer/DesktopChatComposerInteractionHost.vue'
 import { useChatComposer } from '@/modules/tasks/widgets/composer/useChatComposer'
+import { ContentWindowDropdown } from '@/platform/desktop/contentWindowOverlays'
 import WorkbenchMenu from '@/shared/ui/contributions/WorkbenchMenu.vue'
 import WorkbenchSlot from '@/shared/ui/contributions/WorkbenchSlot.vue'
 import { useWorkbenchAnchor } from '@/shared/ui/contributions/workbenchUiContext'
+import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import ChatInputMaterialStrip from '../materials/ChatInputMaterialStrip.vue'
 import ChatComposerSourceMenu from './ChatComposerSourceMenu.vue'
 import ComposerTextPreview from './ComposerTextPreview.vue'
@@ -82,6 +84,7 @@ const {
   isLoadingContext,
   contextLoadFailed,
   contextOptions,
+  visitedDirectories,
   navigateDirectory,
   leaveSessions,
   sessionScope,
@@ -95,7 +98,8 @@ const {
   addQuote,
   selectPanelSource: selectPanelResource,
   selectSuggestion,
-  selectedSuggestionKeys,
+  selectedMentions,
+  clearMentionSelection,
   toggleMentionSelection,
   confirmMentionSelection,
   mentionTab,
@@ -103,6 +107,15 @@ const {
   mentionFilter,
   setMentionFilter,
   isReediting,
+  editingResourceId,
+  selectionSlow,
+  cancelSelection,
+  sessionLimitReached,
+  referenceMenu,
+  referenceEditPending,
+  updateReferencePath,
+  cancelReferenceEdit,
+  handleEditKeydown,
   submit,
   sourceOptions,
   suggestions,
@@ -110,7 +123,6 @@ const {
   isLinuxWorkspace: computed(() => Boolean(props.isLinuxWorkspace)),
   pasteTextAsAttachment: toRef(props, 'pasteTextAsAttachment'),
   chineseInputTriggers: toRef(props, 'chineseInputTriggers'),
-  composerReferenceReedit: toRef(props, 'composerReferenceReedit'),
   mentionMultiSelectShortcut,
   mentionPlatform,
   deepSearch,
@@ -172,10 +184,15 @@ defineExpose({
   mentionActor,
 })
 
+const referenceDropdown = referenceMenu.dropdown(() => [{
+  key: 'edit',
+  icon: () => h(DesktopIcon, { name: 'edit', size: 15 }),
+  label: () => h('span', { class: 'inline-flex items-center gap-6' }, [t('desktop.chat.editReference'), h('kbd', { class: 'text-xs text-muted' }, 'F2')]),
+}])
 const sourceMenuOpen = shallowRef(false)
 const suggestionOptions = computed(() => suggestions.value.map(({ option }) => option))
 const chooserVisible = computed(() => !sourceMenuOpen.value && !isComposing.value && Boolean(
-  activeTrigger.value && (activeTrigger.value.kind === 'mention' || activeTrigger.value.kind === 'skill' || suggestions.value.length || isLoadingContext.value),
+  isReediting.value || (activeTrigger.value && (activeTrigger.value.kind === 'mention' || activeTrigger.value.kind === 'skill' || suggestions.value.length || isLoadingContext.value)),
 ))
 const modelInputIssueMessage = computed(() => {
   if (modelInputIssue.value === 'local_file_reference')
@@ -288,6 +305,7 @@ function captureDraft(): WorkbenchMenuSelection {
         class="desktop-chat-composer__materials"
         :class="{ 'is-floating': !inlineMaterials && !hasQueuedMessages }"
         :materials="materials"
+        :editing-resource-id="editingResourceId"
         :language="language"
         :disabled="isSending"
         removable
@@ -305,19 +323,24 @@ function captureDraft(): WorkbenchMenuSelection {
     <template #overlay>
       <DesktopChatComposerInteractionHost
         :chooser-visible="chooserVisible"
+        :reediting="isReediting"
         :interaction="interaction"
+        :selection-slow="selectionSlow"
         :language="language"
+        @cancel-selection="cancelSelection"
         @dismiss="emit('dismissInteraction', $event)"
       >
         <template #chooser>
           <DesktopComposerSuggestions
             v-model:active-index="activeSuggestionIndex" :language="language" :trigger="activeTrigger"
-            :context-options="contextOptions" :suggestion-options="suggestionOptions" :loading="isLoadingContext"
+            :context-options="contextOptions" :visited-directories="visitedDirectories" :suggestion-options="suggestionOptions" :loading="isLoadingContext"
+            :selection-slow="selectionSlow"
             :context-load-failed="contextLoadFailed" :deep-search="deepSearch" :session-scope="sessionScope" :can-manage-skills="Boolean(manageSkills)"
-            :selected-keys="selectedSuggestionKeys" :shortcut-label="mentionShortcutLabel"
-            :mention-tab="mentionTab" :mention-filter="mentionFilter" :reediting="isReediting"
+            :selected-mentions="selectedMentions" :shortcut-label="mentionShortcutLabel" :session-limit-reached="sessionLimitReached"
+            :mention-tab="mentionTab" :mention-filter="mentionFilter" :reediting="isReediting" :editing-pending="referenceEditPending"
+            @edit-path="updateReferencePath" @edit-keydown="handleEditKeydown" @cancel-edit="cancelReferenceEdit"
             @change-tab="setMentionTab" @change-filter="setMentionFilter"
-            @toggle-selection="toggleMentionSelection" @confirm-selection="confirmMentionSelection"
+            @toggle-selection="toggleMentionSelection" @confirm-selection="confirmMentionSelection" @clear-selection="clearMentionSelection"
             @leave-sessions="leaveSessions" @deep-search-change="deepSearch = $event" @navigate="navigateDirectory"
             @select="selectSuggestion" @manage-skills="manageSkills?.()"
           />
@@ -328,6 +351,12 @@ function captureDraft(): WorkbenchMenuSelection {
     <template #editor>
       <div v-if="editor" ref="inputSurface" class="desktop-chat-composer__surface relative" data-theme-surface="layout">
         <EditorContent :editor="editor" />
+        <ContentWindowDropdown
+          v-if="referenceDropdown.show" v-bind="referenceDropdown" placement="bottom-start" size="small"
+          :menu-props="() => ({ role: 'menu' })"
+          :node-props="() => ({ 'role': 'menuitem', 'aria-keyshortcuts': 'F2' })"
+          @select="referenceMenu.target.value?.()" @clickoutside="referenceMenu.close"
+        />
       </div>
       <p v-if="pasteIssueMessage" role="status" class="m-0 py-1 text-xs text-muted">
         {{ pasteIssueMessage }}

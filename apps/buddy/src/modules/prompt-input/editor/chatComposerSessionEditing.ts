@@ -1,6 +1,6 @@
 import type { BuddySessionReference } from '@buddy-shared/conversation/buddyUserContent'
 import type { Editor } from '@tiptap/core'
-import { buddySessionReferenceSchema } from '@buddy-shared/conversation/buddyUserContent'
+import { BUDDY_SESSION_REFERENCE_LIMIT, buddySessionReferenceSchema } from '@buddy-shared/conversation/buddyUserContent'
 import { Node } from '@tiptap/core'
 import { Fragment, Slice } from '@tiptap/pm/model'
 import { Plugin } from '@tiptap/pm/state'
@@ -28,7 +28,7 @@ export const ChatComposerSessionReference = Node.create({
           if (node.type.name !== name)
             return
           const parsed = buddySessionReferenceSchema.safeParse({ id: node.attrs.sessionId, title: node.attrs.title })
-          if (!parsed.success || (references.size >= 16 && !references.has(parsed.data.id))) {
+          if (!parsed.success || (references.size >= BUDDY_SESSION_REFERENCE_LIMIT && !references.has(parsed.data.id))) {
             invalid.push({ from: position, to: position + node.nodeSize })
             return
           }
@@ -52,7 +52,7 @@ export function insertChatComposerSessionReferences(editor: Editor, references: 
   const existing = new Set((editor.state.doc.attrs.sessionReferences as BuddySessionReference[] | null)?.map(reference => reference.id))
   const nodes = references.flatMap((value) => {
     const reference = buddySessionReferenceSchema.parse(value)
-    if (existing.size >= 16 && !existing.has(reference.id))
+    if (existing.size >= BUDDY_SESSION_REFERENCE_LIMIT && !existing.has(reference.id))
       return []
     existing.add(reference.id)
     return [editor.schema.nodes[CHAT_SESSION_REFERENCE_NODE_NAME]!.create({ sessionId: reference.id, title: reference.title })]

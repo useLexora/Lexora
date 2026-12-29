@@ -139,9 +139,11 @@ withDefaults(defineProps<{
   }
 }
 
+:deep(.desktop-chat-composer__prosemirror [data-type='chat-resource-reference']),
 :deep(.desktop-chat-composer__prosemirror [data-type='chat-session-reference']),
 :deep(.desktop-chat-composer__prosemirror [data-type='chat-quote-reference']) {
   display: inline-block;
+  box-sizing: border-box;
   max-width: min(24rem, calc(100% - 0.24rem));
   overflow: hidden;
   text-overflow: ellipsis;

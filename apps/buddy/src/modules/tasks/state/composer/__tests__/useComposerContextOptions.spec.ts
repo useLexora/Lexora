@@ -59,6 +59,26 @@ describe('composer source delivery', () => {
     finally { f.scope.stop() }
   })
 
+  it('does not show history above a still pending working directory', async () => {
+    const directory = deferred<BuddyComposerSourceListResponse>()
+    const history = deferred<void>()
+    const f = fixture(async ({ section }) => {
+      if (section === 'directory')
+        return directory.promise
+      history.resolve()
+      return section === 'history' ? source('previous.txt', 'history') : { files: [] }
+    })
+    try {
+      const pending = f.listContextOptions('', false, undefined, undefined, f.search)
+      await history.promise
+      directory.resolve(source('first.txt', 'space'))
+      const result = await pending
+      expect(f.updates[0]).toEqual(['first.txt'])
+      expect(result.files.map(file => file.label)).toEqual(['first.txt', 'previous.txt'])
+    }
+    finally { f.scope.stop() }
+  })
+
   it.each(['branch', 'cancel'] as const)('drops pending results on %s and keeps session browsing independent of files', async (reason) => {
     const files = deferred<BuddyComposerSourceListResponse>()
     const f = fixture(() => files.promise)

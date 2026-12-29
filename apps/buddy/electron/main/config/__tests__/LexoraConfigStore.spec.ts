@@ -37,7 +37,7 @@ describe('lexoraConfigStore', () => {
   })
 
   it('keeps composer preferences opt-in and persists the choice across unrelated updates and restarts', async () => {
-    const content = '[desktop.chat]\npaste_text_as_attachment=false\nfuture=true\n'
+    const content = '[desktop.chat]\npaste_text_as_attachment=false\ncomposer_reference_reedit=true\nfuture=true\n'
     const { store, configPath } = await createConfigStore(content)
     expect((await store.read()).desktop.chat).toMatchObject({ chineseInputTriggers: false, deepSearch: false })
     expect(await readFile(configPath, 'utf8')).toBe(content)
@@ -45,20 +45,7 @@ describe('lexoraConfigStore', () => {
     await store.update({ desktop: { language: 'en-US' } })
     expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat).toMatchObject({ chineseInputTriggers: true, deepSearch: true })
     expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({
-      desktop: { chat: { chinese_input_triggers: true, deep_search: true, paste_text_as_attachment: false, future: true } },
-    })
-  })
-
-  it('defaults reference re-edit off and persists the opt-in choice across unrelated updates and restarts', async () => {
-    const content = '[desktop.chat]\nfuture=true\n'
-    const { store, configPath } = await createConfigStore(content)
-    expect((await store.read()).desktop.chat).toMatchObject({ composerReferenceReedit: false })
-    expect(await readFile(configPath, 'utf8')).toBe(content)
-    await store.update({ desktop: { chat: { composerReferenceReedit: true } } })
-    await store.update({ desktop: { language: 'en-US' } })
-    expect((await new LexoraConfigStore({ configPath }).read()).desktop.chat).toMatchObject({ composerReferenceReedit: true })
-    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({
-      desktop: { chat: { composer_reference_reedit: true, future: true } },
+      desktop: { chat: { chinese_input_triggers: true, deep_search: true, paste_text_as_attachment: false, composer_reference_reedit: true, future: true } },
     })
   })
 

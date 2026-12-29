@@ -11,12 +11,9 @@ import {
   ChatComposerDocument,
   ChatComposerPromptDirective,
   ChatComposerResourceReference,
-  expandChatComposerResourceReference,
-  findAdjacentChatComposerResourceReference,
   insertChatComposerResources,
   moveChatComposerResourceSelection,
   replaceChatComposerRangeWithResources,
-  restoreChatComposerState,
   skipChatComposerResourceSelection,
 } from '../../editor/chatComposerResourceEditing'
 import { ChatComposerSessionReference } from '../../editor/chatComposerSessionEditing'
@@ -90,33 +87,16 @@ describe('chatComposer resource keyboard selection (R-13)', () => {
 })
 
 describe('chatComposer resource re-edit actions', () => {
-  it('finds only an adjacent resource chip and skips whitespace between it and the caret', () => {
-    const editor = createEditor()
-    editor.commands.insertContent('before ')
-    insertChatComposerResources(editor, ['notes'], 'inline')
-    editor.commands.insertContent(' ')
-    const chipPos = 1 + 'before '.length
-    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, chipPos + 2)))
-    expect(findAdjacentChatComposerResourceReference(editor, -1)).toEqual({ position: chipPos, resourceId: 'notes' })
-    editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, chipPos)))
-    expect(findAdjacentChatComposerResourceReference(editor, -1)).toBeNull()
-  })
-
-  it('restores the original editor state before replacing a chip as a single undoable edit', () => {
+  it('replaces only the selected chip as a single undoable edit', () => {
     const editor = createEditor()
     editor.commands.insertContent('before ')
     insertChatComposerResources(editor, ['notes'], 'inline')
     editor.commands.insertContent(' after')
     const chipPos = 1 + 'before '.length
     const initial = editor.state
-    expect(expandChatComposerResourceReference(editor, chipPos, '@docs/notes.txt')).toBe(true)
-    expect(undoDepth(editor.state)).toBe(undoDepth(initial))
-    expect(editor.getText()).toBe('before @docs/notes.txt after')
-    expect(editor.state.selection.from).toBe(chipPos + '@docs/notes.txt'.length)
-    expect(getChatComposerResourceIds(editor.getJSON())).toEqual([])
-
-    restoreChatComposerState(editor, initial)
-    expect(replaceChatComposerRangeWithResources(editor, { from: chipPos, to: chipPos + 1 }, ['first', 'second'])).toBe(true)
+    editor.commands.setNodeSelection(chipPos)
+    expect(replaceChatComposerRangeWithResources(editor, editor.state.selection, ['first', 'second'])).toBe(true)
+    expect(undoDepth(editor.state)).toBe(undoDepth(initial) + 1)
     expect(editor.getText()).toBe('before @first.txt@second.txt after')
     expect(editor.commands.undo()).toBe(true)
     expect(editor.state.doc.eq(initial.doc)).toBe(true)

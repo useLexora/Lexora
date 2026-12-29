@@ -31,7 +31,6 @@ const labels = computed(() => ({
   contextPanelAutoCollapse: { title: t('desktop.settings.contextPanelAutoCollapse'), description: t('desktop.settings.contextPanelAutoCollapseDescription'), testId: 'context-panel-auto-collapse-setting' },
   pasteTextAsAttachment: { title: t('desktop.settings.pasteTextAsAttachment'), description: t('desktop.settings.pasteTextAsAttachmentDescription'), testId: 'paste-text-as-attachment-setting' },
   chineseInputTriggers: { title: t('desktop.settings.chineseInputTriggers'), description: t('desktop.settings.chineseInputTriggersDescription'), testId: 'chinese-input-triggers-setting' },
-  composerReferenceReedit: { title: t('desktop.settings.composerReferenceReedit'), description: t('desktop.settings.composerReferenceReeditDescription'), testId: 'composer-reference-reedit-setting' },
 }))
 const isToggle = computed(() => props.field !== 'language' && props.field !== 'contextPanelMode')
 function save(patch: LexoraConfigPatch) {
@@ -48,7 +47,6 @@ function save(patch: LexoraConfigPatch) {
     <NSwitch v-else-if="field === 'contextPanelAutoCollapse'" v-bind="controlAttrs" :aria-disabled="pending" :round="false" :value="config.desktop.contextPanelAutoCollapse" :loading="pending" :disabled="pending" @update:value="save({ desktop: { contextPanelAutoCollapse: $event } })" />
     <NSwitch v-else-if="field === 'pasteTextAsAttachment'" v-bind="controlAttrs" :round="false" :value="config.desktop.chat.pasteTextAsAttachment" :loading="pending" :disabled="pending" :aria-disabled="pending" @update:value="save({ desktop: { chat: { pasteTextAsAttachment: $event } } })" />
     <NSwitch v-else-if="field === 'chineseInputTriggers'" v-bind="controlAttrs" :round="false" :value="config.desktop.chat.chineseInputTriggers" :loading="pending" :disabled="pending" :aria-disabled="pending" @update:value="save({ desktop: { chat: { chineseInputTriggers: $event } } })" />
-    <NSwitch v-else-if="field === 'composerReferenceReedit'" v-bind="controlAttrs" :round="false" :value="config.desktop.chat.composerReferenceReedit" :loading="pending" :disabled="pending" :aria-disabled="pending" @update:value="save({ desktop: { chat: { composerReferenceReedit: $event } } })" />
     <NSpin v-if="pending && !isToggle" size="small" />
   </DesktopSettingRow>
 </template>

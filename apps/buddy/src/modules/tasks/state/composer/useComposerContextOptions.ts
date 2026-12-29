@@ -87,56 +87,62 @@ export function useComposerContextOptions(options: ComposerContextOptions) {
     }
     const files = { directory: [] as ChatPromptContextOption[], history: [] as ChatPromptContextOption[], artifacts: [] as ChatPromptContextOption[] }
     let context: ChatComposerContextOptions = empty
-    const tasks: Promise<unknown>[] = []
-    function merge(patch: Partial<ChatComposerContextOptions>) {
-      if (!isCurrent())
-        return
-      context = { ...context, ...patch }
-      search?.onProgress(context)
+    const sections: Promise<(() => void) | void>[] = []
+    let failure: unknown
+    function enqueue<T>(result: Promise<T>, apply: (value: T) => void) {
+      sections.push(result.then(value => () => apply(value), (error) => {
+        failure ??= error
+      }))
     }
-    async function fetchFiles(section: keyof typeof files, continuation = false): Promise<ChatComposerContextOptions> {
-      const result = await options.listSources({ ...request, section, continuation })
+    async function refreshDirectory(): Promise<ChatComposerContextOptions> {
+      const result = await options.listSources({ ...request, section: 'directory', continuation: true })
       if (!isCurrent())
         return empty
+      applyFiles('directory', result)
+      return context
+    }
+    function applyFiles(section: keyof typeof files, result: BuddyComposerSourceListResponse) {
       files[section] = fileOptions(result)
       context = {
         ...context,
         ...section === 'directory'
           ? {
               directory: result.directory,
-              refreshDirectory: result.directory?.scan === 'scanning' ? () => fetchFiles('directory', true) : undefined,
+              refreshDirectory: result.directory?.scan === 'scanning' ? () => refreshDirectory() : undefined,
             }
           : {},
         files: [...files.directory, ...files.history, ...files.artifacts],
       }
-      if (!continuation)
-        search?.onProgress(context)
-      return context
-    }
-    if (tab === 'all' || tab === 'files') {
-      const sections: Array<keyof typeof files> = request.conversationId ? ['directory', 'history', 'artifacts'] : ['directory']
-      for (const section of sections)
-        tasks.push(fetchFiles(section))
     }
     if ((tab === 'all' || tab === 'actors') && options.memberIds.value.length) {
-      tasks.push(options.listBuddies().then(({ buddies }) => {
+      enqueue(options.listBuddies(), ({ buddies }) => {
         const actors = createActorContextOptions(buddies.filter(buddy => options.memberIds.value.includes(buddy.id)), fileQuery)
         if (actors.length)
-          merge({ actors })
-      }))
+          context = { ...context, actors }
+      })
+    }
+    if (tab === 'all' || tab === 'files') {
+      const sources: Array<keyof typeof files> = request.conversationId ? ['directory', 'history', 'artifacts'] : ['directory']
+      for (const section of sources)
+        enqueue(options.listSources({ ...request, section, continuation: false }), result => applyFiles(section, result))
     }
     if ((tab === 'all' || tab === 'sessions') && options.sessionOptions) {
-      tasks.push(options.sessionOptions(fileQuery, sessionScope).then((sessions) => {
+      enqueue(options.sessionOptions(fileQuery, sessionScope), (sessions) => {
         if (sessions.length)
-          merge({ sessions: sessions.slice(0, 100), hasMoreSessions: sessions.length > 100 })
-      }))
+          context = { ...context, sessions: sessions.slice(0, 100), hasMoreSessions: sessions.length > 100 }
+      })
     }
-    const results = await Promise.allSettled(tasks)
-    if (!isCurrent())
-      return empty
-    const failure = results.find(result => result.status === 'rejected')
+    for (const section of sections) {
+      const apply = await section
+      if (!isCurrent())
+        return empty
+      const previous = context
+      apply?.()
+      if (previous !== context)
+        search?.onProgress(context)
+    }
     if (failure && !context.files.length && !context.actors?.length && !context.sessions?.length && !context.directory)
-      throw failure.reason
+      throw failure
     return context
   }
 
