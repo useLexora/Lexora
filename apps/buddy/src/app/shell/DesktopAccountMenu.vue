@@ -21,7 +21,8 @@ const emit = defineEmits<{
 }>()
 const { language } = useDesktopUi()
 const { t } = useBuddyI18n(language)
-const { snapshot, pending, update } = useThemePreference(language)
+const moon = useTemplateRef<HTMLSpanElement>('moon')
+const { snapshot, pending, update } = useThemePreference(language, moon)
 const mode = computed(() => snapshot.value.preference.id === 'system' ? 'system' : snapshot.value.active.descriptor.appearance)
 const themeIcons = { system: Desktop20Regular, light: WeatherSunny20Regular, dark: WeatherMoon20Regular }
 const modes = computed(() => [
@@ -83,9 +84,9 @@ function selectHelp(key: string | number) {
         @update:model-value="update($event === 'system' ? 'system' : `lexora.themes.classic-${$event}`)"
       >
         <template #option="{ option }">
-          <NTooltip :delay="350">
+          <NTooltip :delay="350" :disabled="pending" :animated="false">
             <template #trigger>
-              <span class="inline-flex items-center">
+              <span :ref="option.value === 'dark' ? 'moon' : undefined" class="inline-flex items-center">
                 <DesktopIcon :component="themeIcons[option.value]" :size="15" />
                 <span class="sr-only">{{ option.label }}</span>
               </span>
@@ -115,3 +116,12 @@ function selectHelp(key: string | number) {
     </button>
   </div>
 </template>
+
+<style scoped lang="scss">
+@media (prefers-reduced-motion: no-preference) {
+  .desktop-account-menu :deep(.n-tabs-capsule) {
+    transition-duration: 210ms;
+    transition-timing-function: cubic-bezier(0.2, 0.72, 0.25, 1);
+  }
+}
+</style>

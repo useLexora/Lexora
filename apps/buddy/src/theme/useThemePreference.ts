@@ -1,11 +1,11 @@
 import type { MaybeRefOrGetter } from 'vue'
 import { useMessage } from 'naive-ui'
-import { shallowRef } from 'vue'
+import { shallowRef, toValue } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { requireDesktopApi } from '@/platform/desktop/desktopApi'
+import { selectDesktopTheme } from './desktopThemeState'
 import { useDesktopTheme } from './useDesktopTheme'
 
-export function useThemePreference(language: MaybeRefOrGetter<string>) {
+export function useThemePreference(language: MaybeRefOrGetter<string>, anchor: MaybeRefOrGetter<Element | null | undefined>) {
   const { snapshot } = useDesktopTheme()
   const { t } = useBuddyI18n(language)
   const message = useMessage()
@@ -16,7 +16,7 @@ export function useThemePreference(language: MaybeRefOrGetter<string>) {
       return
     pending.value = true
     try {
-      await requireDesktopApi().themes.request({ action: 'preference', preference: { id } })
+      await selectDesktopTheme(id, toValue(anchor)?.getBoundingClientRect())
     }
     catch {
       message.error(t('desktop.settings.saveFailed'))
