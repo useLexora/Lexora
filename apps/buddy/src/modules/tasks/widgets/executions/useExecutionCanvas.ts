@@ -3,9 +3,9 @@ import type { ExecutionCanvasNode } from '../../model/executions/executionCanvas
 import { Graph } from '@antv/x6'
 import { useEventListener, useIntersectionObserver, useResizeObserver } from '@vueuse/core'
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
+import { CANVAS_NODE_SHAPE, createCanvasNodeHost } from '@/shared/ui/canvas/canvasNodeHost'
 import { conversationCanvasConnection } from '../../model/canvas/conversationCanvasConnections'
 import { executionNeedsAttention } from '../../model/executions/executionCanvas'
-import { CANVAS_NODE_SHAPE, createCanvasNodeHost } from '../canvas/canvasNodeHost'
 import { useChatTranscriptValue } from '../transcript/chatTranscriptPresentation'
 
 export function useExecutionCanvas(container: Readonly<Ref<HTMLElement | null>>, surface: Readonly<Ref<HTMLElement | null>>, nodes: Readonly<Ref<readonly ExecutionCanvasNode[]>>) {

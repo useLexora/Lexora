@@ -408,8 +408,13 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
   await expect(page.getByRole('switch', { name: 'Allow incoming connections' })).toBeInViewport({ ratio: 1 })
   await expect(page.getByRole('button', { name: /Add SSH host/ })).toBeInViewport({ ratio: 1 })
   await expect(hosts).toHaveCount(5)
-  for (const host of await hosts.all())
-    await expect(host).toBeInViewport({ ratio: 1 })
+  await expect.poll(() => map.evaluate((element) => {
+    const frame = element.getBoundingClientRect()
+    return Array.from(element.querySelectorAll('[data-connection-kind="ssh"]')).filter((host) => {
+      const rect = host.getBoundingClientRect()
+      return rect.width && rect.height && rect.left >= frame.left && rect.top >= frame.top && rect.right <= frame.right && rect.bottom <= frame.bottom
+    }).length
+  })).toBe(5)
   await expect(runtime).toHaveAccessibleName(/Shared runtime.*No Linux runtime cached/)
   await expect(runtime.getByTestId('runtime-missing')).toBeVisible()
   await screenshot('map-dark-narrow')
@@ -525,6 +530,57 @@ test('connection map distinguishes an unreadable cache from a missing or partial
   await expect(runtime.getByTestId('runtime-missing')).toHaveCount(0)
 })
 
+test('connection map keeps dragging separate from selection, fitting and resetting', async ({ buddy }, testInfo) => {
+  const { page, runtime } = await openRuntimeMap(buddy, true)
+  const map = page.getByTestId('connection-map')
+  const local = map.locator('[data-connection-kind="local"]')
+  const details = page.getByTestId('connection-details')
+  await expect(runtime).toBeVisible()
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('map-default.png') })
+  const start = await local.boundingBox()
+  const x = start.x + start.width / 2
+  const y = start.y + start.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x - 63, y + 42, { steps: 6 })
+  await expect.poll(async () => (await local.boundingBox()).x).toBeLessThan(start.x - 55)
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('map-drag.png') })
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect.poll(async () => (await local.boundingBox()).x).toBeCloseTo(start.x, 0)
+  await page.keyboard.down('Alt')
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 20, y + 10, { steps: 5 })
+  await page.mouse.up()
+  await page.keyboard.up('Alt')
+  expect(Math.abs((await local.boundingBox()).x - start.x - 20)).toBeLessThanOrEqual(1)
+  await expect(details).toBeHidden()
+  await map.getByRole('button', { name: '放大' }).click()
+  await map.getByRole('button', { name: '适应画布' }).click()
+  await expect(map.getByText('100%')).toBeVisible()
+  await expect(local).toBeInViewport({ ratio: 0.999 })
+  await expect(runtime).toBeInViewport({ ratio: 0.999 })
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    const touch = (type, span) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: span ? [{ x: x - span, y }, { x: x + span, y }] : [] })
+    await touch('touchStart', 45)
+    await touch('touchMove', 68)
+    await touch('touchEnd', 0)
+    await expect(map.getByRole('button', { name: '恢复 100% 缩放' })).toHaveText('151%')
+    await expect(details).toBeHidden()
+  }
+  finally {
+    await cdp.detach()
+  }
+  await map.getByRole('button', { name: '恢复自动布局' }).click()
+  await expect.poll(async () => (await local.boundingBox()).x).toBeCloseTo(start.x, 0)
+  await local.press('Enter')
+  await expect(details).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(details).toBeHidden()
+})
+
 test('connection map scrolls to search results on both sides without hiding devices', async ({ buddy }, testInfo) => {
   const instance = await buddy.createInstance('connection-map-scroll')
   const desktop = await instance.launch({ storageAuthority: 'sqlite' })
@@ -566,6 +622,9 @@ test('connection map scrolls to search results on both sides without hiding devi
   await page.keyboard.press('Escape')
   await map.getByRole('button', { name: '恢复自动布局' }).click()
   await expect(hosts.first()).toBeInViewport({ ratio: 1 })
+  await map.getByRole('button', { name: '适应画布' }).click()
+  await expect(hosts.first()).toBeInViewport({ ratio: 0.999 })
+  await expect(hosts.last()).toBeInViewport({ ratio: 0.999 })
   await expect(phones).toHaveCount(12)
   await expect(hosts).toHaveCount(20)
   expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])

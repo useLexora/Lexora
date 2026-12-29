@@ -9,26 +9,25 @@ import runtime from '../assets/runtime.webp'
 import ssh from '../assets/ssh.webp'
 import tablet from '../assets/tablet.webp'
 import wsl from '../assets/wsl.webp'
-import { mobileRouteLayout } from '../model/connectionGraph'
+import { connectionArt } from '../model/connectionGraph'
 import { isActionableConnectionNode } from '../model/connectionNodeMenu'
 import ConnectionComputer from './ConnectionComputer.vue'
 
 const props = defineProps<{
   item: ConnectionNode
-  point: Point
-  hub: Point
+  step: number
+  vertical: boolean
+  hot: boolean
   selected: boolean
   match: boolean
   dim: boolean
   dragging: boolean
-  iconHeight?: number
 }>()
-const emit = defineEmits<{ select: [], start: [event: PointerEvent], contextmenu: [point: Point] }>()
+const emit = defineEmits<{ select: [], reveal: [], contextmenu: [point: Point] }>()
 const images = { mobile, tablet, ssh, wsl, runtime }
 const actionable = computed(() => isActionableConnectionNode(props.item))
-const art = computed(() => 'tablet' in props.item && props.item.tablet ? 'tablet' : props.item.kind)
+const art = computed(() => connectionArt(props.item))
 const label = computed(() => `${props.item.name} · ${props.item.description}`)
-const route = computed(() => mobileRouteLayout(props.point, props.hub, art.value === 'tablet'))
 const relayNode = computed(() => props.item.kind === 'mobile' ? props.item.relayNode : undefined)
 const nodeName = computed(() => relayNode.value?.replace(/\.relay\.uselexora\.app$/, ''))
 const hint = computed(() => props.item.kind === 'runtime' ? label.value : relayNode.value)
@@ -54,22 +53,19 @@ function handleKeydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <NTooltip :delay="360" :disabled="!hint" class="pointer-events-none">
+  <NTooltip :delay="360" :disabled="!hint || dragging" class="pointer-events-none">
     <template #trigger>
       <button
-        type="button" class="map-node absolute grid place-items-center p-0 border-0 bg-transparent text-fg cursor-pointer ui-focus-ring"
-        :class="[art, item.status, { selected, match, dim, dragging, dense: iconHeight }]"
-        :style="{ 'left': `${point.x}px`, 'top': `${point.y}px`, '--icon-height': iconHeight && `${iconHeight}px` }"
+        type="button" class="map-node relative block size-full p-0 border-0 rounded-micro bg-transparent text-fg cursor-grab touch-none ui-focus-ring"
+        :class="[art, item.status, { selected, match, hot, dim, dragging, vertical }]"
+        :style="{ '--step': `${step}px` }"
         :data-connection-kind="item.kind" :aria-label="label" :aria-pressed="selected"
-        @pointerdown.stop="item.kind !== 'local' && item.kind !== 'runtime' && emit('start', $event)"
-        @click="emit('select')"
+        @click="!$event.detail && emit('select')"
+        @focus="emit('reveal')"
         @contextmenu="openContextMenu"
         @keydown="handleKeydown"
       >
-        <template v-if="art === 'local'">
-          <span class="aura absolute aspect-square rounded-full pointer-events-none" />
-          <ConnectionComputer class="art" />
-        </template>
+        <ConnectionComputer v-if="art === 'local'" class="art" />
         <img v-else class="art" :src="images[art]" alt="" draggable="false">
         <template v-if="item.kind === 'runtime'">
           <span v-if="item.status === 'update'" class="runtime-notice absolute -right-1 bottom-0 grid size-4 place-items-center rounded-full bg-accent text-on-accent" aria-hidden="true">
@@ -83,11 +79,10 @@ function handleKeydown(event: KeyboardEvent) {
         <span
           v-if="item.kind === 'mobile' && item.status === 'active'"
           class="route absolute grid justify-items-center whitespace-nowrap rounded-micro border border-solid border-border bg-raised px-2 py-0.5 text-xs font-600 text-accent-text"
-          :style="route && { left: `calc(50% + ${route.x}px)`, top: `calc(50% + ${route.y}px)` }"
           data-testid="device-route" aria-hidden="true"
         >
           <span v-for="name in item.routeLabels" :key="name">{{ name }}</span>
-          <span v-if="nodeName && route" class="absolute top-full mt-1 w-max truncate text-muted font-400" :style="{ maxWidth: `${route.nodeWidth}px` }">{{ nodeName }}</span>
+          <span v-if="nodeName" class="max-w-28 truncate text-muted font-400">{{ nodeName }}</span>
         </span>
         <span class="caption absolute flex items-center justify-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-micro">
           <span v-if="item.kind !== 'local' && item.kind !== 'runtime'" class="dot" />
@@ -104,38 +99,23 @@ function handleKeydown(event: KeyboardEvent) {
 
 <style scoped lang="scss">
 .map-node {
-  translate: -50% -50%;
-  width: clamp(80px, min(19.2cqh, 12cqw), 168px);
-  height: clamp(70px, min(16.6cqh, 11.4cqw), 145px);
-  font-size: clamp(12px, 1.5cqw, 15px);
-  border-radius: var(--buddy-radius-micro);
+  font-size: clamp(12px, calc(var(--step) * 0.185), 17px);
   transition: opacity var(--buddy-motion-state-duration);
-  touch-action: none;
 
   &.local {
-    width: clamp(91px, min(26.5cqh, 18cqw), 242px);
-    height: auto;
-    aspect-ratio: 485 / 356;
-    font-size: clamp(13px, 1.65cqw, 17px);
+    font-size: clamp(14px, calc(var(--step) * 0.205), 20px);
   }
 
-  &.runtime {
-    width: clamp(34px, 5cqw, 54px);
-    height: auto;
-    aspect-ratio: 187 / 195;
-    font-size: clamp(12px, 1.3cqw, 13px);
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 77% -12% -4%;
+    background: radial-gradient(ellipse, color-mix(in srgb, var(--buddy-text-strong) 14%, transparent), transparent 68%);
+    pointer-events: none;
   }
 
-  &.tablet {
-    width: clamp(80px, min(19.2cqh, 12cqw), 168px);
-    height: auto;
-    aspect-ratio: 1.6;
-  }
-
-  &:is(.ssh, .wsl) {
-    width: clamp(64px, min(17cqh, 11cqw), 151px);
-    height: auto;
-    aspect-ratio: 1.14;
+  &.local::before {
+    inset: 89% 3% -4%;
   }
 
   &.dim {
@@ -143,70 +123,57 @@ function handleKeydown(event: KeyboardEvent) {
   }
 
   &.dragging {
-    z-index: 2;
     cursor: grabbing;
   }
 }
 
 .art {
-  position: absolute;
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
   pointer-events: none;
   filter: drop-shadow(0 3px 3px color-mix(in srgb, var(--buddy-text-strong) 9%, transparent));
-  transition: transform var(--buddy-motion-state-duration), filter var(--buddy-motion-state-duration);
-}
-
-.mobile .art {
-  height: 95%;
+  transition: filter var(--buddy-motion-state-duration);
 }
 
 .idle:not(.runtime, .local) .art {
   filter: saturate(0.6) contrast(0.92);
 }
 
-.map-node:is(:hover, :focus-visible, .selected, .match) .art {
-  transform: translateY(-3px) scale(1.035);
-}
-
-.aura {
-  width: 160%;
-  border: 1px solid var(--map-grid);
-  background: radial-gradient(var(--map-wash), transparent);
-
-  &::before {
-    content: '';
-    position: absolute;
-    inset: 12%;
-    border-radius: inherit;
-    border: inherit;
-    background: var(--map-halo);
-  }
+.map-node:is(.hot, :focus-visible) .art {
+  filter: drop-shadow(0 4px 6px color-mix(in srgb, var(--buddy-accent-text) 24%, transparent));
 }
 
 .route {
+  left: calc(100% + clamp(8px, var(--step) * 0.2, 24px));
+  top: 50%;
+  translate: 0 -50%;
+}
+
+.vertical .route {
   left: 50%;
-  top: 90%;
-  translate: -50% -50%;
+  top: -8px;
+  translate: -50% -100%;
 }
 
 .caption {
-  top: calc(100% + clamp(5px, 1.3cqh, 10px));
+  top: calc(100% + clamp(4px, var(--step) * 0.09, 12px));
   left: 50%;
-  transform: translateX(-50%);
-  max-width: min(23cqw, 250px);
+  translate: -50% 0;
+  width: max-content;
+  max-width: min(var(--step) * 3, 250px);
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1.4;
+  background: color-mix(in srgb, var(--map-bg) 90%, transparent);
 }
 
-.runtime .caption {
-  font-weight: 500;
-  max-width: min(21cqw, 200px);
+.local .caption {
+  margin-top: 0.65em;
 }
 
-.dense .caption {
-  top: calc(100% + 3px);
+.hot .caption {
+  color: var(--buddy-accent-text);
 }
 
 :is(.selected, .match) .caption {
@@ -246,35 +213,6 @@ function handleKeydown(event: KeyboardEvent) {
 @container (max-width: 920px) {
   .route {
     padding-inline: 4px;
-  }
-}
-
-@container (max-width: 640px) {
-  .map-node:not(.local, .runtime) {
-    width: min(16cqw, 83px);
-    height: min(16cqw, 14cqh, 85px);
-  }
-
-  .caption {
-    max-width: 29cqw;
-    gap: 4px;
-    padding-inline: 3px;
-  }
-
-  .runtime .caption {
-    max-width: 25cqw;
-  }
-}
-
-.map-node.dense {
-  height: var(--icon-height);
-  width: min(16cqw, calc(var(--icon-height) * 1.17));
-  font-size: 13px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .map-node:is(:hover, :focus-visible, .selected, .match) .art {
-    transform: none;
   }
 }
 </style>
