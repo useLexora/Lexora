@@ -5,11 +5,11 @@ import { Graph, Snapline } from '@antv/x6'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
+import { CANVAS_NODE_SHAPE, createCanvasNodeHost } from '@/shared/ui/canvas/canvasNodeHost'
 import { desktopThemeSnapshot } from '@/theme/desktopThemeState'
 import { conversationCanvasConnection } from '../../model/canvas/conversationCanvasConnections'
 import { createCanvasInteraction, resolveCanvasSimplifiedMode } from '../../model/canvas/conversationCanvasInteraction'
 import { conversationNodeSize, layoutConversationCanvas } from '../../model/canvas/conversationCanvasLayout'
-import { CANVAS_NODE_SHAPE, createCanvasNodeHost } from './canvasNodeHost'
 import { createConversationMinimap } from './conversationCanvasMinimap'
 
 const VIEWPORT_MARGIN_PX = 240

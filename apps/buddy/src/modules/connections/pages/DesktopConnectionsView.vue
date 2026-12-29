@@ -8,7 +8,7 @@ import type { ActionableConnectionNode, ConnectionTaskPlan } from '../model/conn
 import { Add20Regular, Dismiss20Regular, Folder20Regular, WindowConsole20Regular } from '@vicons/fluent'
 import { useEventListener } from '@vueuse/core'
 import { NAlert, NButton, NDropdown, NScrollbar, useMessage } from 'naive-ui'
-import { computed, h, onMounted, onScopeDispose, shallowReactive, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, h, onMounted, onScopeDispose, shallowReactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
@@ -22,7 +22,6 @@ import { isActionableConnectionNode, nodeTerminalTarget, planNodeNewTask } from 
 import { mobileNode, sshNode } from '../model/connectionNodes'
 import { useIncomingConnections } from '../state/useIncomingConnections'
 import { useWorkspaceConnections } from '../state/useWorkspaceConnections'
-import ConnectionMap from '../widgets/ConnectionMap.vue'
 import ConnectionToolbar from '../widgets/ConnectionToolbar.vue'
 import LocalConnectionDetails from '../widgets/LocalConnectionDetails.vue'
 import MobilePairingView from '../widgets/MobilePairingView.vue'
@@ -34,6 +33,7 @@ import ConnectionWslDialog from '../widgets/runtime/ConnectionWslDialog.vue'
 import ConnectionSshDetails from '../widgets/ssh/ConnectionSshDetails.vue'
 import ConnectionSshDialog from '../widgets/ssh/ConnectionSshDialog.vue'
 
+const ConnectionMap = defineAsyncComponent(() => import('../widgets/ConnectionMap.vue'))
 const { language } = useDesktopUi()
 const { t } = useBuddyI18n(language)
 const { api, incomingAllowed, hostName, platform, ssh, actions } = useConnections()
@@ -386,13 +386,8 @@ onMounted(() => {
 <style scoped lang="scss">
 .connections {
   container-type: inline-size;
-  --map-bg: color-mix(in srgb, var(--buddy-accent-solid) 3%, var(--buddy-surface-base));
-  --map-grid: color-mix(in srgb, var(--buddy-accent-text) 17%, transparent);
-  --map-halo: color-mix(in srgb, var(--buddy-accent-text) 3%, transparent);
-  --map-wash: color-mix(in srgb, var(--buddy-accent-text) 11%, transparent);
+  --map-bg: color-mix(in srgb, var(--buddy-accent-solid) 1%, var(--buddy-surface-base));
   background-color: var(--map-bg);
-  background-image: radial-gradient(ellipse at 50% 48%, var(--map-halo), transparent 60%), radial-gradient(var(--map-grid) 0.9px, transparent 1.3px);
-  background-size: auto, 23px 23px;
 }
 
 .inspector {
