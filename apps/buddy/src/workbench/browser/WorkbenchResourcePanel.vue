@@ -8,7 +8,7 @@ import type { LiveDetachHandle, TabDragSource } from '@/platform/desktop/chromeT
 import { configure } from '@dnd-kit/abstract'
 import { AutoScroller, Cursor, Feedback, PointerActivationConstraints, PreventSelection } from '@dnd-kit/dom'
 import { DragDropProvider } from '@dnd-kit/vue'
-import { Add20Regular, Dismiss16Regular } from '@vicons/fluent'
+import { Add20Regular, Checkmark16Regular, ChevronDown16Regular, Dismiss16Regular } from '@vicons/fluent'
 import { useResizeObserver } from '@vueuse/core'
 import { NDropdown } from 'naive-ui'
 import { computed, nextTick, onScopeDispose, shallowRef, useId, useTemplateRef, watch } from 'vue'
@@ -22,6 +22,7 @@ import { scrollWheelHorizontally } from '@/shared/lib/scrollWheelHorizontally'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { ContentWindowPointerSensor } from './contentWindowPointerSensor'
 import { useResourcePanelMenu } from './useResourcePanelMenu'
+import { useResourceTabOverflow } from './useResourceTabOverflow'
 import WorkbenchLauncherIcon from './WorkbenchLauncherIcon.vue'
 import WorkbenchResourcePanelActions from './WorkbenchResourcePanelActions.vue'
 import WorkbenchResourcePanelTab from './WorkbenchResourcePanelTab.vue'
@@ -54,6 +55,37 @@ const selectedTabId = computed(() => props.presentationPending ? null : props.ac
 const panelId = `context-${useId()}`
 const menuOpen = shallowRef(false)
 const tabsScrollRoot = useTemplateRef<HTMLElement>('tabsScrollRoot')
+const overflowTrigger = useTemplateRef<HTMLButtonElement>('overflowTrigger')
+const overflowMenu = useTemplateRef<HTMLElement>('overflowMenu')
+const overflowOpen = shallowRef(false)
+const { overflow, fadeLeft, fadeRight } = useResourceTabOverflow(tabsScrollRoot, overflowTrigger, () => props.tabs.length)
+const overflowLabel = computed(() => props.language === 'en-US' ? 'All tabs' : '全部标签页')
+watch(overflow, (visible) => {
+  if (!visible)
+    overflowOpen.value = false
+})
+watch([overflowOpen, overflowMenu], ([open, menu]) => {
+  if (open && menu)
+    (menu.querySelector<HTMLButtonElement>('button[aria-current="true"]') ?? menu.querySelector('button'))?.focus()
+}, { flush: 'post' })
+function dismissOverflow() {
+  overflowOpen.value = false
+  overflowTrigger.value?.focus()
+}
+function selectOverflowTab(id: string) {
+  dismissOverflow()
+  emit('selectTab', id)
+  void revealActiveTab()
+}
+function navigateOverflow(event: KeyboardEvent) {
+  const buttons = overflowMenu.value?.querySelectorAll<HTMLButtonElement>('button[aria-current]')
+  if (!buttons?.length || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key))
+    return
+  event.preventDefault()
+  const index = [...buttons].findIndex(button => button.parentElement?.contains(event.target as Node))
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length
+  buttons[next]?.focus()
+}
 const tabMenu = useResourcePanelMenu({
   tabs: () => props.tabs,
   group: () => props.groupId,
@@ -210,7 +242,7 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
   <section class="desktop-task-context-panel flex w-full min-w-0 min-h-0 flex-col bg-surface" :class="groupId && groupId !== 'main' ? 'flex-1' : 'flex-none'" data-testid="task-context-panel" :data-context-group="groupId ?? 'main'" data-theme-surface="layout">
     <NDropdown :to="overlayTarget" :menu-props="() => marker" class="resource-panel-menu" role="menu" trigger="manual" :placement="tabMenuPlacement" :flip="!overlayTarget" :show="tabMenu.show.value" :x="tabMenu.position.value.x" :y="tabMenu.position.value.y" :options="tabMenu.entries.value" @clickoutside="tabMenu.clickOutside" @select="tabMenu.select" @update:show="show => !show && tabMenu.dismiss()" />
     <header v-content-window-drop="{ kind: 'context', acceptsTab }" data-content-tab-strip="context" class="desktop-task-context-panel__header flex min-w-0 flex-none items-stretch border-b-1 border-b-solid border-b-border bg-surface h-region-header" :style="{ '--tab-count': tabs.length }" data-theme-surface="header">
-      <div v-if="tabs.length" ref="tabsScrollRoot" class="desktop-task-context-panel__tabs-scroll min-w-0 overflow-x-auto" @wheel="scrollWheelHorizontally">
+      <div v-if="tabs.length" ref="tabsScrollRoot" class="desktop-task-context-panel__tabs-scroll min-w-0 overflow-x-auto" :class="{ 'fade-left': fadeLeft, 'fade-right': fadeRight }" @wheel="scrollWheelHorizontally">
         <DragDropProvider :sensors="sensors" :plugins="plugins" @drag-start="dragStart" @drag-move="dragMove" @drag-end="dragEnd">
           <div class="desktop-task-context-panel__tabs flex w-full min-w-[calc(var(--tab-count)_*_5.5rem)] h-full items-center gap-1 py-0 px-[0.375rem]" role="tablist" :aria-label="t('desktop.context.tabCount', { count: tabs.length })">
             <WorkbenchResourcePanelTab v-for="(tab, index) in tabs" :key="tab.id" v-content-window-drop="{ kind: 'context', beforeId: tab.id }" :tab-id="tab.id" :movable="!useNativeTabDrag && (!!tab.movable || (tab.pinned ? pinnedCount : tabs.length - pinnedCount) > 1)" :data-pinned="!!tab.pinned" :data-preview-edge="preview?.move?.id === tab.id ? preview.move.edge : undefined" :data-preview-close="preview?.closing?.has(tab.id) || undefined" class="desktop-task-context-panel__tab relative h-8 min-w-22 max-w-56" :data-tab-index="index" :style="{ '--tab-index': index }" :class="{ 'is-active': tab.id === selectedTabId }" @contextmenu.prevent="tabMenu.open(tab.id, $event)">
@@ -234,6 +266,26 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
           </div>
         </DragDropProvider>
       </div>
+      <ContentWindowPopover v-if="overflow" v-model:show="overflowOpen" over-browser trigger="click" placement="bottom-end" :show-arrow="false" :theme-overrides="{ padding: '4px' }">
+        <template #trigger="triggerProps">
+          <button v-bind="triggerProps" ref="overflowTrigger" class="desktop-task-context-panel__add grid w-8 h-8 flex-none self-center place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer" type="button" data-testid="resource-tabs-overflow" :aria-label="overflowLabel" :title="overflowLabel" :aria-expanded="overflowOpen" @keydown.down.prevent="overflowOpen = true" @keydown.esc="dismissOverflow">
+            <DesktopIcon :component="ChevronDown16Regular" />
+          </button>
+        </template>
+        <div ref="overflowMenu" class="desktop-task-context-panel__menu grid min-w-40 resource-tabs-menu" role="group" :aria-label="overflowLabel" data-testid="resource-tabs-menu" @keydown.esc.stop.prevent="dismissOverflow" @keydown="navigateOverflow">
+          <div v-for="tab in tabs" :key="tab.id" class="resource-tab-row">
+            <button type="button" :aria-current="tab.id === selectedTabId" :title="tab.tooltip || tab.title" @click="selectOverflowTab(tab.id)">
+              <DesktopIcon :component="Checkmark16Regular" :style="{ visibility: tab.id === selectedTabId ? 'visible' : 'hidden' }" />
+              <span>{{ tab.title }}</span>
+              <span v-if="tab.dirty" :aria-label="language === 'en-US' ? 'Unsaved' : '未保存'">●</span>
+            </button>
+            <button type="button" :aria-label="tab.pinned ? t('desktop.context.unpin') : t('desktop.context.closeTab', { name: tab.title })" @click="tab.pinned ? emit('pinTab', tab.id, false) : emit('closeTab', tab.id)">
+              <DesktopIcon v-if="tab.pinned" name="windowPin" />
+              <DesktopIcon v-else :component="Dismiss16Regular" />
+            </button>
+          </div>
+        </div>
+      </ContentWindowPopover>
       <ContentWindowPopover v-if="tabs.length && actions.length" v-model:show="menuOpen" over-browser trigger="click" placement="bottom-start" :show-arrow="false" :theme-overrides="{ padding: '4px' }">
         <template #trigger="triggerProps">
           <button v-bind="triggerProps" class="desktop-task-context-panel__add grid w-8 h-8 flex-none self-center place-items-center border-0 rounded-icon bg-transparent text-muted cursor-pointer" :class="{ 'is-open': menuOpen }" type="button" data-testid="context-add-tab" :aria-label="t('desktop.context.addTab')" :aria-expanded="menuOpen" aria-haspopup="menu">
@@ -275,6 +327,23 @@ useResizeObserver(tabsScrollRoot, revealActiveTab)
   flex: 0 1 calc(var(--tab-count) * 11rem);
   scrollbar-width: none;
 }
+
+.desktop-task-context-panel__tabs-scroll.fade-left { --fade-start: transparent; }
+.desktop-task-context-panel__tabs-scroll.fade-right { --fade-end: transparent; }
+.desktop-task-context-panel__tabs-scroll:is(.fade-left, .fade-right) {
+  mask-image: linear-gradient(to right, var(--fade-start, black), black 1rem, black calc(100% - 1rem), var(--fade-end, black));
+}
+.resource-tabs-menu {
+  width: min(18rem, 85vw);
+  max-height: min(24rem, 60vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.resource-tab-row { display: flex; }
+.resource-tab-row button:first-child { flex: 1; min-width: 0; }
+.resource-tab-row button[aria-current='true'] { background: var(--buddy-state-hover); }
+.resource-tab-row button > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.resource-tab-row :deep(.n-icon) { flex: none; }
 
 :deep(.desktop-task-context-panel__tabs-scrollbar) {
   width: 100%;

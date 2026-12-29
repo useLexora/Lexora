@@ -14,6 +14,95 @@ vi.hoisted(() => {
   }
 })
 
+it('offers all tabs before the add button only while the strip overflows', async () => {
+  const observers = new Set<ResizeObserverCallback>()
+  vi.stubGlobal('ResizeObserver', class {
+    private callback: ResizeObserverCallback
+    constructor(callback: ResizeObserverCallback) { this.callback = callback }
+    observe() { observers.add(this.callback) }
+    unobserve() {}
+    disconnect() { observers.delete(this.callback) }
+  })
+  Element.prototype.scrollIntoView = () => {}
+  const element = document.createElement('div')
+  document.body.append(element)
+  const select = vi.fn()
+  const close = vi.fn()
+  const tabs = [{ id: 'a', title: 'Alpha' }, { id: 'b', title: 'Beta' }, { id: 'c', title: 'Gamma' }]
+  const app = createApp({ render: () => h(WorkbenchResourcePanel, {
+    activeTabId: 'a',
+    tabs,
+    actions: [{ id: 'files', label: 'Files', disabled: false }],
+    language: 'en-US',
+    onSelectTab: select,
+    onCloseTab: close,
+  }) })
+  app.mount(element)
+  try {
+    await nextTick()
+    const strip = element.querySelector<HTMLElement>('.desktop-task-context-panel__tabs-scroll')!
+    const trigger = () => element.querySelector<HTMLButtonElement>('[data-testid="resource-tabs-overflow"]')
+    const menu = () => document.querySelector<HTMLElement>('[data-testid="resource-tabs-menu"]')
+    let width = 420
+    const available = () => width - (trigger()?.offsetWidth ?? 0)
+    Object.defineProperties(strip, {
+      clientWidth: { get: available },
+      scrollWidth: { get: () => Math.max(available(), 380) },
+    })
+    async function resize(value: number) {
+      width = value
+      for (const notify of [...observers])
+        notify([], {} as ResizeObserver)
+      await nextTick()
+      await nextTick()
+    }
+    await resize(420)
+    expect(trigger()).toBeNull()
+    await resize(240)
+    expect(trigger()).toBeTruthy()
+    expect(strip.classList.contains('fade-right')).toBe(true)
+    expect(strip.classList.contains('fade-left')).toBe(false)
+    strip.scrollLeft = 140
+    strip.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(strip.classList.contains('fade-left')).toBe(true)
+    expect(strip.classList.contains('fade-right')).toBe(false)
+    const add = element.querySelector('[data-testid="context-add-tab"]')!
+    expect(add.previousElementSibling?.contains(trigger())).toBe(true)
+    trigger()!.click()
+    await vi.waitFor(() => expect(menu()?.textContent).toContain('Gamma'))
+    expect(menu()?.textContent).toContain('Alpha')
+    expect(menu()?.textContent).toContain('Beta')
+    const buttons = () => [...menu()!.querySelectorAll('button')]
+    expect(menu()?.querySelector('[aria-current="true"]')?.textContent).toContain('Alpha')
+    buttons()[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    expect(document.activeElement?.textContent).toBe('Beta')
+    menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(document.activeElement).toBe(trigger())
+    trigger()!.click()
+    await vi.waitFor(() => expect(trigger()?.getAttribute('aria-expanded')).toBe('true'))
+    buttons()[3]!.click()
+    expect(close).toHaveBeenCalledWith('b')
+    expect(select).not.toHaveBeenCalled()
+    buttons().find(button => button.textContent?.includes('Gamma'))!.click()
+    expect(select).toHaveBeenCalledWith('c')
+    expect(close).toHaveBeenCalledTimes(1)
+    await nextTick()
+    expect(trigger()?.getAttribute('aria-expanded')).toBe('false')
+    Object.defineProperty(trigger()!, 'offsetWidth', { value: 32 })
+    await resize(379)
+    expect(trigger()).toBeTruthy()
+    await resize(380)
+    expect(trigger()).toBeNull()
+  }
+  finally {
+    app.unmount()
+    element.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('uses the same registered launcher list for the empty state and add menu, including withdrawal and disabled dispatch', async () => {
   Element.prototype.scrollIntoView = () => {}
   const registry = new ContributionRegistry()
