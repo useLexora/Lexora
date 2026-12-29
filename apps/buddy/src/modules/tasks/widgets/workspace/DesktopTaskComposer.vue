@@ -55,7 +55,6 @@ function manageSkills() {
     :speech-enabled="focusReady"
     :paste-text-as-attachment="chat.pasteTextAsAttachment"
     :chinese-input-triggers="chat.chineseInputTriggers"
-    :composer-reference-reedit="chat.composerReferenceReedit"
     :mention-multi-select-shortcut="mentionMultiSelectShortcut"
     :mention-platform="platform"
     :deep-search="chat.deepSearch"

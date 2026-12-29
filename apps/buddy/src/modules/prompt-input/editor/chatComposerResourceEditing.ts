@@ -249,12 +249,11 @@ export function insertChatComposerResources(
   return dispatchComposerEdit(editor, transaction)
 }
 
-export async function insertResolvedChatComposerResources(
+export async function resolveChatComposerRange<T>(
   editor: Editor,
   range: { from: number, to: number },
-  resolveResources: () => Promise<readonly string[]>,
-  trailingSpace = true,
-  canCommit: (ids: readonly string[]) => boolean = () => true,
+  resolve: () => Promise<T>,
+  commit: (range: { from: number, to: number }, value: T) => boolean,
 ): Promise<boolean> {
   const original = editor.state.doc.slice(range.from, range.to)
   let currentRange = range
@@ -271,8 +270,8 @@ export async function insertResolvedChatComposerResources(
   }
   editor.on('transaction', track)
   try {
-    const resourceIds = await resolveResources()
-    return valid && resourceIds.length > 0 && canCommit(resourceIds) && replaceChatComposerRangeWithResources(editor, currentRange, resourceIds, trailingSpace)
+    const result = await resolve()
+    return valid && commit(currentRange, result)
   }
   finally {
     editor.off('transaction', track)
@@ -301,10 +300,8 @@ export async function insertResolvedChatComposerResource(
   resolveResource: () => Promise<string | null>,
   trailingSpace = true,
 ): Promise<boolean> {
-  return insertResolvedChatComposerResources(editor, range, async () => {
-    const resourceId = await resolveResource()
-    return resourceId ? [resourceId] : []
-  }, trailingSpace)
+  return resolveChatComposerRange(editor, range, resolveResource, (target, id) =>
+    Boolean(id && replaceChatComposerRangeWithResources(editor, target, [id], trailingSpace)))
 }
 
 export function pasteChatComposerText(editor: Editor, text: string, resolveResource: () => Promise<string | null>): Promise<boolean> {
@@ -422,35 +419,6 @@ export function moveChatComposerResourceSelection(editor: Editor, direction: -1 
     .setSelection(NodeSelection.create(editor.state.doc, resourcePosition))
     .scrollIntoView())
   return true
-}
-
-export function findAdjacentChatComposerResourceReference(
-  editor: Editor,
-  direction: -1 | 1,
-): { position: number, resourceId: string } | null {
-  if (!editor.state.selection.empty)
-    return null
-  const position = findAdjacentChatComposerResource(editor, direction)
-  if (position === null)
-    return null
-  const node = editor.state.doc.nodeAt(position)
-  if (!node || node.type.name !== CHAT_RESOURCE_REFERENCE_NODE_NAME)
-    return null
-  const resourceId = node.attrs.resourceId
-  return typeof resourceId === 'string' && resourceId ? { position, resourceId } : null
-}
-
-export function expandChatComposerResourceReference(editor: Editor, resourcePosition: number, text: string): boolean {
-  if (editor.isDestroyed || !editor.isEditable || !text)
-    return false
-  const node = editor.state.doc.nodeAt(resourcePosition)
-  if (!node || node.type.name !== CHAT_RESOURCE_REFERENCE_NODE_NAME)
-    return false
-  const transaction = editor.state.tr
-    .replaceWith(resourcePosition, resourcePosition + node.nodeSize, editor.schema.text(text))
-  transaction.setSelection(TextSelection.create(transaction.doc, resourcePosition + text.length))
-  editor.view.dispatch(transaction.setMeta('addToHistory', false).setMeta('preventUpdate', true))
-  return editor.state.doc === transaction.doc
 }
 
 export function restoreChatComposerState(editor: Editor, nextState: EditorState, transaction = editor.state.tr.replaceWith(0, editor.state.doc.content.size, nextState.doc.content)) {

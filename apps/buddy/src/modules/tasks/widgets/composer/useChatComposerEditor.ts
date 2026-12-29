@@ -12,7 +12,7 @@ import { useEditor } from '@tiptap/vue-3'
 import { computed, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { chatComposerDocumentToUserContent, createChatComposerContentFromText, findChatComposerTrigger, getChatComposerResourceIds, serializeChatComposerContent, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
-import { CHAT_COMPOSER_CLIPBOARD_TYPE, ChatComposerActorReference, ChatComposerDocument, ChatComposerPromptDirective, ChatComposerQuoteReference, ChatComposerResourceClipboard, ChatComposerResourceReference, ChatComposerSessionReference, dispatchComposerEdit, findAdjacentChatComposerResourceReference, moveChatComposerResourceSelection, replaceChatComposerDocument, restoreChatComposerState, skipChatComposerResourceSelection } from '@/modules/prompt-input/ui'
+import { CHAT_COMPOSER_CLIPBOARD_TYPE, ChatComposerActorReference, ChatComposerDocument, ChatComposerPromptDirective, ChatComposerQuoteReference, ChatComposerResourceClipboard, ChatComposerResourceReference, ChatComposerSessionReference, dispatchComposerEdit, moveChatComposerResourceSelection, replaceChatComposerDocument, restoreChatComposerState, skipChatComposerResourceSelection } from '@/modules/prompt-input/ui'
 import { useContentWindowScope } from '@/platform/desktop/useContentWindowScope'
 import { resolveFileIcon } from '@/shared/ui/file-icon'
 import { readReferenceClipboard } from '@/shared/ui/selection/referenceClipboard'
@@ -50,7 +50,6 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit
         name: 'composerInputGuard',
         addProseMirrorPlugins: () => [new Plugin({
           filterTransaction(transaction) {
-            reedit.isolate(transaction)
             return !options.isSending.value || isHydrating || !transaction.docChanged
           },
         })],
@@ -121,26 +120,22 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit
         return false
       },
       handleDOMEvents: {
-        beforeinput: (view, event) => {
-          if (reedit.current && (event.inputType === 'historyUndo' || event.inputType === 'historyRedo')) {
-            event.preventDefault()
-            reedit.cancel()
-            return true
-          }
-          return blockPendingInput(view, event)
+        contextmenu: (view, event) => {
+          const current = editor.value
+          if (!current || isComposing.value || historyPaste.pending.value || event.defaultPrevented)
+            return false
+          const chip = (event.target as Element).closest<HTMLElement>('[data-type="chat-resource-reference"]')
+          if (!chip || !reedit.openMenu(current, view.posAtDOM(chip, 0), event.clientX, event.clientY))
+            return false
+          event.preventDefault()
+          return true
         },
+        beforeinput: blockPendingInput,
         paste: (view, event) => {
           if (blockPendingInput(view, event))
             return true
           if (!view.editable || view.composing)
             return false
-          if (reedit.current) {
-            event.preventDefault()
-            const text = event.clipboardData?.getData('text/plain')
-            if (text && !/[\r\n]/u.test(text))
-              view.dispatch(view.state.tr.insertText(text))
-            return true
-          }
           return handleEditorPaste(event)
         },
         drop: (view, event) => {
@@ -160,13 +155,12 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit
     },
     onBlur: () => {
       isComposing.value = false
-      options.onTrigger(null)
-      reedit.cancel()
+      if (!reedit.current)
+        options.onTrigger(null)
     },
     onTransaction: ({ transaction }) => {
-      reedit.track(transaction)
-      if (reedit.current && transaction.docChanged)
-        refreshActiveTrigger()
+      if (transaction.docChanged || transaction.selectionSet)
+        reedit.cancel()
     },
     onFocus: refreshActiveTrigger,
     onSelectionUpdate: refreshActiveTrigger,
@@ -291,17 +285,13 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit
       }
       return false
     }
-    if (reedit.handleKeydown(event))
-      return true
-    const selection = editor.value?.state.selection
-    if (options.onSuggestionKeydown(event))
-      return true
-    if (reedit.current) {
-      if (event.key !== 'Enter')
-        return false
+    if (editor.value && !historyPaste.pending.value && reedit.handleKeydown(editor.value, event)) {
       event.preventDefault()
       return true
     }
+    const selection = editor.value?.state.selection
+    if (options.onSuggestionKeydown(event))
+      return true
 
     if (selection instanceof NodeSelection && selection.node.type.name === 'chatResourceReference' && shouldSubmitChatComposerKey(event)) {
       event.preventDefault()
@@ -321,24 +311,10 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit
       && editor.value
     ) {
       const direction = event.key === 'ArrowLeft' ? -1 as const : 1 as const
-      if (event.ctrlKey || event.metaKey) {
-        if (skipChatComposerResourceSelection(editor.value, direction)) {
-          event.preventDefault()
-          return true
-        }
-      }
-      else {
-        if (options.composerReferenceReedit?.value && !historyPaste.pending.value) {
-          const adjacent = findAdjacentChatComposerResourceReference(editor.value, direction)
-          if (adjacent && reedit.start(editor.value, adjacent.resourceId, adjacent.position)) {
-            event.preventDefault()
-            return true
-          }
-        }
-        if (moveChatComposerResourceSelection(editor.value, direction)) {
-          event.preventDefault()
-          return true
-        }
+      const move = event.ctrlKey || event.metaKey ? skipChatComposerResourceSelection : moveChatComposerResourceSelection
+      if (move(editor.value, direction)) {
+        event.preventDefault()
+        return true
       }
     }
 
@@ -406,7 +382,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit
   watch(options.chineseInputTriggers, refreshActiveTrigger)
 
   function refreshActiveTrigger() {
-    if (isComposing.value)
+    if (isComposing.value || reedit.current)
       return
     const currentEditor = editor.value
     if (
@@ -419,10 +395,6 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit
       return
     }
 
-    if (reedit.current) {
-      options.onTrigger(reedit.trigger())
-      return
-    }
     const { from } = currentEditor.state.selection
     options.onTrigger(findChatComposerTrigger(
       currentEditor.state.doc.textBetween(0, from, '\n', '\n'),
@@ -430,7 +402,7 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit
     ))
   }
 
-  function showAttachmentIssue(issue: 'desktop.chat.attachmentLimit' | 'desktop.chat.attachmentImportFailed') {
+  function showAttachmentIssue(issue: 'desktop.chat.attachmentLimit' | 'desktop.chat.attachmentImportFailed' | 'desktop.chat.mentionSessionLimit' | 'desktop.chat.mentionUnavailable') {
     pasteIssue.value = issue
   }
 

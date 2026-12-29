@@ -4,7 +4,7 @@ import { DiagnosticAdmission } from '@buddy-shared/diagnostics/DiagnosticAdmissi
 import { rendererDiagnosticSchema } from '@buddy-shared/diagnostics/rendererDiagnostic'
 import { ApplicationEvents } from '@buddy-shared/observability/ApplicationEvents'
 
-export const rendererDiagnosticKey: InjectionKey<(event: Pick<RendererDiagnostic, 'level' | 'event' | 'errorCode'>) => void> = Symbol('renderer-diagnostic')
+export const rendererDiagnosticKey: InjectionKey<(event: Pick<RendererDiagnostic, 'level' | 'event' | 'errorCode' | 'durationMs' | 'count'>) => void> = Symbol('renderer-diagnostic')
 
 export interface RendererDiagnosticStatus {
   pending: number

@@ -14,13 +14,14 @@ export const BUDDY_QUOTE_TOTAL_TEXT_LIMIT = 1_048_576
 export function buddyQuoteSnapshotLength(quote: { text: string, element?: unknown, locator?: unknown }): number {
   return quote.text.length + (quote.element ? JSON.stringify(quote.element).length : 0) + (quote.locator ? JSON.stringify(quote.locator).length : 0)
 }
+export const BUDDY_SESSION_REFERENCE_LIMIT = 16
 export const BUDDY_SESSION_REFERENCE_TITLE_LIMIT = 80
 export const buddySessionReferenceSchema = z.object({
   id: buddyResourceIdSchema,
   title: z.string().trim().min(1).max(BUDDY_SESSION_REFERENCE_TITLE_LIMIT),
 }).strict().readonly()
 export const buddySessionReferencesSchema = z.array(buddySessionReferenceSchema)
-  .max(16)
+  .max(BUDDY_SESSION_REFERENCE_LIMIT)
   .refine(references => new Set(references.map(reference => reference.id)).size === references.length, 'Duplicate session reference')
   .readonly()
 export type BuddySessionReference = z.infer<typeof buddySessionReferenceSchema>

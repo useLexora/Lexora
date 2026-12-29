@@ -3,18 +3,21 @@ import type { BuddyInputMaterial } from '@buddy-shared/conversation/buddyInputMa
 import type { BuddyActorReference, BuddyMessageQuote } from '@buddy-shared/conversation/buddyUserContent'
 import type { Editor, JSONContent } from '@tiptap/core'
 import type { UseChatComposerOptions } from './typing'
-import type { ChatComposerSubmitPayload, ChatComposerTrigger, ChatPromptContextOption } from '@/modules/prompt-input'
+import type { ChatComposerSessionScope, ChatComposerSubmitPayload, ChatComposerTrigger, ChatPromptContextOption } from '@/modules/prompt-input'
 import { BUDDY_ATTACHMENT_COUNT_LIMIT, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from '@buddy-shared/conversation/attachmentPolicy'
 import { getBuddyChatCommandDefinition, isBuddyRunChatCommand, parseBuddyChatCommand } from '@buddy-shared/conversation/buddyChatCommands'
+import { BUDDY_SESSION_REFERENCE_LIMIT } from '@buddy-shared/conversation/buddyUserContent'
 import { composerReferencePath } from '@buddy-shared/conversation/composerReferencePath'
-import { computed, onScopeDispose, shallowRef, watch } from 'vue'
-import { CHAT_PROMPT_DIRECTIVE_NODE_NAME, getChatComposerResourceIds, serializeChatComposerContent } from '@/modules/prompt-input'
-import { addChatComposerQuote, insertChatComposerActorReference, insertChatComposerQuoteReference, insertChatComposerResources, insertChatComposerSessionReferences, insertResolvedChatComposerResources, removeChatComposerPanelResource, removeChatComposerQuote, removeChatComposerResource, removeChatComposerSessionReference } from '@/modules/prompt-input/ui'
+import { computed, inject, onScopeDispose, shallowRef, watch } from 'vue'
+import { CHAT_PROMPT_DIRECTIVE_NODE_NAME, getChatComposerResourceIds, serializeChatComposerContent, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
+import { addChatComposerQuote, insertChatComposerActorReference, insertChatComposerQuoteReference, insertChatComposerResources, insertChatComposerSessionReferences, removeChatComposerPanelResource, removeChatComposerQuote, removeChatComposerResource, removeChatComposerSessionReference, replaceChatComposerRangeWithMentions, resolveChatComposerRange } from '@/modules/prompt-input/ui'
 import { useConversationMcpPanel } from '@/modules/tasks/state/runs/conversationMcpPanel'
 import { useConversationStatusPanel } from '@/modules/tasks/state/runs/conversationStatusPanel'
+import { rendererDiagnosticKey } from '@/platform/runtime/RendererDiagnostics'
 import { resolveComposerResourcePreviewUrl } from '../../model/attachments/chatAttachmentView'
 import { resolveChatComposerModelInputIssue } from '../../model/composer/chatComposerModelCapability'
 import { localReferenceOf, workspaceReferenceOf } from '../../model/composer/composerFileInput'
+import { isFileTab } from '../../model/composer/mentionTypeFilter'
 import { isPastedTextResource } from '../../model/composer/pastedText'
 import { getInputMaterialViews } from '../../model/materials/inputMaterialView'
 import { composerParentDirectory } from './chatComposerSourcePresentation'
@@ -22,22 +25,38 @@ import { useChatComposerEditor } from './useChatComposerEditor'
 import { useChatComposerSuggestions } from './useChatComposerSuggestions'
 import { useComposerCommands } from './useComposerCommands'
 import { useComposerPastedText } from './useComposerPastedText'
-import { composerDirectoryInput, composerResourcePath, useComposerResourceReedit } from './useComposerResourceReedit'
+import { composerDirectoryInput, composerDirectoryQuery, composerResourcePath, useComposerResourceReedit } from './useComposerResourceReedit'
 
 export function useChatComposer(options: UseChatComposerOptions) {
   const localCommands = useComposerCommands(options.editorKey, chooseCommand)
   const conversationStatusPanel = useConversationStatusPanel()
   const conversationMcpPanel = useConversationMcpPanel()
+  const report = inject(rendererDiagnosticKey, null)
   const pendingSelection = shallowRef<symbol>()
+  const selectionSlow = shallowRef(false)
+  const sessionLimitReached = shallowRef(false)
   const resourceById = computed(() => new Map(options.resources.value.map(entry => [entry.resource.resourceId, entry])))
   const query = useChatComposerSuggestions(options, selectSuggestion, getImageLabel, selectSuggestions, getEditor)
+  watch(pendingSelection, (request, _, onCleanup) => {
+    selectionSlow.value = false
+    if (!request)
+      return
+    const timer = setTimeout(() => {
+      selectionSlow.value = true
+    }, 180)
+    onCleanup(() => clearTimeout(timer))
+  }, { flush: 'sync' })
+  watch([query.activeTrigger, query.selectedMentions, query.sessionScope, query.mentionTab], () => {
+    sessionLimitReached.value = false
+  }, { flush: 'sync' })
+  const visitedDirectories = new Set<string>()
+  watch(() => query.activeTrigger.value?.kind, () => visitedDirectories.clear(), { flush: 'sync' })
   const reedit = useComposerResourceReedit(options, query)
   const { editor, contentJSON, imageLabels, isComposing, serializedContent, pasteIssueMessage, showAttachmentIssue, historyPastePending } = useChatComposerEditor({
     isLinuxWorkspace: options.isLinuxWorkspace,
     restoreHistoryInput: options.restoreHistoryInput,
     pasteTextAsAttachment: options.pasteTextAsAttachment,
     chineseInputTriggers: options.chineseInputTriggers,
-    composerReferenceReedit: options.composerReferenceReedit,
     composerContent: options.composerContent,
     draft: options.draft,
     draftId: options.draftId,
@@ -48,30 +67,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
     resources: options.resources,
     onUpdateContent: options.onUpdateContent,
     onTrigger: (trigger) => { query.activeTrigger.value = trigger },
-    onSuggestionKeydown: (event) => {
-      if (event.key === 'Escape' && pendingSelection.value) {
-        pendingSelection.value = undefined
-        event.preventDefault()
-        return true
-      }
-      if (event.key === 'ArrowLeft' && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey && query.activeTrigger.value?.kind === 'mention') {
-        if (query.sessionScope.value) {
-          event.preventDefault()
-          leaveSessions()
-          return true
-        }
-        if (query.mentionTab.value !== 'all' && query.mentionTab.value !== 'files')
-          return false
-        const directory = query.contextOptions.value.directory
-        const parent = directory && composerParentDirectory(directory)
-        if (parent) {
-          event.preventDefault()
-          navigateDirectory(parent)
-          return true
-        }
-      }
-      return query.handleKeydown(event)
-    },
+    onSuggestionKeydown: handleSuggestionKeydown,
     onPasteFiles: files => attachFiles(files, 'both', 'clipboard'),
     onPasteText: pasteText,
     onPasteSessionReferences: (references, text) => {
@@ -86,6 +82,46 @@ export function useChatComposer(options: UseChatComposerOptions) {
     onLocateResource: locateResource,
     onLocateQuote: reference => options.onLocateMaterial?.({ kind: reference.quoteKind === 'message' ? 'message_quote' : 'resource_quote', id: reference.quoteId }),
   }, reedit)
+
+  function cancelSelection() {
+    pendingSelection.value = undefined
+    reedit.cancel(true)
+  }
+
+  function handleSuggestionKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && pendingSelection.value) {
+      cancelSelection()
+      event.preventDefault()
+      return true
+    }
+    if (event.key === 'ArrowLeft' && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey && query.activeTrigger.value?.kind === 'mention') {
+      if (query.sessionScope.value) {
+        event.preventDefault()
+        changeSessionScope()
+        return true
+      }
+      if (isFileTab(query.mentionTab.value) && navigateDirectory()) {
+        event.preventDefault()
+        return true
+      }
+    }
+    return query.handleKeydown(event)
+  }
+
+  function handleEditKeydown(event: KeyboardEvent) {
+    const edit = reedit.current
+    if (!edit || event.isComposing || event.keyCode === 229)
+      return
+    const unchanged = query.activeTrigger.value?.query === edit.initial && !query.navigated
+    if ((event.key === 'Escape' && (pendingSelection.value || !query.selectedMentions.value.size))
+      || (shouldSubmitChatComposerKey(event) && unchanged && !query.selectedMentions.value.size)) {
+      event.preventDefault()
+      reedit.cancel(true)
+      return
+    }
+    if (!pendingSelection.value)
+      handleSuggestionKeydown(event)
+  }
 
   function getEditor(): Editor | undefined {
     return editor.value
@@ -287,7 +323,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
       showAttachmentIssue('desktop.chat.attachmentImportFailed')
       return false
     }
-    const retained = reedit.current ? getChatComposerResourceIds(reedit.current.editor.getJSON()) : resourceIds.value
+    const retained = reedit.retainedIds() ?? resourceIds.value
     const all = new Set([...retained, ...ids])
     let bytes = 0
     for (const id of all) {
@@ -327,22 +363,57 @@ export function useChatComposer(options: UseChatComposerOptions) {
     return true
   }
 
-  async function selectSuggestions(fileOptions: ChatPromptContextOption[]) {
+  function measureSelection(current: Editor, startedAt: number, count: number, active: boolean) {
+    if (!report)
+      return
+    const resolvedAt = performance.now()
+    if (resolvedAt - startedAt >= 500)
+      report({ event: 'workbench.composer.resolve_slow', level: 'warn', durationMs: Math.round(resolvedAt - startedAt), count })
+    if (!active)
+      return
+    const document = current.view.dom.ownerDocument
+    if (document.hidden)
+      return
+    document.defaultView?.requestAnimationFrame(() => {
+      const durationMs = Math.round(performance.now() - resolvedAt)
+      if (durationMs >= 500 && !document.hidden && !current.isDestroyed)
+        report({ event: 'workbench.composer.render_slow', level: 'warn', durationMs, count })
+    })
+  }
+
+  async function selectSuggestions(mentions: ChatPromptContextOption[]) {
     const current = editor.value
     const trigger = query.activeTrigger.value
-    if (!current?.isEditable || options.isSending.value || trigger?.kind !== 'mention' || !fileOptions.length || fileOptions.some(option => option.kind !== 'file'))
+    if (!current?.isEditable || options.isSending.value || pendingSelection.value || trigger?.kind !== 'mention' || !mentions.length)
       return
+    const fileOptions = mentions.filter(option => option.kind === 'file')
     const range = composerInsertRange(current, trigger)
     const draftId = options.draftId.value
     const edit = reedit.current
+    if (edit && fileOptions.length !== mentions.length)
+      return
+    if (mentions.some(option => option.sessionReference)) {
+      const ids = new Set(sessionReferences.value.map(reference => reference.id))
+      for (const option of mentions) {
+        if (option.sessionReference)
+          ids.add(option.sessionReference.id)
+      }
+      if (ids.size > BUDDY_SESSION_REFERENCE_LIMIT) {
+        sessionLimitReached.value = true
+        return
+      }
+    }
     if (!edit && resourceIds.value.length + fileOptions.filter(option => !option.resourceId).length > BUDDY_ATTACHMENT_COUNT_LIMIT) {
       showAttachmentIssue('desktop.chat.attachmentLimit')
       return
     }
     const { doc, selection } = current.state
+    const startedAt = performance.now()
     const request = Symbol('composer-selection')
     pendingSelection.value = request
-    query.closeSuggestions()
+    const checked = query.selectedMentions.value
+    if (!edit)
+      query.closeSuggestions()
     const isCurrent = () => pendingSelection.value === request && current === editor.value && !current.isDestroyed && current.isEditable
       && !options.isSending.value && draftId === options.draftId.value && (!edit || (edit === reedit.current && doc === current.state.doc))
     const resolve = async () => {
@@ -366,7 +437,9 @@ export function useChatComposer(options: UseChatComposerOptions) {
       const selected = sources.length === 1
         ? [await options.selectSource(sources[0]!, draftId, pending)]
         : await options.selectSources(sources, draftId, pending)
-      if (!isCurrent() || selected.length !== sources.length || selected.some(id => !id))
+      const ready = isCurrent() && selected.length === sources.length && selected.every(Boolean)
+      measureSelection(current, startedAt, sources.length, ready)
+      if (!ready)
         return []
       let next = 0
       return ids.map(id => id ?? selected[next++]!)
@@ -379,17 +452,26 @@ export function useChatComposer(options: UseChatComposerOptions) {
           reedit.confirm(ids.length && canInsertResources(ids) ? ids : [])
         return
       }
-      const inserted = await insertResolvedChatComposerResources(current, range, resolve, true, ids => isCurrent() && canInsertResources(ids))
-      if (!inserted && isCurrent() && doc === current.state.doc && selection.eq(current.state.selection) && current.isFocused)
-        query.activeTrigger.value = trigger
+      await resolveChatComposerRange(current, range, resolve, (target, ids) => {
+        if (!isCurrent() || ids.length !== fileOptions.length || (ids.length && !canInsertResources(ids)))
+          return false
+        const result = replaceChatComposerRangeWithMentions(current, target, mentions, ids)
+        if (result !== 'inserted')
+          showAttachmentIssue(result === 'session-limit' ? 'desktop.chat.mentionSessionLimit' : 'desktop.chat.mentionUnavailable')
+        return result === 'inserted'
+      })
     }
     catch {
       if (isCurrent()) {
-        reedit.cancel()
-        showAttachmentIssue('desktop.chat.attachmentImportFailed')
+        reedit.cancel(true)
+        showAttachmentIssue('desktop.chat.mentionUnavailable')
       }
     }
     finally {
+      if (!edit && isCurrent() && doc === current.state.doc && selection.eq(current.state.selection) && current.isFocused) {
+        query.activeTrigger.value = trigger
+        query.selectedMentions.value = checked
+      }
       if (pendingSelection.value === request)
         pendingSelection.value = undefined
     }
@@ -415,13 +497,14 @@ export function useChatComposer(options: UseChatComposerOptions) {
       return
     }
     if (option.kind === 'sessionGroup' && option.sessionScope) {
-      query.sessionScope.value = option.sessionScope
-      currentEditor.chain().focus().insertContentAt(range, { type: 'text', text: '@' }).run()
-      void query.loadContextOptions('')
+      changeSessionScope(option.sessionScope)
       return
     }
     if (option.kind === 'sessionReference' && option.sessionReference) {
-      insertChatComposerSessionReferences(currentEditor, [option.sessionReference], range)
+      if (!insertChatComposerSessionReferences(currentEditor, [option.sessionReference], range)) {
+        sessionLimitReached.value = true
+        return
+      }
       query.closeSuggestions()
       currentEditor.commands.focus()
       return
@@ -432,8 +515,12 @@ export function useChatComposer(options: UseChatComposerOptions) {
     }
     if (action === 'complete' && option.kind === 'file' && option.path) {
       const path = composerReferencePath(option.path, query.contextOptions.value.directory?.workingDirectory)
+      if (reedit.current) {
+        reedit.update(path)
+        return
+      }
       const text = /[\s"\\]/u.test(path) ? `@${JSON.stringify(path)}` : `@${path}`
-      currentEditor.chain().focus().insertContentAt(range, { type: 'text', text }).run()
+      currentEditor.chain().focus().insertContentAt(range, { type: 'text', text }).scrollIntoView().run()
       return
     }
     if (option.kind === 'file') {
@@ -466,25 +553,32 @@ export function useChatComposer(options: UseChatComposerOptions) {
       .run()
   }
 
-  function leaveSessions() {
+  function changeSessionScope(scope?: ChatComposerSessionScope) {
     const current = editor.value
     const trigger = query.activeTrigger.value
     if (!current || trigger?.kind !== 'mention')
       return
-    query.sessionScope.value = undefined
-    const range = composerInsertRange(current, trigger)
-    current.chain().focus().insertContentAt(range, { type: 'text', text: '@' }).run()
-    void query.loadContextOptions('')
+    query.sessionScope.value = scope
+    query.resetNavigation()
+    void query.loadContextOptions(trigger.query)
   }
 
-  function navigateDirectory(path: string) {
+  function navigateDirectory(path?: string) {
     const currentEditor = editor.value
     const trigger = query.activeTrigger.value
-    if (!currentEditor || !trigger || trigger.kind !== 'mention')
-      return
-    const text = composerDirectoryInput(path, query.contextOptions.value.directory?.workingDirectory)
+    const directory = query.contextOptions.value.directory
+    const destination = path ?? (directory && composerParentDirectory(directory, visitedDirectories))
+    if (!currentEditor || trigger?.kind !== 'mention' || destination == null)
+      return false
+    if (directory?.status === 'ready')
+      visitedDirectories.add(directory.path)
+    if (reedit.current) {
+      reedit.update(destination ? composerDirectoryQuery(destination, directory?.workingDirectory) : '')
+      return true
+    }
+    const text = destination ? composerDirectoryInput(destination, directory?.workingDirectory) : '@'
     const range = composerInsertRange(currentEditor, trigger)
-    currentEditor.chain().focus().insertContentAt(range, { type: 'text', text }).run()
+    return currentEditor.chain().focus().insertContentAt(range, { type: 'text', text }).scrollIntoView().run()
   }
 
   async function selectPanelSource(option: ChatPromptContextOption): Promise<boolean> {
@@ -501,7 +595,9 @@ export function useChatComposer(options: UseChatComposerOptions) {
 
   function composerInsertRange(currentEditor: Editor, trigger: ChatComposerTrigger) {
     const to = currentEditor.state.selection.from
-    return reedit.range() ?? { from: Math.max(1, to - (trigger.rawQuery ?? trigger.query).length - 1), to }
+    if (reedit.current)
+      return { from: reedit.current.from, to: reedit.current.from + 1 }
+    return { from: Math.max(1, to - (trigger.rawQuery ?? trigger.query).length - 1), to }
   }
 
   return {
@@ -523,15 +619,26 @@ export function useChatComposer(options: UseChatComposerOptions) {
     mentionFilter: query.mentionFilter,
     setMentionFilter: query.setMentionFilter,
     isReediting: query.isReediting,
+    editingResourceId: query.editingResourceId,
+    sessionLimitReached,
+    selectionSlow,
+    cancelSelection,
+    referenceMenu: reedit.menu,
+    referenceEditPending: computed(() => Boolean(query.isReediting.value && pendingSelection.value)),
+    updateReferencePath: reedit.update,
+    cancelReferenceEdit: reedit.cancel,
+    handleEditKeydown,
     toggleMentionSelection: query.toggleMentionSelection,
     confirmMentionSelection: query.confirmMentionSelection,
+    clearMentionSelection: query.clearMultiSelect,
     contextOptions: query.contextOptions,
+    visitedDirectories,
     editor,
     isLoadingContext: query.isLoadingContext,
     contextLoadFailed: query.contextLoadFailed,
     loadContextOptions: query.loadContextOptions,
     navigateDirectory,
-    leaveSessions,
+    leaveSessions: () => changeSessionScope(),
     sessionScope: query.sessionScope,
     modelInputIssue,
     mentionActor,
@@ -558,7 +665,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
     pastedText,
     selectPanelSource,
     selectSuggestion,
-    selectedSuggestionKeys: query.selectedSuggestionKeys,
+    selectedMentions: query.selectedMentions,
     submit,
     sourceOptions: query.sourceOptions,
     suggestions: query.suggestions,

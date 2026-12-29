@@ -1,4 +1,5 @@
 import type { Editor } from '@tiptap/core'
+import type { MentionSelection } from '../../model/composer/composerMentionMultiSelect'
 import type { UseChatComposerOptions } from './typing'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerTrigger, ChatPromptContextOption } from '@/modules/prompt-input'
 import { BUDDY_CHAT_COMMANDS } from '@buddy-shared/conversation/buddyChatCommands'
@@ -10,13 +11,8 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { chatComposerDocumentToUserContent, createChatComposerSourceOptions, createChatComposerSuggestions, getChatComposerResourceIds, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
 import { useWorkbenchCommands } from '@/shared/ui/contributions/workbenchCommands'
 import { workspaceReferenceOf } from '../../model/composer/composerFileInput'
-import {
-  rangeSuggestionKeys,
-  selectedMentionFileOptions,
-  suggestionOptionKey,
-  toggleSuggestionKey,
-} from '../../model/composer/composerMentionMultiSelect'
-import { matchesMentionTab } from '../../model/composer/mentionTypeFilter'
+import { canSelectMention, selectMentionRange, suggestionOptionKey, toggleMention } from '../../model/composer/composerMentionMultiSelect'
+import { isFileTab, matchesMentionTab, mentionCategories } from '../../model/composer/mentionTypeFilter'
 import { inputMaterialLabel } from '../../model/materials/inputMaterialView'
 import { useComposerMentionPicker } from './useComposerMentionPicker'
 
@@ -36,9 +32,11 @@ export function useChatComposerSuggestions(
   const contextOptions = shallowRef<ChatComposerContextOptions>({ files: [], skills: [] })
   const activeTrigger = shallowRef<ChatComposerTrigger | null>(null)
   const activeSuggestionIndex = shallowRef(0)
-  const selectedSuggestionKeys = shallowRef(new Set<string>())
+  const selectedMentions = shallowRef<MentionSelection>(new Map())
+  let mentionStart: number | undefined
   let navigated = false
   let multiSelectAnchor: number | null = null
+  let rangeBase: MentionSelection | undefined
   const isLoadingContext = shallowRef(false)
   const contextLoadFailed = shallowRef(false)
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
@@ -47,13 +45,19 @@ export function useChatComposerSuggestions(
   let searchController: AbortController | undefined
   let loadedSkillDraftId: string | null = null
 
-  function clearMultiSelect() {
-    selectedSuggestionKeys.value = new Set()
+  function resetRange() {
     multiSelectAnchor = null
+    rangeBase = undefined
   }
 
-  function resetSelection() {
-    clearMultiSelect()
+  function clearMultiSelect() {
+    if (selectedMentions.value.size)
+      selectedMentions.value = new Map()
+    resetRange()
+  }
+
+  function resetNavigation() {
+    resetRange()
     navigated = false
     activeSuggestionIndex.value = 0
   }
@@ -62,13 +66,22 @@ export function useChatComposerSuggestions(
     trigger: activeTrigger,
     sessionScope,
     getEditor,
-    resetSelection,
+    resetNavigation,
     reload: loadContextOptions,
+  })
+  const mentionQuery = computed(() => {
+    const { filterQuery } = picker.query.value
+    if (isFileTab(picker.mentionTab.value))
+      return filterQuery
+    const term = filterQuery.slice(directoryPrefix(filterQuery).length)
+    return sessionScope.value?.title.toLocaleLowerCase().includes(term.toLocaleLowerCase()) ? '' : term
   })
   const fileQuery = shallowRef('')
   const currentOptions = computed<ChatPromptContextOption[]>(() => {
     const resources = new Map(options.resources.value.map(({ resource }) => [resource.resourceId, resource]))
     return getChatComposerResourceIds(options.composerContent.value).flatMap((id) => {
+      if (id === picker.editingResourceId.value)
+        return []
       const resource = resources.get(id)
       const reference = resource && workspaceReferenceOf(resource)
       return resource?.draftId === options.draftId.value && resource.state === 'ready'
@@ -120,12 +133,15 @@ export function useChatComposerSuggestions(
   const suggestions = computed(() => {
     const trigger = activeTrigger.value
     const mention = trigger?.kind === 'mention'
-    const results = createChatComposerSuggestions(mention ? { ...trigger, query: picker.query.value.filterQuery } : trigger, {
+    const results: { option: ChatPromptContextOption }[] = createChatComposerSuggestions(mention ? { ...trigger, query: mentionQuery.value } : trigger, {
       ...contextOptions.value,
       files: [...sourceOptions.value, ...(sessionScope.value ? [] : quoteOptions.value)],
       commands: commandOptions.value,
     }, key => t(key))
-    return mention ? results.filter(({ option }) => matchesMentionTab(option, picker.mentionTab.value)) : results
+    if (!mention)
+      return results
+    return results.filter(({ option }) => matchesMentionTab(option, picker.mentionTab.value))
+      .sort((a, b) => mentionCategories.indexOf(a.option.category ?? '') - mentionCategories.indexOf(b.option.category ?? ''))
   })
   const needsCommandChoice = computed(() => activeTrigger.value?.kind === 'slash' && suggestions.value.filter(({ option }) => option.value === `/${activeTrigger.value?.query}`).length > 1)
 
@@ -136,9 +152,14 @@ export function useChatComposerSuggestions(
   }
 
   watch(activeTrigger, (trigger, previous) => {
-    if (trigger?.kind === 'mention' && previous?.kind === 'mention' && trigger.query === previous.query)
+    const start = trigger?.kind === 'mention' ? (getEditor()?.state.selection.from ?? 0) - (trigger.rawQuery ?? trigger.query).length : undefined
+    const sameMention = start !== undefined && (picker.isReediting.value ? previous?.kind === 'mention' : start === mentionStart)
+    mentionStart = start
+    if (sameMention && trigger?.query === previous?.query)
       return
-    resetSelection()
+    if (!sameMention)
+      clearMultiSelect()
+    resetNavigation()
     if (needsCommandChoice.value)
       activeSuggestionIndex.value = -1
     if (trigger?.kind !== 'mention')
@@ -172,7 +193,7 @@ export function useChatComposerSuggestions(
     searchController = new AbortController()
     const { signal } = searchController
     const mention = activeTrigger.value?.kind === 'mention'
-    const searchQuery = mention && query === activeTrigger.value?.query ? picker.query.value.filterQuery : query
+    const searchQuery = mention && query === activeTrigger.value?.query ? mentionQuery.value : query
     const directory = searchQuery !== null && !sessionScope.value && directoryPrefix(searchQuery) === directoryPrefix(fileQuery.value)
       ? contextOptions.value.directory
       : undefined
@@ -194,8 +215,10 @@ export function useChatComposerSuggestions(
       onProgress(context)
     }
     catch {
-      if (!signal.aborted)
+      if (!signal.aborted) {
         contextLoadFailed.value = true
+        contextOptions.value = { files: [], skills: [] }
+      }
     }
     finally {
       if (!signal.aborted)
@@ -208,14 +231,14 @@ export function useChatComposerSuggestions(
     const highlighted = navigated || activeSuggestionIndex.value > 0 ? suggestions.value[activeSuggestionIndex.value]?.option : undefined
     const anchor = multiSelectAnchor === null ? undefined : suggestions.value[multiSelectAnchor]?.option
     contextOptions.value = context
-    if (highlighted || anchor || selectedSuggestionKeys.value.size) {
+    if (highlighted || anchor) {
       const indices = new Map(suggestions.value.map(({ option }, index) => [suggestionOptionKey(option), index]))
       if (highlighted)
         activeSuggestionIndex.value = indices.get(suggestionOptionKey(highlighted)) ?? 0
       if (anchor)
         multiSelectAnchor = indices.get(suggestionOptionKey(anchor)) ?? null
-      if ([...selectedSuggestionKeys.value].some(key => !indices.has(key)))
-        clearMultiSelect()
+      if (multiSelectAnchor === null)
+        rangeBase = undefined
     }
     const refresh = context.refreshDirectory
     if (refresh === previousRefresh)
@@ -242,31 +265,40 @@ export function useChatComposerSuggestions(
     const trigger = activeTrigger.value
     if (trigger?.kind !== 'mention' || !trigger.query || sessionScope.value)
       return
-    resetSelection()
+    resetNavigation()
     void loadContextOptions(trigger.query)
   }, { flush: 'sync' })
 
-  function toggleMentionSelection(option: ChatPromptContextOption) {
-    if (option.kind !== 'file' || activeTrigger.value?.kind !== 'mention')
-      return
-    const index = suggestions.value.findIndex(item => item.option === option)
-    if (index < 0)
-      return
+  function extendSelection(index: number) {
+    multiSelectAnchor ??= activeSuggestionIndex.value
+    rangeBase ??= selectedMentions.value
+    selectedMentions.value = selectMentionRange(rangeBase, suggestions.value, multiSelectAnchor, index)
     activeSuggestionIndex.value = index
-    selectedSuggestionKeys.value = toggleSuggestionKey(selectedSuggestionKeys.value, suggestionOptionKey(option))
-    multiSelectAnchor = index
     navigated = true
   }
 
-  function confirmMentionSelection() {
-    const selected = selectedMentionFileOptions(suggestions.value, selectedSuggestionKeys.value)
-    if (!selected.length || selected.length !== selectedSuggestionKeys.value.size)
+  function toggleMentionSelection(option: ChatPromptContextOption, range = false) {
+    if (!canSelectMention(option) || activeTrigger.value?.kind !== 'mention')
       return
-    clearMultiSelect()
-    if (selected.length === 1)
-      onSelect(selected[0], 'select')
-    else
-      onSelectMany(selected)
+    const index = suggestions.value.findIndex(item => item.option === option)
+    if (index < 0 && !selectedMentions.value.has(suggestionOptionKey(option)))
+      return
+    if (range && index >= 0 && multiSelectAnchor !== null) {
+      extendSelection(index)
+      return
+    }
+    selectedMentions.value = toggleMention(selectedMentions.value, option)
+    resetRange()
+    if (index >= 0) {
+      activeSuggestionIndex.value = index
+      multiSelectAnchor = index
+      navigated = true
+    }
+  }
+
+  function confirmMentionSelection() {
+    if (selectedMentions.value.size)
+      onSelectMany([...selectedMentions.value.values()])
   }
 
   function handleKeydown(event: KeyboardEvent): boolean {
@@ -280,7 +312,7 @@ export function useChatComposerSuggestions(
 
   function handleSuggestionKey(event: KeyboardEvent): boolean {
     if (event.key === 'Escape') {
-      if (selectedSuggestionKeys.value.size)
+      if (selectedMentions.value.size)
         clearMultiSelect()
       else
         activeTrigger.value = null
@@ -289,13 +321,17 @@ export function useChatComposerSuggestions(
     if (picker.switchTab(event))
       return true
     const mention = activeTrigger.value?.kind === 'mention'
+    if (selectedMentions.value.size && shouldSubmitChatComposerKey(event)) {
+      confirmMentionSelection()
+      return true
+    }
     const rows = suggestions.value
     if (!rows.length)
       return mention && shouldSubmitChatComposerKey(event)
 
     const index = activeSuggestionIndex.value
     const option = rows[index]?.option
-    if (mention && option?.kind === 'file' && matchesKeybinding(event, options.mentionMultiSelectShortcut?.value ?? DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT, options.mentionPlatform?.value ?? 'linux')) {
+    if (mention && option && canSelectMention(option) && matchesKeybinding(event, options.mentionMultiSelectShortcut?.value ?? DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT, options.mentionPlatform?.value ?? 'linux')) {
       if (!event.repeat)
         toggleMentionSelection(option)
       return true
@@ -306,15 +342,12 @@ export function useChatComposerSuggestions(
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       const delta = event.key === 'ArrowDown' ? 1 : -1
       if (event.shiftKey) {
-        if (!mention || !rows.some(row => row.option.kind === 'file'))
+        if (!mention || !rows.some(row => canSelectMention(row.option)))
           return false
-        multiSelectAnchor ??= index
-        const next = Math.max(0, Math.min(rows.length - 1, index + delta))
-        activeSuggestionIndex.value = next
-        selectedSuggestionKeys.value = rangeSuggestionKeys(rows, multiSelectAnchor, next)
+        extendSelection(Math.max(0, Math.min(rows.length - 1, index + delta)))
       }
       else {
-        multiSelectAnchor = null
+        resetRange()
         activeSuggestionIndex.value = index < 0
           ? (delta === 1 ? 0 : rows.length - 1)
           : (index + delta + rows.length) % rows.length
@@ -322,15 +355,9 @@ export function useChatComposerSuggestions(
       navigated = true
       return true
     }
-    if (shouldSubmitChatComposerKey(event) && selectedSuggestionKeys.value.size) {
-      confirmMentionSelection()
-      return true
-    }
     if ((event.key === 'Tab' && !event.shiftKey) || shouldSubmitChatComposerKey(event)) {
-      if (option) {
-        clearMultiSelect()
+      if (option && (!selectedMentions.value.size || option.kind === 'sessionGroup' || (option.kind === 'file' && option.path)))
         onSelect(option, event.key === 'Tab' ? 'complete' : 'select')
-      }
       return true
     }
     return false
@@ -339,17 +366,16 @@ export function useChatComposerSuggestions(
   return {
     activeSuggestionIndex,
     activeTrigger,
-    closeSuggestions: () => {
-      clearMultiSelect()
-      activeTrigger.value = null
-    },
+    closeSuggestions: () => { activeTrigger.value = null },
+    resetNavigation,
+    clearMultiSelect,
     contextOptions,
     sessionScope,
     contextLoadFailed,
     handleKeydown,
     isLoadingContext,
     loadContextOptions,
-    selectedSuggestionKeys,
+    selectedMentions,
     toggleMentionSelection,
     confirmMentionSelection,
     mentionTab: picker.mentionTab,
@@ -357,6 +383,7 @@ export function useChatComposerSuggestions(
     setMentionTab: picker.setMentionTab,
     setMentionFilter: picker.setMentionFilter,
     get navigated() { return navigated },
+    editingResourceId: picker.editingResourceId,
     isReediting: picker.isReediting,
     sourceOptions,
     suggestions,

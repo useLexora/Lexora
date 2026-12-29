@@ -15,7 +15,7 @@ export function getChatComposerSourceRoot(option: ChatPromptContextOption): stri
   return root.length === 1 || /^[a-z]:[\\/]$/iu.test(root) ? root : root.slice(0, -1)
 }
 
-export function describeChatComposerSource(option: ChatPromptContextOption, language: BuddyLocale, t: BuddyTranslate, root: string | null, browsingDirectory?: string, deepSearch = false): string | null {
+export function describeChatComposerSource(option: ChatPromptContextOption, language: BuddyLocale, t: BuddyTranslate, root: string | null, browsingDirectory?: string, deepSearch = false, pathHint?: string): string | null {
   if (option.kind !== 'file')
     return option.description
   const metadata = option.fileMetadata
@@ -30,8 +30,8 @@ export function describeChatComposerSource(option: ChatPromptContextOption, lang
   if (metadata?.nameSource === 'clipboard' && option.category === 'current')
     parts.push(t('desktop.chat.sourcePickerClipboard'))
   const path = option.path ? composerReferencePath(option.path, root ?? undefined) : null
-  const parent = path ? parentPath(path) : null
-  const sameDirectory = !deepSearch && browsingDirectory && option.path && parentPath(option.path) === browsingDirectory && ['space', 'external'].includes(option.category ?? '')
+  const parent = pathHint ?? (path ? parentPath(path) : null)
+  const sameDirectory = !pathHint && !deepSearch && browsingDirectory && option.path && parentPath(option.path) === browsingDirectory && ['space', 'external'].includes(option.category ?? '')
   if (parent && !sameDirectory && parent !== '.')
     parts.push(parent)
   if (option.entryKind === 'directory') {
@@ -48,7 +48,7 @@ export function describeChatComposerSource(option: ChatPromptContextOption, lang
   return parts.join(' · ') || null
 }
 
-function parentPath(path: string): string | null {
+export function parentPath(path: string): string | null {
   const separator = composerPathSeparator(path)
   const index = path.lastIndexOf(separator)
   if (index < 0)
@@ -56,21 +56,28 @@ function parentPath(path: string): string | null {
   return path.slice(0, index === 0 || (index === 2 && path[1] === ':') ? index + 1 : index)
 }
 
-export function composerParentDirectory(directory: BuddyComposerDirectory): string | null {
-  if (composerReferencePath(directory.path, directory.workingDirectory) === '.')
+export function composerParentDirectory(directory: BuddyComposerDirectory, visited?: ReadonlySet<string>): string | null {
+  const relative = composerReferencePath(directory.path, directory.workingDirectory)
+  if (relative === '.')
     return null
   const parent = parentPath(directory.path)
+  if (relative === directory.path && (!parent || parent === directory.path || !visited?.has(parent)))
+    return directory.workingDirectory ?? ''
   return parent === directory.path ? null : parent
 }
 
-export function composerDirectoryBreadcrumbs(directory: BuddyComposerDirectory): { name: string, path: string }[] {
-  if (!directory.workingDirectory)
-    return []
-  const relative = composerReferencePath(directory.path, directory.workingDirectory)
-  if (relative === '.' || relative === directory.path)
-    return []
-  const parts = relative.split('/')
-  const separator = composerPathSeparator(directory.workingDirectory)
-  const root = directory.workingDirectory.replace(/[\\/]+$/u, '')
-  return parts.map((name, index) => ({ name, path: `${root}${separator}${parts.slice(0, index + 1).join(separator)}` }))
+export function composerDirectoryBreadcrumbs(directory: BuddyComposerDirectory, visited?: ReadonlySet<string>) {
+  const external = composerReferencePath(directory.path, directory.workingDirectory) === directory.path
+  const crumbs: { name: string, path: string }[] = []
+  let path = directory.path
+  while (composerReferencePath(path, directory.workingDirectory) !== '.') {
+    const parent = parentPath(path)
+    if (!parent || parent === path)
+      break
+    crumbs.unshift({ name: path.slice(path.lastIndexOf(composerPathSeparator(path)) + 1), path })
+    if (external && !visited?.has(parent))
+      break
+    path = parent
+  }
+  return external && crumbs.length === 1 ? [] : crumbs
 }

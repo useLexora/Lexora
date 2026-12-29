@@ -9,14 +9,19 @@ import { NScrollbar } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { scrollWheelHorizontally } from '@/shared/lib/scrollWheelHorizontally'
 import BuddyImagePreview from '@/shared/ui/media/BuddyImagePreview.vue'
+import { composerPathHints } from '../../model/composer/composerPathHints'
 import { tryUseChatContent } from '../transcript/chatContentContext'
 import ChatInputMaterialCard from './ChatInputMaterialCard.vue'
 
-const props = defineProps<{ materials: readonly InputMaterialView[], language: BuddyLocale, removable?: boolean, disabled?: boolean, compact?: boolean, expanded?: boolean, alignEnd?: boolean, wheelToHorizontal?: boolean, referenceImage?: (material: InputMaterialView) => Promise<boolean> }>()
+const props = defineProps<{ materials: readonly InputMaterialView[], language: BuddyLocale, editingResourceId?: string, removable?: boolean, disabled?: boolean, compact?: boolean, expanded?: boolean, alignEnd?: boolean, wheelToHorizontal?: boolean, referenceImage?: (material: InputMaterialView) => Promise<boolean> }>()
 const emit = defineEmits<{ remove: [material: BuddyInputMaterial], retry: [id: string], previewText: [id: string] }>()
 const track = useTemplateRef<HTMLElement>('track')
 const reducedMotion = usePreferredReducedMotion()
 const highlighted = shallowRef<string | null>(null)
+const pathHints = computed(() => composerPathHints(props.removable
+  ? props.materials.flatMap(item => item.kind === 'resource' && item.resource.state === 'ready' && item.resource.path ? [item.resource.path] : [])
+  : []))
+const activeKey = computed(() => props.editingResourceId ? buddyInputMaterialKey({ kind: 'resource', id: props.editingResourceId }) : highlighted.value)
 const { start } = useTimeoutFn(() => highlighted.value = null, 1400, { immediate: false })
 const previews = computed(() => props.materials.flatMap((material) => {
   if (material.kind !== 'resource' || !material.previewUrl)
@@ -80,9 +85,10 @@ defineExpose({ highlightMaterial, highlightResource: (id: string) => highlightMa
         <ChatInputMaterialCard
           v-for="material in materials" :id="material.kind === 'resource' ? `buddy-resource-${material.id}` : undefined"
           :key="buddyInputMaterialKey(material)" :material="material" :language="language" :removable="removable" :disabled="disabled" :compact="compact" :expanded="expanded"
+          :path-hint="material.kind === 'resource' && material.resource.path ? pathHints.get(material.resource.path) : undefined"
           :data-material-key="buddyInputMaterialKey(material)" :data-resource-card="material.kind === 'resource' ? material.id : undefined"
           :data-resource-quote-id="material.kind === 'resource_quote' ? material.id : undefined" :data-quote-id="material.kind === 'message_quote' ? material.id : undefined" :data-session-id="material.kind === 'session' ? material.id : undefined"
-          :class="{ 'is-highlighted': highlighted === buddyInputMaterialKey(material), 'resource-quote-card': material.kind === 'resource_quote', 'chat-quote-card': material.kind === 'message_quote', 'chat-session-reference': material.kind === 'session', 'composer-resource-strip__card': removable && material.kind === 'resource', 'buddy-chat-message-content__attachment': !removable && material.kind === 'resource' }"
+          :class="{ 'is-highlighted': activeKey === buddyInputMaterialKey(material), 'resource-quote-card': material.kind === 'resource_quote', 'chat-quote-card': material.kind === 'message_quote', 'chat-session-reference': material.kind === 'session', 'composer-resource-strip__card': removable && material.kind === 'resource', 'buddy-chat-message-content__attachment': !removable && material.kind === 'resource' }"
           @remove="emit('remove', material)" @retry="emit('retry', material.id)" @preview="preview(material)" @preview-text="emit('previewText', material.id)"
         />
       </div>
