@@ -92,7 +92,6 @@ it('restores a verified import without a probe and discards it when the binding 
 it('keeps temporary credentials in memory, preserves a saved test across rename and clears it on password deletion', async () => {
   const { ssh, state, cache } = await fixture(manual)
   const { alias } = manual
-  const protection = { passphrase: 'test-only', create: false }
   await state.refreshVerified(manual)
   await state.test(manual, 'session-only')
   await state.refresh()
@@ -102,7 +101,7 @@ it('keeps temporary credentials in memory, preserves a saved test across rename 
 
   const saved = { ...manual, passwordSaved: true }
   ssh.listHosts.mockResolvedValue([saved])
-  await state.change({ action: 'save', alias, password: 'saved-secret', protection })
+  await state.change({ action: 'save', alias, password: 'saved-secret' })
   const result = state.results.get(alias)
   expect(result?.issue).toBeNull()
   expect(JSON.stringify([...cache])).not.toMatch(/saved-secret|test-only|build|original/)
@@ -110,7 +109,7 @@ it('keeps temporary credentials in memory, preserves a saved test across rename 
   await state.change({ action: 'rename', alias, name: 'Renamed' })
   expect((await reopen()).results.get(alias)).toEqual(result)
   ssh.listHosts.mockResolvedValue([manual])
-  await state.change({ action: 'delete', alias, protection })
+  await state.change({ action: 'delete', alias })
   expect(cache.size).toBe(0)
   expect(state.results.size).toBe(0)
 })

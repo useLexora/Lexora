@@ -21,9 +21,8 @@ export function createSshApi(): DesktopSshApi {
       }
     },
     decideImport: (id, decision) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshImportDecision, id, decision),
-    passwordConfigured: () => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshPasswordConfigured),
     passwordChange: change => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshPasswordChange, change),
-    updateHost: (change, protection) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshUpdateHost, change, protection),
+    updateHost: change => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshUpdateHost, change),
     test: (alias, password) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshTest, alias, password),
     browse: input => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshBrowse, input),
     checkBinding: input => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.sshCheckBinding, input),

@@ -57,7 +57,7 @@ function takePassword() {
 }
 onMounted(() => nextTick(() => nameField.value?.focus()))
 onScopeDispose(takePassword)
-defineExpose({ validate, takePassword })
+defineExpose({ validate, takePassword, remember })
 </script>
 
 <template>

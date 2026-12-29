@@ -190,7 +190,7 @@ export class DesktopRuntimeHost {
     const credentials = createCredentialVault({ buddyHome: environment.paths.buddyHome, reportDiagnostic: environment.events.publish })
     await credentials.migrateWindowsProviders()
     this.#credentials = credentials
-    this.sshPasswords = new SshPasswords(environment.paths.buddyHome, resolveBuddyTerminal(nativePaths), credentials, this.#browser.passwords)
+    this.sshPasswords = new SshPasswords(environment.paths.buddyHome, resolveBuddyTerminal(nativePaths), credentials)
     this.sshHosts = new SshHostStore(environment.paths.buddyHome, undefined, this.sshPasswords)
     this.#subscriptions.push(() => this.sshPasswords.clear())
     const config = await initializeDesktopConfig(this.configStore, {

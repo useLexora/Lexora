@@ -113,7 +113,7 @@ test('full access requires an account choice, reuses it only with consent and as
     const saved = await page.evaluate(async (site) => {
       const vault = window.lexoraDesktop.browser.passwords
       for (const [origin, username] of [[site, 'fixture-member'], [`${site}:8443`, 'other-member']]) {
-        const result = await vault.change({ action: 'save', origin, username, password: 'synthetic-login-only', passphrase: 'synthetic-management-only' })
+        const result = await vault.change({ action: 'save', origin, username, password: 'synthetic-login-only' })
         if (result !== 'ok')
           throw new Error(result)
       }
@@ -125,14 +125,25 @@ test('full access requires an account choice, reuses it only with consent and as
     const { tabId } = await call('open', { kind: 'url', url, background: true })
     const request = page.getByTestId('browser-password-request')
     const choose = async (choice) => {
-      const account = request.getByTestId('browser-password-use')
-      await expect(account).toHaveText('fixture-member')
+      const account = request.getByRole('button', { name: /填入.*fixture-member/ })
+      await expect(account).toHaveText('填入')
+      await expect(request.getByTestId('browser-password-input')).toHaveCount(0)
+      await expect(request.getByTestId('browser-password-submit')).toHaveCount(0)
       const reuse = request.getByTestId('browser-password-reuse')
-      await expect(reuse).toHaveText('本轮允许自动填入所选账号和密码')
       await expect(reuse).not.toBeChecked()
+      if (choice === 'once') {
+        await request.getByRole('button', { name: '使用其他账号' }).click()
+        await expect(account).toHaveCount(0)
+        await expect(reuse).toHaveCount(0)
+        await expect(request.getByTestId('browser-password-username')).toBeFocused()
+        await expect(request.getByTestId('browser-password-input')).toHaveAttribute('type', 'password')
+        await expect(request.getByTestId('browser-password-save')).not.toBeChecked()
+        await request.getByRole('button', { name: '返回账号列表' }).click()
+        await expect(account).toBeVisible()
+      }
       if (choice === 'reuse') {
         await reuse.click()
-        await expect(request).toContainText('仅限此标签页中的同一网站')
+        await expect(request).toContainText('仅限此标签页的同一网站')
         await request.screenshot({ path: test.info().outputPath('saved-login-consent.png') })
       }
       await (choice === 'cancel' ? request.getByTestId('browser-password-cancel') : account).click()

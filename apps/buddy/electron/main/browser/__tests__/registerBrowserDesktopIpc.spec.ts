@@ -4,6 +4,7 @@ import type { RegisterBrowserDesktopIpcOptions } from '../registerBrowserDesktop
 import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DESKTOP_IPC_CHANNELS } from '../../../shared/desktopApi'
+import { BrowserPasswords } from '../BrowserPasswords'
 import { registerBrowserDesktopIpc } from '../registerBrowserDesktopIpc'
 
 const electron = vi.hoisted(() => ({
@@ -55,9 +56,12 @@ function fixture(
   },
   resolveFileEntry: RegisterBrowserDesktopIpcOptions['resolveFileEntry'] = async () => { throw new Error('unused') },
   presentation?: RegisterBrowserDesktopIpcOptions['presentation'],
+  passwords?: BrowserPasswords,
 ) {
-  const webContents = { mainFrame: {} }
+  const mainFrame = {}
+  const webContents = { mainFrame, focusedFrame: mainFrame, isFocused: () => true }
   registerBrowserDesktopIpc({
+    passwords,
     presentation,
     data: {
       getSummary: async () => ({ cacheBytes: 0, cookieSiteCount: 0 }),
@@ -111,6 +115,28 @@ describe('registerBrowserDesktopIpc', () => {
     expect(host.close).not.toHaveBeenCalled()
     expect(host.reload).not.toHaveBeenCalled()
     expect(host.pickElement).not.toHaveBeenCalled()
+  })
+
+  it('only returns a saved password while the requesting workbench frame retains focus', async () => {
+    const id = '00000000-0000-4000-8000-000000000001'
+    const account = { id, origin: 'https://example.test', username: 'fixture', password: 'synthetic-only' }
+    const data = { version: 1, enabled: true, accounts: [account] }
+    const read = vi.fn(async () => data)
+    const passwords = new BrowserPasswords({
+      read,
+      async write() { throw new Error('Read only') },
+    })
+    const { event, webContents } = fixture({}, undefined, undefined, undefined, passwords)
+    const reveal = () => invoke(DESKTOP_IPC_CHANNELS.browserPasswords, event, { action: 'reveal', id })
+    expect(await reveal()).toEqual({ result: 'ok', password: account.password })
+    read.mockImplementationOnce(async () => {
+      webContents.focusedFrame = {}
+      return data
+    })
+    expect(await reveal()).toEqual({ result: 'expired' })
+    webContents.focusedFrame = webContents.mainFrame
+    webContents.isFocused = () => false
+    expect(await reveal()).toEqual({ result: 'expired' })
   })
 
   it('accepts private manual input without a password vault, but never account access or untrusted frames', async () => {

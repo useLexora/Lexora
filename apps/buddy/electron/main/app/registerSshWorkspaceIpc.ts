@@ -15,7 +15,7 @@ import { sshCredentialId } from '../../../platform/ssh/sshHosts'
 import { probeSshWorkspace } from '../../../platform/ssh/sshTransport'
 import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/workspaceRuntime'
 import { linuxChildPath, linuxWorkspaceKey, sshAliasSchema, sshHostBindingSchema, sshHostChangeSchema, sshWorkspaceSchema, updateSshHostRpc } from '../../../shared/spaces/linuxWorkspace'
-import { sshPasswordChangeSchema, sshPasswordSchema, sshProtectionSchema } from '../../../shared/spaces/sshPassword'
+import { sshPasswordChangeSchema, sshPasswordSchema } from '../../../shared/spaces/sshPassword'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
 import { SpaceDirectorySelectionLedger } from '../spaceDirectorySelections'
@@ -108,12 +108,6 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
     assertTrustedSender(event, getWindow())
     return hosts.candidates()
   })
-  ipcMain.handle(channels.sshPasswordConfigured, (event) => {
-    assertTrustedSender(event, getWindow())
-    return passwords.configured().catch(() => {
-      throw new Error('SSH_VAULT_UNAVAILABLE')
-    })
-  })
 
   let activeImport: ReturnType<typeof sshImportJob> | undefined
   ipcMain.handle(channels.sshImportDecision, (event, input: unknown, decision: unknown) => {
@@ -145,7 +139,7 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
     }
   })
 
-  ipcMain.handle(channels.sshUpdateHost, async (event, input: unknown, auth: unknown): Promise<SshManagementError | null> => {
+  ipcMain.handle(channels.sshUpdateHost, async (event, input: unknown): Promise<SshManagementError | null> => {
     assertTrustedSender(event, getWindow())
     const change = sshHostChangeSchema.parse(input)
     const { alias } = change
@@ -162,14 +156,6 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
         return 'saveFailed'
       const id = 'host' in record ? sshCredentialId(record) : undefined
       const deletingPassword = id && change.action === 'remove' && await passwords.has(id)
-      if (deletingPassword) {
-        const protection = sshProtectionSchema.safeParse(auth)
-        if (!protection.success)
-          return 'invalid'
-        const error = await passwords.authorize(protection.data, false)
-        if (error)
-          return error
-      }
       const disable = async () => {
         try {
           await update({ alias, action: 'disable' })
@@ -231,10 +217,9 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
         return null
       }
       const id = sshCredentialId(host)
-      const error = await passwords.authorize(change.protection, change.action === 'save' && !await passwords.has(id))
-      if (error)
-        return error
       if (change.action === 'save') {
+        if (!passwords.canSave)
+          return 'unavailable'
         try {
           await verify(alias, change.password)
         }
@@ -336,7 +321,7 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
   return () => {
     shutdown.abort()
     passwords.clear()
-    for (const channel of [channels.sshListHosts, channels.sshCandidates, channels.sshImportHost, channels.sshImportDecision, channels.sshPasswordChange, channels.sshPasswordConfigured, channels.sshUpdateHost, channels.sshTest, channels.sshBrowse, channels.sshCheckBinding, channels.sshConfirmFolders])
+    for (const channel of [channels.sshListHosts, channels.sshCandidates, channels.sshImportHost, channels.sshImportDecision, channels.sshPasswordChange, channels.sshUpdateHost, channels.sshTest, channels.sshBrowse, channels.sshCheckBinding, channels.sshConfirmFolders])
       ipcMain.removeHandler(channel)
   }
 }

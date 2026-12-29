@@ -10,7 +10,6 @@ import { ipcMain } from 'electron'
 import { afterEach, expect, it, vi } from 'vitest'
 import { manualCredentialId, SshHostStore } from '../../../../platform/ssh/sshHosts'
 import { DESKTOP_IPC_CHANNELS } from '../../../shared/desktopApi'
-import { BrowserPasswords } from '../../browser/BrowserPasswords'
 import { createCredentialVault } from '../../secrets/CredentialVault'
 import { SpaceDirectorySelectionLedger } from '../../spaceDirectorySelections'
 import { registerSshWorkspaceIpc } from '../registerSshWorkspaceIpc'
@@ -25,7 +24,6 @@ const workspace = { alias, identity: 'a'.repeat(64), uid: 1001, user: 'fixture',
 const host = { name: 'fixture', hostname: 'example.invalid', port: 22, user: workspace.user }
 const key = { type: 'ssh-ed25519', data: randomBytes(51).toString('base64') } as const
 const id = manualCredentialId(workspace, host, key)
-const auth = { passphrase: 'fixture-auth', create: false }
 let dispose: (() => void) | undefined
 
 afterEach(() => {
@@ -48,8 +46,7 @@ async function fixture() {
       decrypt: key => values.get(key.toString())!,
     },
   })
-  const passwords = new SshPasswords(home, 'helper', vault, new BrowserPasswords(vault))
-  await passwords.authorize({ ...auth, create: true }, true)
+  const passwords = new SshPasswords(home, 'helper', vault)
   await passwords.save(id, 'test-only-secret', true)
   const store = new SshHostStore(home, home, passwords)
   await store.update({ action: 'manual', workspace, target: 'linux-x64', host, key })
@@ -79,7 +76,7 @@ async function fixture() {
   const testHandle = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === DESKTOP_IPC_CHANNELS.sshTest)![1]
   const passwordHandle = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === DESKTOP_IPC_CHANNELS.sshPasswordChange)![1]
   return {
-    remove: (passphrase = auth.passphrase) => handle(event, { alias, action: 'remove' }, { ...auth, passphrase }),
+    remove: () => handle(event, { alias, action: 'remove' }),
     test: (secret?: string) => testHandle(event, alias, secret),
     passwordChange: (input: unknown) => passwordHandle(event, input),
     fault,
@@ -90,9 +87,10 @@ async function fixture() {
   }
 }
 
-it('keeps credentials and connections intact when authorization or the initial disable fails', async () => {
+it('keeps credentials and connections intact when login verification or the initial disable fails', async () => {
   const f = await fixture()
-  expect(await f.remove('wrong-passphrase')).toBe('invalid')
+  probeSshWorkspace.mockRejectedValueOnce(new Error('SSH_AUTHENTICATION_FAILED'))
+  expect(await f.passwordChange({ action: 'save', alias, password: 'replacement' })).toBe('authentication')
   f.fault.stage = 'disable'
   expect(await f.remove()).toBe('saveFailed')
   expect(await f.list()).toMatchObject([{ alias, enabled: true, passwordSaved: true }])
@@ -123,14 +121,14 @@ it('leaves the imported host file untouched when testing, deleting or replacing 
   probeSshWorkspace.mockRejectedValueOnce(new Error('SSH_AUTHENTICATION_FAILED'))
   expect(await f.test()).toBe('authentication')
 
-  expect(await f.passwordChange({ action: 'delete', alias, protection: auth })).toBeNull()
+  expect(await f.passwordChange({ action: 'delete', alias })).toBeNull()
   expect(await f.list()).toMatchObject([{ alias, passwordSaved: false }])
   probeSshWorkspace.mockResolvedValueOnce(workspace)
   expect(await f.test('session-only-secret')).toBeNull()
   expect(await f.passwords.has(id)).toBe(false)
 
   probeSshWorkspace.mockResolvedValueOnce(workspace)
-  expect(await f.passwordChange({ action: 'save', alias, password: 'updated-secret', protection: auth })).toBeNull()
+  expect(await f.passwordChange({ action: 'save', alias, password: 'updated-secret' })).toBeNull()
   expect(await f.passwords.read(id)).toBe('updated-secret')
   expect(await readFile(f.imports, 'utf8')).toBe(original)
   expect((await stat(f.imports)).ino).toBe(ino)

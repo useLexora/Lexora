@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { DesktopBrowserApi, DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { BrowserDownload } from '@buddy-shared/browser/browserDownloads'
+import type { SavedAccount } from '@buddy-shared/browser/browserPasswords'
 import type { BrowserPickResult } from '@buddy-shared/browser/browserSelection'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import type { BrowserDraftAttachmentHost } from '@/shared/ui/selection/browserDraftAttachmentContext'
@@ -136,7 +137,7 @@ function mountSurface(listDownloads: DesktopBrowserApi['listDownloads'] = async 
     respondToPassword: vi.fn<DesktopBrowserApi['respondToPassword']>().mockResolvedValue(true),
     passwords: {
       list: vi.fn<DesktopBrowserApi['passwords']['list']>().mockResolvedValue([]),
-      settings: async () => ({ enabled: true, configured: true }),
+      settings: async () => ({ enabled: true }),
       respond: vi.fn<DesktopBrowserApi['passwords']['respond']>().mockResolvedValue('ok'),
     },
   }
@@ -224,16 +225,88 @@ it('offers saved accounts only in the current secure origin and submits an opaqu
   passwords.list.mockResolvedValue([account])
   await vi.waitFor(() => expect(button('address')).not.toBeNull())
   state.value = { ...state.value, controller: 'agent', workState: 'working', passwordRequest: { id: 'fill', origin } }
-  await vi.waitFor(() => expect(button('password-use')?.textContent).toContain('work'))
-  expect(passwordInput().value).toBe('')
+  await vi.waitFor(() => expect(button('password-use')?.getAttribute('aria-label')).toContain('work'))
+  expect(button('password-use')!.textContent).toContain('Fill in')
+  expect(button('password-switch')!.textContent).toContain('Enter password manually')
+  expect(button('password-reuse')).toBeNull()
+  expect(passwordInput()).toBeNull()
+  expect(button('password-submit')).toBeNull()
   expect(passwords.list.mock.calls).toEqual([[origin]])
   button('password-use')!.click()
   await vi.waitFor(() => expect(button('password-request')).toBeNull())
   expect(passwords.respond.mock.calls).toEqual([[{ sessionId: 'session', requestId: 'fill', choice: 'use', id: 'id-1' }]])
   state.value = { ...state.value, profileMode: 'incognito', passwordRequest: { id: 'private', origin } }
   await nextTick()
-  expect(button('password-use')).toBeNull()
+  expect(button('password-request')).toBeNull()
   expect(passwords.list.mock.calls).toHaveLength(1)
+})
+
+it('can cancel a pending lookup and falls back to a one-time input if the vault is unavailable', async () => {
+  const { state, passwords, button, respondToPassword } = mountSurface()
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const origin = 'https://example.com'
+  const lookup = deferred<SavedAccount[]>()
+  passwords.list.mockReturnValueOnce(lookup.promise).mockRejectedValueOnce(new Error('unavailable'))
+  state.value = { ...state.value, controller: 'agent', workState: 'working', passwordRequest: { id: 'lookup', origin } }
+  await nextTick()
+  expect(passwordInput()).toBeNull()
+  button('password-cancel')!.click()
+  await vi.waitFor(() => expect(button('password-request')).toBeNull())
+  expect(respondToPassword.mock.calls).toEqual([['session', 'lookup', null]])
+  state.value = { ...state.value, passwordRequest: { id: 'fallback', origin } }
+  await vi.waitFor(() => expect(passwordInput()).not.toBeNull())
+  const input = passwordInput()
+  lookup.resolve([{ id: 'discarded', username: 'stale', origin }])
+  await lookup.promise
+  await nextTick()
+  expect(passwordInput()).toBe(input)
+  expect(button('password-save')).toBeNull()
+  expect(button('password-switch')).toBeNull()
+  input.value = 'temporary'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  button('password-submit')!.click()
+  await vi.waitFor(() => expect(button('password-request')).toBeNull())
+  expect(respondToPassword.mock.calls.at(-1)).toEqual(['session', 'fallback', 'temporary'])
+})
+
+it('discards manual secrets and resets save and reuse consent when changing entry methods', async () => {
+  const { button, state, passwords } = mountSurface()
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const origin = 'https://example.com'
+  passwords.list.mockResolvedValue([{ id: 'first', username: 'work', origin }, { id: 'second', username: 'personal', origin }])
+  state.value = { ...state.value, controller: 'agent', workState: 'working', passwordRequest: { id: 'switch', origin, mode: 'login', allowReuse: true } }
+  await vi.waitFor(() => expect(button('password-switch')).not.toBeNull())
+  expect(button('password-username')).toBeNull()
+  expect(button('password-save')).toBeNull()
+  button('password-reuse')!.click()
+  await nextTick()
+  expect(button('password-request')!.textContent).toContain('this tab')
+  button('password-switch')!.click()
+  await nextTick()
+  expect(button('password-use')).toBeNull()
+  expect(button('password-reuse')).toBeNull()
+  const input = passwordInput()
+  input.value = 'discard'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  button('password-save')!.click()
+  await nextTick()
+  button('password-switch')!.click()
+  await nextTick()
+  expect(input.value).toBe('')
+  expect(passwordInput()).toBeNull()
+  expect(button('password-request')!.textContent).not.toContain('this tab')
+  button('password-switch')!.click()
+  await nextTick()
+  expect(passwordInput().value).toBe('')
+  expect(button('password-save')!.getAttribute('aria-checked')).toBe('false')
+  button('password-switch')!.click()
+  await nextTick()
+  const choices = document.querySelectorAll<HTMLButtonElement>('[data-testid="browser-password-use"]')
+  expect(choices).toHaveLength(2)
+  choices[1]!.click()
+  await vi.waitFor(() => expect(button('password-request')).toBeNull())
+  expect(passwords.respond.mock.calls).toEqual([[{ sessionId: 'session', requestId: 'switch', choice: 'use', id: 'second', mode: 'login' }]])
 })
 
 it('collects both fields privately, suppresses a duplicate paste, and submits exactly once', async () => {
@@ -290,6 +363,43 @@ it('does not read saved accounts or offer reuse for an OTP step', async () => {
   await nextTick()
   button('password-submit')!.click()
   expect(passwords.respond.mock.calls).toEqual([[{ sessionId: 'session', requestId: 'step', choice: 'input', reply: { kind: 'otp', code: '004812', submit: false } }]])
+})
+
+it('keeps saving opt-in and requires an explicit click to update an existing saved login', async () => {
+  const { button, state, passwords } = mountSurface()
+  await vi.waitFor(() => expect(button('address')).not.toBeNull())
+  const origin = 'https://example.com'
+  passwords.list.mockResolvedValue([{ id: 'saved', username: 'fixture', origin }])
+  state.value = { ...state.value, controller: 'agent', workState: 'working', passwordRequest: { id: 'update', origin, mode: 'login' } }
+  await vi.waitFor(() => expect(button('password-switch')).not.toBeNull())
+  button('password-switch')!.click()
+  await nextTick()
+  const name = document.querySelector<HTMLInputElement>('[data-testid="browser-password-username"]')!
+  const input = passwordInput()
+  name.value = 'fixture'
+  name.dispatchEvent(new Event('input', { bubbles: true }))
+  input.value = 'synthetic-only'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  expect(button('password-submit')!.textContent).not.toContain('Update')
+  button('password-save')!.click()
+  await nextTick()
+  expect(button('password-submit')!.textContent).toContain('Update')
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  await nextTick()
+  expect(document.activeElement).toBe(button('password-submit'))
+  expect(passwords.respond.mock.calls).toEqual([])
+  button('password-submit')!.click()
+  await vi.waitFor(() => expect(button('password-request')).toBeNull())
+  expect(passwords.respond.mock.calls).toEqual([[{
+    sessionId: 'session',
+    requestId: 'update',
+    choice: 'save',
+    id: 'saved',
+    mode: 'login',
+    username: 'fixture',
+    password: 'synthetic-only',
+  }]])
 })
 
 it('makes automatic submission explicit and defaults to a single use of a saved login', async () => {
@@ -361,15 +471,14 @@ it('clears local input on replacement or hide and cancels only the current passw
   await vi.waitFor(() => expect(button('address')).not.toBeNull())
   const origin = 'https://login.example.test'
   state.value = { ...state.value, controller: 'agent', passwordRequest: { id: 'first', origin } }
-  await nextTick()
+  await vi.waitFor(() => expect(passwordInput()).not.toBeNull())
   expect(button('password-request')!.textContent).not.toContain('unencrypted')
   const first = passwordInput()
   first.value = 'discard'
   first.dispatchEvent(new Event('input', { bubbles: true }))
   state.value = { ...state.value, passwordRequest: { id: 'second', origin } }
-  await nextTick()
+  await vi.waitFor(() => expect(passwordInput()?.value).toBe(''))
   expect(first.value).toBe('')
-  expect(passwordInput().value).toBe('')
   const second = passwordInput()
   second.value = 'discard'
   second.dispatchEvent(new Event('input', { bubbles: true }))
@@ -378,8 +487,7 @@ it('clears local input on replacement or hide and cancels only the current passw
   expect(second.value).toBe('')
   expect(button('password-request')).toBeNull()
   visible.value = true
-  await nextTick()
-  expect(passwordInput().value).toBe('')
+  await vi.waitFor(() => expect(passwordInput()?.value).toBe(''))
   respondToPassword.mockResolvedValueOnce(false)
   passwordInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   await vi.waitFor(() => expect(button('password-request')).toBeNull())
@@ -394,13 +502,14 @@ it('ignores a late password response and leaves the new request available to can
   await vi.waitFor(() => expect(button('address')).not.toBeNull())
   const origin = 'https://login.example.test'
   state.value = { ...state.value, controller: 'agent', passwordRequest: { id: 'old', origin } }
-  await nextTick()
+  await vi.waitFor(() => expect(passwordInput()).not.toBeNull())
   passwordInput().value = 'example'
   passwordInput().dispatchEvent(new Event('input', { bubbles: true }))
   await nextTick()
   button('password-submit')!.click()
   state.value = { ...state.value, passwordRequest: { id: 'new', origin } }
   await nextTick()
+  await vi.waitFor(() => expect(passwordInput()).not.toBeNull())
   const current = passwordInput()
   current.value = 'discard'
   current.dispatchEvent(new Event('input', { bubbles: true }))
