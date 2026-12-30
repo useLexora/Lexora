@@ -294,6 +294,20 @@ impl Engine {
         let result = match request.command {
             Command::Search { root, options } => self.schedule_search(id, &root, options),
             #[cfg(target_os = "linux")]
+            Command::ResourceIndex { root, directory } => self.roots.get(&root).and_then(|root| {
+                self.schedule(id, move || super::resource_files::index(&root, &directory))
+            }),
+            #[cfg(target_os = "linux")]
+            Command::ReadResources {
+                root,
+                paths,
+                max_bytes,
+            } => self.roots.get(&root).and_then(|root| {
+                self.schedule(id, move || {
+                    super::resource_files::read(&root, &paths, max_bytes)
+                })
+            }),
+            #[cfg(target_os = "linux")]
             Command::WorkspaceProgram {
                 root,
                 operation_id,
@@ -633,7 +647,9 @@ impl Engine {
             }
             Command::Search { .. } => return Err(Error::Invalid),
             #[cfg(target_os = "linux")]
-            Command::WorkspaceProgram { .. } => return Err(Error::Invalid),
+            Command::WorkspaceProgram { .. }
+            | Command::ResourceIndex { .. }
+            | Command::ReadResources { .. } => return Err(Error::Invalid),
             Command::Shutdown => Value::Null,
         };
         Ok(Some(result))

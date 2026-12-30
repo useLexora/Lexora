@@ -174,7 +174,8 @@ export class SkillService {
     return this.#track(async () => {
       const target = skillTargetForSpace(this.#requireSpace(spaceId))
       const catalog = await this.#resolve(spaceId, true, expected)
-      const resolution = this.#sessionResolution(catalog)
+      const accepted = this.#resolved.get(this.#resolutionCacheId(spaceId, true))
+      const resolution = (accepted?.result === catalog ? this.#resources.get(spaceId) : undefined) ?? this.#sessionResolution(catalog)
       if (!target || !spaceId || !catalog.linux || catalog.projectError)
         return resolution
       const desktopSkills = catalog.candidates

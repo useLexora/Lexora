@@ -209,11 +209,7 @@ async function resolveSpaceDirectories(
       directory: Directory,
     ): Promise<Directory> => {
       if (linuxWorkspace) {
-        const target = await linuxWorkspace.classify(directory.canonicalRoot)
-        if (target.grantId !== directory.id || target.canonicalPath !== directory.canonicalRoot)
-          throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
-        if (!target.isDirectory)
-          throw new BuddyAgentRunError('WORKSPACE_DIRECTORY_UNAVAILABLE')
+        await linuxWorkspace.checkDirectory(directory.canonicalRoot, directory.id)
         return directory
       }
       const canonicalRoot = await realpath(directory.root)

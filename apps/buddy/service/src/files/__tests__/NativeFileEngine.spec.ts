@@ -69,9 +69,12 @@ describe('real native helper recovery', () => {
   it('restarts once after kill + close and supports concurrent reads and a new write', async () => {
     const { engine, child, workspace } = await nativeEngine()
     const before = vi.mocked(spawn).mock.calls.length
+    const session = engine.resourceSession
     await killHelper(child)
+    expect(() => engine.resourceSession).toThrow('FILE_ENGINE_INTERRUPTED')
     const documents = await Promise.all(Array.from({ length: 24 }, () => engine.read('workspace', 'note.txt')))
     expect(documents.every(document => document.text === 'original')).toBe(true)
+    expect(engine.resourceSession.id).not.toBe(session.id)
     expect(vi.mocked(spawn).mock.calls.length).toBe(before + 1)
     expect(latestHelper().pid).not.toBe(child.pid)
     const record = await engine.mutate({ operationId: randomUUID(), root: 'workspace', path: 'note.txt', action: { kind: 'write', text: 'new request' } })
@@ -337,9 +340,12 @@ function transportEngine(ready = true) {
 }
 
 describe('file protocol negotiation', () => {
-  it('refuses programs on a legacy engine without disrupting ordinary reads', async () => {
+  it('refuses undeclared features on a legacy engine without disrupting ordinary reads', async () => {
     const { engine } = transportEngine()
     await engine.register('root', '/root')
+    expect(engine.resourceSession.native).toBe(false)
+    await expect(engine.resourceIndex('root', 'skills')).rejects.toThrow('FILE_UNSUPPORTED')
+    await expect(engine.readResources('root', [{ path: 'note' }], 1024)).rejects.toThrow('FILE_UNSUPPORTED')
     expect(() => engine.bindWorkspaceProgram('root', '/root')).toThrow('FILE_UNSUPPORTED')
     expect((await engine.read('root', 'file')).text).toBe('transport-result')
   })

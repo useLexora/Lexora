@@ -76,7 +76,7 @@ pub fn with_file<T>(
     Ok(result)
 }
 
-pub(super) fn verify_path(file: &File, expected: &Path) -> Result<(), ReadError> {
+pub(crate) fn verify_path(file: &File, expected: &Path) -> Result<(), ReadError> {
     if fs::read_link(descriptor_path(file)).map_err(|_| ReadError::ReadFailed)? != expected {
         return Err(ReadError::ReadFailed);
     }

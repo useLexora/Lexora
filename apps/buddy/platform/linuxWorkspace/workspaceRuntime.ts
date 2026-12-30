@@ -495,6 +495,32 @@ export async function searchLinuxFiles(runtime: PreparedLinuxRuntime, bootstrap:
   return { entries, truncated }
 }
 
+// Compatibility for verified runtimes without the resourceFiles extension.
+export async function indexLinuxResources(runtime: PreparedLinuxRuntime, bootstrap: string, root: string, start: string, signal?: AbortSignal) {
+  const args = ['resource-index', runtime.release.version, runtime.release.sha256, String(runtime.uid), root, start]
+  const output = await runProbe(runtime, bootstrap, args, signal, 512 * 1024, 30_000)
+  const entries = output.split('\0')
+  if (entries.pop() !== '')
+    throw new Error('WORKSPACE_PROTOCOL_INVALID')
+  return { entries: entries.map(path => path.replace(/^\.\//, '')), truncated: entries.length > 5000 || output.length > 256 * 1024 }
+}
+
+export async function statLinuxResources(workspace: LinuxWorkspace, bootstrap: string, root: string, paths: string[], signal?: AbortSignal) {
+  const args = ['resource-metadata', String(workspace.uid), workspace.user, workspace.home, root, ...paths]
+  const output = await runProbe(host(workspace), bootstrap, args, signal, 32 * 1024, 30_000)
+  const lines = output.split('\n')
+  if (lines.pop() !== '' || lines.length !== paths.length)
+    throw new Error('WORKSPACE_PROTOCOL_INVALID')
+  return lines.map((line) => {
+    if (line === 'missing' || line === 'unreadable')
+      return line
+    const match = /^(\d+) (\d+:\d+:[^\n]+)$/.exec(line)
+    if (!match || !Number.isSafeInteger(Number(match[1])))
+      throw new Error('WORKSPACE_PROTOCOL_INVALID')
+    return { size: Number(match[1]), identity: match[2]! }
+  })
+}
+
 export async function statLinuxPath(workspace: LinuxWorkspace, path: string, bootstrap: string, signal?: AbortSignal) {
   const out = await runProbe(host(workspace), bootstrap, ['metadata', String(workspace.uid), path], signal)
   const match = /^(directory|file) (\d+) (\d+:\d+:[^\n]+)\n$/.exec(out)

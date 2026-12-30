@@ -583,6 +583,11 @@ async function fixture(options: {
   const files = {
     writeLinuxBytes: options.writeLinuxBytes,
     writeLinuxStream: options.writeLinuxStream,
+    checkLinuxDirectory: async ({ path }: { path: string }) => {
+      expect(path).toBe('')
+      if (options.failure)
+        throw new Error(options.failure)
+    },
     locate: async ({ path }: { path: string }) => {
       if ((options.writeLinuxBytes || options.writeLinuxStream) && path && !remote.has(path))
         throw new Error('FILE_NOT_FOUND')
@@ -590,7 +595,11 @@ async function fixture(options: {
         throw new Error(options.failure)
       return { path: posix.join(cwd, path), kind: path ? 'file' : 'directory', shellPath: null }
     },
-    read: async () => ({ text: 'Project instructions from Linux', sizeBytes: 31 }),
+    linuxProjectResources: async () => ({
+      read: async (paths: string[]) => paths.map(path => path === 'AGENTS.md'
+        ? { bytes: Buffer.from('Project instructions from Linux'), version: 'project' }
+        : 'missing'),
+    }),
     readLinuxBytes: async ({ path }: { path: string }) => Buffer.from(remote.get(path)!),
     openLinuxFile: async ({ path }: { path: string }) => {
       const bytes = Buffer.from(remote.get(path)!)

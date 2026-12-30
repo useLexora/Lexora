@@ -5,6 +5,7 @@ import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import type { FileSearch, FileSearchResult, LocalSpaceDirectoryPage, LocalSpaceFilePreview, SpaceDirectoryRequest, SpaceFileMutation, SpaceFileOperation, SpaceFilesChange, SpaceFileTarget, SpaceSaveDocument, SpaceSaveResult, SpaceTextDocument, WorkspaceProgramRequest } from '../../../shared/spaces/spaceFileApi'
 import type { FileAction, NativeFileEngine, NativeFileOperation } from '../files/NativeFileEngine'
 import type { SpaceRepository } from '../storage/spaceRepository'
+import type { ProjectResources } from './LinuxProjectResources'
 import type { LinuxFileSearch, LinuxWorkspaceRuntime } from './LinuxWorkspaceRuntime'
 import { Buffer } from 'node:buffer'
 import { addAbortListener } from 'node:events'
@@ -22,7 +23,7 @@ import { inferFileMimeType, isImageMimeType, mediaKindForMimeType } from '../../
 import { FILE_IMAGE_PREVIEW_MAX_BYTES } from '../../../shared/files/filePreview'
 import { FileReadError } from '../../../shared/files/fileReadError'
 import { spaceFileMediaUrl } from '../../../shared/files/mediaPreview'
-import { linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
+import { linuxWorkspaceKey, linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import { decodeText } from '../changes/changeFileContent'
 import { GrantedPathError, resolveGrantedPath } from '../directories/resolveGrantedPath'
 import { readFilePreview } from '../files/readFilePreview'
@@ -31,6 +32,7 @@ import { createSensitivePathMatcher, resolveSensitivePathRoots } from '../permis
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { createLinuxBinaryFile, validateLinuxBinaryWrite } from './linuxBinaryWrite'
 import { isLinuxFileMissing, mutateLinuxText } from './linuxFileMutation'
+import { LinuxProjectResources } from './LinuxProjectResources'
 import { requireActiveSpace } from './requireActiveSpace'
 import { matchesSpaceExecutionContext } from './spaceExecutionContext'
 import { executeWorkspaceProgram } from './workspaceProgram'
@@ -57,6 +59,9 @@ export class SpaceFileService {
   readonly #programSlots = new BoundedSemaphore(4, 16)
   readonly #subscriptions = new Map<NativeFileEngine, { dispose: () => void }>()
   readonly #rootEngines = new Map<string, NativeFileEngine>()
+  readonly #resourceSlots = new BoundedSemaphore(4, 32)
+  readonly #resourceFiles = new Map<string, { binding: string, files: LinuxProjectResources }>()
+  readonly #checking = new Map<string, Promise<NativeFileEngine>>()
   readonly #linuxRuntime?: LinuxFileRuntime
   #revision = 0
   #disposed = false
@@ -79,6 +84,7 @@ export class SpaceFileService {
             continue
           try {
             this.route(input)
+            this.#resourceFiles.delete(key)
             this.publish(input, '', 'changed')
           }
           catch { void engine.revoke(key).catch(() => {}) }
@@ -119,6 +125,87 @@ export class SpaceFileService {
         this.route(target, route)
       },
     }
+  }
+
+  async checkRegisteredWorkspace(workspace: LinuxWorkspace, path: string) {
+    for (const input of this.#roots.values()) {
+      if (input.expected.root !== path || !sameLinuxWorkspace(input.expected.workspace, workspace))
+        continue
+      const space = this.#spaces.findById(input.spaceId)
+      if (space?.primaryDirectory?.id !== input.directoryId || space.revokedAt || space.primaryDirectory.revision !== input.revision)
+        continue
+      const target = { ...input, expected: { root: path, workspace } }
+      await this.checkLinuxDirectory(target)
+      return true
+    }
+    return false
+  }
+
+  async checkLinuxDirectory(input: SpaceFileTarget & { expected: FileRoute & { workspace: LinuxWorkspace } }) {
+    const { workspace, root, directory } = this.route(input)
+    if (!workspace || input.path || directory.root !== root || !posix.isAbsolute(root) || isPrivateLinuxPath(workspace, root))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    const key = JSON.stringify([input.directoryId, input.revision])
+    const check = JSON.stringify([key, input.spaceId, root, linuxWorkspaceKey(workspace), input.expected.binding])
+    let pending = this.#checking.get(check)
+    if (!pending) {
+      pending = this.track(async () => {
+        const engine = await this.engine(input, { root, workspace })
+        const registered = await engine.register(key, root).catch((error: unknown) => {
+          if (error instanceof Error && ['FILE_PERMISSION_REVOKED', 'FILE_IO_FAILED', 'FILE_NOT_FOUND'].includes(error.message))
+            throw new Error('WSL_WORKSPACE_DIRECTORY_UNAVAILABLE', { cause: error })
+          throw error
+        })
+        if (registered.path !== root) {
+          await engine.revoke(key)
+          throw new Error('WSL_WORKSPACE_DIRECTORY_UNAVAILABLE')
+        }
+        await this.linuxRuntime().authorize(workspace)
+        this.route(input)
+        if (this.#disposed || !this.#subscriptions.has(engine))
+          throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+        this.#roots.set(key, { ...input, expected: { root, workspace } })
+        this.#rootEngines.set(key, engine)
+        return engine
+      }).finally(() => this.#checking.delete(check))
+      this.#checking.set(check, pending)
+    }
+    const engine = await pending
+    this.route(input)
+    return { key, engine, workspace, root }
+  }
+
+  async linuxProjectResources(input: LinuxFileTarget): Promise<ProjectResources> {
+    const trusted = () => {
+      const primary = this.#spaces.findById(input.spaceId)?.primaryDirectory
+      if (!primary?.resourcesTrustedAt || primary.id !== input.directoryId)
+        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      return primary.resourcesTrustedAt
+    }
+    const trust = trusted()
+    const { key, engine, workspace, root } = await this.checkLinuxDirectory(input)
+    const binding = JSON.stringify([input.expected.binding, trust])
+    const cached = this.#resourceFiles.get(key)
+    if (cached?.binding === binding && cached.files.current)
+      return cached.files
+    const files = new LinuxProjectResources({
+      key,
+      engine,
+      workspace,
+      root,
+      slots: this.#resourceSlots,
+      prepare: () => this.linuxRuntime().prepare(workspace),
+      validate: async () => {
+        await this.linuxRuntime().authorize(workspace)
+        this.route(input)
+        if (this.#disposed || this.#rootEngines.get(key) !== engine || trusted() !== trust)
+          throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      },
+    })
+    this.#resourceFiles.set(key, { binding, files })
+    if (this.#resourceFiles.size > 8)
+      this.#resourceFiles.delete(this.#resourceFiles.keys().next().value!)
+    return files
   }
 
   async linuxShellTarget(input: LinuxFileTarget) {
@@ -534,6 +621,7 @@ export class SpaceFileService {
     this.#subscriptions.delete(engine)
     for (const [key, registered] of this.#rootEngines) {
       if (registered === engine) {
+        this.#resourceFiles.delete(key)
         this.#roots.delete(key)
         this.#rootEngines.delete(key)
       }
@@ -547,6 +635,7 @@ export class SpaceFileService {
     }
     for (const [key, input] of this.#roots) {
       if (directoryIds.includes(input.directoryId)) {
+        this.#resourceFiles.delete(key)
         void this.#rootEngines.get(key)?.revoke(key).catch(() => {})
         this.#rootEngines.delete(key)
         this.#roots.delete(key)
@@ -556,6 +645,7 @@ export class SpaceFileService {
 
   async dispose(): Promise<void> {
     this.#disposed = true
+    this.#resourceFiles.clear()
     for (const controller of this.#programs.keys()) controller.abort()
     await Promise.allSettled(this.#pending)
     for (const subscription of this.#subscriptions.values())

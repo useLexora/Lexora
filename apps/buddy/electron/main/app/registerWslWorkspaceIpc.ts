@@ -12,7 +12,7 @@ import { isPrivateLinuxPath } from '../../../platform/linuxWorkspace/workspaceDi
 import { workspaceFailure } from '../../../platform/linuxWorkspace/workspaceFailure'
 import { inspectWslDirectory, listWslDistributions, prepareReleasedWslRuntime } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/workspaceRuntime'
-import { linuxChildPath, wslWorkspaceSchema } from '../../../shared/spaces/linuxWorkspace'
+import { checkRegisteredWorkspaceRpc, linuxChildPath, wslWorkspaceSchema } from '../../../shared/spaces/linuxWorkspace'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
 import { selectPaths } from '../local-chat/nativeSelection'
@@ -115,8 +115,13 @@ export function registerWslWorkspaceIpc(runtime: DesktopRuntimeHost, home: strin
     const { expected, path } = z.object({ expected: wslWorkspaceSchema, path: z.string().min(1).max(4096) }).strict().parse(input)
     const id = expected.distributionId
     try {
+      const checked = await runtime.service.request(checkRegisteredWorkspaceRpc.method, { expected, path }, { signal: shutdown.signal })
+      if (checkRegisteredWorkspaceRpc.response.parse(checked))
+        return null
       const page = await inspectWslDirectory({ id, name: expected.distributionName }, expected.uid, path, null, bootstrap, shutdown.signal)
-      return page.path === path && page.workspace.home === expected.home && !isPrivateLinuxPath(page.workspace, path) ? null : 'directory'
+      if (page.workspace.user !== expected.user || page.workspace.home !== expected.home)
+        return 'identity'
+      return page.path === path && !isPrivateLinuxPath(page.workspace, path) ? null : 'directory'
     }
     catch (error) {
       prepared.delete(id)

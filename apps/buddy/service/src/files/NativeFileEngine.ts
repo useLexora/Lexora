@@ -43,6 +43,11 @@ export interface NativeFileClaim { root: string, path: string, subtree: boolean 
 export interface NativeFileProtection { path: string, subtree: boolean }
 export interface NativeFileMutation { operationId: string, root: string, path: string, leaseId?: string, action: FileAction }
 const nativeDocumentSchema = z.object({ text: z.string(), etag: z.string().length(64), identity: z.string() })
+const resourceIndexSchema = z.object({ entries: z.array(z.string().max(4096)).max(5000), truncated: z.boolean() })
+const resourceFileSchema = z.union([
+  z.object({ status: z.literal('ok'), version: z.string().min(1).max(256), size: z.number().int().nonnegative(), text: z.string().nullable() }),
+  z.object({ status: z.enum(['missing', 'unreadable', 'oversized']) }),
+])
 const nativeRootSchema = z.object({ identity: z.string(), path: z.string() })
 const notificationSchema = z.discriminatedUnion('event', [
   z.object({ event: z.literal('changed'), roots: z.array(z.string()) }),
@@ -54,6 +59,7 @@ const shutdownTimeout = 5_000
 const terminationTimeout = 5_000
 
 interface FileEngineConnection {
+  session: symbol
   child: ChildProcessWithoutNullStreams
   ready: PromiseWithResolvers<void>
   closed: PromiseWithResolvers<void>
@@ -193,6 +199,20 @@ export class NativeFileEngine {
   hasRegisteredRoot(key: string, path: string) {
     const root = this.#roots.get(key)
     return !this.#stopping && !this.#connection.failed && root?.connection === this.#connection && root.path === path && root.watch
+  }
+
+  get resourceSession() {
+    if (this.#stopping || this.#connection.failed)
+      throw new FileEngineError('FILE_ENGINE_INTERRUPTED')
+    return { id: this.#connection.session, native: this.#connection.extensions?.has('resourceFiles') === true }
+  }
+
+  resourceIndex(root: string, directory: string) {
+    return this.#request({ type: 'resourceIndex', root, directory }, resourceIndexSchema, [root], 'resourceFiles')
+  }
+
+  readResources(root: string, paths: { path: string, version?: string }[], maxBytes: number) {
+    return this.#request({ type: 'readResources', root, paths, maxBytes }, z.array(resourceFileSchema).length(paths.length), [root], 'resourceFiles')
   }
 
   bindWorkspaceProgram(root: string, path: string) {
@@ -338,6 +358,7 @@ export class NativeFileEngine {
     const env = Object.fromEntries(['SystemRoot', 'PATH', 'ProgramFiles', 'LOCALAPPDATA', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'TMPDIR', 'TEMP', 'TMP'].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []))
     const child = this.#transport ? this.#transport.spawn() : spawn(this.#executable!, ['--serve', this.#directory], { env, windowsHide: true, stdio: 'pipe' })
     const connection: FileEngineConnection = {
+      session: Symbol('file-engine'),
       child,
       ready: Promise.withResolvers<void>(),
       closed: Promise.withResolvers<void>(),

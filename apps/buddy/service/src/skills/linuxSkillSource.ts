@@ -1,3 +1,4 @@
+import type { Buffer } from 'node:buffer'
 import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import type { LinuxFileTarget, SpaceFileService } from '../spaces/SpaceFileService'
 import type { SpaceRecord } from '../storage/spaceRepository'
@@ -7,12 +8,23 @@ import { FileReadError } from '../../../shared/files/fileReadError'
 import { linuxWorkspaceKey, linuxWorkspaceOf } from '../../../shared/spaces/linuxWorkspace'
 import { isLinuxFileMissing } from '../spaces/linuxFileMutation'
 import { createSpaceExecutionContext } from '../spaces/spaceExecutionContext'
-import { MAX_SKILL_BYTES, MAX_SKILL_FILES, parseSkillDocument, SkillError, skillIdentity } from './skillFiles'
+import { MAX_SKILL_BYTES, parseSkillDocument, SkillError, skillIdentity } from './skillFiles'
 
-export type LinuxSkillFiles = Pick<SpaceFileService, 'searchLinuxFiles' | 'readLinuxBytes' | 'list' | 'read'>
+export type LinuxSkillFiles = Pick<SpaceFileService, 'linuxProjectResources' | 'readLinuxBytes' | 'list' | 'read'>
 
 const roots = ['.agents/skills', '.pi/skills']
 const MAX_ENTRIES_PER_SOURCE = 128
+const metadata = new WeakMap<Buffer, SkillMetadata | null>()
+
+function parseMetadata(path: string, bytes: Buffer) {
+  const cached = metadata.get(bytes)
+  if (cached !== undefined)
+    return cached
+  const { name, description, baseDirectory, referenceRevision, manualOnly } = parseSkillDocument(path, bytes, posix)
+  const loaded = description ? { path, name, description, baseDirectory, referenceRevision, revision: referenceRevision, manualOnly } : null
+  metadata.set(bytes, loaded)
+  return loaded
+}
 
 export function skillScopeKey(space: SpaceRecord | null) {
   const workspace = linuxWorkspaceOf(space)
@@ -36,11 +48,11 @@ export function linuxSkillSource(space: SpaceRecord | null, files?: LinuxSkillFi
     return null
   const root = primary.canonicalRoot
   const binding = createSpaceExecutionContext(space)
-  const expected = { root, workspace, binding }
+  const directory = { spaceId: space.id, directoryId: primary.id, revision: primary.revision, path: '', expected: { root, workspace, binding } }
   const target = (path: string): LinuxFileTarget => {
     if (!validRelativePath(path) || !roots.some(source => path === source || path.startsWith(`${source}/`)))
       throw new SkillError('SKILL_INVALID')
-    return { spaceId: space.id, directoryId: primary.id, revision: primary.revision, path, expected }
+    return { ...directory, path }
   }
   const readDocument = async (path: string) => {
     if (!isLinuxSkillPath(root, path))
@@ -65,12 +77,9 @@ export function linuxSkillSource(space: SpaceRecord | null, files?: LinuxSkillFi
   return {
     readDocument,
     async discover() {
+      const resources = await files.linuxProjectResources(directory).catch(unavailable)
       const paths = await Promise.allSettled(roots.map(async (source) => {
-        const result = await files.searchLinuxFiles(target(source), { kind: 'find', pattern: '*.md', limit: MAX_SKILL_FILES }).catch((error: unknown) => {
-          if (isLinuxFileMissing(error))
-            return { entries: [], truncated: false }
-          throw new SkillError('SKILL_SOURCE_UNAVAILABLE', { cause: error })
-        })
+        const result = await resources.index(source).catch(unavailable)
         if (result.truncated)
           throw new SkillError('SKILL_TOO_LARGE')
         const entries = new Set(result.entries.filter(path => validRelativePath(path) && path.split('/').length <= 17))
@@ -89,24 +98,18 @@ export function linuxSkillSource(space: SpaceRecord | null, files?: LinuxSkillFi
           throw new SkillError('SKILL_TOO_LARGE')
         return selected.map(path => posix.join(root, source, path))
       }))
-      const found: { path: string, id: string, loaded: SkillMetadata | null }[] = []
       const entries = paths.flatMap((result) => {
         if (result.status === 'rejected')
           throw result.reason
         return result.value
       })
-      for (let i = 0; i < entries.length; i += 4) {
-        const batch = await Promise.all(entries.slice(i, i + 4).map(async (path) => {
-          const id = linuxSkillId(workspace, space.id, primary.id, primary.revision, path)
-          const document = await readDocument(path).catch(() => null)
-          if (!document)
-            return { path, id, loaded: null }
-          const { name, description, baseDirectory, referenceRevision, revision, manualOnly } = document
-          return { path, id, loaded: { path, name, description, baseDirectory, referenceRevision, revision, manualOnly } }
-        }))
-        found.push(...batch)
-      }
-      return found
+      const documents = await resources.read(entries.map(path => posix.relative(root, path)), MAX_SKILL_BYTES).catch(unavailable)
+      return entries.map((path, index) => {
+        const id = linuxSkillId(workspace, space.id, primary.id, primary.revision, path)
+        const document = documents[index]
+        const loaded = document && typeof document !== 'string' ? parseMetadata(path, document.bytes) : null
+        return { path, id, loaded }
+      })
     },
     async listFiles(path: string, relative: string, cursor?: string) {
       const { entries, nextCursor } = await files.list({ ...resource(path, relative), cursor })
@@ -114,6 +117,10 @@ export function linuxSkillSource(space: SpaceRecord | null, files?: LinuxSkillFi
     },
     readFile: (path: string, relative: string) => files.read(resource(path, relative)),
   }
+}
+
+function unavailable(cause: unknown): never {
+  throw new SkillError('SKILL_SOURCE_UNAVAILABLE', { cause })
 }
 
 function linuxSkillId(workspace: LinuxWorkspace, spaceId: string, directoryId: string, revision: number, path: string) {
