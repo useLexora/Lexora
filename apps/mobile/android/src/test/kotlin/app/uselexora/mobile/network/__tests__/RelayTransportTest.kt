@@ -306,11 +306,11 @@ class RelayTransportTest {
         }
     }
 
-    private fun SSLSocket.expectDisconnect() {
+    private fun SSLSocket.readOrEof(): Int {
         soTimeout = 2500
-        try { assertEquals(-1, inputStream.read()) }
+        return try { inputStream.read() }
         catch (failure: SocketTimeoutException) { throw failure }
-        catch (_: IOException) { }
+        catch (_: IOException) { -1 }
     }
 
     @Test fun concurrentOpensShareOneUpgradeAndCancellingTheFirstDoesNotStopTheSecond() {
@@ -340,13 +340,25 @@ class RelayTransportTest {
                     connecting.get(2, TimeUnit.SECONDS)
                     peer.syn(1)
                     next.outputStream.write(42)
-                    assertArrayEquals(byteArrayOf(42), peer.next().bytes)
+                    val data = peer.next()
+                    assertEquals("Unexpected frame: type=${data.type}, flags=${data.flags}, id=${data.id}", 0, data.type)
+                    assertEquals(1, data.id)
+                    assertArrayEquals(byteArrayOf(42), data.bytes)
                     peer.send(0, 2, 1, bytes = byteArrayOf(24))
                     next.soTimeout = 2000
                     assertEquals(24, next.inputStream.read())
                     factory.close()
                     assertTrue(next.isClosed)
-                    previous.expectDisconnect()
+                    // The stream RST can reach the wire before the shared TLS socket closes.
+                    val version = previous.readOrEof()
+                    if (version != -1) {
+                        val reset = peer.next(version)
+                        assertEquals(1, reset.type)
+                        assertEquals(8, reset.flags)
+                        assertEquals(1, reset.id)
+                        assertEquals(0, reset.value)
+                        assertEquals(-1, previous.readOrEof())
+                    }
                 }
             }
         }
@@ -392,7 +404,7 @@ class RelayTransportTest {
                 current.close()
                 assertEquals(8, peer.next().flags)
                 links.disable("current", account)
-                outer.expectDisconnect()
+                assertEquals(-1, outer.readOrEof())
                 assertEquals(1, grants.get())
             }
         }
@@ -442,7 +454,7 @@ class RelayTransportTest {
                     remote.soTimeout = 3000
                     assertTrue(remote.headers().isNotEmpty())
                     remote.outputStream.write("HTTP/1.1 101 Switching Protocols\r\n".toByteArray())
-                    remote.expectDisconnect()
+                    assertEquals(-1, remote.readOrEof())
                     assertEquals("RELAY_UNAVAILABLE", failure.get(2, TimeUnit.SECONDS).relayFailure()?.code)
                     assertTrue(socket.isClosed)
                 }

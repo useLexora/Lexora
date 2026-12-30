@@ -12,6 +12,7 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -22,7 +23,7 @@ import javax.net.ssl.SSLSocket
 class YamuxSessionTest {
     private val target = InetSocketAddress("127.0.0.1", 443)
 
-    private fun tunnel(idleMs: Long = 15000, test: (RelaySocketFactory, Socket, RelayPeer) -> Unit) {
+    private fun tunnel(idleMs: Long = 15000, test: RelayTunnel.(RelaySocketFactory, Socket, RelayPeer) -> Unit) {
         val edge = edgeCertificate()
         val trust = HandshakeCertificates.Builder().addTrustedCertificate(edge.certificate).build()
         val server = HandshakeCertificates.Builder().heldCertificate(edge).build().sslContext().serverSocketFactory
@@ -44,7 +45,7 @@ class YamuxSessionTest {
                     connecting.get(5, TimeUnit.SECONDS)
                     first.soTimeout = 3000
                     peer.syn(1)
-                    test(factory, first, peer)
+                    tunnel.test(factory, first, peer)
                     assertEquals(1, issued.get())
                 }
             }
@@ -132,6 +133,15 @@ class YamuxSessionTest {
         val fin = next()
         assertEquals(3, fin.id)
         assertEquals(4, fin.flags)
+    }
+
+    @Test fun aCancelledBridgeCannotSendASynOrConsumeAStreamId() = tunnel { factory, _, peer ->
+        val opening = reserve()
+        val bridge = RelayBridge(Socket())
+        bridge.socket.close()
+        assertThrows(SocketException::class.java) { opening.open(bridge) {} }
+        factory.createSocket().connect(target, 3000)
+        peer.syn(3)
     }
 
     @Test fun capacityRejectsOnlyTheExtraStreamAndResetReturnsItsSlot() = tunnel { factory, first, peer ->

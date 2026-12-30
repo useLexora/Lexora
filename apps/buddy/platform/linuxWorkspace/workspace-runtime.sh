@@ -184,7 +184,7 @@ case "$action" in
         sleep 1
       done
       if [ -e "$release" ] || [ -L "$release" ]; then
-        if verify_release "$release" && (cd -P -- "$release" && sha256sum -c "$stage/runtime/files.sha256" --status); then
+        if verify_release "$release" && (cd -P -- "$release" && sha256sum -c "$stage/runtime/files.sha256" >/dev/null 2>&1); then
           exit 0
         fi
         mv -T -- "$release" "$stage/damaged"
