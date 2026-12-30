@@ -16,11 +16,14 @@ import type { ExtensionInspection } from '../../../shared/extensions/extensionAu
 import type { ExtensionCapabilityDescriptor, ExtensionCapabilityImpact } from '../../../shared/extensions/extensionCapabilities'
 import type { ExtensionConditionRuntime } from '../../../shared/extensions/extensionConditionContext'
 import type { TaskFileTarget } from '../../../shared/files/taskFileApi'
+import type { MessageChannelHost as MessageChannelHostPort } from '../../../shared/messageChannels/messageChannelApi'
 import type { SpaceFileTarget } from '../../../shared/spaces/spaceFileApi'
 import type { JsonValue } from '../../../shared/workbench/workbenchState'
+import type { DesktopNotificationService } from '../DesktopNotificationService'
+import type { DesktopNetwork } from '../network/DesktopNetwork'
 import { join } from 'node:path'
 import process from 'node:process'
-import { app, dialog, ipcMain, Notification, powerMonitor, session, shell } from 'electron'
+import { app, dialog, ipcMain, powerMonitor, session, shell } from 'electron'
 import inferenceBootstrap from 'virtual:extension-runtime/inference'
 import { z } from 'zod'
 import { createExtensionTaskCleanup } from '../../../platform/extensions/createExtensionTaskCleanup'
@@ -39,6 +42,8 @@ import { extensionDisplay } from '../../../shared/extensions/extensionDisplay'
 import { extensionReferenceCaptureSchema } from '../../../shared/extensions/extensionReferences'
 import { bindExtensionViewNavigation } from '../contentWindows'
 import { assertTrustedSender } from '../ipc'
+import { MessageChannelHost } from '../messageChannels/MessageChannelHost'
+import { createMessageChannelTransport } from '../messageChannels/MessageChannelTransport'
 import { createCredentialVault } from '../secrets/CredentialVault'
 import { compileExtension } from './compileExtension'
 import { createExtensionSpeechBackend } from './createExtensionSpeechBackend'
@@ -56,6 +61,7 @@ export function registerExtensionIpc(options: {
   conversationCleanup?: ConversationCleanup
   inferenceAdmission: ExtensionInferencePorts['admit']
   inferenceRequest: ExtensionInferencePorts['request']
+  network: Pick<DesktopNetwork, 'request'>
   home: string
   launchLocation: ExtensionLaunchLocation
   themes: ThemeService
@@ -70,7 +76,7 @@ export function registerExtensionIpc(options: {
   getDownloadSettings?: () => import('../../../shared/network/downloadSettings').DownloadSettings | undefined
   developmentDirectory?: string
   getLanguage: () => string
-  notificationsEnabled?: () => boolean
+  showExtensionNotification: DesktopNotificationService['showExtension']
   taskActions: () => Promise<ExtensionTaskAction[]>
   invokeTaskAction: (input: ExtensionTaskActionInput) => Promise<ExtensionTaskActionResult>
   modelsChanged?: () => void
@@ -83,7 +89,7 @@ export function registerExtensionIpc(options: {
   record?: ApplicationDiagnosticReporter
   conditionRuntime?: (input: { models: boolean, task: boolean, taskId: string | null, runId: string | null }, signal: AbortSignal) => Promise<ExtensionConditionRuntime>
   agentRequest?: (input: { invocationId: string, method: string, params: JsonValue }, signal: AbortSignal) => Promise<JsonValue>
-}): { detachDesktop: () => Promise<void>, speech?: SpeechBackend, shells: { list: ExtensionService['shellContributions'] }, skills: { list: ExtensionService['skillContributions'] }, capabilities: { list: ExtensionService['capabilityContributions'] }, inference: { imageReaders: ExtensionService['inferenceImageReaders'], imageModels: ExtensionService['inferenceImageModels'], models: ExtensionService['inferenceModels'], list: ExtensionService['inferenceContributions'], prepare: ExtensionService['prepareInference'], invoke: (extensionId: string, revision: string, input: InferenceInvocation) => Promise<void>, reset: () => Promise<void> }, withStoppedStorage: ExtensionService['withStoppedStorage'], themesReady: Promise<void>, conditions: ExtensionService['conditions'], dispose: () => Promise<void>, reviewPackage: (path: string) => Promise<void>, inspect: (id: string) => Promise<ExtensionInspection>, agent: { releaseAllRuns: ExtensionService['releaseAllRuns'], releaseRun: ExtensionService['releaseRun'], readResource: ExtensionService['readAgentResource'], list: () => Promise<ExtensionAgentDescriptor[]>, invoke: (input: ExtensionAgentInvocation, signal: AbortSignal) => Promise<JsonValue> } } {
+}): { detachDesktop: () => Promise<void>, messageChannels: MessageChannelHostPort, speech?: SpeechBackend, shells: { list: ExtensionService['shellContributions'] }, skills: { list: ExtensionService['skillContributions'] }, capabilities: { list: ExtensionService['capabilityContributions'] }, inference: { imageReaders: ExtensionService['inferenceImageReaders'], imageModels: ExtensionService['inferenceImageModels'], models: ExtensionService['inferenceModels'], list: ExtensionService['inferenceContributions'], prepare: ExtensionService['prepareInference'], invoke: (extensionId: string, revision: string, input: InferenceInvocation) => Promise<void>, reset: () => Promise<void> }, withStoppedStorage: ExtensionService['withStoppedStorage'], themesReady: Promise<void>, conditions: ExtensionService['conditions'], dispose: () => Promise<void>, reviewPackage: (path: string) => Promise<void>, inspect: (id: string) => Promise<ExtensionInspection>, agent: { releaseAllRuns: ExtensionService['releaseAllRuns'], releaseRun: ExtensionService['releaseRun'], readResource: ExtensionService['readAgentResource'], list: () => Promise<ExtensionAgentDescriptor[]>, invoke: (input: ExtensionAgentInvocation, signal: AbortSignal) => Promise<JsonValue> } } {
   const store = new ExtensionPackageStore(join(options.home, 'extensions'), options.version, processExtensionPackageInBackground, options.readLegacyGitExecutable)
   async function reviewResult(operation: () => Promise<ExtensionReview>): Promise<ExtensionReviewResult> {
     try {
@@ -161,16 +167,16 @@ export function registerExtensionIpc(options: {
     getDownloadSettings: options.getDownloadSettings,
     getLanguage: options.getLanguage,
     compile: compileExtension,
-    notify: (id, notification) => {
-      if (!Notification.isSupported() || options.notificationsEnabled?.() === false)
-        return false
+    notify: (id, notification, signal) => {
       const record = store.installed[id]
-      if (!record?.enabled)
+      if (!record?.enabled || !record.current.manifest.permissions.notifications)
         return false
-      const { name } = extensionDisplay(record.current.manifest, options.getLanguage())
-      const native = new Notification({ title: `${name} · ${notification.title}`, body: notification.body })
-      native.show()
-      return true
+      const { revision, manifest } = record.current
+      const { name } = extensionDisplay(manifest, options.getLanguage())
+      return options.showExtensionNotification({ title: `${name} · ${notification.title}`, body: notification.body }, signal, () => {
+        const current = store.installed[id]
+        return !!current?.enabled && current.current.revision === revision && !!current.current.manifest.permissions.notifications
+      })
     },
     workbench: (event: ExtensionWorkbenchEvent, signal: AbortSignal) => new Promise((resolve) => {
       const current = window()
@@ -228,10 +234,12 @@ export function registerExtensionIpc(options: {
     }),
     observeExtensionDiagnostics(service, event => options.record?.(event)),
   ]
+  let messageChannels: MessageChannelHost
   const resetHosts = (owner: BrowserWindow) => {
     if (desktopOwner !== owner)
       return
     desktopOwner = null
+    messageChannels.detachDesktop()
     options.themes.releaseOwner('desktop')
     void service.detachDesktop().catch(() => {})
   }
@@ -244,6 +252,9 @@ export function registerExtensionIpc(options: {
           reset()
       }
       const hide = () => {
+        // Channel setup uses local IPC and does not require an extension view owner.
+        if (options.getWindow() === current)
+          messageChannels.detachDesktop()
         if (desktopOwner === current)
           service.cancelUnconfirmedTaskCleanup()
       }
@@ -282,6 +293,18 @@ export function registerExtensionIpc(options: {
     }
     initializing = false
     options.capabilitiesChanged?.()
+  })
+  messageChannels = new MessageChannelHost({
+    home: options.home,
+    vault,
+    extensions: service,
+    prepared,
+    transport: createMessageChannelTransport(options.network),
+    getLanguage: options.getLanguage,
+    isDesktopVisible: () => {
+      const current = window()
+      return !!current && !current.isDestroyed() && current.isVisible()
+    },
   })
   const record = safeDiagnosticReporter(options.record)
   void prepared.catch(error => record({ component: 'desktop.extensions', level: 'warn', event: 'extensions.initialize.failed', errorCode: extensionError(error) }))
@@ -391,6 +414,7 @@ export function registerExtensionIpc(options: {
     powerMonitor.off('suspend', suspend)
     powerMonitor.off('resume', resume)
     try {
+      await messageChannels.dispose()
       await service.dispose()
     }
     finally {
@@ -418,8 +442,10 @@ export function registerExtensionIpc(options: {
       owner.webContents.send(EXTENSION_IPC.conditionsChanged, event)
   }))
   return {
+    messageChannels,
     async detachDesktop() {
       desktopOwner = null
+      messageChannels.detachDesktop()
       options.themes.releaseOwner('desktop')
       await service.detachDesktop()
     },
@@ -482,7 +508,7 @@ export function registerExtensionIpc(options: {
       },
       reset: () => service.resetInference(),
     },
-    withStoppedStorage: operation => prepared.then(() => service.withStoppedStorage(operation)),
+    withStoppedStorage: operation => prepared.then(() => messageChannels.withStoppedStorage(() => service.withStoppedStorage(operation))),
     conditions: service.conditions,
     dispose,
     agent: {

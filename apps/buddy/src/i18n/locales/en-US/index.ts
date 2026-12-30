@@ -6,6 +6,7 @@ import chat from './chat'
 import connectionRuntime from './connectionRuntime'
 import connections from './connections'
 import connectionSsh from './connectionSsh'
+import delivery from './delivery'
 import diagnostics from './diagnostics'
 import discovery from './discovery'
 import images from './images'
@@ -30,6 +31,7 @@ export default {
   ...connectionRuntime,
   ...connections,
   ...connectionSsh,
+  ...delivery,
   ...diagnostics,
   ...mcp,
   ...models,

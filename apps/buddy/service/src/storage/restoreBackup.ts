@@ -16,7 +16,7 @@ import { mergeSettings } from './backupSettings'
 import { restoreNotificationSoundBackup } from './notificationSoundBackup'
 import { activatePersistenceCandidate } from './persistenceMigration/activatePersistenceCandidate'
 import { relocateDatabaseReferences, relocateProfileJournals, verifyProfileReferences } from './relocateProfileReferences'
-import { sanitizeRestoredDatabase } from './restorePolicy'
+import { discardSnapshotDeliveries, sanitizeRestoredDatabase } from './restorePolicy'
 import { BUDDY_SCHEMA_VERSION } from './schema'
 import { openSnapshotDatabase, rewriteIsolatedSnapshotDatabase, snapshotDatabaseVersion } from './snapshotDatabase'
 import { snapshotDirectory, verifyStorageSnapshot } from './StorageSnapshots'
@@ -85,6 +85,7 @@ export async function prepareBackupRestore(operation: StorageOperation, stage: s
       mergeBackupDatabase(target, source, scopes)
       if (source.prepare('SELECT 1 FROM sqlite_master WHERE name = \'storage_profile\'').get()) {
         withTransaction(target, () => {
+          discardSnapshotDeliveries(target)
           target.prepare('UPDATE storage_profile SET data_generation = ? WHERE id = 1').run(randomUUID())
           target.exec('UPDATE storage_actors SET state = \'revoked\' WHERE kind = \'device\'; DELETE FROM service_admission_gates; UPDATE file_preparations SET state = CASE WHEN EXISTS (SELECT 1 FROM file_references WHERE file_id = file_preparations.id) THEN \'settled\' ELSE \'aborted\' END, reserved_bytes = 0')
           revokeRestoredDeviceGrants(target)

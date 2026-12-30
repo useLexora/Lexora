@@ -17,10 +17,10 @@ const { t } = useBuddyI18n(() => props.language)
 const runtimeNoticeVisible = shallowRef(true)
 const { canSave, draftForSave, form, modelIssue, pageTitle, previewState, spaceOptions, updatePinnedModel } = useAutomationEditor(props)
 
-function submit(): void {
+function submit(configureDelivery = false): void {
   const draft = draftForSave()
   if (draft)
-    emit('save', draft)
+    emit('save', draft, configureDelivery)
 }
 
 function close(): void {
@@ -47,7 +47,7 @@ function close(): void {
           type="primary"
           :disabled="!canSave"
           :loading="busy"
-          @click="submit"
+          @click="submit()"
         >
           {{ t('desktop.automations.editor.save') }}
         </NButton>
@@ -75,7 +75,7 @@ function close(): void {
             v-if="mode === 'create' || automation"
             class="desktop-automation-editor__form"
             label-placement="top"
-            @submit.prevent="submit"
+            @submit.prevent="submit()"
           >
             <NFormItem :label="t('desktop.automations.editor.name')" required>
               <NInput
@@ -133,6 +133,15 @@ function close(): void {
               :state="previewState"
               :timezone="form.timezone"
             />
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="grid flex-1 basis-[16rem] gap-1">
+                <strong>{{ t('delivery.title.automation') }}</strong>
+                <span class="text-muted text-[12px]">{{ t(mode === 'create' ? 'delivery.newPlan' : 'delivery.editPlan') }}</span>
+              </div>
+              <NButton :disabled="!canSave" @click="submit(true)">
+                {{ t('delivery.savePlan') }}
+              </NButton>
+            </div>
           </NForm>
 
           <div v-else-if="!loading" class="desktop-automation-editor__unavailable grid min-h-[260px] gap-[12px] text-muted text-center">

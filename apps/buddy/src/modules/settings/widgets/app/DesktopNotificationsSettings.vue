@@ -3,6 +3,7 @@ import type { ApplicationSettingsProps } from './typing'
 import { NButton, NSpin, NSwitch, useMessage } from 'naive-ui'
 import { computed, onDeactivated, onScopeDispose, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { DesktopDeliveryHistoryDialog, DesktopDeliveryRuleDialog } from '@/modules/delivery/ui'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { useSettingMutation } from '../../state/useSettingMutation'
 import DesktopSettingRow from '../shared/DesktopSettingRow.vue'
@@ -15,6 +16,7 @@ const props = defineProps<ApplicationSettingsProps>()
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const testing = shallowRef(false)
+const deliveryDialog = shallowRef<'rules' | 'history' | null>(null)
 let testRevision = 0
 const { pending: pendingFields, failed: failedFields, save } = useSettingMutation<SettingField>(patch => props.updateSettings(patch))
 const fields = computed(() => [
@@ -54,6 +56,7 @@ async function testNotification() {
 }
 
 function leave() {
+  deliveryDialog.value = null
   testRevision++
   testing.value = false
 }
@@ -78,5 +81,19 @@ onScopeDispose(leave)
       </DesktopSettingRow>
     </DesktopSettingsGroup>
     <DesktopNotificationSoundSettings v-bind="props" :disabled="pendingFields.has('notifications')" />
+    <DesktopSettingsGroup>
+      <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('delivery.title.global')" :description="t('delivery.independent')">
+        <div v-bind="controlAttrs" role="group" class="flex flex-wrap gap-2">
+          <NButton size="small" @click="deliveryDialog = 'rules'">
+            {{ t('delivery.configure') }}
+          </NButton>
+          <NButton size="small" @click="deliveryDialog = 'history'">
+            {{ t('delivery.history') }}
+          </NButton>
+        </div>
+      </DesktopSettingRow>
+    </DesktopSettingsGroup>
+    <DesktopDeliveryRuleDialog v-if="deliveryDialog === 'rules'" :language="language" :subject="{ scope: 'global' }" @close="deliveryDialog = null" />
+    <DesktopDeliveryHistoryDialog v-else-if="deliveryDialog === 'history'" :language="language" @close="deliveryDialog = null" />
   </section>
 </template>

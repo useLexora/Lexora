@@ -51,6 +51,7 @@ import { registerExtensionImageReadingRpc } from '../extensions/registerExtensio
 import { registerExtensionImageRpc } from '../extensions/registerExtensionImageRpc'
 import { registerExtensionModelRpc } from '../extensions/registerExtensionModelRpc'
 import { registerExtensionShellRpc } from '../extensions/registerExtensionShellRpc'
+import { registerMessageChannelHostRpc } from '../extensions/registerMessageChannelHostRpc'
 import { OcrService } from '../images/OcrService'
 import { DesktopNetwork } from '../network/DesktopNetwork'
 import { HostWebService } from '../network/HostWebService'
@@ -74,6 +75,7 @@ export class DesktopRuntimeHost {
   inspectExtension: ((id: string) => Promise<ExtensionInspection>) | null = null
   extensionAgent: ReturnType<typeof registerExtensionIpc>['agent'] | null = null
   extensionInference: ReturnType<typeof registerExtensionIpc>['inference'] | null = null
+  extensionMessageChannels: ReturnType<typeof registerExtensionIpc>['messageChannels'] | null = null
   extensionShells: ReturnType<typeof registerExtensionIpc>['shells'] | null = null
   extensionSkills: ReturnType<typeof registerExtensionIpc>['skills'] | null = null
   extensionCapabilities: ReturnType<typeof registerExtensionIpc>['capabilities'] | null = null
@@ -265,6 +267,7 @@ export class DesktopRuntimeHost {
         registerExtensionImageRpc(peer, () => this.extensionInference),
         registerExtensionModelRpc(peer, () => this.extensionInference, environment.events.publish),
         registerExtensionShellRpc(peer, () => this.extensionShells),
+        registerMessageChannelHostRpc(peer, () => this.extensionMessageChannels),
         peer.onRequest(extensionAgentRpc.list, () => this.extensionAgent?.list() ?? []),
         peer.onRequest(extensionAgentRpc.releaseRun, (input) => {
           const { runId } = z.object({ runId: z.string().min(1).max(256) }).strict().parse(input)

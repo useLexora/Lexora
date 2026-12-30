@@ -1,5 +1,5 @@
 export type { ExtensionDataBinding, ExtensionDataPort } from './data/extensionDataPort'
-export { useProvideExtensionContext } from './extensionContext'
+export { useExtensionContext, useProvideExtensionContext } from './extensionContext'
 export { ExtensionWindowStyleController } from './state/ExtensionWindowStyleController'
 export { useExtensionState } from './state/useExtensionState'
 export type { ExtensionUiContributions } from './state/useExtensionUiContributions'

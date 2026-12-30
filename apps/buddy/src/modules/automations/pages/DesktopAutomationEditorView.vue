@@ -2,6 +2,7 @@
 import { useRouter } from 'vue-router'
 import { useAutomationContext } from '@/modules/automations/automationContext'
 import DesktopAutomationEditor from '@/modules/automations/widgets/editor/DesktopAutomationEditor.vue'
+import { DesktopDeliveryRuleDialog } from '@/modules/delivery/ui'
 import { useChatModelCatalog } from '@/modules/models'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
@@ -18,7 +19,7 @@ const {
   spaces,
   ready,
 } = useAutomationContext()
-const { automation, error, isLoading, isSaving, mode, save } = useAutomationEditorRoute({
+const { automation, error, isLoading, isSaving, mode, save, savedForDelivery } = useAutomationEditorRoute({
   automationId: () => props.automationId,
   automations,
   language,
@@ -36,6 +37,7 @@ const { models, providers } = useChatModelCatalog()
 <template>
   <DesktopAutomationEditor
     :automation="automation"
+    :inert="!!savedForDelivery"
     :busy="isSaving || isMutating"
     :error="error"
     :language="language"
@@ -47,5 +49,10 @@ const { models, providers } = useChatModelCatalog()
     :spaces="spaces"
     @cancel="cancel"
     @save="save"
+  />
+  <DesktopDeliveryRuleDialog
+    v-if="savedForDelivery" plan-saved :language="language" :label="savedForDelivery.name"
+    :subject="{ scope: 'automation', automationId: savedForDelivery.id, automationRevision: savedForDelivery.revision }"
+    @close="cancel"
   />
 </template>

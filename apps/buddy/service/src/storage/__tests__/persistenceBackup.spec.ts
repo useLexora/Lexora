@@ -8,12 +8,17 @@ import { copySnapshot } from '../../../../platform/storage/copySnapshot'
 import { extractSnapshotFiles } from '../../../../platform/storage/extractSnapshotFiles'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
 import { deviceBearer } from '../../../../shared/privateNetwork/pairing'
+import { backupScopes } from '../../../../shared/storage/backupScope'
+import { AutomationService } from '../../automations/AutomationService'
+import { installDeliveryCapture } from '../../delivery/captureDelivery'
 import { DeviceAuthorizationService } from '../../privateNetwork/DeviceAuthorizationService'
 import { createAttachmentPersistenceRepository } from '../attachmentPersistenceRepository'
 import { createAttachmentRepository } from '../attachmentRepository'
+import { createAutomationRepositories } from '../automationRepository'
 import { CommandCommitter } from '../CommandCommitter'
 import { createComposerDraftRepository } from '../composerDraftRepository'
 import { openBuddyDatabase, openBuddyMigrationCandidate } from '../database'
+import { createDeliveryRepository } from '../deliveryRepository'
 import { relocateDatabaseReferences } from '../relocateProfileReferences'
 import { prepareBackupRestore } from '../restoreBackup'
 import { BUDDY_MIGRATION_SCHEMA_VERSION } from '../schema'
@@ -61,7 +66,90 @@ function receipt(database: ReturnType<typeof openSnapshotDatabase>) {
   return new CommandCommitter(database).accept({ dataGeneration: generation, actorId: 'desktop-local', commandId: 'receipt', method: 'composerDrafts.save', fingerprint: 'fingerprint', fingerprintVersion: 1, sourceInstanceId: 'old-instance' }, () => ({ target: { draftId: 'saved-draft' }, result: { revision: 1 } })).receipt
 }
 
+function seedDeliveries(database: ReturnType<typeof openSnapshotDatabase>) {
+  const automations = new AutomationService({ repositories: createAutomationRepositories(database) })
+  const stop = installDeliveryCapture(database)
+  try {
+    const automation = automations.create({
+      requestId: randomUUID(),
+      draft: {
+        name: 'Scheduled task',
+        prompt: 'Example',
+        spaceId: null,
+        executionProfile: 'workspace_write',
+        model: { mode: 'default' },
+        timing: { activeFrom: null, activeUntil: null, schedule: { cadence: 'daily', kind: 'calendar', localTime: '09:30' }, timezone: 'UTC' },
+      },
+    })
+    const delivery = createDeliveryRepository(database)
+    const targets = Array.from({ length: 4 }, () => ({ targetId: randomUUID(), bindingId: randomUUID() }))
+    const rule = delivery.save({ scope: 'automation', trigger: 'failed', content: 'status', enabled: true, targets, automationId: automation.id, automationRevision: automation.revision, expectedRevision: null })
+    automations.block({ automationId: automation.id, expectedRevision: automation.revision, reason: 'AUTOMATION_SPACE_UNAVAILABLE' })
+    const queued = delivery.queued()
+    expect(queued).toHaveLength(4)
+    delivery.finish(delivery.claim(queued[0]!)!.item, { status: 'unknown' })
+    delivery.finish(delivery.claim(queued[1]!)!.item, { status: 'failed' })
+    delivery.claim(queued[2]!)
+    return rule
+  }
+  finally {
+    stop()
+    automations.dispose()
+  }
+}
+
 describe('sQLite authority snapshot compatibility', () => {
+  it('excludes delivery authorization and pending work from full backups and retires the local queue even on a providers-only restore', async () => {
+    const f = await fixture()
+    const source = f.open()
+    const original = seedDeliveries(source)
+    const generation = source.prepare('SELECT data_generation FROM storage_profile').get()
+    source.close()
+    const secret = 'buddy/secrets/message-channels/connections.credential'
+    await mkdir(join(f.root, 'buddy/secrets/message-channels'), { recursive: true })
+    await writeFile(join(f.root, secret), 'local-only fixture')
+    const before = await readFile(f.path)
+    const manifest = await f.snapshot([...backupScopes])
+    expect(manifest.files.map(entry => entry.path)).not.toContain(secret)
+    const extracted = join(f.directory, 'extracted')
+    await extractSnapshotFiles(snapshotDirectory(f.root, manifest.id), extracted, manifest, { signal, report })
+    const path = join(extracted, 'buddy/buddy.sqlite3')
+    const bytes = await readFile(path)
+    for (const target of original.targets) {
+      expect(bytes.includes(target.targetId)).toBe(false)
+      expect(bytes.includes(target.bindingId)).toBe(false)
+    }
+    const saved = openSnapshotDatabase(path)
+    try {
+      expect(saved.prepare('SELECT status, blocked_reason FROM automations').get()).toEqual({ status: 'paused', blocked_reason: null })
+      expect(saved.prepare('SELECT * FROM delivery_rules').all()).toEqual([])
+      expect(saved.prepare('SELECT * FROM delivery_records').all()).toEqual([])
+    }
+    finally { saved.close() }
+    const stage = join(f.directory, 'restore')
+    await prepareBackupRestore({ id: randomUUID(), kind: 'restore', source: f.root, target: f.root, phase: 'pending', createdAt: now, error: null, snapshotId: manifest.id, scopes: ['providers'], credentials: false }, stage, join(f.directory, 'location.json'), signal, report)
+    const restored = openSnapshotDatabase(join(stage, 'profile/buddy/buddy.sqlite3'))
+    try {
+      expect(restored.prepare('SELECT data_generation FROM storage_profile').get()).not.toEqual(generation)
+      expect(restored.prepare('SELECT status FROM automations').get()?.status).toBe('blocked')
+      expect(restored.prepare('SELECT * FROM delivery_rules').all()).toEqual([])
+      expect(restored.prepare('SELECT * FROM delivery_records').all()).toEqual([])
+      const delivery = createDeliveryRepository(restored)
+      delivery.recover()
+      expect(delivery.enabled()).toBe(false)
+      expect(delivery.queued()).toEqual([])
+      expect(restored.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    }
+    finally { restored.close() }
+    expect((await readFile(f.path)).equals(before)).toBe(true)
+    const unchanged = f.open()
+    try {
+      expect(createDeliveryRepository(unchanged).listRules({})).toEqual([original])
+      expect(unchanged.prepare('SELECT status FROM delivery_records ORDER BY status').all().map(row => row.status)).toEqual(['failed', 'queued', 'sending', 'unknown'])
+    }
+    finally { unchanged.close() }
+  })
+
   it('preserves autoincrement high water marks above JavaScript safe integers after deleted history', async () => {
     const f = await fixture()
     const source = f.open()
@@ -200,6 +288,8 @@ describe('sQLite authority snapshot compatibility', () => {
     const source = f.open()
     seedSpace(source, 'local', false)
     const remote = seedSpace(source, 'remote', true)
+    const rule = seedDeliveries(source)
+    const records = source.prepare('SELECT * FROM delivery_records ORDER BY id').all()
     source.close()
     await rewriteIsolatedSnapshotDatabase(f.path, database => relocateDatabaseReferences(database, '/old', '/new'))
     const relocated = f.open()
@@ -207,6 +297,8 @@ describe('sQLite authority snapshot compatibility', () => {
       const spaces = createSpaceRepository(relocated)
       expect(spaces.findById('local')?.primaryDirectory?.canonicalRoot).toBe(join('/new', 'work'))
       expect(spaces.findById('remote')).toEqual(remote)
+      expect(createDeliveryRepository(relocated).listRules({})).toEqual([rule])
+      expect(relocated.prepare('SELECT * FROM delivery_records ORDER BY id').all()).toEqual(records)
     }
     finally { relocated.close() }
   })

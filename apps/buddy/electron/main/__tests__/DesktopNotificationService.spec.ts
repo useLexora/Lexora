@@ -1,53 +1,14 @@
-import type { LocalExecution } from '../../../shared/executions/executionPresentationApi'
-import { describe, expect, it, vi } from 'vitest'
+import type { DesktopNotificationServiceOptions } from '../DesktopNotificationService'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { DesktopNotificationService } from '../DesktopNotificationService'
 
-function fixture(kind: LocalExecution['kind'] = 'root') {
-  const run = {
-    approvalPolicy: 'policy',
-    buddyId: 'reviewer',
-    branchId: 'branch-1',
-    completedAt: '2026-08-19T08:00:00.000Z',
-    conversationId: 'conversation-1',
-    errorCode: null,
-    executionProfile: 'workspace_write',
-    id: 'run-1',
-    modelId: 'test-model',
-    providerId: 'test-provider',
-    purpose: 'chat',
-    reasoningLevel: 'high',
-    startedAt: '2026-08-19T07:59:00.000Z',
-    status: 'completed',
-    triggeringMessageId: 'message-1',
-  }
-  const execution: LocalExecution = {
-    runId: run.id,
-    threadId: 'thread',
-    rootRunId: kind === 'root' ? run.id : 'root',
-    parentRunId: kind === 'root' ? null : 'root',
-    buddyId: run.buddyId,
-    buddyName: '审查者',
-    ordinal: kind === 'root' ? null : 2,
-    kind,
-    phase: 'closed',
-    status: 'completed',
-    startedAt: run.startedAt,
-    completedAt: run.completedAt,
-    updatedAt: run.completedAt,
-    progress: null,
-    toolCount: 1,
-    usage: null,
-    stopping: false,
-    task: '检查发布产物\n  与升级路径',
-    waitingFor: null,
-    activeChildren: 0,
-    canCancel: false,
-    canAnswer: false,
-    canSend: false,
-    cleanup: 'clean',
-    errorCode: null,
-    affectedResources: [],
-    questions: [],
+function fixture(kind: 'root' | 'actor_child' | 'npc_child' = 'root') {
+  const run = { id: 'run-1', conversationId: 'conversation-1' }
+  function context(type = 'run.completed') {
+    const target = { runId: run.id, conversationId: run.conversationId, title: '整理发布说明', kind }
+    return kind === 'root'
+      ? { ...target, revealResult: type !== 'approval.requested' }
+      : { ...target, buddyName: '审查者', ordinal: 2, task: '检查发布产物\n  与升级路径' }
   }
   const state = {
     supported: true,
@@ -55,7 +16,8 @@ function fixture(kind: LocalExecution['kind'] = 'root') {
     settings: { notificationsEnabled: true, subtaskNotificationsEnabled: true, notifyWhenFocused: false },
     focused: false,
     soundSelection: 'system',
-    executions: [execution],
+    available: true,
+    throwOnShow: false,
   }
   const notifications: { body: string, title: string }[] = []
   const clicks: (() => void)[] = []
@@ -63,31 +25,21 @@ function fixture(kind: LocalExecution['kind'] = 'root') {
   const failures: (() => void)[] = []
   const played: string[] = []
   const openTarget = vi.fn()
-  const request = vi.fn(async (method: string) => {
-    if (method === 'runs.get')
-      return run
-    if (method === 'executions.list')
-      return state.executions
-    if (method === 'conversations.get') {
-      return {
-        buddyId: 'default',
-        activeBranchId: run.branchId,
-        approvalPolicy: 'policy',
-        createdAt: run.startedAt,
-        deletedAt: null,
-        executionProfile: 'workspace_write',
-        id: run.conversationId,
-        modelSelection: null,
-        spaceId: null,
-        title: '整理发布说明',
-        updatedAt: run.completedAt,
-      }
-    }
-    throw new Error('Unexpected notification request')
-  })
+  const request = vi.fn<DesktopNotificationServiceOptions['request']>(async (_method, input) => state.available ? context(input.type) : null)
+  const close = vi.fn()
   const service = new DesktopNotificationService({
     createNotification(input) {
-      return { onClick: listener => clicks.push(listener), onShow: listener => shows.push(listener), onFailed: listener => failures.push(listener), show: () => notifications.push(input) }
+      return {
+        onClick: listener => clicks.push(listener),
+        onShow: listener => shows.push(listener),
+        onFailed: listener => failures.push(listener),
+        show: () => {
+          if (state.throwOnShow)
+            throw new Error('Native failure')
+          notifications.push(input)
+        },
+        close,
+      }
     },
     getSoundSelection: () => state.soundSelection,
     playSound: (isEligible) => {
@@ -102,11 +54,12 @@ function fixture(kind: LocalExecution['kind'] = 'root') {
     openTarget,
     request,
   })
-  const event = (type = 'run.completed', sequence = 8) => ({
+  onTestFinished(() => service.dispose())
+  const event = (type = 'run.completed', sequence = 8, id = 'approval-1') => ({
     method: 'run.event',
-    params: { createdAt: run.completedAt, payload: { errorCode: null }, runId: run.id, sequence, type },
+    params: { createdAt: new Date().toISOString(), payload: type.startsWith('approval.') ? { id } : {}, runId: run.id, sequence, type },
   })
-  return { service, state, run, execution, request, notifications, clicks, shows, failures, played, openTarget, event }
+  return { service, state, run, context, request, notifications, clicks, shows, failures, played, openTarget, event, close }
 }
 
 describe('desktopNotificationService', () => {
@@ -157,7 +110,7 @@ describe('desktopNotificationService', () => {
       f.shows.forEach(show => show())
       expect(f.played).toEqual([])
       const retry = f.service.test()
-      f.shows.slice(2).forEach(show => show())
+      f.shows[1]!()
       expect(await retry).toBe('shown')
       expect(f.played).toEqual(['bell'])
     }
@@ -220,8 +173,10 @@ describe('desktopNotificationService', () => {
       await f.service.handle(f.event(type, 9))
     expect(f.notifications).toHaveLength(1)
     f.state.settings.notifyWhenFocused = true
-    for (const type of ['approval.requested', 'run.completed', 'run.failed'])
+    for (const type of ['approval.requested', 'run.completed', 'run.failed']) {
       await f.service.handle(f.event(type, 9))
+      f.shows.at(-1)!()
+    }
     expect(f.notifications.slice(1)).toEqual([
       { body: '等待你的确认', title: '整理发布说明' },
       { body: '任务已完成', title: '整理发布说明' },
@@ -235,8 +190,10 @@ describe('desktopNotificationService', () => {
 
   it.each(['npc_child', 'actor_child'] as const)('identifies %s and independently suppresses its approval, completion and failure notifications', async (kind) => {
     const f = fixture(kind)
-    for (const type of ['approval.requested', 'run.completed', 'run.failed'])
+    for (const type of ['approval.requested', 'run.completed', 'run.failed']) {
       await f.service.handle(f.event(type))
+      f.shows.at(-1)!()
+    }
     expect(f.notifications).toEqual([
       { title: '子任务 #2 · 整理发布说明', body: '审查者 · 子任务等待你的确认\n检查发布产物 与升级路径' },
       { title: '子任务 #2 · 整理发布说明', body: '审查者 · 子任务已完成\n检查发布产物 与升级路径' },
@@ -256,7 +213,7 @@ describe('desktopNotificationService', () => {
       const gate = Promise.withResolvers<void>()
       f.request.mockImplementationOnce(async () => {
         await gate.promise
-        return f.run
+        return f.context()
       })
       const handling = f.service.handle(f.event())
       if (change === 'subtask')
@@ -271,15 +228,203 @@ describe('desktopNotificationService', () => {
     }
   })
 
+  it('reads one narrow context only for an eligible, fresh, non-duplicate event', async () => {
+    const f = fixture()
+    f.state.settings.subtaskNotificationsEnabled = false
+    const event = f.event()
+    f.state.supported = false
+    await f.service.handle(event)
+    f.state.supported = true
+    await f.service.handle(f.event('run.started'))
+    await f.service.handle({ ...event, params: { ...event.params, createdAt: new Date(Date.now() - 120_000).toISOString() } })
+    f.state.settings.notificationsEnabled = false
+    await f.service.handle(event)
+    f.state.settings.notificationsEnabled = true
+    expect(f.request).not.toHaveBeenCalled()
+    await Promise.all([f.service.handle(event), f.service.handle(event)])
+    await f.service.handle(event)
+    f.shows[0]!()
+    f.service.disconnect()
+    await f.service.handle(event)
+    expect(f.request).toHaveBeenCalledExactlyOnceWith('notifications.desktopContext', {
+      runId: f.run.id,
+      sequence: 8,
+      type: 'run.completed',
+      createdAt: event.params.createdAt,
+      includeSubtasks: false,
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(f.notifications).toHaveLength(1)
+  })
+
+  it('unlocks only a failed attempt and ignores its late show and click after a retry', async () => {
+    const f = fixture()
+    const event = f.event()
+    f.state.soundSelection = 'bell'
+    await f.service.handle(event)
+    f.failures[0]!()
+    await f.service.handle(event)
+    f.shows[0]!()
+    f.clicks[0]!()
+    expect(f.openTarget).not.toHaveBeenCalled()
+    expect(f.played).toEqual([])
+    f.shows[1]!()
+    f.failures[1]!()
+    await f.service.handle(event)
+    expect(f.played).toEqual(['bell'])
+    expect(f.notifications).toHaveLength(2)
+  })
+
+  it('does not replay an unconfirmed banner after a timeout or play late audio', async () => {
+    vi.useFakeTimers()
+    try {
+      const f = fixture()
+      const event = f.event()
+      f.state.soundSelection = 'bell'
+      await f.service.handle(event)
+      await vi.advanceTimersByTimeAsync(5000)
+      f.shows[0]!()
+      await f.service.handle(event)
+      expect(f.notifications).toHaveLength(1)
+      expect(f.close).toHaveBeenCalledOnce()
+      expect(f.played).toEqual([])
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rejects context responses arriving after an approval resolution or a runtime disconnect', async () => {
+    for (const cause of ['resolved', 'disconnected']) {
+      const f = fixture()
+      const gate = Promise.withResolvers<unknown>()
+      f.request.mockReturnValueOnce(gate.promise)
+      const loading = f.service.handle(f.event('approval.requested'))
+      await f.service.handle(f.event('approval.resolved', 9, 'different'))
+      const signal = f.request.mock.calls[0]![2].signal
+      expect(signal.aborted).toBe(false)
+      if (cause === 'resolved')
+        await f.service.handle(f.event('approval.resolved', 10))
+      else
+        f.service.disconnect()
+      expect(signal.aborted).toBe(true)
+      gate.resolve(f.context('approval.requested'))
+      await loading
+      expect(f.notifications).toEqual([])
+      await f.service.handle(f.event('run.completed', 11))
+      expect(f.notifications).toHaveLength(1)
+    }
+  })
+
+  it('cancels a pending native approval when the run closes and ignores late callbacks after disposal', async () => {
+    const f = fixture()
+    f.state.soundSelection = 'bell'
+    await f.service.handle(f.event('approval.requested'))
+    await f.service.handle(f.event('run.completed', 9))
+    expect(f.close).toHaveBeenCalledOnce()
+    f.service.dispose()
+    expect(f.close).toHaveBeenCalledTimes(2)
+    f.shows.forEach(show => show())
+    f.clicks.forEach(click => click())
+    expect(f.played).toEqual([])
+    expect(f.openTarget).not.toHaveBeenCalled()
+    await f.service.handle(f.event('run.completed', 10))
+    expect(f.notifications).toHaveLength(2)
+  })
+
+  it('bounds the recent window while retaining the newest shown events', async () => {
+    const f = fixture()
+    const first = f.event('run.completed', 1)
+    for (let sequence = 1; sequence <= 1100; sequence++) {
+      await f.service.handle(f.event('run.completed', sequence))
+      f.shows.at(-1)!()
+    }
+    await f.service.handle(f.event('run.completed', 1100))
+    expect(f.notifications).toHaveLength(1100)
+    await f.service.handle(first)
+    expect(f.notifications).toHaveLength(1101)
+  })
+
   it('does not mislabel an unavailable execution and allows retry after a failed context read', async () => {
     const f = fixture('npc_child')
     f.request.mockRejectedValueOnce(new Error('Isolated read failure'))
     await expect(f.service.handle(f.event())).rejects.toThrow('Isolated read failure')
-    f.state.executions = []
+    f.state.available = false
     await f.service.handle(f.event())
     expect(f.notifications).toEqual([])
-    f.state.executions = [f.execution]
+    f.state.available = true
     await f.service.handle(f.event())
     expect(f.notifications).toEqual([{ title: '子任务 #2 · 整理发布说明', body: '审查者 · 子任务已完成\n检查发布产物 与升级路径' }])
+  })
+})
+
+describe('extension native notifications', () => {
+  const input = { title: '工具 · 任务', body: '已完成' }
+
+  it('uses master, foreground and platform checks without consulting task context or the subtask preference', async () => {
+    const f = fixture()
+    const show = () => f.service.showExtension(input, new AbortController().signal, () => true)
+    f.state.settings.notificationsEnabled = false
+    expect(await show()).toBe(false)
+    f.state.settings.notificationsEnabled = true
+    f.state.supported = false
+    expect(await show()).toBe(false)
+    f.state.supported = true
+    f.state.focused = true
+    expect(await show()).toBe(false)
+    f.state.settings.notifyWhenFocused = true
+    f.state.settings.subtaskNotificationsEnabled = false
+    const pending = show()
+    expect(f.notifications).toEqual([input])
+    f.shows[0]!()
+    expect(await pending).toBe(true)
+    expect(f.played).toEqual([])
+    expect(f.clicks).toEqual([])
+    expect(f.request).not.toHaveBeenCalled()
+  })
+
+  it('acknowledges only the native show and plays the selected sound once', async () => {
+    const f = fixture()
+    f.state.soundSelection = 'bell'
+    const pending = f.service.showExtension(input, new AbortController().signal, () => true)
+    expect(f.notifications).toEqual([{ ...input, silent: true }])
+    expect(f.played).toEqual([])
+    f.shows[0]!()
+    f.shows[0]!()
+    expect(await pending).toBe(true)
+    expect(f.played).toEqual(['bell'])
+  })
+
+  it.each(['failed', 'throw', 'aborted', 'revoked', 'disposed', 'timeout'])('returns false and silences late native events when %s', async (cause) => {
+    vi.useFakeTimers()
+    try {
+      const f = fixture()
+      f.state.soundSelection = 'bell'
+      f.state.throwOnShow = cause === 'throw'
+      const controller = new AbortController()
+      let current = true
+      const show = () => f.service.showExtension(input, controller.signal, () => current)
+      const pending = show()
+      if (cause === 'failed')
+        f.failures[0]!()
+      if (cause === 'aborted')
+        controller.abort()
+      if (cause === 'revoked') {
+        current = false
+        f.shows[0]!()
+        expect(await show()).toBe(false)
+        expect(f.notifications).toHaveLength(1)
+      }
+      if (cause === 'disposed')
+        f.service.dispose()
+      if (cause === 'timeout')
+        await vi.advanceTimersByTimeAsync(5000)
+      expect(await pending).toBe(false)
+      f.shows[0]!()
+      expect(f.played).toEqual([])
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 })

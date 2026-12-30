@@ -65,6 +65,29 @@ async function mount(value: ExtensionReview = review) {
   return { content, submissions, submit, current, acceptances }
 }
 
+it('highlights only new channel protocols and warns about lost credentials only on immediate replacement', async () => {
+  const manifest = extensionManifestSchema.parse({
+    ...review.manifest,
+    apiVersion: 5,
+    executionScope: 'service',
+    entry: 'channel.js',
+    permissions: { messageChannels: ['telegram-bot', 'feishu-webhook'] },
+    contributes: { messageChannels: [{ id: 'news', name: 'News', protocol: 'telegram-bot' }, { id: 'alerts', name: 'Alerts', protocol: 'feishu-webhook' }] },
+  })
+  const { submit, submissions } = await mount({ ...review, manifest, currentVersion: '0.9.0', replacesMessageChannels: true, addedPermissions: ['messageChannels:feishu-webhook'] })
+  const channels = document.querySelector('[data-permission="messageChannels"]')!
+  expect(channels.textContent).toContain('without sharing credentials')
+  expect(channels.querySelector('[data-operation="telegram-bot"]')?.textContent).not.toContain('New')
+  expect(channels.querySelector('[data-operation="feishu-webhook"]')?.textContent).toContain('New')
+  expect(document.querySelector('[data-testid="extension-channel-revocation"]')?.textContent).toContain('credentials will be cleared')
+  const checkbox = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')].find(element => element.textContent?.includes('Switch plugin version'))!
+  checkbox.click()
+  await nextTick()
+  expect(document.querySelector('[data-testid="extension-channel-revocation"]')).toBeNull()
+  submit()
+  expect(submissions[0]?.applyUpdate).toBe(false)
+})
+
 it('requires a new risk acknowledgement for each unverified review while showing its actual permissions', async () => {
   const unverified: ExtensionReview = {
     ...review,

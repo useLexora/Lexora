@@ -63,6 +63,37 @@ it.each([
   expect(fetchSource).not.toHaveBeenCalled()
 })
 
+it('uses opaque bootstrap URLs only for isolated module workers, never a shared blob origin or a classic fallback', async () => {
+  const urls: URL[] = []
+  NativeWorker = class extends TestWorker {
+    constructor(url: string) {
+      super()
+      urls.push(new URL(url))
+    }
+  }
+  const owner = new AbortController()
+  const bootstrap = (url: string) => `import(${JSON.stringify(url)})`
+  const scoped = createWorkers(root, owner.signal, NativeWorker, bootstrap)
+  const first = await scoped.create('format.js', { type: 'module' })
+  const second = await scoped.create('format.js', { type: 'module' })
+  await expect(scoped.create('../__host.js', { type: 'module' })).rejects.toThrow('EXTENSION_WORKER_ENTRY_INVALID')
+  await expect(scoped.create('format.js', { type: 'classic' })).rejects.toThrow('EXTENSION_WORKER_ENTRY_INVALID')
+  expect(urls).toHaveLength(2)
+  for (const url of urls) {
+    expect(url.protocol).toBe('data:')
+    expect(url.origin).toBe('null')
+    expect(decodeURIComponent(url.href.split(',')[1]!)).toBe(bootstrap(new URL('format.js', root).href))
+  }
+  expect(blobs.size).toBe(0)
+  const standard = await createExtensionWorkers(root, owner.signal).create('regular.js', { type: 'module' })
+  expect(urls[2]?.protocol).toBe('blob:')
+  expect(blobs.size).toBe(1)
+  first.terminate()
+  owner.abort()
+  expect([first, second, standard].map(worker => worker.terminations)).toEqual([1, 1, 1])
+  expect(blobs.size).toBe(0)
+})
+
 it('isolates invocation cancellation from other workers and releases the remainder with its owner', async () => {
   const owner = new AbortController()
   const invocation = new AbortController()

@@ -42,6 +42,7 @@
 | `subagents` | API 4 增量；数组，每项必填 `id`、`name`、`instructions`、`fileAccess`；可独立提供 NPC，无需 entry 或额外插件权限，见 [伙伴：NPC](buddies.md) |
 | `agent` | API 3；指令、工具、任务动作和可选的 enabledWhen，见 [Agent 工具与动作](agent.md) |
 | `settings` | API 3；声明 modules/groups/items，由宿主渲染并保存，见 [声明式设置](settings.md) |
+| `messageChannels` | API 5 专用 service 包；声明 `{id,name,protocol}` 数组，按协议申请同名权限，见[消息渠道](#消息渠道) |
 | `shells` | API 4；固定本机解释器候选与原生设置映射；可选 settingsGroup 将插件自有组渲染为一行一个 Shell 的原生表格，文件选择仅限原生设置，需独立 shells 权限，见 [命令解释器](shells.md) |
 
 插件 ID 使用小写字母开头的两段名称，中间以 `.` 分隔，每段可含小写字母、数字与 `-`。命令、视图、Skills 等贡献 ID 在插件 ID 后追加由小写字母、数字、`.`、`-` 组成的后缀，且全包唯一。
@@ -77,6 +78,34 @@
 需要在桌面关闭后继续服务任务的插件，声明 `apiVersion: 5`、`executionScope: "service"` 和 `entry`。全部运行依赖也必须为 service 包。API 5 拒绝未知权限，service 包不能申请 `schedules`。升级为 service 会在安装审核中显示；仍使用隔离的浏览器模块入口，不提供 Node 或任意系统访问。
 
 service 的 `activate` 只注册能力、读取配置并初始化私有数据。模型、任务、网络等操作放在本次有效的工具或用户交互调用中，遵守其 signal；调用结束后，缓存的闭包和计时器不能继续使用权限。UI 贡献可选，窗口、选择器和选区操作在没有桌面时返回 `EXTENSION_DESKTOP_REQUIRED`。后端按使用关系启动，无任务或界面使用时停止，打开视图不会再次 activate。
+
+## 消息渠道
+
+每个渠道包只声明消息渠道，不混用其他贡献、权限或依赖。清单示例（其余包字段同上）：
+
+```json
+{
+  "apiVersion": 5,
+  "executionScope": "service",
+  "entry": "channel.js",
+  "permissions": { "messageChannels": ["feishu-webhook"] },
+  "contributes": { "messageChannels": [{ "id": "feishu", "name": "飞书", "protocol": "feishu-webhook" }] }
+}
+```
+
+`id` 是包内唯一标识（小写字母开头，仅小写字母、数字、点、短横线，最多 64 字符）。每个协议在包内只声明一次，权限与贡献须一一对应。支持 `feishu-webhook`、`dingtalk-webhook`、`telegram-bot`、`weixin-ilink`，结构见 [MessageChannelPlan](api.d.ts)。
+
+`channel.js` 单独导出 `formatMessage`，不调用 `activate`。示例：
+
+```js
+export function formatMessage({ protocol, text }) {
+  if (protocol !== 'feishu-webhook')
+    throw new Error('Unsupported protocol')
+  return { protocol, body: { msg_type: 'text', content: { text } } }
+}
+```
+
+每次只接收协议与本次授权的非空白文本（最多 4096 个 UTF-16 码元）。必须完整保留原文，不可拼入地址、目标、凭据或额外字段。超限会拒绝，不自动截断；平台可能另有字节限制。插件没有通用上下文、网络或任务访问权；一次调用结束或取消即释放。连接、扫码、收件目标、鉴权、发送与回执由 Lexora 管理。
 
 ## 包格式与版本
 

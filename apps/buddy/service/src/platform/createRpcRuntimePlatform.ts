@@ -35,6 +35,7 @@ import { registerRuntimeRequest } from '../rpc/runtimeRequest'
 import { ShellSandboxClient } from '../sandbox/ShellSandboxClient'
 import { ExtensionShellRegistry } from '../sandbox/ShellSelection'
 import { WebHostClient } from '../web/WebHostClient'
+import { createMessageChannelPort } from './createMessageChannelPort'
 import { HostConnectorSecretStore } from './HostConnectorSecretStore'
 
 export function createRpcRuntimePlatform(peer: RuntimeRpcPeerContract, options: {
@@ -74,6 +75,7 @@ export function createRpcRuntimePlatform(peer: RuntimeRpcPeerContract, options: 
     },
     createCredentials: () => new HostCredentialStore(peer),
     connectorSecrets: new HostConnectorSecretStore(peer),
+    messageChannels: createMessageChannelPort(peer),
     webSecrets: {
       async read() {
         const result = credentialReadResultSchema.parse(await peer.request('host.secrets.read', { namespace: 'web', id: 'tavily' }))

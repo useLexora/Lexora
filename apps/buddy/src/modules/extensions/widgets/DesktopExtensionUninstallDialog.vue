@@ -4,7 +4,7 @@ import { NButton, NModal } from 'naive-ui'
 import { computed, useTemplateRef, watch } from 'vue'
 import { extensionLabels } from '../extensionLabels'
 
-const props = defineProps<{ name: string, language: string, busy: boolean, impact: ExtensionCapabilityImpact }>()
+const props = defineProps<{ name: string, language: string, busy: boolean, impact: ExtensionCapabilityImpact, messageChannels?: boolean }>()
 const emit = defineEmits<{ cancel: [], remove: [clearData: boolean] }>()
 const labels = computed(() => extensionLabels(props.language))
 const cancelButton = useTemplateRef<InstanceType<typeof NButton>>('cancelButton')
@@ -13,7 +13,12 @@ watch(cancelButton, button => button?.$el.focus(), { flush: 'post' })
 
 <template>
   <NModal show preset="dialog" type="warning" :title="labels.removeTitle" :auto-focus="false" :closable="!busy" :mask-closable="!busy" :close-on-esc="!busy" @close="emit('cancel')" @mask-click="!busy && emit('cancel')" @esc="!busy && emit('cancel')">
-    <p>{{ name }} · {{ labels.retained }}</p>
+    <p v-if="messageChannels" class="text-warning" data-testid="extension-channel-revocation">
+      {{ name }} · {{ labels.channelRevocation }}
+    </p>
+    <p v-else>
+      {{ name }} · {{ labels.retained }}
+    </p>
     <p class="text-muted text-[0.78rem]">
       {{ labels.cleanupHint }}
     </p>

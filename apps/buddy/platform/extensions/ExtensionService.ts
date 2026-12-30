@@ -8,6 +8,7 @@ import type { ExtensionConditionRuntime } from '../../shared/extensions/extensio
 import type { ExtensionConditionState } from '../../shared/extensions/extensionConditions'
 import type { ExtensionDiagnostic, ExtensionHostFailure } from '../../shared/extensions/extensionDiagnostic'
 import type { InferenceCapability, InferenceRuntime } from '../../shared/extensions/extensionInference'
+import type { ExtensionMessageChannelPlan, ExtensionMessageChannelProvider } from '../../shared/extensions/extensionMessageChannels'
 import type { ExtensionNetworkResponse } from '../../shared/extensions/extensionNetwork'
 import type { ExtensionReferenceInput, ExtensionReferenceMaterial, ExtensionReferenceOpening } from '../../shared/extensions/extensionReferences'
 import type { ExtensionFileSource, ExtensionResourceSelection } from '../../shared/extensions/extensionResources'
@@ -68,6 +69,7 @@ import { controlProposalSchema, extensionPresentationRequestSchema } from '../..
 import { publicWebUrl, readResponseBytes } from '../network/publicWebTransport'
 import { detectShellPrograms } from '../process/shellPrograms'
 import { ExtensionCatalogService } from './ExtensionCatalogService'
+import { ExtensionChannelHost } from './ExtensionChannelHost'
 import { ExtensionConditionInvalidatedError } from './ExtensionConditionEvaluator'
 import { ExtensionConditions } from './ExtensionConditions'
 import { ExtensionDocuments } from './ExtensionDocuments'
@@ -121,7 +123,7 @@ export interface ExtensionServicePorts {
   conditionRuntime?: (input: { models: boolean, task: boolean, taskId: string | null, runId: string | null }, signal: AbortSignal) => Promise<ExtensionConditionRuntime>
   agentRequest?: (input: { invocationId: string, method: string, params: JsonValue }, signal: AbortSignal) => Promise<JsonValue>
   getLanguage?: () => string
-  notify?: (id: string, notification: { title: string, body: string }) => boolean
+  notify?: (id: string, notification: { title: string, body: string }, signal: AbortSignal) => boolean | Promise<boolean>
   compile?: ExtensionCompiler
   selectResources?: (session: ExtensionViewSession, name: string, selection: ExtensionResourceSelection & { directory?: boolean }, signal: AbortSignal) => Promise<string[]>
   selectSavePath?: (session: ExtensionViewSession, name: string, suggestedName: string, signal: AbortSignal) => Promise<string | null>
@@ -161,6 +163,9 @@ interface RunningView {
 export class ExtensionService {
   readonly #changes = new Emitter<ExtensionServiceChange>(() => console.error('EXTENSION_OBSERVER_FAILED'))
   readonly onDidChange = this.#changes.event
+  readonly #channels = new ExtensionChannelHost()
+  readonly onDidChangeMessageChannels = this.#channels.onDidChange
+  readonly bindMessageChannelRevocation = this.#channels.bindRevocation
   readonly #configurationApplications = new Map<string, ExtensionConfigurationApplication>()
   #revision = 0
   readonly conditions: ExtensionConditions
@@ -233,6 +238,8 @@ export class ExtensionService {
       workbench: () => this.#panes.map(({ id, active, visible }) => ({ id, active, visible })),
     })
     this.onDidChange((change) => {
+      if (change.kind === 'host' && (change.status === 'failed' || change.status === 'stop-failed') && this.store.installed[change.extensionId]?.current.manifest.contributes.messageChannels)
+        this.#channels.changed(change.extensionId, 'failed')
       if (change.kind === 'package' || change.kind === 'enabled') {
         ports.skillsChanged?.()
         ports.capabilitiesChanged?.()
@@ -448,6 +455,35 @@ export class ExtensionService {
         skills: structuredClone(skills),
         hashes: Object.fromEntries(Object.entries(hashes).filter(([path]) => roots.some(root => path.startsWith(root)))),
       }]
+    })
+  }
+
+  async listMessageChannels(): Promise<ExtensionMessageChannelProvider[]> {
+    await this.initialize()
+    await this.#mutating
+    if (this.#disposed || this.#maintenance)
+      throw new Error('EXTENSION_SERVICE_UNAVAILABLE')
+    return this.#channels.list(this.store.installed, (id) => {
+      if (this.#diagnostics.get(id)?.error || this.#pendingStops.has(id))
+        return false
+      try {
+        this.#order(id)
+        return true
+      }
+      catch { return false }
+    })
+  }
+
+  formatMessageChannel(provider: ExtensionMessageChannelProvider, text: string, signal: AbortSignal): Promise<ExtensionMessageChannelPlan> {
+    const { revision, version } = provider
+    return this.#channels.format(provider, text, signal, async (id, verify) => {
+      const running = await this.#activate(id, () => {
+        verify()
+        const pkg = this.store.installed[id]?.current
+        if (!pkg || pkg.revision !== revision || pkg.manifest.version !== version || !pkg.manifest.contributes.messageChannels)
+          throw new Error('EXTENSION_MESSAGE_CHANNEL_UNAVAILABLE')
+      })
+      return { host: running.host, signal: running.abort.signal, assertCurrent: () => this.#assertCurrent(running) }
     })
   }
 
@@ -970,8 +1006,10 @@ export class ExtensionService {
       await this.#mutate(async () => {
         signal.throwIfAborted()
         this.installations.log(job, 'install', 'installing')
-        const id = await this.store.install(token, signal, choices, acceptUnverified)
+        const id = await this.store.install(token, signal, choices, acceptUnverified, this.#channels.revoke)
         const installed = this.store.installed[id]!
+        if (!installed.pending && installed.current.manifest.contributes.messageChannels)
+          this.#channels.changed(id, 'installed')
         this.#publish({ kind: 'package', action: 'installed', extensionId: id, packageRevision: installed.current.revision, ...(installed.pending ? { pendingRevision: installed.pending.revision } : {}) })
         await this.#ports.syncCapabilities?.(this.#capabilityDescriptors())
         this.#log(id, 'installed')
@@ -991,7 +1029,12 @@ export class ExtensionService {
   enable(id: string, enabled: boolean): Promise<void> {
     return this.#mutate(async () => {
       const previous = this.store.installed[id]?.enabled
+      const channelChange = previous !== enabled && this.store.installed[id]?.current.manifest.contributes.messageChannels
+      if (channelChange)
+        await this.#channels.revoke(id)
       await this.store.enable(id, enabled)
+      if (channelChange)
+        this.#channels.changed(id, enabled ? 'enabled' : 'disabled')
       if (previous !== enabled)
         this.#publish({ kind: 'enabled', extensionId: id, enabled })
       if (enabled)
@@ -1010,6 +1053,8 @@ export class ExtensionService {
         throw new Error('EXTENSION_NOT_INSTALLED')
       await this.#stopClosure(id)
       this.#clearError(id)
+      if (this.store.installed[id]?.current.manifest.contributes.messageChannels)
+        this.#channels.changed(id, 'restarted')
       await this.scheduler.resume()
       this.#log(id, 'restarted')
     })
@@ -1025,8 +1070,13 @@ export class ExtensionService {
       const incompatibility = extensionCompatibilityIssue(installed.pending.manifest, this.store.appVersion)
       if (incompatibility)
         throw new ExtensionCompatibilityError(installed.pending.manifest, incompatibility)
+      const channelChange = installed.current.manifest.contributes.messageChannels || installed.pending.manifest.contributes.messageChannels
+      if (channelChange)
+        await this.#channels.revoke(id)
       await this.#stopClosure(id)
       await this.store.promote(id)
+      if (channelChange)
+        this.#channels.changed(id, 'promoted')
       await this.#ports.syncCapabilities?.(this.#capabilityDescriptors())
       this.#publish({ kind: 'package', action: 'promoted', extensionId: id, packageRevision: this.store.installed[id]!.current.revision })
       this.#clearError(id)
@@ -1037,10 +1087,15 @@ export class ExtensionService {
 
   revokeResources(id: string): Promise<void> {
     return this.#mutate(async () => {
+      const channels = this.store.installed[id]?.current.manifest.contributes.messageChannels
+      if (channels)
+        await this.#channels.revoke(id)
       await this.#stopClosure(id)
       await this.store.resources.revoke(id)
       await this.#documents?.forget(id)
       await this.store.revokeFileOpeningGrants(id)
+      if (channels)
+        this.#channels.changed(id, 'revoked')
       this.#publish({ kind: 'resources-revoked', extensionId: id })
       this.#log(id, 'resources.revoked')
     })
@@ -1051,9 +1106,15 @@ export class ExtensionService {
       const record = this.store.installed[id]
       if (!record)
         throw new Error('EXTENSION_NOT_INSTALLED')
+      const channels = record.current.manifest.contributes.messageChannels
+      if (channels)
+        await this.#channels.revoke(id)
       await this.store.enable(id, false)
-      if (record.enabled)
+      if (record.enabled) {
+        if (channels)
+          this.#channels.changed(id, 'disabled')
         this.#publish({ kind: 'enabled', extensionId: id, enabled: false })
+      }
       await this.#stopAndSyncCapabilities(id, clearData)
       await this.store.resources.revoke(id)
       await this.store.revokeFileOpeningGrants(id)
@@ -1069,6 +1130,8 @@ export class ExtensionService {
       }
       await this.store.removePackages(id)
       await this.store.uninstall(id)
+      if (channels)
+        this.#channels.changed(id, 'uninstalled')
       await this.#ports.syncCapabilities?.(this.#capabilityDescriptors())
       this.#diagnostics.delete(id)
       this.#configurationApplications.delete(id)
@@ -1213,7 +1276,7 @@ export class ExtensionService {
   }
 
   #publishPanes(running: RunningExtension): void {
-    if (running.package.manifest.apiVersion < 3 || running.panesPending || running.abort.signal.aborted)
+    if (running.package.manifest.apiVersion < 3 || running.package.manifest.contributes.messageChannels || running.panesPending || running.abort.signal.aborted)
       return
     const panes = this.#panes
     running.panesPending = true
@@ -1752,6 +1815,7 @@ export class ExtensionService {
     if (this.#disposal)
       return this.#disposal
     this.#disposed = true
+    this.#channels.dispose()
     const detecting = [...this.#shellDetections.values()].map(detection => detection.promise)
     for (const detection of this.#shellDetections.values())
       detection.abort.abort()
@@ -1912,10 +1976,11 @@ export class ExtensionService {
     }
   }
 
-  async #activate(id: string): Promise<RunningExtension> {
+  async #activate(id: string, verify?: () => void): Promise<RunningExtension> {
     const epoch = this.#epoch
     await this.initialize()
     await this.#mutating
+    verify?.()
     if (this.#disposed || this.#maintenance || epoch !== this.#epoch)
       throw new Error('EXTENSION_HOST_STOPPED')
     for (const dependency of this.#order(id)) {
@@ -1957,7 +2022,7 @@ export class ExtensionService {
         const start = performance.now()
         const instance = running
         this.#clearError(dependency)
-        running.ready = host.call('activate', { manifest: pkg.manifest, panes: pkg.manifest.apiVersion >= 3 ? this.#panes : [] }).then((result) => {
+        running.ready = host.call('activate', { manifest: pkg.manifest, panes: pkg.manifest.apiVersion >= 3 && !pkg.manifest.contributes.messageChannels ? this.#panes : [] }).then((result) => {
           this.#assertCurrent(instance)
           instance.registeredCommands = result && typeof result === 'object' && !Array.isArray(result) && Array.isArray(result.commands) ? z.array(z.string()).parse(result.commands).filter(id => pkg.manifest.contributes.commands.some(command => command.id === id)) : []
           instance.active = true
@@ -2025,6 +2090,8 @@ export class ExtensionService {
     const running = this.#running.get(id)
     if (!running || running.generation !== generation)
       throw new Error('EXTENSION_HOST_STOPPED')
+    if (running.package.manifest.contributes.messageChannels)
+      throw new Error('EXTENSION_METHOD_DENIED')
     try {
       if (method === 'invocation.request') {
         const input = z.object({ invocationId: z.uuid(), method: z.string().min(1).max(100), params: extensionJsonSchema }).strict().parse(params)
@@ -2206,7 +2273,7 @@ export class ExtensionService {
         if (Date.now() - (this.#notificationTimes.get(id) ?? 0) < 1000)
           throw new Error('EXTENSION_NOTIFICATION_RATE_LIMIT')
         this.#notificationTimes.set(id, Date.now())
-        result = this.#ports.notify(id, notification)
+        result = await this.#ports.notify(id, notification, AbortSignal.any([running.abort.signal, lifetime]))
       }
       else if (method.startsWith('schedules.')) {
         if (!running.package.manifest.permissions.schedules)

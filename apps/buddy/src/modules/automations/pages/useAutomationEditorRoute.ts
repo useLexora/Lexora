@@ -16,6 +16,7 @@ interface AutomationEditorRouteOptions {
 
 export function useAutomationEditorRoute(options: AutomationEditorRouteOptions) {
   const automation = shallowRef<LocalAutomation | null>(null)
+  const savedForDelivery = shallowRef<LocalAutomation | null>(null)
   const error = shallowRef<string | null>(null)
   const isLoading = shallowRef(false)
   const isSaving = shallowRef(false)
@@ -28,6 +29,7 @@ export function useAutomationEditorRoute(options: AutomationEditorRouteOptions) 
       generation += 1
     })
     automation.value = null
+    savedForDelivery.value = null
     error.value = null
     isLoading.value = id !== null
     isSaving.value = false
@@ -51,8 +53,8 @@ export function useAutomationEditorRoute(options: AutomationEditorRouteOptions) 
     }
   }, { flush: 'sync', immediate: true })
 
-  async function save(draft: AutomationDefinitionDraft): Promise<void> {
-    if (isLoading.value || isSaving.value || (mode.value === 'edit' && !automation.value))
+  async function save(draft: AutomationDefinitionDraft, configureDelivery = false): Promise<void> {
+    if (isLoading.value || isSaving.value || savedForDelivery.value || (mode.value === 'edit' && !automation.value))
       return
     const current = generation
     error.value = null
@@ -63,10 +65,16 @@ export function useAutomationEditorRoute(options: AutomationEditorRouteOptions) 
         : await options.automations.create(draft)
       if (current !== generation)
         return
-      if (result.status === 'failed')
+      if (result.status === 'failed') {
         error.value = result.error
-      else if (result.status === 'succeeded')
-        await options.onSaved()
+      }
+      else if (result.status === 'succeeded') {
+        // Delivery is a separate authorization. Retrying it must never resubmit the definition.
+        if (configureDelivery)
+          savedForDelivery.value = result.value
+        else
+          await options.onSaved()
+      }
     }
     catch (cause) {
       if (current === generation)
@@ -78,5 +86,5 @@ export function useAutomationEditorRoute(options: AutomationEditorRouteOptions) 
     }
   }
 
-  return { automation: readonly(automation), error: readonly(error), isLoading: readonly(isLoading), isSaving: readonly(isSaving), mode, save }
+  return { automation: readonly(automation), savedForDelivery: readonly(savedForDelivery), error: readonly(error), isLoading: readonly(isLoading), isSaving: readonly(isSaving), mode, save }
 }

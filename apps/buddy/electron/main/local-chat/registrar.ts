@@ -1,6 +1,7 @@
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import type { BuddyComposerDraftScope } from '../../../shared/conversation/composerDraft'
 import type { ApplicationDiagnostic, ApplicationDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
+import type { MessageChannelManagement, MessageChannelPort } from '../../../shared/messageChannels/messageChannelApi'
 import type { RuntimeRequestContract, RuntimeRequestInput, RuntimeRequestResult } from '../../../shared/runtime/apiContract'
 import type { LocalChatErrorCode } from '../../../shared/runtime/localChatError'
 import type { ProductRecoveryItem } from '../../../shared/runtime/productRecovery'
@@ -34,6 +35,7 @@ export interface DesktopRuntimeGateway {
 export interface RegisterLocalChatIpcOptions {
   adoptDraftTerminals?: (draftId: string, conversationId: string) => void
   spaceDirectorySelections?: import('../spaceDirectorySelections').SpaceDirectorySelectionLedger
+  messageChannels?: MessageChannelManagement & Pick<MessageChannelPort, 'subscribeChanged'>
   notificationInbox?: DesktopNotificationInbox
   recordDiagnostic?: ApplicationDiagnosticReporter
   getLanguage: () => LexoraConfig['desktop']['language']

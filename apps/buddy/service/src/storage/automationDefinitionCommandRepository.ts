@@ -6,6 +6,7 @@ import type {
   AutomationMutationStore,
 } from './automationMutationStore'
 import type { AutomationRow } from './automationRecord'
+import { captureStandaloneBlock } from '../delivery/captureDelivery'
 import { toStorageBlockedReason } from './automationRecord'
 import { AutomationRepositoryError } from './automationRepositoryError'
 import { withTransaction } from './database'
@@ -127,6 +128,7 @@ export function createAutomationDefinitionCommandStore(
         })) {
           continue
         }
+        captureStandaloneBlock(database, row.id, row.revision)
         const cancelledOccurrenceIds = cancelQueuedOccurrences(row.id, blockedAt)
         blocked.push({ automation: records.requireById(row.id), committed: true, cancelledOccurrenceIds })
       }
@@ -141,6 +143,7 @@ export function createAutomationDefinitionCommandStore(
         return withTransaction(database, () => {
           if (!tryBlock(input))
             return null
+          captureStandaloneBlock(database, input.automationId, input.expectedRevision)
           const cancelledOccurrenceIds = cancelQueuedOccurrences(input.automationId, input.blockedAt)
           return { automation: records.requireById(input.automationId), committed: true, cancelledOccurrenceIds }
         })

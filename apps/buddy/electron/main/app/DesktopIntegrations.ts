@@ -32,6 +32,7 @@ import { extensionShellRpc } from '../../../shared/extensions/extensionShell'
 import { extensionSkillsRpc } from '../../../shared/extensions/extensionSkills'
 import { localDocumentRpc } from '../../../shared/files/localDocumentApi'
 import { taskFilesRpc } from '../../../shared/files/taskFileApi'
+import { messageChannelsChanged } from '../../../shared/messageChannels/messageChannelApi'
 import { providerNotifications, providersRpc } from '../../../shared/providers/providerApi'
 import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/workspaceRuntime'
 import { runNotifications } from '../../../shared/runs/runApi'
@@ -211,6 +212,39 @@ export class DesktopIntegrations {
     }).dispose)
     this.#subscriptions.push(() => themes.dispose())
     await themes.initialize(runtime.config!.desktop.theme, nativeTheme.shouldUseDarkColors)
+    const player = new NotificationAudioPlayer()
+    const soundLibrary = new NotificationSoundLibrary({ home: paths.buddyHome, configStore: runtime.configStore, applyConfig: config => this.applyConfig(config) })
+    const sounds = new NotificationSoundService({ player, library: soundLibrary, getPreferences: () => runtime.config!.desktop.notificationSound })
+    const notifications = new DesktopNotificationService({
+      createNotification(input) {
+        const notification = new Notification(appIcon.usesDefault ? input : { ...input, icon: appIcon.path })
+        return {
+          onClick: listener => notification.once('click', listener),
+          onShow: listener => notification.once('show', listener),
+          onFailed: listener => notification.once('failed', listener),
+          show: () => notification.show(),
+          close: () => notification.close(),
+        }
+      },
+      getSoundSelection: () => runtime.config!.desktop.notificationSound.selected,
+      playSound: (isEligible, source) => {
+        void sounds.playNotification(isEligible, { throttle: source !== 'test' }).catch((error) => {
+          diagnostics.record({ scope: 'desktop', level: 'warn', event: 'notification.audio_play.failed', error })
+        })
+      },
+      getLanguage: () => runtime.language,
+      getSettings: () => runtime.config!.desktop,
+      isSupported: () => Notification.isSupported(),
+      isWindowFocused: () => windows.window?.isFocused() ?? false,
+      openApp: () => windows.show(),
+      openTarget: target => windows.openTarget(target),
+      request: (method, input, options) => service.request(method, input, options),
+    })
+    this.#subscriptions.push(() => notifications.dispose(), () => sounds.dispose())
+    this.#subscriptions.push(service.onStateChange((state) => {
+      if (state.status !== 'ready')
+        notifications.disconnect()
+    }))
     const extensions = registerExtensionIpc({
       readLegacyGitExecutable: () => runtime.configStore.readLegacyGitExecutable(),
       workspaceProgram: async (input, signal) => spaceFilesRpc.workspaceProgram.response.parse(await service.request(spaceFilesRpc.workspaceProgram.method, input, { signal, timeoutMs: null })),
@@ -230,6 +264,7 @@ export class DesktopIntegrations {
         reveal: async (path) => { shell.showItemInFolder(path) },
       },
       inferenceRequest: runtime.network.request,
+      network: { request: runtime.network.request },
       inferenceAdmission: async (extensionId, invocationId, signal, parentInvocationId) => {
         const release = async () => {
           await service.requestHost(inferenceLeaseRpc.release, { invocationId }, { timeoutMs: 10000 })
@@ -254,7 +289,7 @@ export class DesktopIntegrations {
       get: runtime.network.get,
       getDownloadSettings: () => runtime.config?.downloads,
       getLanguage: () => runtime.language,
-      notificationsEnabled: () => runtime.config?.desktop.notificationsEnabled ?? true,
+      showExtensionNotification: (input, signal, isCurrent) => notifications.showExtension(input, signal, isCurrent),
       conditionRuntime: async (input, signal) => extensionConditionSnapshotRpc.response.parse(await service.requestHost(extensionConditionSnapshotRpc.method, input, { signal, timeoutMs: 5000 })),
       conversationCleanup: {
         list: async input => conversationCleanupRpc.list.response.parse(await service.request(conversationCleanupRpc.list.method, input)),
@@ -340,6 +375,10 @@ export class DesktopIntegrations {
     runtime.extensionShells = extensions.shells
     runtime.extensionSkills = extensions.skills
     runtime.extensionCapabilities = extensions.capabilities
+    runtime.extensionMessageChannels = extensions.messageChannels
+    const notifyChannelChanges = () => service.notify(messageChannelsChanged.method, {})
+    this.#subscriptions.push(extensions.messageChannels.subscribeChanged(notifyChannelChanges))
+    notifyChannelChanges()
     service.notify(extensionShellRpc.changed, {})
     service.notify(extensionSkillsRpc.changed, {})
     service.notify(extensionCapabilitiesRpc.changed, {})
@@ -358,6 +397,7 @@ export class DesktopIntegrations {
       runtime.extensionShells = null
       runtime.extensionSkills = null
       runtime.extensionCapabilities = null
+      runtime.extensionMessageChannels = null
     })
     this.#subscriptions.push(registerWorkbenchIpc(new WorkbenchStateStore(paths.buddyHome), () => windows.window))
     this.#subscriptions.push(registerContextPanelIpc(runtime.contextPanel, () => windows.window))
@@ -414,10 +454,6 @@ export class DesktopIntegrations {
     this.#subscriptions.push(registerPerformanceIpc(runtime, () => windows.window, this.#environment.events.publish))
     if (!this.#environment.platformHost)
       this.attachDesktop()
-    const player = new NotificationAudioPlayer()
-    const soundLibrary = new NotificationSoundLibrary({ home: paths.buddyHome, configStore: runtime.configStore, applyConfig: config => this.applyConfig(config) })
-    const sounds = new NotificationSoundService({ player, library: soundLibrary, getPreferences: () => runtime.config!.desktop.notificationSound })
-    this.#subscriptions.push(() => sounds.dispose())
     this.#subscriptions.push(registerNotificationSoundIpc({ player, library: soundLibrary, sounds, getWindow: () => windows.window }))
     const soundConfiguration = (config: EventSnapshot<LexoraConfig>) => JSON.stringify([config.desktop.notificationSound, config.desktop.notificationsEnabled, config.desktop.subtaskNotificationsEnabled, config.desktop.notifyWhenFocused])
     let soundSettings = soundConfiguration(runtime.config!)
@@ -432,29 +468,6 @@ export class DesktopIntegrations {
         diagnostics.record({ scope: 'desktop', level: 'warn', event: 'notification.audio_stop.failed', error })
       })
     }).dispose)
-    const notifications = new DesktopNotificationService({
-      createNotification(input) {
-        const notification = new Notification(appIcon.usesDefault ? input : { ...input, icon: appIcon.path })
-        return { onClick: listener => notification.on('click', listener), onShow: listener => notification.once('show', listener), onFailed: listener => notification.once('failed', listener), show: () => notification.show() }
-      },
-      getSoundSelection: () => runtime.config!.desktop.notificationSound.selected,
-      playSound: (isEligible, source) => {
-        void sounds.playNotification(isEligible, { throttle: source !== 'test' }).catch((error) => {
-          diagnostics.record({ scope: 'desktop', level: 'warn', event: 'notification.audio_play.failed', error })
-        })
-      },
-      getLanguage: () => runtime.language,
-      getSettings: () => ({
-        notificationsEnabled: runtime.config?.desktop.notificationsEnabled ?? true,
-        subtaskNotificationsEnabled: runtime.config?.desktop.subtaskNotificationsEnabled ?? true,
-        notifyWhenFocused: runtime.config?.desktop.notifyWhenFocused ?? false,
-      }),
-      isSupported: () => Notification.isSupported(),
-      isWindowFocused: () => windows.window?.isFocused() ?? false,
-      openApp: () => windows.show(),
-      openTarget: target => windows.openTarget(target),
-      request: service.request.bind(service),
-    })
     this.#subscriptions.push(registerDesktopNotificationIpc({ notifications, getWindow: () => windows.window }))
     this.#subscriptions.push(service.onNotification((notification) => {
       if (notification.method === providerNotifications.changed.method)
@@ -544,6 +557,7 @@ export class DesktopIntegrations {
       identity: async () => productGateway ? productGateway.getIdentity() : null,
     }))
     this.#subscriptions.push(registerLocalChatIpc({
+      messageChannels: extensions.messageChannels,
       spaceDirectorySelections,
       notificationInbox,
       recordDiagnostic: this.#environment.events.scope({ component: 'desktop.gateway' }).publish,

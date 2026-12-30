@@ -139,6 +139,7 @@ export interface ExtensionReview {
   development: boolean
   currentVersion: string | null
   previousExecutionScope?: 'desktop' | 'service' | null
+  replacesMessageChannels?: boolean
   addedPermissions: string[]
 }
 export type ExtensionReviewResult = ExtensionReview | ExtensionIncompatibleReview

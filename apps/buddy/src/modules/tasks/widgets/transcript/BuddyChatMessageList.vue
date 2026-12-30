@@ -86,7 +86,10 @@ const emit = defineEmits<{
   contentResize: [metrics: ChatMessageScrollMetrics]
 }>()
 
-defineSlots<{ tail?: () => unknown }>()
+defineSlots<{
+  activityAction?: (props: { runId: string }) => unknown
+  tail?: () => unknown
+}>()
 
 const { t } = useBuddyI18n(() => props.language)
 const { preview, prepareImage, openImage } = useDocumentImagePreview(() => props.language)
@@ -469,6 +472,9 @@ onBeforeUnmount(clearOutlineHighlight)
           :node="item.compaction"
           :language="language"
         />
+        <div v-if="item.kind === 'activity' && $slots.activityAction" class="buddy-chat-transcript-row flex justify-start empty:hidden">
+          <slot name="activityAction" :run-id="item.turn.runId" />
+        </div>
         <BuddyExecutionGroup
           v-if="item.kind === 'activity' && executionAnchors.has(item.key)"
           :key="`${conversationId}:${activeBranchId}:${executionAnchors.get(item.key)}`"

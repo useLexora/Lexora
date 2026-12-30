@@ -75,5 +75,35 @@ export const notificationsRpc = {
   markAllSeen: { method: 'notifications.markAllSeen', input: validationRequestSchemas.empty, response: notificationsResponseSchemas.notificationList },
 } as const satisfies Record<string, RuntimeRequestContract>
 
+export const desktopNotificationEventType = z.enum(['approval.requested', 'run.completed', 'run.failed'])
+
+const desktopNotificationTarget = { conversationId: idSchema, runId: idSchema, title: z.string().nullable() }
+
+// Management only: the task excerpt is for this device's native banner, not the product inbox.
+export const desktopNotificationContextRpc = {
+  method: 'notifications.desktopContext',
+  input: z.object({
+    runId: idSchema,
+    sequence: z.number().int().positive(),
+    type: desktopNotificationEventType,
+    createdAt: timestampSchema,
+    includeSubtasks: z.boolean(),
+  }).strict(),
+  response: z.discriminatedUnion('kind', [
+    z.object({
+      ...desktopNotificationTarget,
+      kind: z.enum(['root', 'maintenance']),
+      revealResult: z.boolean(),
+    }).strict(),
+    z.object({
+      ...desktopNotificationTarget,
+      kind: z.enum(['npc_child', 'actor_child']),
+      buddyName: z.string().min(1).max(80),
+      ordinal: z.number().int().positive(),
+      task: z.string().max(300),
+    }).strict(),
+  ]).nullable(),
+} as const satisfies RuntimeRequestContract
+
 export const notificationsChanged = { method: 'notifications.changed', params: z.object({ revision: z.number().int().nonnegative() }).strict() } as const
 export type NotificationsChanged = z.infer<typeof notificationsChanged.params>

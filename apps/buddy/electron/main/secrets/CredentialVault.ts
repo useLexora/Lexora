@@ -18,7 +18,7 @@ import { assertLocalProviderDirectory, providerMetadata, readLocalProviderFile, 
 export type { CredentialVaultPhase, SecretCipher } from './credentialFile'
 export { CredentialStoreUnavailableError, CredentialVaultError } from './credentialFile'
 
-type LocalCredentialNamespace = CredentialNamespace | 'sync' | 'backup' | 'extensions' | 'images' | 'browser' | 'ssh'
+type LocalCredentialNamespace = CredentialNamespace | 'sync' | 'backup' | 'extensions' | 'images' | 'browser' | 'ssh' | 'message-channels'
 
 export interface CredentialVault {
   safeStorageAvailable?: () => boolean
@@ -28,7 +28,7 @@ export interface CredentialVault {
     type: 'api_key' | 'oauth'
   }>>
   read: (namespace: LocalCredentialNamespace, id: string) => Promise<unknown | null>
-  write: (namespace: LocalCredentialNamespace, id: string, value: unknown) => Promise<void>
+  write: (namespace: LocalCredentialNamespace, id: string, value: unknown, signal?: AbortSignal) => Promise<void>
 }
 
 export interface CreateCredentialVaultOptions {
@@ -184,7 +184,8 @@ export function createCredentialVault(options: CreateCredentialVaultOptions = {}
         throw new CredentialVaultError('validate', undefined, 'identifier_mismatch')
       return envelope.value
     }),
-    write: (namespace, id, value) => run('write', namespace, async () => {
+    write: (namespace, id, value, signal) => run('write', namespace, async () => {
+      signal?.throwIfAborted()
       const directory = join(root, namespace)
       if (windows && namespace === 'providers') {
         windows.assertWritable()
@@ -198,7 +199,7 @@ export function createCredentialVault(options: CreateCredentialVaultOptions = {}
       if (windows && namespace === 'providers')
         return windows.write(destination, id, value)
       const text = syncVaultStep('serialize', () => JSON.stringify({ id, value, version: 1 }))
-      await replaceCredentialFile(destination, syncVaultStep('encrypt', () => cipher.encrypt(text)))
+      await replaceCredentialFile(destination, syncVaultStep('encrypt', () => cipher.encrypt(text)), signal ? () => signal.throwIfAborted() : undefined)
     }),
   }
 }

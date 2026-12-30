@@ -50,6 +50,7 @@ vi.mock('electron', async () => {
         setPermissionCheckHandler() {},
         webRequest: { onBeforeRequest: vi.fn() },
         async closeAllConnections() {},
+        clearStorageData: vi.fn(async () => {}),
       }),
     },
   }
@@ -139,6 +140,41 @@ async function fixture() {
     acknowledgeDeactivate = false
   } }
 }
+
+it('isolates formatter diagnostics, denies broker access and retries clearing the private partition only after destruction', async () => {
+  const endpoint = { token: 'channel', url: 'lexora-extension://channel/__host.html', dispose() {} }
+  const protocol = { register: () => endpoint, install: () => () => {} } as unknown as ExtensionProtocol
+  const channel = manifest({ apiVersion: 5, executionScope: 'service', permissions: { messageChannels: ['telegram-bot'] }, contributes: { messageChannels: [{ id: 'news', name: 'News', protocol: 'telegram-bot' }] } })
+  for (const value of [channel, manifest()]) {
+    const host = new SandboxedExtensionHost({ manifest: value, revision: 'a'.repeat(64), hashes: {}, source: null }, protocol, async () => 'ordinary response', () => {})
+    cleanup.push(() => host.dispose())
+    const contents = host.window.webContents as unknown as EventEmitter
+    contents.on(EXTENSION_IPC.hostMessage, ({ id }) => host.reply({ id, ok: true, value: null }))
+    const session = host.window.webContents.session
+    const log = new Event('console-message', { cancelable: true })
+    contents.emit('console-message', log)
+    await host.request('ready', null)
+    if (value === channel) {
+      expect(log.defaultPrevented).toBe(true)
+      expect(() => host.devtools()).toThrow('EXTENSION_METHOD_DENIED')
+      await expect(host.request('storage.get', null)).rejects.toThrow('EXTENSION_METHOD_DENIED')
+      vi.mocked(session.clearStorageData).mockImplementationOnce(async () => {
+        expect(host.window.isDestroyed()).toBe(true)
+        throw new Error('temporary cleanup failure')
+      })
+      await expect(host.dispose()).rejects.toThrow('temporary cleanup failure')
+      await host.dispose()
+      expect(session.clearStorageData).toHaveBeenCalledTimes(2)
+    }
+    else {
+      expect(log.defaultPrevented).toBe(false)
+      expect(await host.request('storage.get', null)).toBe('ordinary response')
+      await host.dispose()
+      expect(session.clearStorageData).not.toHaveBeenCalled()
+    }
+    expect(host.window.isDestroyed()).toBe(true)
+  }
+})
 
 it('keeps the bootstrap handshake deadline bounded before the runtime is ready', async () => {
   vi.useFakeTimers()

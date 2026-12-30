@@ -2,6 +2,7 @@ import type { BrowserPresentationSource } from '../../../shared/context-panel/co
 import type { ExtensionCapabilityDescriptor, ExtensionCapabilityImpact } from '../../../shared/extensions/extensionCapabilities'
 import type { ExtensionSkillDescriptor } from '../../../shared/extensions/extensionSkills'
 import type { ImagePreferences } from '../../../shared/images/imagePreferences'
+import type { MessageChannelPort } from '../../../shared/messageChannels/messageChannelApi'
 import type { DownloadSettings } from '../../../shared/network/downloadSettings'
 import type { BuddyPermissionMode } from '../../../shared/permissions/permissionMode'
 import type { RuntimePreferences } from '../../../shared/runtime/runtimePreferences'
@@ -41,6 +42,7 @@ export interface RuntimePlatform {
   privateNetworkSecrets?: { read: (id: string) => Promise<unknown | null>, write: (id: string, value: unknown) => Promise<void> }
   createCredentials: () => Pick<HostCredentialStore, keyof HostCredentialStore>
   connectorSecrets: ConnectorSecretStore
+  messageChannels: MessageChannelPort
   webSecrets: WebSecretStore
   browser: BrowserCapabilityHost
   terminalAgent?: TerminalAgentHost

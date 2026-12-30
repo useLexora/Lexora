@@ -12,6 +12,8 @@ import {
 import { NButton, NDropdown, NEmpty, NModal } from 'naive-ui'
 import { computed, h, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { useAutomationDeliverySummary } from '@/modules/delivery'
+import { DesktopDeliveryRuleDialog } from '@/modules/delivery/ui'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import {
   automationBlockedDescriptionKey,
@@ -34,6 +36,10 @@ const emit = defineEmits<{
 }>()
 const { t } = useBuddyI18n(() => props.language)
 const deleteTarget = shallowRef<LocalAutomationListItem | null>(null)
+const deliveryTarget = shallowRef<LocalAutomationListItem | null>(null)
+const deliverySummary = useAutomationDeliverySummary()
+const plans = computed(() => props.automations.map(automation => ({ automation, delivery: deliverySummary(automation.id, automation.revision) })))
+const deliveryPlan = computed(() => props.automations.find(item => item.id === deliveryTarget.value?.id && item.revision === deliveryTarget.value.revision))
 const dropdownItemProps: HTMLAttributes = { role: 'menuitem' }
 const deletePending = computed(() => (
   deleteTarget.value !== null && props.pendingAutomationIds.has(deleteTarget.value.id)
@@ -59,6 +65,7 @@ function actionOptions(automation: LocalAutomationListItem): DropdownOption[] {
         }
       : null
   return [
+    { key: 'delivery', label: t('delivery.title.automation'), props: dropdownItemProps },
     ...(lifecycleAction ? [lifecycleAction] : []),
     {
       icon: () => h(DesktopIcon, { name: 'delete' }),
@@ -70,6 +77,8 @@ function actionOptions(automation: LocalAutomationListItem): DropdownOption[] {
 }
 
 function handleAction(automation: LocalAutomationListItem, action: string | number): void {
+  if (action === 'delivery')
+    deliveryTarget.value = automation
   if (action === 'pause')
     emit('pause', automation)
   if (action === 'resume')
@@ -93,7 +102,7 @@ function isPending(automation: LocalAutomationListItem): boolean {
 <template>
   <div v-if="automations.length" class="desktop-automation-plan-list grid gap-[2px]">
     <article
-      v-for="automation in automations"
+      v-for="{ automation, delivery } in plans"
       :key="automation.id"
       class="desktop-automation-plan grid min-h-[46px] grid-cols-[minmax(0,_1fr)_minmax(150px,_auto)] items-center gap-[18px] rounded-micro py-0 px-[12px] hover:bg-hover focus-within:bg-hover"
       :class="`is-${automation.status}`"
@@ -108,6 +117,9 @@ function isPending(automation: LocalAutomationListItem): boolean {
           <span class="desktop-automation-plan__schedule">
             {{ formatAutomationSchedule(automation, language, t) }}
           </span>
+        </span>
+        <span v-if="delivery" class="text-[12px]" :class="delivery === 'enabled' ? 'text-muted' : 'text-warning'">
+          {{ t('delivery.title.automation') }} · {{ t(`delivery.state.${delivery}`) }}
         </span>
         <span
           v-if="automation.status === 'blocked'"
@@ -170,6 +182,11 @@ function isPending(automation: LocalAutomationListItem): boolean {
     </template>
   </NEmpty>
 
+  <DesktopDeliveryRuleDialog
+    v-if="deliveryPlan" :key="deliveryPlan.id" :language="language" :label="deliveryPlan.name"
+    :subject="{ scope: 'automation', automationId: deliveryPlan.id, automationRevision: deliveryPlan.revision }"
+    @close="deliveryTarget = null"
+  />
   <NModal
     :show="deleteTarget !== null"
     preset="dialog"

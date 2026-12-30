@@ -22,6 +22,7 @@ export class SandboxedExtensionHost implements ExtensionHost {
   readonly #pending = new Map<string, Pending>()
   readonly #ready: Promise<void>
   readonly #broker: (method: string, params: unknown) => Promise<JsonValue>
+  readonly #channelOnly: boolean
   readonly #cleanup: () => Promise<void>
   readonly #onFailure: (failure: ExtensionHostFailure) => void
   #resolveReady!: () => void
@@ -37,6 +38,7 @@ export class SandboxedExtensionHost implements ExtensionHost {
 
   constructor(pkg: ExtensionPackage, protocol: ExtensionProtocol, broker: (method: string, params: unknown) => Promise<JsonValue>, failed: (failure: ExtensionHostFailure) => void) {
     this.#broker = broker
+    this.#channelOnly = !!pkg.manifest.contributes.messageChannels
     this.#onFailure = failed
     const endpoint = protocol.register(pkg, 'host')
     const isolated = session.fromPartition(`lexora-extension:${randomUUID()}`, { cache: false })
@@ -48,7 +50,7 @@ export class SandboxedExtensionHost implements ExtensionHost {
       const developerResource = devtools && details.webContentsId === devtools.id && details.url.startsWith('devtools://devtools/')
       callback({ cancel: !developerResource && !details.url.startsWith(`lexora-extension://${endpoint.token}/`) })
     })
-    this.window = new BrowserWindow({ show: false, width: 640, height: 480, webPreferences: { preload: join(import.meta.dirname, '../preload/extensionHost.cjs'), session: isolated, sandbox: true, nodeIntegration: false, contextIsolation: true, webviewTag: false, spellcheck: false, backgroundThrottling: false } })
+    this.window = new BrowserWindow({ show: false, width: 640, height: 480, webPreferences: { preload: join(import.meta.dirname, '../preload/extensionHost.cjs'), session: isolated, devTools: !this.#channelOnly, sandbox: true, nodeIntegration: false, contextIsolation: true, webviewTag: false, spellcheck: false, backgroundThrottling: false } })
     this.#ready = new Promise((resolve, reject) => {
       this.#resolveReady = resolve
       this.#rejectReady = reject
@@ -65,6 +67,7 @@ export class SandboxedExtensionHost implements ExtensionHost {
         if (!this.window.isDestroyed())
           throw new Error('EXTENSION_HOST_STOP_FAILED')
       },
+      ...(this.#channelOnly ? [() => isolated.clearStorageData()] : []),
       () => isolated.webRequest.onBeforeRequest(null),
     ]
     this.#cleanup = async () => {
@@ -75,6 +78,9 @@ export class SandboxedExtensionHost implements ExtensionHost {
     }
     const contents = this.window.webContents
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    // Browser-generated diagnostics (e.g. rejected module URLs) can contain input.
+    if (this.#channelOnly)
+      contents.on('console-message', event => event.preventDefault())
     contents.on('will-attach-webview', event => event.preventDefault())
     contents.on('will-frame-navigate', event => event.preventDefault())
     contents.on('render-process-gone', () => this.#fail())
@@ -100,7 +106,7 @@ export class SandboxedExtensionHost implements ExtensionHost {
         this.#resolveReady()
         return null
       }
-      if (!this.#started || typeof method !== 'string' || method.length > 80)
+      if (this.#channelOnly || !this.#started || typeof method !== 'string' || method.length > 80)
         throw new Error('EXTENSION_METHOD_DENIED')
       return await this.#broker(method, params)
     }
@@ -149,6 +155,8 @@ export class SandboxedExtensionHost implements ExtensionHost {
   }
 
   devtools(): void {
+    if (this.#channelOnly)
+      throw new Error('EXTENSION_METHOD_DENIED')
     if (this.#closing || this.window.isDestroyed())
       return
     if (this.#developerWindow) {

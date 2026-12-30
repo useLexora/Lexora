@@ -14,6 +14,7 @@ import { extensionAuthorSchema } from './extensionIdentity.ts'
 import { inferenceContributionSchema, inferenceOriginSchema } from './extensionInference.ts'
 import { extensionLocalizationsSchema, extensionMetadataLocalizationsSchema, validateExtensionLocalizations } from './extensionLocalization.ts'
 import { extensionMcpConnectorContributionSchema } from './extensionMcpConnectors.ts'
+import { extensionMessageChannelSchema, messageChannelProtocolSchema } from './extensionMessageChannels.ts'
 import { extensionPathSchema } from './extensionPath.ts'
 import { extensionSettingsGroups, extensionSettingsModules, extensionSettingsSchema, validateExtensionSetting } from './extensionSettings.ts'
 import { extensionShellContributionSchema } from './extensionShell.ts'
@@ -88,6 +89,7 @@ export const extensionPermissionsSchema = z.object({
   programs: programNames.optional(),
   remotePrograms: programNames.optional(),
   shells: z.boolean().default(false),
+  messageChannels: z.array(messageChannelProtocolSchema).min(1).max(messageChannelProtocolSchema.options.length).refine(protocols => new Set(protocols).size === protocols.length).optional(),
   inference: z.boolean().default(false),
   inferenceGpu: z.boolean().default(false),
   inferenceNetwork: z.array(inferenceOriginSchema).max(8).default([]),
@@ -157,6 +159,7 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
     conditions: z.array(extensionConditionDefinitionSchema).max(32).default([]),
     agent: extensionAgentSchema.optional(),
     inference: inferenceContributionSchema.optional(),
+    messageChannels: z.array(extensionMessageChannelSchema).min(1).max(messageChannelProtocolSchema.options.length).optional(),
     shells: extensionShellContributionSchema.optional(),
     settings: extensionSettingsSchema.prefault({}),
     commands: z.array(z.object({ id: contributionId, title: z.string().min(1).max(100), hidden: z.boolean().default(false), slash: workbenchSlashSchema.optional(), when: workbenchConditionSchema.optional() }).strict()).max(64).default([]),
@@ -193,6 +196,20 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
     ids.add(contribution.id)
   }
   const issue = (message: string) => context.addIssue({ code: 'custom', message })
+  const channels = manifest.contributes.messageChannels
+  const protocols = manifest.permissions.messageChannels
+  if (channels || protocols) {
+    const entry = manifest.entry && (/\.m?js$/.test(manifest.entry) || (manifest.format === 'source' && /\.m?ts$/.test(manifest.entry)))
+    if (manifest.apiVersion !== 5 || manifest.executionScope !== 'service' || !entry || !channels || !protocols)
+      issue('Message channels require an API 5 service module and explicit protocol permissions')
+    else if (new Set(channels.map(channel => channel.id)).size !== channels.length || channels.length !== protocols.length || protocols.some(protocol => !channels.some(channel => channel.protocol === protocol)))
+      issue('Message channels require unique IDs and exactly one contribution per authorized protocol')
+    // A formatter runs without the normal extension context. No second entry point may inherit its input.
+    const mixedPermissions = Object.entries(manifest.permissions).some(([key, value]) => key !== 'messageChannels' && JSON.stringify(value) !== JSON.stringify(extensionPermissionDefaults[key]))
+    const mixedContributions = Object.entries(manifest.contributes).some(([key, value]) => key !== 'messageChannels' && key !== 'settings' && (Array.isArray(value) ? value.length > 0 : value !== undefined))
+    if (mixedPermissions || mixedContributions || settings.items.length || settings.modules.length || settings.groups.length || Object.keys(manifest.dependencies).length)
+      issue('Message channel packages cannot declare other permissions, contributions or dependencies')
+  }
   const skillRoots = extensionSkillRoots(manifest.contributes.skills)
   if (skillRoots.length && manifest.apiVersion < 4)
     issue('Skill contributions require API 4')
@@ -389,6 +406,7 @@ export function addedExtensionPermissions(previous: ExtensionPermissions | undef
     ...(next.programs ?? []).filter(name => !previous?.programs?.includes(name)).map(name => `programs:${name}`),
     ...(next.remotePrograms ?? []).filter(name => !previous?.remotePrograms?.includes(name)).map(name => `remotePrograms:${name}`),
     ...(next.shells && !previous?.shells ? ['shells'] : []),
+    ...(next.messageChannels ?? []).filter(protocol => !previous?.messageChannels?.includes(protocol)).map(protocol => `messageChannels:${protocol}`),
     ...(next.inferenceGpu && !previous?.inferenceGpu ? ['inferenceGpu'] : []),
     ...(next.inference && !previous?.inference ? ['inference'] : []),
     ...next.inferenceNetwork.filter(origin => !previous?.inferenceNetwork?.includes(origin)).map(origin => `inferenceNetwork:${origin}`),

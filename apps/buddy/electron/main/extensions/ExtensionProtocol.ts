@@ -50,7 +50,9 @@ export class ExtensionProtocol {
         return new Response(null, { status: 403 })
       const path = decodeURIComponent(url.pathname)
       const origin = `${EXTENSION_PROTOCOL}://${endpoint.token}`
-      const csp = `default-src 'none'; script-src 'wasm-unsafe-eval' ${origin}/__package/ ${origin}/__${kind}.js; style-src ${origin}/__package/ 'unsafe-inline'; img-src ${origin} data: blob:${kind === 'view' ? ` ${FILE_ICON_PROTOCOL}://theme` : ''}; font-src ${origin} data: blob:; media-src ${origin} blob:; connect-src ${origin}/__package/ ${origin}/__resource/ ${origin}/__selected/; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src ${origin}/__package/ blob:; ${kind === 'view' ? 'sandbox allow-scripts allow-forms; frame-ancestors lexora-app://renderer http://localhost:1420 http://127.0.0.1:1420' : 'frame-ancestors \'none\''}`
+      const csp = kind === 'host' && endpoint.package.manifest.contributes.messageChannels
+        ? `default-src 'none'; script-src ${origin}/__host.js ${origin}/__package/; style-src 'unsafe-inline'; worker-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts`
+        : `default-src 'none'; script-src 'wasm-unsafe-eval' ${origin}/__package/ ${origin}/__${kind}.js; style-src ${origin}/__package/ 'unsafe-inline'; img-src ${origin} data: blob:${kind === 'view' ? ` ${FILE_ICON_PROTOCOL}://theme` : ''}; font-src ${origin} data: blob:; media-src ${origin} blob:; connect-src ${origin}/__package/ ${origin}/__resource/ ${origin}/__selected/; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src ${origin}/__package/ blob:; ${kind === 'view' ? 'sandbox allow-scripts allow-forms; frame-ancestors lexora-app://renderer http://localhost:1420 http://127.0.0.1:1420' : 'frame-ancestors \'none\''}`
       const headers = { 'content-security-policy': csp, 'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' }
       if (path.startsWith('/__selected/')) {
         if (kind !== 'view' || !endpoint.readSelected)

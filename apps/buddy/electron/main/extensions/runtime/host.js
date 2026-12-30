@@ -1,5 +1,6 @@
 import { copyEventSnapshot } from '../../../../shared/events/eventSnapshot'
 import { createExtensionInferenceClient } from '../../../../shared/extensions/extensionInferenceClient'
+import { messageChannelConcurrency, validateMessageChannelPlan } from '../../../../shared/extensions/extensionMessageChannels'
 import { createExtensionNetworkClient, createExtensionResourceClient } from '../../../../shared/extensions/extensionResourceClient'
 import { createExtensionWorkers } from '../../../../shared/extensions/extensionWorkers'
 import { createThemeClient } from '../../../../shared/theme/themeClient'
@@ -20,6 +21,7 @@ const agentActions = new Map()
 const conditions = new Map()
 const conditionEvaluations = new Map()
 const agentInvocations = new Map()
+const channelInvocations = new Map()
 const source = new ExtensionHostEvents()
 const events = source.events
 const subscriptions = new Set()
@@ -47,6 +49,52 @@ function executionCapabilities(invocationId, signal) {
     placements: Object.freeze({ show: (id, options) => scoped('placements.show', { id, ...(typeof options === 'string' ? { instanceId: options } : options ?? {}) }), hide: (id, options) => scoped('placements.hide', { id, ...(typeof options === 'string' ? { instanceId: options } : options ?? {}) }) }),
     notifications: Object.freeze({ show: notification => scoped('notifications.show', notification) }),
   })
+}
+
+// Only the package module runs in the disposable worker. The IPC bridge stays in this realm.
+async function formatChannelMessage({ invocationId, protocol, text }) {
+  if (!activated || !manifest.contributes.messageChannels?.some(channel => channel.protocol === protocol) || channelInvocations.has(invocationId) || channelInvocations.size >= messageChannelConcurrency)
+    throw new Error('EXTENSION_MESSAGE_CHANNEL_UNAVAILABLE')
+  const controller = new AbortController()
+  channelInvocations.set(invocationId, controller)
+  const signal = AbortSignal.any([lifetime.signal, controller.signal, AbortSignal.timeout(5000)])
+  try {
+    const scoped = createExtensionWorkers(new URL('/__package/', location.href), signal, Worker, url => `
+      const reply = self.postMessage.bind(self)
+      const fail = event => { event.preventDefault(); reply(null) }
+      self.addEventListener('error', fail)
+      self.addEventListener('unhandledrejection', fail)
+      const silent = Object.freeze(Object.fromEntries(Object.keys(console).map(key => [key, () => {}])))
+      for (const name of ['console', 'Worker', 'SharedWorker', 'BroadcastChannel', 'importScripts', 'fetch', 'XMLHttpRequest', 'EventSource', 'WebSocket', 'WebSocketStream', 'WebTransport']) {
+        Object.defineProperty(self, name, { value: name === 'console' ? silent : undefined, writable: false, configurable: false })
+      }
+      self.onmessage = async ({ data }) => {
+        if (self.origin !== 'null') return reply(null)
+        try {
+          const { formatMessage } = await import(${JSON.stringify(url)})
+          reply(await formatMessage(Object.freeze(data)))
+        } catch { reply(null) }
+      }`)
+    const worker = await scoped.create(manifest.entry, { type: 'module' })
+    signal.throwIfAborted()
+    const result = await new Promise((resolve, reject) => {
+      const fail = () => reject(new Error('EXTENSION_MESSAGE_CHANNEL_INVALID_RESULT'))
+      signal.addEventListener('abort', fail, { once: true })
+      worker.onmessage = event => resolve(event.data)
+      worker.onmessageerror = fail
+      worker.onerror = (event) => {
+        event.preventDefault()
+        fail()
+      }
+      worker.postMessage({ protocol, text })
+    })
+    signal.throwIfAborted()
+    return validateMessageChannelPlan(result, protocol, text)
+  }
+  finally {
+    controller.abort()
+    channelInvocations.delete(invocationId)
+  }
 }
 
 function cleanupCommand(token, signal) {
@@ -124,6 +172,17 @@ bridge.subscribe(async ({ id, method, params }) => {
       // This runs on the plugin's own event loop, independently of unresolved
       // command promises. A slow async operation must not look like a dead host.
       result = null
+    }
+    else if (method === 'activate' && params.manifest.contributes.messageChannels?.length) {
+      manifest = params.manifest
+      activated = true
+      result = { commands: [] }
+    }
+    else if (method === 'channel.format') {
+      result = await formatChannelMessage(params)
+    }
+    else if (method === 'channel.cancel') {
+      channelInvocations.get(params.invocationId)?.abort()
     }
     else if (method === 'activate') {
       manifest = params.manifest

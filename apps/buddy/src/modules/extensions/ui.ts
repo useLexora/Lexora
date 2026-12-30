@@ -1,6 +1,7 @@
 export { default as DesktopExtensionControl } from './widgets/DesktopExtensionControl.vue'
 export { default as DesktopExtensionEmbeddedView } from './widgets/DesktopExtensionEmbeddedView.vue'
 export { default as DesktopExtensionFrameHost } from './widgets/DesktopExtensionFrameHost.vue'
+export { default as DesktopExtensionInstallReview } from './widgets/DesktopExtensionInstallReview.vue'
 export { default as DesktopExtensionManager } from './widgets/DesktopExtensionManager.vue'
 export { default as DesktopExtensionMenu } from './widgets/DesktopExtensionMenu.vue'
 export { default as DesktopExtensionOverlays } from './widgets/DesktopExtensionOverlays.vue'
