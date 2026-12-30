@@ -6,7 +6,7 @@ pub const MAX_TEXT: usize = 16 * 1024 * 1024;
 
 pub fn ready() -> serde_json::Value {
     #[cfg(target_os = "linux")]
-    let extensions = ["search", "programs"];
+    let extensions = ["search", "programs", "resourceFiles"];
     #[cfg(not(target_os = "linux"))]
     let extensions = ["search"];
     serde_json::json!({
@@ -54,6 +54,17 @@ pub enum Command {
         root: String,
         operation_id: String,
         operation: WorkspaceProgramOperation,
+    },
+    #[cfg(target_os = "linux")]
+    ResourceIndex {
+        root: String,
+        directory: String,
+    },
+    #[cfg(target_os = "linux")]
+    ReadResources {
+        root: String,
+        paths: Vec<ResourcePath>,
+        max_bytes: u64,
     },
     Read {
         root: String,
@@ -224,6 +235,14 @@ pub struct Operation {
     pub created_at: u64,
     pub updated_at: u64,
     pub receipt: Option<serde_json::Value>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourcePath {
+    pub path: String,
+    pub version: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]

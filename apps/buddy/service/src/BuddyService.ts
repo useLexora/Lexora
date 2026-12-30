@@ -46,7 +46,7 @@ import { userQuestionsChanged } from '../../shared/questions/userQuestionApi'
 import { toPublicRunEvent } from '../../shared/runs/publicRunEvent'
 import { runNotifications } from '../../shared/runs/runApi'
 import { taskMetricsChanged } from '../../shared/runs/taskMetricsApi'
-import { updateSshHostRpc } from '../../shared/spaces/linuxWorkspace'
+import { checkRegisteredWorkspaceRpc, updateSshHostRpc } from '../../shared/spaces/linuxWorkspace'
 import { workspaceRuntimeAccess } from '../../shared/spaces/workspaceRuntimeAccess'
 import { terminalLaunchRpc } from '../../shared/terminal/terminalLaunch'
 import { PiEventBridge } from './agent/events/PiEventBridge'
@@ -1716,6 +1716,7 @@ export async function startBuddyService(
           registerRuntimeRequest(rpc, composerDraftsRpc.lookupBranch, target => composerDrafts.findByScope({ kind: 'conversation_branch', ...target }))
           if (linuxRuntime) {
             registerRuntimeRequest(rpc, updateSshHostRpc, change => linuxRuntime.updateSshHost(change, engine => spaceFiles.detach(engine)))
+            registerRuntimeRequest(rpc, checkRegisteredWorkspaceRpc, ({ expected, path }) => spaceFiles.checkRegisteredWorkspace(expected, path))
             registerRuntimeRequest(rpc, workspaceRuntimeAccess, (input, signal) => accessWorkspaceRuntime(spaceFiles, linuxRuntime, input, signal))
           }
           registerRuntimeRequest(rpc, terminalLaunchRpc, target => resolveTaskTerminalLaunch({ conversations, drafts: personalDrafts, spaces: spacesRepository, paths, linuxRuntime }, target))

@@ -67,7 +67,10 @@ impl Engine {
         assert_eq!(ready["event"], "ready");
         assert_eq!(ready["version"], 2);
         #[cfg(target_os = "linux")]
-        assert_eq!(ready["extensions"], json!(["search", "programs"]));
+        assert_eq!(
+            ready["extensions"],
+            json!(["search", "programs", "resourceFiles"])
+        );
         #[cfg(not(target_os = "linux"))]
         assert_eq!(ready["extensions"], json!(["search"]));
         engine
@@ -117,6 +120,65 @@ impl Drop for Engine {
 }
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn resource_batches_recheck_files_permissions_and_the_registered_directory() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let mut engine = Engine::new(&temp.path().join("journal"));
+    engine.register("r", &root);
+    let index = json!({"type":"resourceIndex","root":"r","directory":".agents/skills"});
+    assert_eq!(engine.call(index.clone())["result"]["entries"], json!([]));
+    let nested = root.join(".agents/skills/a");
+    fs::create_dir_all(&nested).unwrap();
+    let path = nested.join("SKILL.md");
+    fs::write(&path, "first").unwrap();
+    fs::write(nested.join(".ignore"), "ignored.md").unwrap();
+    fs::write(nested.join("ignored.md"), "ignored").unwrap();
+    assert_eq!(
+        engine.call(index.clone())["result"]["entries"],
+        json!(["a/SKILL.md"])
+    );
+    let mut request = json!({"type":"readResources","root":"r","maxBytes":5,"paths":[
+        {"path":".agents/skills/a/SKILL.md"}, {"path":"AGENTS.md"}]});
+    let first = engine.call(request.clone());
+    assert_eq!(first["result"][0]["text"], "first");
+    assert_eq!(first["result"][1]["status"], "missing");
+    request["paths"][0]["version"] = first["result"][0]["version"].clone();
+    let unchanged = engine.call(request.clone());
+    assert_eq!(unchanged["result"][0]["text"], Value::Null);
+    assert_eq!(
+        unchanged["result"][0]["version"],
+        first["result"][0]["version"]
+    );
+    fs::write(nested.join("new"), "other").unwrap();
+    fs::rename(nested.join("new"), &path).unwrap();
+    assert_eq!(engine.call(request.clone())["result"][0]["text"], "other");
+    fs::write(&path, "too long").unwrap();
+    assert_eq!(
+        engine.call(request.clone())["result"][0]["status"],
+        "oversized"
+    );
+    fs::remove_file(&path).unwrap();
+    fs::write(root.join("other"), "other").unwrap();
+    std::os::unix::fs::symlink(root.join("other"), &path).unwrap();
+    assert_eq!(
+        engine.call(request.clone())["result"][0]["status"],
+        "unreadable"
+    );
+    assert_eq!(engine.call(index)["result"]["entries"], json!([]));
+    assert_eq!(
+        engine.call(json!({"type":"readResources","root":"r","maxBytes":5,
+        "paths":[{"path":"../other"}]}))["error"],
+        "FILE_INVALID_REQUEST"
+    );
+    fs::rename(&root, temp.path().join("previous")).unwrap();
+    fs::create_dir(&root).unwrap();
+    assert_eq!(engine.call(request)["error"], "FILE_PERMISSION_REVOKED");
 }
 
 #[test]

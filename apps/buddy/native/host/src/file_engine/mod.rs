@@ -4,6 +4,8 @@ mod operations;
 #[cfg(target_os = "linux")]
 mod programs;
 pub mod protocol;
+#[cfg(target_os = "linux")]
+mod resource_files;
 mod resources;
 mod search;
 mod server;

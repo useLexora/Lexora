@@ -83,15 +83,36 @@ if [ "$action" = browse ] || [ "$action" = directory ]; then
   exit 0
 fi
 
+missing_path() (
+  parent=$1
+  while [ ! -e "$parent" ]; do
+    [ ! -L "$parent" ] && [ "$parent" != / ] || exit 1
+    case "$parent" in /*) parent=${parent%/*}; parent=${parent:-/} ;; *) exit 1 ;; esac
+  done
+  [ -d "$parent" ] && [ -x "$parent" ] && [ "$(readlink -f -- "$parent")" = "$parent" ]
+)
+
+if [ "$action" = resource-metadata ]; then
+  [ "$uid" = "$2" ] && [ "$(id -un)" = "$3" ] && [ "$HOME" = "$4" ] || { printf WORKSPACE_USER_CHANGED; exit 7; }
+  cd -P -- "$5" && [ "$PWD" = "$5" ] || exit 8
+  shift 5
+  for path do
+    case "/$path/" in *//*|*/../*|*/./*) exit 8 ;; esac
+    if [ ! -e "$path" ] && missing_path "${PWD%/}/$path"; then
+      printf 'missing\n'
+    elif [ -f "$path" ] && [ -r "$path" ] && [ "$(readlink -f -- "$path" && printf .)" = "${PWD%/}/$path$(printf '\n.')" ]; then
+      stat -c '%s %d:%i:%s:%y:%z' -- "$path" || exit 8
+    else
+      printf 'unreadable\n'
+    fi
+  done
+  exit 0
+fi
+
 if [ "$action" = metadata ]; then
   [ "$uid" = "$2" ] || { printf 'WORKSPACE_USER_CHANGED'; exit 7; }
   if [ ! -e "$3" ]; then
-    parent=$3
-    while [ ! -e "$parent" ]; do
-      [ ! -L "$parent" ] && [ "$parent" != / ] || exit 8
-      case "$parent" in /*) parent=${parent%/*}; parent=${parent:-/} ;; *) exit 8 ;; esac
-    done
-    if [ -d "$parent" ] && [ -x "$parent" ] && [ "$(readlink -f -- "$parent")" = "$parent" ]; then printf WORKSPACE_PATH_NOT_FOUND; fi
+    if missing_path "$3"; then printf WORKSPACE_PATH_NOT_FOUND; fi
     exit 8
   fi
   actual=$(readlink -f -- "$3" && printf .)
@@ -217,7 +238,7 @@ case "$action" in
     export NO_PROXY="$bypass" no_proxy="$bypass"
     exec "$release/lexora-buddy-process-control" --supervise-shell "$8"
     ;;
-  search|find|grep)
+  search|find|grep|resource-index)
     verify_release "$release" || fail WORKSPACE_INSTALL_INVALID
     root=$5
     start=$6
@@ -231,7 +252,14 @@ case "$action" in
     else
       source_name=.
     fi
+    if [ "$action" = resource-index ] && [ ! -e "$start" ]; then
+      missing_path "$start" || exit 8
+      exit 0
+    fi
     cd -P -- "$start" && [ "$PWD" = "$start" ] || exit 8
+    if [ "$action" = resource-index ]; then
+      exec "$release/search-tools/fd" --color=never --print0 --exclude node_modules --glob --exclude .git --type f --max-depth 17 --max-results 5001 -- '*.md' .
+    fi
     if [ "$action" = grep ]; then
       pattern=$7
       glob=$8

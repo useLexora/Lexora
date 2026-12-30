@@ -41,6 +41,12 @@ export const sshHostChangeSchema = z.object({
   action: z.enum(['enable', 'disable', 'remove']),
 }).strict()
 export type SshHostChange = z.infer<typeof sshHostChangeSchema>
+export const checkRegisteredWorkspaceRpc = {
+  method: 'desktopWorkspace.checkRegistered',
+  input: z.object({ expected: z.union([sshWorkspaceSchema, wslWorkspaceSchema]), path: z.string().startsWith('/').max(4096) }).strict(),
+  response: z.boolean(),
+} as const satisfies RuntimeRequestContract
+
 export const updateSshHostRpc = {
   method: 'desktopSsh.updateHost',
   input: z.discriminatedUnion('action', [

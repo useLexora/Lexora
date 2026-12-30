@@ -1,3 +1,4 @@
+import type { Buffer } from 'node:buffer'
 import type { LinuxUploadSource } from '../../../platform/linuxWorkspace/fileUpload'
 import type { SpaceExecutionContext } from '../../../shared/conversation/space'
 import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
@@ -8,7 +9,6 @@ import type { SpaceRecord } from '../storage/spaceRepository'
 import type { LinuxTextPageOptions } from './linuxTextPage'
 import type { LinuxFileSearch } from './LinuxWorkspaceRuntime'
 import type { LinuxFileTarget, SpaceFileService } from './SpaceFileService'
-import { Buffer } from 'node:buffer'
 import { posix } from 'node:path'
 import { isPrivateLinuxPath } from '../../../platform/linuxWorkspace/workspaceDirectories'
 import { FileReadError } from '../../../shared/files/fileReadError'
@@ -63,6 +63,23 @@ export class LinuxSessionWorkspace {
       revision: directory.revision,
       path: posix.relative(directory.canonicalRoot, path),
       expected: { root: directory.canonicalRoot, workspace: this.environment, binding: this.binding },
+    }
+  }
+
+  async checkDirectory(root: string, directoryId: string) {
+    const target = this.target(root)
+    if (target.path || target.directoryId !== directoryId || target.expected.root !== root)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    try {
+      await this.#files.checkLinuxDirectory(target)
+    }
+    catch (error) {
+      // Missing optional helpers must not block a conversation with no file dependencies.
+      if (!(error instanceof Error) || error.message !== 'WORKSPACE_RUNTIME_REPAIR_REQUIRED')
+        throw error
+      const location = await this.#files.locate(target)
+      if (location.kind !== 'directory' || location.path !== root)
+        throw new Error('WSL_WORKSPACE_DIRECTORY_UNAVAILABLE')
     }
   }
 
@@ -153,11 +170,19 @@ export class LinuxSessionWorkspace {
     const path = posix.join(this.cwd, 'AGENTS.md')
     const diagnostics: BoundedContextFilesResult['diagnostics'] = []
     try {
-      const result = await this.#files.read(this.target(path))
-      if (result.sizeBytes > 64 * 1024)
+      const resources = await this.#files.linuxProjectResources(this.target('.'))
+      const [result] = await resources.read(['AGENTS.md'], 64 * 1024)
+      if (result === 'oversized') {
         diagnostics.push({ code: 'CONTEXT_FILE_TOO_LARGE', message: 'Project instructions exceed 64 KiB.' })
-      else if (result.text !== null && Buffer.byteLength(result.text) <= 64 * 1024)
-        return { agentsFiles: [{ path, content: result.text }], diagnostics }
+      }
+      else if (!result || result === 'unreadable') {
+        diagnostics.push({ code: 'CONTEXT_FILE_UNREADABLE', message: 'The project instructions could not be read.' })
+      }
+      else if (result !== 'missing') {
+        const content = decodeText(result.bytes)
+        if (content !== null)
+          return { agentsFiles: [{ path, content }], diagnostics }
+      }
     }
     catch (error) {
       if (!isLinuxFileMissing(error))

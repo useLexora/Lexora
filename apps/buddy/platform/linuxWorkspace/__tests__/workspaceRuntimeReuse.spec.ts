@@ -9,7 +9,7 @@ import { REPOSITORY_URL } from '../../../shared/releases/repository'
 import { workspaceRuntimeArtifactName } from '../../../shared/releases/workspaceRuntime'
 import { resolveBuddySearchToolsDirectory } from '../../process/serviceEnvironment'
 import bootstrap from '../workspace-runtime.sh?raw'
-import { inspectLinuxInstallation, prepareReleasedLinuxRuntime, searchLinuxDirectory } from '../workspaceRuntime'
+import { indexLinuxResources, inspectLinuxInstallation, prepareReleasedLinuxRuntime, searchLinuxDirectory, statLinuxResources } from '../workspaceRuntime'
 import { cachedRuntime, inspectWorkspaceRuntimeCache } from '../workspaceRuntimeCache'
 import { importWorkspaceRuntimeArchive, resolveWorkspaceRuntimeDownload } from '../workspaceRuntimeDownload'
 
@@ -61,6 +61,28 @@ it.skipIf(process.platform !== 'linux')('filters Linux workspace entries in fd b
   expect(folders.every(entry => entry.kind === 'directory')).toBe(true)
   expect(await search('match.txt', 'directory')).toEqual([])
   expect(await search('match.txt')).toEqual([{ kind: 'file', relativePath: 'match.txt' }])
+})
+
+it.skipIf(process.platform !== 'linux')('probes resource versions on a legacy runtime without following links or treating path data as shell code', async () => {
+  const { home, workspace, options, install } = await runtimeFixture()
+  const installation = await install('a', version, 2)
+  const tools = resolveBuddySearchToolsDirectory({ appPath: join(import.meta.dirname, '../../..'), resourcesPath: '', isPackaged: false })
+  await copyFile(join(tools, 'fd'), join(installation, 'search-tools/fd'))
+  const runtime = await prepareReleasedLinuxRuntime(options)
+  const root = join(home, 'project')
+  const source = join(root, '.agents/skills')
+  const name = 'a \'$(echo test)\n.md'
+  await mkdir(root)
+  expect((await indexLinuxResources(runtime, bootstrap, root, source)).entries).toEqual([])
+  await mkdir(source, { recursive: true })
+  await writeFile(join(source, name), 'abc')
+  await symlink(name, join(source, 'alias.md'))
+  expect((await indexLinuxResources(runtime, bootstrap, root, source)).entries).toEqual([name])
+  const paths = [name, 'alias.md', 'absent.md'].map(path => `.agents/skills/${path}`)
+  const result = await statLinuxResources(workspace, bootstrap, root, paths)
+  expect(result).toEqual([{ size: 3, identity: expect.stringMatching(/^\d+:\d+:/) }, 'unreadable', 'missing'])
+  await expect(statLinuxResources(workspace, bootstrap, root, ['../outside'])).rejects.toThrow()
+  await expect(statLinuxResources({ ...workspace, user: 'another' }, bootstrap, root, paths)).rejects.toThrow('WSL_WORKSPACE_USER_CHANGED')
 })
 
 it.skipIf(process.platform !== 'linux')('discovers only eligible installations and falls back by protocol without a cache or network', async () => {

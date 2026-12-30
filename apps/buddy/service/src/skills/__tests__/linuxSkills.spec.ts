@@ -74,11 +74,16 @@ async function fixture(transport: keyof typeof targets) {
   const remote = new Map([[documentPath, document('remote', 'Linux project instructions')]])
   const requests: LinuxFileTarget[] = []
   const files: LinuxSkillFiles = {
-    async searchLinuxFiles(target) {
-      requests.push(target)
-      if (target.path === '.pi/skills')
-        throw new Error('FILE_NOT_FOUND')
-      return { entries: ['remote/SKILL.md', 'remote/assets/SKILL.md', '../untrusted/SKILL.md', '/extra/SKILL.md', 'bad\\escape/SKILL.md'], truncated: false }
+    async linuxProjectResources(target) {
+      return {
+        async index(path) {
+          requests.push({ ...target, path })
+          return { entries: path === '.pi/skills' ? [] : ['remote/SKILL.md', 'remote/assets/SKILL.md', '../untrusted/SKILL.md', '/extra/SKILL.md', 'bad\\escape/SKILL.md'], truncated: false }
+        },
+        async read(paths, maximum) {
+          return Promise.all(paths.map(async path => files.readLinuxBytes({ ...target, path }, maximum).then(bytes => ({ bytes, version: 'fixture' }), () => 'missing' as const)))
+        },
+      }
     },
     async readLinuxBytes(target, maximum) {
       requests.push(target)
@@ -433,7 +438,8 @@ describe('linux Skills', () => {
     const f = await fixture('ssh')
     const before = await f.service.loadForSpace(f.spaceId)
     const remote = before.references.find(skill => skill.name === 'remote')!
-    f.files.searchLinuxFiles = async () => {
+    const resources = f.files.linuxProjectResources
+    f.files.linuxProjectResources = async () => {
       throw new Error('SSH_DISABLED')
     }
     const unavailable = await f.resources()
@@ -441,9 +447,9 @@ describe('linux Skills', () => {
     expect(unavailable.desktopSkills ?? []).toEqual([])
     await expect(f.service.materializeForSpace(f.spaceId, [remote])).rejects.toMatchObject({ code: 'SKILL_SOURCE_UNAVAILABLE' })
     await expect(f.service.materializeForSpace(f.spaceId, ['remote'])).rejects.toMatchObject({ code: 'SKILL_SOURCE_UNAVAILABLE' })
-    f.files.searchLinuxFiles = async () => ({ entries: [], truncated: true })
+    f.files.linuxProjectResources = async input => ({ ...await resources(input), index: async () => ({ entries: [], truncated: true }) })
     await expect(f.service.materializeForSpace(f.spaceId, [remote])).rejects.toMatchObject({ code: 'SKILL_TOO_LARGE' })
-    f.files.searchLinuxFiles = async () => ({ entries: [], truncated: false })
+    f.files.linuxProjectResources = async input => ({ ...await resources(input), index: async () => ({ entries: [], truncated: false }) })
     const emptyProject = await f.resources()
     expect(emptyProject.desktopSkills?.some(skill => skill.name === 'remote')).toBe(true)
     expect(emptyProject.revision).not.toBe(unavailable.revision)

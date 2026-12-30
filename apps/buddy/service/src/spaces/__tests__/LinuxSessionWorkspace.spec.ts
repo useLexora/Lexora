@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import process from 'node:process'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { statLinuxPath } from '../../../../platform/linuxWorkspace/workspaceRuntime'
+import { statLinuxPath, statLinuxResources } from '../../../../platform/linuxWorkspace/workspaceRuntime'
 import { mediaPreviewLocationSchema } from '../../../../shared/files/mediaPreview'
 import { NativeFileEngine } from '../../files/NativeFileEngine'
 import { PermissionEngine } from '../../permissions/PermissionEngine'
@@ -18,6 +18,7 @@ import { SpaceFileService } from '../SpaceFileService'
 vi.mock('../../../../platform/linuxWorkspace/workspaceRuntime', () => ({
   inspectLinuxDirectory: async (workspace: LinuxWorkspace, path: string) => ({ workspace, path }),
   statLinuxPath: vi.fn(),
+  statLinuxResources: vi.fn(),
 }))
 
 const account = { uid: 1000, user: 'dev', home: '/home/dev' }
@@ -40,7 +41,7 @@ async function fixture(workspace: LinuxWorkspace = ssh) {
   const engine = new NativeFileEngine(join(directory, 'journal'))
   const register = engine.register.bind(engine)
   const readBytes = engine.readBytes.bind(engine)
-  vi.spyOn(engine, 'register').mockImplementation((key, path, watch) => register(key, local(path), watch))
+  vi.spyOn(engine, 'register').mockImplementation(async (key, path, watch) => ({ ...await register(key, local(path), watch), path }))
   vi.spyOn(engine, 'readBytes').mockImplementation((root, path, maxBytes, signal) => readBytes(local(root), local(path), maxBytes, signal))
   vi.mocked(statLinuxPath).mockImplementation(async (_workspace, path) => {
     const value = await lstat(local(path)).catch((error: NodeJS.ErrnoException) => {
@@ -52,8 +53,11 @@ async function fixture(workspace: LinuxWorkspace = ssh) {
       throw new Error('FILE_UNSUPPORTED')
     return { kind: value.isFile() ? 'file' : 'directory', size: value.size, identity: `${value.dev}:${value.ino}:${value.size}:${value.mtimeMs}` }
   })
+  vi.mocked(statLinuxResources).mockImplementation(async (workspace, bootstrap, root, paths) => {
+    return Promise.all(paths.map(path => statLinuxPath(workspace, posix.join(root, path), bootstrap).catch(() => 'missing' as const)))
+  })
   const binding = (root: string) => ({ root, canonicalRoot: root, revision: 1, id: randomUUID(), spaceId: 's', revokedAt: null, accessGrantedAt: '', createdAt: '', updatedAt: '' })
-  const primary = { ...binding(account.home), resourcesTrustedAt: '' }
+  const primary = { ...binding(account.home), resourcesTrustedAt: '2026-12-01T00:00:00.000Z' }
   const space: SpaceRecord = {
     ...'alias' in workspace ? { ssh: workspace } : { wsl: workspace },
     primaryDirectory: primary,
@@ -119,6 +123,82 @@ describe('space file routing on Linux', () => {
       expect(media.wsl).toEqual({ distributionId: wsl.distributionId, uid: wsl.uid, version: release.version, sha256: release.sha256 })
       expect(media.ssh).toBeUndefined()
     }
+  })
+
+  it.skipIf(process.platform !== 'linux')('shares a native resource load and revalidates the primary grant, missing roots and changed documents', async () => {
+    const f = await fixture()
+    const input = { ...f.target, expected: { workspace: ssh, root: account.home, binding: f.session.binding } }
+    expect(await f.files.checkRegisteredWorkspace(ssh, account.home)).toBe(false)
+    const resources = await f.files.linuxProjectResources(input)
+    expect(await f.files.checkRegisteredWorkspace(ssh, account.home)).toBe(true)
+    expect(await f.files.checkRegisteredWorkspace(wsl, account.home)).toBe(false)
+    const dir = '.agents/skills'
+    const path = `${dir}/nested/SKILL.md`
+    expect(await resources.index(dir)).toEqual({ entries: [], truncated: false })
+    await mkdir(join(f.home, dir, 'nested'), { recursive: true })
+    await writeFile(join(f.home, path), 'entry')
+    await writeFile(join(f.home, 'AGENTS.md'), 'first')
+    expect((await resources.index(dir)).entries).toEqual(['nested/SKILL.md'])
+    const reads = vi.spyOn(f.engine, 'readResources')
+    const load = () => resources.read([path, 'AGENTS.md'], 64 * 1024)
+    const [first, concurrent] = await Promise.all([load(), load()])
+    expect(first).toMatchObject([{ bytes: Buffer.from('entry') }, { bytes: Buffer.from('first') }])
+    expect(concurrent).toEqual(first)
+    expect(reads).toHaveBeenCalledTimes(1)
+    await writeFile(join(f.home, 'AGENTS.md'), 'other')
+    const second = await load()
+    expect(second).toMatchObject([{ bytes: Buffer.from('entry') }, { bytes: Buffer.from('other') }])
+    expect(await reads.mock.results[1]!.value).toMatchObject([{ text: null }, { text: 'other' }])
+    await expect(resources.read(['.ssh/id_rsa'], 64)).rejects.toThrow('FILE_PERMISSION_REVOKED')
+    await expect(resources.read(['../outside'], 64)).rejects.toThrow('FILE_INVALID_REQUEST')
+    await rm(join(f.home, dir), { recursive: true })
+    expect((await resources.index(dir)).entries).toEqual([])
+    const original = f.engine.readResources.bind(f.engine)
+    reads.mockImplementationOnce(async (...args) => {
+      const docs = await original(...args)
+      f.files.revoke([f.target.directoryId])
+      return docs
+    })
+    await expect(load()).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    expect((await f.session.context()).agentsFiles).toEqual([])
+  })
+
+  it('rechecks old-runtime versions after streaming and discards stale, disabled or untrusted snapshots', async () => {
+    const f = await fixture(wsl)
+    const session = { id: Symbol('legacy'), native: false }
+    vi.spyOn(f.engine, 'resourceSession', 'get').mockImplementation(() => ({ ...session }))
+    const file = join(f.home, 'AGENTS.md')
+    await writeFile(file, 'first')
+    expect((await f.session.context()).agentsFiles[0]?.content).toBe('first')
+    expect((await f.session.context()).agentsFiles[0]?.content).toBe('first')
+    expect(f.engine.readBytes).toHaveBeenCalledTimes(1)
+    session.id = Symbol('reconnected')
+    expect((await f.session.context()).agentsFiles[0]?.content).toBe('first')
+    expect(f.engine.readBytes).toHaveBeenCalledTimes(2)
+    await writeFile(file, 'second')
+    vi.mocked(f.engine.readBytes).mockImplementationOnce(async () => {
+      await writeFile(file, 'replaced')
+      return Buffer.from('second')
+    })
+    expect(await f.session.context()).toMatchObject({ agentsFiles: [], diagnostics: [{ code: 'CONTEXT_FILE_UNREADABLE' }] })
+    expect((await f.session.context()).agentsFiles[0]?.content).toBe('replaced')
+    f.state.enabled = false
+    await expect(f.files.checkRegisteredWorkspace(wsl, account.home)).rejects.toThrow('SSH_DISABLED')
+    expect((await f.session.context()).agentsFiles).toEqual([])
+    f.state.enabled = true
+    f.state.space = { ...f.space, primaryDirectory: { ...f.space.primaryDirectory!, resourcesTrustedAt: '' } }
+    expect((await f.session.context()).agentsFiles).toEqual([])
+  })
+
+  it('can still verify directories without a runtime, but never masks identity changes', async () => {
+    const f = await fixture()
+    const files = vi.spyOn(f.runtime, 'files')
+    files.mockRejectedValueOnce(new Error('WORKSPACE_RUNTIME_REPAIR_REQUIRED'))
+    await f.session.checkDirectory(account.home, f.target.directoryId)
+    expect(await f.files.checkRegisteredWorkspace(ssh, account.home)).toBe(false)
+    files.mockRejectedValueOnce(new Error('SSH_IDENTITY_CHANGED'))
+    await expect(f.session.checkDirectory(account.home, f.target.directoryId)).rejects.toThrow('SSH_IDENTITY_CHANGED')
+    await expect(f.session.checkDirectory('/extra', f.target.directoryId)).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
   })
 
   it('rejects outside, Windows, revoked, private and identity-swapped targets without falling back to the host', async () => {

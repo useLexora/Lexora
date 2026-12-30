@@ -14,7 +14,7 @@ import { inspectLinuxDirectory, prepareReleasedLinuxRuntime } from '../../../pla
 import { sshCredentialId } from '../../../platform/ssh/sshHosts'
 import { probeSshWorkspace } from '../../../platform/ssh/sshTransport'
 import { workspaceRuntimeChecksumDirectory } from '../../../shared/releases/workspaceRuntime'
-import { linuxChildPath, linuxWorkspaceKey, sshAliasSchema, sshHostBindingSchema, sshHostChangeSchema, sshWorkspaceSchema, updateSshHostRpc } from '../../../shared/spaces/linuxWorkspace'
+import { checkRegisteredWorkspaceRpc, linuxChildPath, linuxWorkspaceKey, sshAliasSchema, sshHostBindingSchema, sshHostChangeSchema, sshWorkspaceSchema, updateSshHostRpc } from '../../../shared/spaces/linuxWorkspace'
 import { sshPasswordChangeSchema, sshPasswordSchema } from '../../../shared/spaces/sshPassword'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
@@ -277,7 +277,9 @@ export function registerSshWorkspaceIpc(runtime: DesktopRuntimeHost, buddyHome: 
     const { expected, path } = z.object({ expected: sshWorkspaceSchema, path: z.string().min(1).max(4096) }).strict().parse(input)
     try {
       await hosts.authorize(expected)
-      await resolveLinuxDirectory(expected, path)
+      const checked = await runtime.service.request(checkRegisteredWorkspaceRpc.method, { expected, path }, { signal: shutdown.signal })
+      if (!checkRegisteredWorkspaceRpc.response.parse(checked))
+        await resolveLinuxDirectory(expected, path, shutdown.signal)
       await hosts.authorize(expected)
       return null
     }
