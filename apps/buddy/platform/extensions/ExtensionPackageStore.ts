@@ -27,7 +27,7 @@ import { extensionIconUrl } from './extensionIcon'
 import { ExtensionInferenceResources } from './ExtensionInferenceResources'
 import { processExtensionPackage } from './extensionPackageProcessing'
 import { ExtensionResourceStore } from './ExtensionResourceStore'
-import { extensionPackageSchema as packageSchema, storedIndexSchema } from './extensionState'
+import { persistInstalledPackage, readInstalledPackage, storedIndexSchema } from './extensionState'
 
 const grantSchema = z.union([
   z.object({ resource: extensionResourceSchema, target: spaceFileTargetSchema }).strict().transform(value => ({ resource: value.resource, source: { kind: 'space' as const, target: value.target } })),
@@ -53,10 +53,10 @@ export class ExtensionPackageStore {
   #reviewing = 0
   readonly processPackage: ExtensionPackageProcessor
 
-  readonly #programDefaults?: Readonly<Record<string, string | undefined>>
+  readonly #readLegacyGitExecutable?: () => Promise<string | undefined>
 
-  constructor(root: string, appVersion: string, processPackage: ExtensionPackageProcessor = processExtensionPackage, programDefaults?: Readonly<Record<string, string | undefined>>) {
-    this.#programDefaults = programDefaults
+  constructor(root: string, appVersion: string, processPackage: ExtensionPackageProcessor = processExtensionPackage, readLegacyGitExecutable?: () => Promise<string | undefined>) {
+    this.#readLegacyGitExecutable = readLegacyGitExecutable
     this.root = root
     this.appVersion = appVersion
     this.processPackage = processPackage
@@ -76,7 +76,7 @@ export class ExtensionPackageStore {
         const pendingMetadata = record.pending ? extensionMetadataSchema.parse(record.pending.manifest) : null
         if (currentMetadata.id !== id || (pendingMetadata && pendingMetadata.id !== id))
           throw new Error('EXTENSION_REGISTRY_UNREADABLE')
-        const current = packageSchema.safeParse(record.current)
+        const current = readInstalledPackage(record.current, currentMetadata)
         if (!current.success) {
           const issue = extensionCompatibilityIssue(currentMetadata, this.appVersion)
           if (!issue)
@@ -84,7 +84,7 @@ export class ExtensionPackageStore {
           this.#unavailable.set(id, { record, error: new ExtensionCompatibilityError(currentMetadata, issue) })
           continue
         }
-        const pending = record.pending ? packageSchema.safeParse(record.pending) : null
+        const pending = record.pending ? readInstalledPackage(record.pending, pendingMetadata!) : null
         if (pending && !pending.success) {
           const issue = extensionCompatibilityIssue(pendingMetadata!, this.appVersion)
           if (!issue)
@@ -357,7 +357,7 @@ export class ExtensionPackageStore {
     const pending = this.#unavailablePending.get(id)
     if (pending)
       throw pending.error
-    await this.#update((index) => {
+    await this.#update(async (index) => {
       const record = index.installed[id]
       if (!record)
         throw new Error('EXTENSION_NOT_INSTALLED')
@@ -366,11 +366,27 @@ export class ExtensionPackageStore {
         if (issue)
           throw new ExtensionCompatibilityError(record.pending.manifest, issue)
         serviceDependencyRevisions(index.installed, record.pending)
+        if ('retiredManifest' in record.current)
+          await this.#migrateProgramSetting(record.pending.manifest)
         record.current = record.pending
         record.pending = null
         this.#applyFileOpeners(index, record.pendingFileOpeners)
         record.pendingFileOpeners = []
       }
+    })
+  }
+
+  async #migrateProgramSetting(manifest: ExtensionManifest) {
+    const { id } = manifest
+    if (id !== 'lexora.git' || !manifest.contributes.settings.items.some(item => item.type === 'string' && item.program === 'git' && item.key === 'executable'))
+      return
+    await this.#writeData(id, async () => {
+      const settings = await this.#storedConfiguration(id)
+      if (Object.hasOwn(settings, 'executable'))
+        return
+      const executable = await this.#readLegacyGitExecutable?.()
+      if (executable)
+        await writeExtensionJson(join(this.root, 'data', id, 'configuration.json'), { ...settings, executable })
     })
   }
 
@@ -519,12 +535,7 @@ export class ExtensionPackageStore {
     const manifest = this.installed[id]?.current.manifest
     if (!manifest)
       throw new Error('EXTENSION_NOT_INSTALLED')
-    const stored = await this.#storedConfiguration(id)
-    for (const item of manifest.contributes.settings.items) {
-      if (item.type === 'string' && item.program && !Object.hasOwn(stored, item.key) && this.#programDefaults && Object.hasOwn(this.#programDefaults, item.program))
-        stored[item.key] = this.#programDefaults[item.program] ?? ''
-    }
-    return resolveExtensionConfiguration(manifest.contributes.settings.items, stored)
+    return resolveExtensionConfiguration(manifest.contributes.settings.items, await this.#storedConfiguration(id))
   }
 
   async saveConfiguration(id: string, value: ExtensionConfiguration): Promise<void> {
@@ -564,18 +575,22 @@ export class ExtensionPackageStore {
     }
   }
 
-  #update(change: (index: z.infer<typeof indexSchema>) => void, assertCurrent: () => void = () => {}): Promise<void> {
+  #update(change: (index: z.infer<typeof indexSchema>) => void | Promise<void>, assertCurrent: () => void = () => {}): Promise<void> {
     const operation = this.#tail.catch(() => {}).then(async () => {
       if (!this.#loaded)
         throw new Error('EXTENSION_REGISTRY_UNREADABLE')
       const next = structuredClone(this.#index)
-      change(next)
+      await change(next)
       const stored = {
         ...next,
         version: 1,
         installed: {
           ...Object.fromEntries([...this.#unavailable].map(([id, item]) => [id, item.record])),
-          ...Object.fromEntries(Object.entries(next.installed).map(([id, record]) => [id, { ...record, pending: this.#unavailablePending.get(id)?.package ?? record.pending }])),
+          ...Object.fromEntries(Object.entries(next.installed).map(([id, record]) => [id, {
+            ...record,
+            current: persistInstalledPackage(record.current),
+            pending: this.#unavailablePending.get(id)?.package ?? (record.pending && persistInstalledPackage(record.pending)),
+          }])),
         },
       }
       if (Buffer.byteLength(JSON.stringify(stored)) > 4 * 1024 * 1024)

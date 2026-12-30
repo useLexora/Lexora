@@ -121,17 +121,6 @@ async function initialize() {
       document.head.append(link)
     })))
     const entry = await import(`/__package/${initial.entry}`)
-    let readDiff
-    events.on('workspace:diff:requested', async ({ data: { id, key, path } }) => {
-      let result = 'unavailable'
-      try {
-        if (readDiff)
-          result = await readDiff({ key, path })
-      }
-      catch {}
-      if (!controller.signal.aborted)
-        await request('workspace.diffReply', { id, result }).catch(() => {})
-    })
     const api = Object.freeze({
       workers,
       clipboard: Object.freeze({ read: () => request('clipboard.read'), write: data => request('clipboard.write', data) }),
@@ -158,7 +147,6 @@ async function initialize() {
         confirm: input => request('workspace.confirm', input),
         openFile: path => request('workspace.openFile', { path }),
         openDiff: input => request('workspace.openDiff', input),
-        setDiffProvider: (provider) => { readDiff = provider },
         previewDiff: input => request('workspace.previewDiff', input),
         closePreview: () => request('workspace.closePreview'),
       }),

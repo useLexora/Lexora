@@ -15,7 +15,6 @@ export interface ExtensionDataEvents {
 }
 export interface ViewStateEvents {
   'workspace:changed': Record<string, never>
-  'workspace:diff:requested': { readonly id: string, readonly key: string, readonly path: string }
   'view:settings-header-action:activated': { readonly id: string }
   'view:visibility:changed': { readonly visible: boolean }
   'view:environment:changed': { readonly environment: ViewEnvironment }

@@ -34,10 +34,6 @@ export interface DesktopRuntimeGateway {
 export interface RegisterLocalChatIpcOptions {
   adoptDraftTerminals?: (draftId: string, conversationId: string) => void
   spaceDirectorySelections?: import('../spaceDirectorySelections').SpaceDirectorySelectionLedger
-  gitProgram?: {
-    current: () => string | undefined
-    save: (executable: string | undefined) => Promise<void>
-  }
   notificationInbox?: DesktopNotificationInbox
   recordDiagnostic?: ApplicationDiagnosticReporter
   getLanguage: () => LexoraConfig['desktop']['language']

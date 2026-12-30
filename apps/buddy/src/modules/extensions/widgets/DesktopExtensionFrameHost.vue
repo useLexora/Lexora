@@ -6,8 +6,7 @@ import type { JsonValue } from '@buddy-shared/workbench/workbenchState'
 import type { AnchorGeometry, MountGeometry } from '@buddy-shared/workbench/workbenchUi'
 import type { ExtensionSurface } from './useExtensionViews'
 import type { SurfaceLayout, SurfaceLayoutLease, SurfaceLayoutOptions } from '@/shared/ui/surfaces/surfaceLayout'
-import { extensionDataObserveRequestSchema, extensionDataOpenChangeSchema, extensionDataReadRequestSchema, extensionDataUnobserveRequestSchema } from '@buddy-shared/extensions/extensionData'
-import { repositoryActionSchema } from '@buddy-shared/spaces/repository'
+import { extensionDataObserveRequestSchema, extensionDataReadRequestSchema, extensionDataUnobserveRequestSchema } from '@buddy-shared/extensions/extensionData'
 import { onMounted, onScopeDispose, useTemplateRef, watch } from 'vue'
 import { desktopFileIconSnapshot } from '@/theme/desktopFileIconState'
 import { SurfaceHitRegions } from '@/workbench/browser/surfaces/SurfaceHitRegions'
@@ -343,17 +342,6 @@ async function receive(event: MessageEvent) {
     }
     else if (data.method.startsWith('workspace.')) {
       value = await frame.workspace.request(data.method, data.params, () => assertFocusedView(frame, 'EXTENSION_METHOD_DENIED'))
-    }
-    else if (data.method === 'data.applyChange') {
-      assertFocusedView(frame, 'EXTENSION_METHOD_DENIED')
-      if (!frame.element.ownerDocument.defaultView?.navigator.userActivation.isActive)
-        throw new Error('EXTENSION_METHOD_DENIED')
-      value = await frame.data.applyChange(repositoryActionSchema.parse(data.params))
-    }
-    else if (data.method === 'data.openChange') {
-      assertFocusedView(frame, 'EXTENSION_METHOD_DENIED')
-      const { path, mode } = extensionDataOpenChangeSchema.parse(data.params)
-      value = await frame.data.openChange(path, mode)
     }
     else if (data.method === 'data.read') {
       value = await frame.data.read(extensionDataReadRequestSchema.parse(data.params))

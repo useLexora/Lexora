@@ -1,7 +1,8 @@
-mod git;
 mod io;
 mod journal;
 mod operations;
+#[cfg(target_os = "linux")]
+mod programs;
 pub mod protocol;
 mod resources;
 mod search;

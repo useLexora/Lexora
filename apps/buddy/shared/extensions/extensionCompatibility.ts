@@ -1,9 +1,9 @@
 import type { ExtensionMetadata } from './extensionManifest'
 import { gtr, ltr, satisfies } from 'semver'
-import { EXTENSION_API_VERSION } from './extensionManifest'
+import { EXTENSION_API_VERSION, extensionRetired } from './extensionManifest'
 
 export interface ExtensionCompatibilityIssue {
-  reason: 'app-too-old' | 'app-too-new' | 'api-unsupported' | 'format-unsupported' | 'app-version-unsupported' | 'manifest-invalid'
+  reason: 'app-too-old' | 'app-too-new' | 'api-unsupported' | 'format-unsupported' | 'app-version-unsupported' | 'manifest-invalid' | 'capability-retired'
   currentVersion: string
   requiredVersion: string
   requiredApiVersion: number
@@ -18,6 +18,8 @@ export function extensionCompatibilityIssue(manifest: ExtensionMetadata, version
   const options = { includePrerelease: true }
   const range = manifest.engines.lexora
   const issue = (reason: ExtensionCompatibilityIssue['reason']): ExtensionCompatibilityIssue => ({ reason, currentVersion: version, requiredVersion: range, requiredApiVersion: manifest.apiVersion })
+  if (extensionRetired(manifest))
+    return issue('capability-retired')
   if (ltr(version, range, options))
     return issue('app-too-old')
   if (gtr(version, range, options))

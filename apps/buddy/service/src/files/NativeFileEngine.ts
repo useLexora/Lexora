@@ -3,11 +3,12 @@ import type { ZodType } from 'zod'
 import type { LinuxFileUpload } from '../../../platform/linuxWorkspace/fileUpload'
 import type { LinuxFileReadVersion } from '../../../platform/linuxWorkspace/workspaceRuntime'
 import type { FileEngineExtension } from '../../../platform/native/workspaceProtocol'
-import type { RepositoryAction, RepositoryGroup } from '../../../shared/spaces/repository'
 import type { FileSearch } from '../../../shared/spaces/spaceFileApi'
+import type { WorkspaceProgramOperation } from '../../../shared/spaces/workspaceProgram'
 import { Buffer } from 'node:buffer'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { addAbortListener } from 'node:events'
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -16,8 +17,8 @@ import { readNativeBoundedFile } from '../../../platform/filesystem/nativeBounde
 import { fileEngineReady } from '../../../platform/native/workspaceProtocol'
 import { Emitter } from '../../../shared/events/Emitter'
 import { directoryPageSchema } from '../../../shared/files/filePreview'
-import { gitProgramSchema, repositoryActionResultSchema, repositoryDiffSchema } from '../../../shared/spaces/repository'
-import { fileSearchResultSchema, repositorySnapshotSchema } from '../../../shared/spaces/spaceFileApi'
+import { fileSearchResultSchema } from '../../../shared/spaces/spaceFileApi'
+import { workspaceProgramResultSchema } from '../../../shared/spaces/workspaceProgram'
 
 export const nativeOperationSchema = z.object({
   operationId: z.string().uuid(),
@@ -173,9 +174,9 @@ export class NativeFileEngine {
     return readNativeBoundedFile(root, path, maxBytes, signal, this.#executable)
   }
 
-  async register(key: string, path: string, watch = false) {
+  async register(key: string, path: string, watch = false, signal?: AbortSignal) {
     const connection = await this.#connect()
-    return this.#rootQueue(key, () => this.#register(connection, key, path, watch))
+    return this.#rootQueue(key, () => this.#register(connection, key, path, watch, signal))
   }
 
   async revoke(key: string) {
@@ -189,33 +190,38 @@ export class NativeFileEngine {
     return this.#send(connection, { type: 'revoke', key }, z.null())
   }
 
-  async gitProgram(executable?: string) {
-    return this.#request({ type: 'gitProgram', executable }, gitProgramSchema.nullable(), [], 'repository')
+  hasRegisteredRoot(key: string, path: string) {
+    const root = this.#roots.get(key)
+    return !this.#stopping && !this.#connection.failed && root?.connection === this.#connection && root.path === path && root.watch
   }
 
-  async repositoryAction(root: string, stamp: string, action: RepositoryAction, executable?: string) {
-    const leaseId = randomUUID()
-    const claims = [{ root, path: '.git', subtree: true }]
-    if (action.kind !== 'commit')
-      claims.push({ root, path: action.path, subtree: false })
-    const connection = await this.#connect('repository')
-    await this.#acquire(connection, leaseId, claims, false)
-    try {
-      if (this.#leases.get(leaseId) !== connection)
-        throw new FileEngineError('FILE_OPERATION_CANCELLED')
-      return await this.#send(connection, { type: 'repositoryAction', root, stamp, action, executable }, repositoryActionResultSchema)
+  bindWorkspaceProgram(root: string, path: string) {
+    const connection = this.#connection
+    if (!connection.extensions?.has('programs'))
+      throw new FileEngineError('FILE_UNSUPPORTED')
+    if (this.#roots.get(root)?.path !== path)
+      throw new FileEngineError('FILE_PERMISSION_REVOKED')
+    return async (operation: WorkspaceProgramOperation, signal: AbortSignal, leaseId?: string) => {
+      signal.throwIfAborted()
+      if (this.#stopping || connection.failed || this.#connection !== connection)
+        throw new FileEngineError('FILE_ENGINE_INTERRUPTED')
+      const registered = this.#roots.get(root)
+      if (registered?.connection !== connection || registered.path !== path)
+        throw new FileEngineError('FILE_PERMISSION_REVOKED')
+      if (operation.kind === 'run' && operation.write?.length && (!leaseId || this.#leases.get(leaseId) !== connection))
+        throw new FileEngineError('FILE_LEASE_INVALID')
+      const operationId = randomUUID()
+      const cancel = () => {
+        void this.#send(connection, { type: 'cancel', operationId }, z.null(), { control: true }).catch(() => {})
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      try {
+        const result = await this.#send(connection, { type: 'workspaceProgram', root, operationId, operation }, workspaceProgramResultSchema, { signal })
+        signal.throwIfAborted()
+        return result
+      }
+      finally { signal.removeEventListener('abort', cancel) }
     }
-    finally {
-      await this.release(leaseId)
-    }
-  }
-
-  async repositoryDiff(root: string, path: string, group: RepositoryGroup, executable?: string) {
-    return this.#request({ type: 'repositoryDiff', root, path, group, executable }, repositoryDiffSchema, [root], 'repository')
-  }
-
-  async repository(root: string, history: boolean, executable?: string) {
-    return this.#request({ type: 'repository', root, history, executable }, repositorySnapshotSchema, [root], 'repository')
   }
 
   async search(root: string, input: FileSearch, excluded: string[]) {
@@ -241,7 +247,7 @@ export class NativeFileEngine {
   cancel(operationId: string) { return this.#send(this.#connection, { type: 'cancel', operationId }, z.null()) }
   leases() { return this.#request({ type: 'leases' }, z.array(z.string())) }
 
-  async release(leaseId: string, hazard = false) {
+  async release(leaseId: string, hazard = false, signal?: AbortSignal) {
     const owner = this.#leases.get(leaseId)
     const connection = owner ?? this.#connection
     const relinquish = () => {
@@ -249,7 +255,7 @@ export class NativeFileEngine {
         this.#leases.delete(leaseId)
     }
     try {
-      await this.#send(connection, { type: 'release', leaseId, hazard }, z.null(), Boolean(owner))
+      await this.#send(connection, { type: 'release', leaseId, hazard }, z.null(), { control: Boolean(owner), signal })
     }
     catch (error) {
       if (!connection.failed) {
@@ -266,10 +272,7 @@ export class NativeFileEngine {
 
   async acquire(leaseId: string, claims: NativeFileClaim[], external = false, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted()
-    await this.#acquire(await this.#connect(), leaseId, claims, external, signal)
-  }
-
-  async #acquire(connection: FileEngineConnection, leaseId: string, claims: NativeFileClaim[], external: boolean, signal?: AbortSignal) {
+    const connection = await this.#connect()
     await this.#restoreRoots(connection, claims.map(claim => claim.root).filter(root => root !== '*'))
     signal?.throwIfAborted()
     if (this.#stopping)
@@ -277,14 +280,17 @@ export class NativeFileEngine {
     if (this.#leases.has(leaseId))
       throw new FileEngineError('FILE_LEASE_INVALID')
     this.#leases.set(leaseId, connection)
+    const remoteSignal = this.#transport ? signal : undefined
+    let cancellation: Promise<null> | undefined
     const cancel = () => {
-      void this.release(leaseId).catch(() => {})
+      cancellation = this.release(leaseId, false, remoteSignal)
+      void cancellation.catch(() => {})
     }
     signal?.addEventListener('abort', cancel, { once: true })
     try {
-      await this.#send(connection, { type: 'acquire', leaseId, claims, external }, z.null())
+      await this.#send(connection, { type: 'acquire', leaseId, claims, external }, z.null(), { signal: remoteSignal })
       if (signal?.aborted) {
-        await this.release(leaseId)
+        await cancellation
         signal.throwIfAborted()
       }
       if (this.#leases.get(leaseId) !== connection)
@@ -420,13 +426,13 @@ export class NativeFileEngine {
     return result
   }
 
-  async #register(connection: FileEngineConnection, key: string, path: string, watch: boolean) {
+  async #register(connection: FileEngineConnection, key: string, path: string, watch: boolean, signal?: AbortSignal) {
     if (this.#stopping)
       throw new FileEngineError('FILE_ENGINE_UNAVAILABLE')
     if (this.#revoked.has(key))
       throw new FileEngineError('FILE_PERMISSION_REVOKED')
     const previous = this.#roots.get(key)
-    const result = await this.#send(connection, { type: 'register', key, path, watch: watch || previous?.watch === true }, nativeRootSchema)
+    const result = await this.#send(connection, { type: 'register', key, path, watch: watch || previous?.watch === true }, nativeRootSchema, { signal })
     if (this.#revoked.has(key) || (previous && (previous.identity !== result.identity || previous.path !== result.path))) {
       this.#revoked.add(key)
       await this.#send(connection, { type: 'revoke', key }, z.null())
@@ -454,25 +460,42 @@ export class NativeFileEngine {
     return this.#send(connection, command, schema)
   }
 
-  async #send<T>(connection: FileEngineConnection, command: object, schema: ZodType<T>, releaseOwner = false): Promise<T> {
+  async #awaitResponse(connection: FileEngineConnection, response: Promise<unknown>, signal: AbortSignal) {
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    const subscription = addAbortListener(signal, () => {
+      timeout = setTimeout(() => this.#fail(connection), terminationTimeout)
+    })
+    try {
+      return await response
+    }
+    finally {
+      subscription[Symbol.dispose]()
+      clearTimeout(timeout)
+    }
+  }
+
+  async #send<T>(connection: FileEngineConnection, command: object, schema: ZodType<T>, { control, signal }: { control?: boolean, signal?: AbortSignal } = {}): Promise<T> {
     if (connection.failed)
       throw new FileEngineError('FILE_ENGINE_INTERRUPTED')
     await connection.ready.promise
+    if (!control)
+      signal?.throwIfAborted()
     if (connection.failed)
       throw new FileEngineError('FILE_ENGINE_INTERRUPTED')
-    if (connection.pending.size >= 128 && !releaseOwner)
+    if (connection.pending.size >= 128 && !control)
       throw new FileEngineError('FILE_ENGINE_BUSY')
     const id = ++this.#sequence
     const frame = `${JSON.stringify({ id, command })}\n`
     if (Buffer.byteLength(frame) > 128 * 1024 * 1024)
       throw new FileEngineError('FILE_INVALID_REQUEST')
-    const value = await new Promise<unknown>((resolve, reject) => {
+    const response = new Promise<unknown>((resolve, reject) => {
       connection.pending.set(id, { resolve, reject })
       try {
         connection.child.stdin.write(frame, error => error && this.#fail(connection))
       }
       catch { this.#fail(connection) }
     })
+    const value = await (signal ? this.#awaitResponse(connection, response, signal) : response)
     try {
       return schema.parse(value)
     }

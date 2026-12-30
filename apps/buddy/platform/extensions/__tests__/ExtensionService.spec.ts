@@ -336,6 +336,30 @@ it('routes only declared programs from a bound launcher and aborts them when its
   await expect(pending).rejects.toThrow('EXTENSION_VIEW_EXPIRED')
 })
 
+it('derives remote access for workspace reads and only explicitly authorized commands from the active manifest', async () => {
+  const viewType = 'tests.reader.tools'
+  const { service } = await fixture({
+    workspaceProgram: async ({ operation, remoteAllowed }) => {
+      if (operation.kind !== 'run')
+        return { text: remoteAllowed ? 'remote' : 'local' }
+      return { code: 0, stdout: remoteAllowed ? 'remote' : 'local', stderr: '', binary: false, truncated: false }
+    },
+  }, manifest({
+    apiVersion: 5,
+    permissions: { programs: ['git', 'rg'], remotePrograms: ['git'] },
+    contributes: {
+      views: [{ id: viewType, entry: 'view.js', resource: 'none', title: 'Tools' }],
+      launchers: [{ id: 'tests.reader.show', view: viewType, target: 'files.sidebar', title: 'Show' }],
+    },
+  }))
+  const view = await service.openView({ extensionId: 'tests.reader', viewType, viewId: randomUUID(), directory: { ...target, path: '' }, resource: null, state: {}, stateVersion: 1 })
+  const run = (params: JsonValue) => service.viewRequest(view.id, view.generation, view.token, 'workspace.execute', params)
+  await expect(run({ kind: 'readText', path: 'file.txt' })).resolves.toEqual({ text: 'remote' })
+  await expect(run({ kind: 'run', program: 'git', args: [] })).resolves.toMatchObject({ stdout: 'remote' })
+  await expect(run({ kind: 'run', program: 'rg', args: [] })).resolves.toMatchObject({ stdout: 'local' })
+  await expect(run({ kind: 'run', program: 'rg', args: [], remoteAllowed: true })).rejects.toThrow('EXTENSION_INVALID_ARGUMENT')
+})
+
 it('binds every view to its token and resource, and acknowledges only persisted state', async () => {
   let failSave = false
   const { service, hosts, events } = await fixture({ workbench: async (event) => {

@@ -1,8 +1,8 @@
 import type { ExtensionViewNotification } from '@buddy-shared/extensions/extensionEvents'
-import type { TextComparison, WorkspacePreview } from '@buddy-shared/extensions/extensionWorkspace'
+import type { WorkspacePreview } from '@buddy-shared/extensions/extensionWorkspace'
 import type { ExtensionContext } from '../extensionContext'
 import type { ExtensionSurface } from './useExtensionViews'
-import { workspaceComparisonSchema, workspaceConfirmationSchema, workspaceDiffReplySchema, workspaceFileSchema, workspacePreviewSchema } from '@buddy-shared/extensions/extensionWorkspace'
+import { workspaceComparisonSchema, workspaceConfirmationSchema, workspaceFileSchema, workspacePreviewSchema } from '@buddy-shared/extensions/extensionWorkspace'
 import { workspaceProgramOperationSchema } from '@buddy-shared/spaces/workspaceProgram'
 
 export interface ExtensionPreview extends WorkspacePreview {
@@ -16,7 +16,6 @@ export function createExtensionWorkspace(context: ExtensionContext, surface: Ext
   const port = () => context.data?.workspace?.(input)
   const installed = () => context.state.installed.value.find(item => item.manifest.id === input.extensionId && item.enabled && item.compatible && item.generation === session.generation && !['failed', 'blocked'].includes(item.state))
   const current = () => !lifetime.signal.aborted && surface.session === session && surface.visible && surface.eligible && surface.active && !surface.error
-  let reply: { id: string, finish: (value: TextComparison) => void } | undefined
   let prompt: AbortController | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   const binding = input.directory && installed()?.manifest.permissions.programs?.length ? port() : undefined
@@ -32,29 +31,9 @@ export function createExtensionWorkspace(context: ExtensionContext, surface: Ext
     }, 240)
   })
 
-  function read(key: string, path: string) {
-    if (!current() || !port())
-      return Promise.resolve('unavailable' as const)
-    reply?.finish('unavailable')
-    return new Promise<TextComparison>((resolve) => {
-      const id = crypto.randomUUID()
-      const timeout = setTimeout(finish, 30000, 'unavailable')
-      function finish(result: TextComparison) {
-        if (reply?.id !== id)
-          return
-        clearTimeout(timeout)
-        reply = undefined
-        resolve(result)
-      }
-      reply = { id, finish }
-      publish({ type: 'workspace:diff:requested', data: { id, key, path } })
-    })
-  }
-
   function reset() {
     clearTimeout(timer)
     prompt?.abort()
-    reply?.finish('unavailable')
     surface.preview?.close()
   }
 
@@ -85,9 +64,12 @@ export function createExtensionWorkspace(context: ExtensionContext, surface: Ext
       throw new Error('EXTENSION_METHOD_DENIED')
     switch (method) {
       case 'workspace.execute': {
-        if (!scope.local)
+        const remote = plugin.manifest.permissions.remotePrograms
+        if (!scope.local && !remote?.length)
           throw new Error('EXTENSION_LOCAL_WORKSPACE_REQUIRED')
         const operation = workspaceProgramOperationSchema.parse(params)
+        if (!scope.local && operation.kind === 'run' && !remote?.includes(operation.program))
+          throw new Error('EXTENSION_LOCAL_WORKSPACE_REQUIRED')
         if (operation.kind === 'run' && operation.write?.length && scope.dirty(operation.write))
           return 'unsaved'
         const result = await context.state.api.viewRequest(session.id, session.generation, session.token, method, operation)
@@ -109,17 +91,9 @@ export function createExtensionWorkspace(context: ExtensionContext, surface: Ext
       case 'workspace.openFile':
         focused()
         return scope.openFile(workspaceFileSchema.parse(params).path)
-      case 'workspace.openDiff': {
+      case 'workspace.openDiff':
         focused()
-        const item = workspaceComparisonSchema.parse(params)
-        return scope.openDiff(item, () => read(item.key, item.path))
-      }
-      case 'workspace.diffReply': {
-        const { id, result } = workspaceDiffReplySchema.parse(params)
-        if (reply?.id === id)
-          reply.finish(result)
-        return null
-      }
+        return scope.openDiff(workspaceComparisonSchema.parse(params))
       default: throw new Error('EXTENSION_METHOD_DENIED')
     }
   }

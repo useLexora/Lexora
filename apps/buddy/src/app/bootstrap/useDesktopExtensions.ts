@@ -145,7 +145,6 @@ export function useDesktopExtensions(options: {
       api: api.localChat,
       copies: workbench.copies,
       language: () => language.value,
-      gitExecutable: () => settings.config.value?.desktop.gitExecutable,
       resources,
       controller,
       pool: workbench.pool,

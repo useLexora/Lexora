@@ -5,7 +5,7 @@ export default {
   'connectionRuntime.prompt.files': 'Set up the runtime in {name}, then load the files automatically.',
   'connectionRuntime.prompt.terminal': 'Set up the runtime in {name}, then open the terminal automatically.',
   'connectionRuntime.prompt.search': 'This runtime does not support folder search. Update it to continue searching.',
-  'connectionRuntime.prompt.repository': 'This runtime does not support Git operations. Update it to view the repository.',
+  'connectionRuntime.prompt.programs': 'This runtime cannot run extension programs in this workspace. Update it to continue using the extension.',
   'connectionRuntime.prompt.feature': 'This feature will open when the runtime is ready in {name}.',
   'connectionRuntime.prompt.optional': 'You can keep using v{version} or update to v{recommended}.',
   'connectionRuntime.feature.install': 'Install and continue',

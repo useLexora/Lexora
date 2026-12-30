@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -21,15 +20,37 @@ async function createSpace(app, page, directory, name = '文件树验收', addit
   await submitLocalSpace(page, name, directory, additional)
 }
 
+async function createRemoteFixture(buddy, label, transport) {
+  const instance = await buddy.createInstance(label)
+  const folder = path.join(instance.home, 'project')
+  await fs.mkdir(folder)
+  await fs.writeFile(path.join(folder, 'hello.txt'), 'example')
+  const { app, page } = await instance.launch({ storageAuthority: 'sqlite' })
+  await createSpace(app, page, folder, '测试工作区')
+  const space = await page.evaluate(async () => (await window.lexoraDesktop.localChat.spaces.list()).find(item => item.name === '测试工作区'))
+  const user = { user: 'demo', uid: 1000, home: '/home/demo' }
+  if (transport === 'SSH')
+    space.ssh = { ...user, alias: 'dev-server', identity: 'a'.repeat(64) }
+  else
+    space.wsl = { ...user, distributionId: '38c26eef-e21e-485a-8129-6bbce06f6377', distributionName: 'archlinux' }
+  return { app, page, space }
+}
+
+async function openRemoteContext(page, terminal = false) {
+  await page.reload()
+  await expect(page.getByText('测试工作区', { exact: true }).first()).toBeVisible()
+  const toggle = page.getByTestId('context-panel-toggle')
+  if (await toggle.getAttribute('aria-expanded') === 'false')
+    await toggle.click()
+  if (terminal)
+    await add(page, '终端')
+  else
+    await page.getByTestId('task-context-open-files').click()
+}
+
 for (const terminal of [false, true]) {
   test(`workspace runtime recovery resumes ${terminal ? 'the SSH terminal' : 'WSL files'} after a download failure`, async ({ buddy }, testInfo) => {
-    const instance = await buddy.createInstance(terminal ? 'runtime-terminal' : 'runtime-files')
-    const folder = path.join(instance.home, 'project')
-    await fs.mkdir(folder)
-    await fs.writeFile(path.join(folder, 'hello.txt'), 'example')
-    const { app, page } = await instance.launch({ storageAuthority: 'sqlite' })
-    await createSpace(app, page, folder, '测试工作区')
-    const space = await page.evaluate(async () => (await window.lexoraDesktop.localChat.spaces.list()).find(item => item.name === '测试工作区'))
+    const { app, page, space } = await createRemoteFixture(buddy, terminal ? 'runtime-terminal' : 'runtime-files', terminal ? 'SSH' : 'WSL')
     if (!terminal) {
       const denied = await page.evaluate(space => window.lexoraDesktop.app.workspaceRuntime.access({
         spaceId: space.id,
@@ -40,11 +61,6 @@ for (const terminal of [false, true]) {
       expect(denied).toEqual({ status: 'failed', reason: 'directory' })
     }
     await app.evaluate(({ ipcMain }, { space, terminal }) => {
-      const user = { user: 'demo', uid: 1000, home: '/home/demo' }
-      if (terminal)
-        space.ssh = { ...user, alias: 'dev-server', identity: 'a'.repeat(64) }
-      else
-        space.wsl = { ...user, distributionId: '38c26eef-e21e-485a-8129-6bbce06f6377', distributionName: 'archlinux' }
       let downloaded = false
       let attempted = false
       for (const [channel, handler] of Object.entries({
@@ -73,15 +89,7 @@ for (const terminal of [false, true]) {
         ipcMain.handle(channel, handler)
       }
     }, { space, terminal })
-    await page.reload()
-    await expect(page.getByText('测试工作区', { exact: true }).first()).toBeVisible()
-    const toggle = page.getByTestId('context-panel-toggle')
-    if (await toggle.getAttribute('aria-expanded') === 'false')
-      await toggle.click()
-    if (terminal)
-      await add(page, '终端')
-    else
-      await page.getByTestId('task-context-open-files').click()
+    await openRemoteContext(page, terminal)
     const prompt = page.getByTestId('workspace-runtime-prompt')
     await expect(prompt).toContainText(terminal ? 'dev-server' : 'archlinux')
     await page.getByTestId('task-context-panel').screenshot({ animations: 'disabled', path: testInfo.outputPath('runtime-prompt.png') })
@@ -109,6 +117,7 @@ for (const terminal of [false, true]) {
     }
     else {
       await expect(page.getByTestId('context-file-tree').locator('[data-path="hello.txt"]')).toBeVisible()
+      await expectRemoteProgramsDenied(app, page, testInfo)
     }
   })
 }
@@ -692,58 +701,52 @@ test('file explorer preserves edits and undo through rename, rejects copy confli
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
-function renderChanges(context, root) {
-  context.data.observe({ source: 'repository.changes', scope: 'bound' }, ({ value }) => {
-    root.replaceChildren()
-    if (!value)
+function renderSnapshot(context, root) {
+  const path = 'model.ts'
+  const compare = document.createElement('button')
+  const open = document.createElement('button')
+  const status = document.createElement('output')
+  compare.textContent = 'Compare'
+  compare.onclick = async () => {
+    const results = await Promise.allSettled([
+      context.workspace.stat([path]),
+      context.workspace.readText(path),
+      context.workspace.run('node', ['-e', 'process.stdout.write(require("node:fs").readFileSync("baseline.ts"))']),
+    ])
+    if (results.some(item => item.status === 'rejected')) {
+      status.textContent = results.map(item => item.reason?.message ?? 'allowed').join(' ')
       return
-    for (const path of ['README.md', ...value.changes.map(item => item.path)]) {
-      const button = document.createElement('button')
-      button.textContent = path
-      button.onclick = async () => {
-        button.dataset.opened = String(await context.data.openChange(path))
-      }
-      root.append(button)
     }
-  })
+    const [[file], { text: after }, { code, stdout: before }] = results.map(item => item.value)
+    if (file.kind !== 'file' || code !== 0)
+      throw new Error(`Unexpected file or program result: ${file.kind}, ${code}`)
+    await context.workspace.openDiff({ path, key: 'baseline', label: 'Snapshot', result: { before, after } })
+  }
+  open.textContent = 'Open original'
+  open.onclick = () => context.workspace.openFile(path)
+  root.append(compare, open, status)
 }
 
-async function renderHistory(context, root) {
-  const { value, status } = await context.data.read({ source: 'repository.history', scope: 'bound' })
-  root.textContent = value ? value.commits.map(commit => commit.summary).join(', ') : `History: ${status}`
-}
-
-async function writeRepositoryPlugin(file) {
+async function openSnapshotSidebar(app, page, testInfo, { remote = false } = {}) {
   const { strToU8, zipSync } = createRequire(new URL('../../../apps/buddy/package.json', import.meta.url))('fflate/node')
+  const packagePath = testInfo.outputPath('snapshot.lexora-extension')
   const manifest = {
     schemaVersion: 1,
-    id: 'tests.repository',
-    name: 'Repository',
+    id: 'tests.snapshot',
+    name: 'Snapshot',
     version: '1.0.0',
-    apiVersion: 4,
+    apiVersion: 5,
     engines: { lexora: '*' },
-    permissions: { data: ['repository.changes', 'repository.history'] },
+    permissions: { programs: ['node'], remotePrograms: remote ? ['node'] : undefined },
     contributes: {
-      views: [
-        { id: 'tests.repository.status', title: 'Status', entry: 'status.js', resource: 'none' },
-        { id: 'tests.repository.history', title: 'History', entry: 'history.js', resource: 'none' },
-      ],
-      launchers: [
-        { id: 'tests.repository.changes', title: 'Changes', view: 'tests.repository.status', target: 'files.sidebar' },
-        { id: 'tests.repository.graph', title: 'Graph', view: 'tests.repository.history', target: 'resource.header' },
-      ],
+      views: [{ id: 'tests.snapshot.view', title: 'Snapshot', entry: 'view.js', resource: 'none' }],
+      launchers: [{ id: 'tests.snapshot.compare', title: 'Compare', view: 'tests.snapshot.view', target: 'files.sidebar' }],
     },
   }
-  await fs.writeFile(file, zipSync({
+  await fs.writeFile(packagePath, zipSync({
     'extension.json': strToU8(JSON.stringify(manifest)),
-    'status.js': strToU8(`export const render = ${renderChanges.toString()}`),
-    'history.js': strToU8(`export const render = ${renderHistory.toString()}`),
+    'view.js': strToU8(`export const render = ${renderSnapshot.toString()}`),
   }))
-}
-
-async function installRepositoryPlugin(app, page, testInfo) {
-  const packagePath = testInfo.outputPath('repository.lexora-extension')
-  await writeRepositoryPlugin(packagePath)
   await app.evaluate(({ dialog }, file) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] })
   }, packagePath)
@@ -752,141 +755,190 @@ async function installRepositoryPlugin(app, page, testInfo) {
   await sidebar.getByRole('button', { name: '插件', exact: true }).click()
   await page.getByTestId('extension-install-options').click()
   await page.getByTestId('extension-install').click()
-  await page.getByTestId('extension-confirm-install').click()
-  await expect(page.getByTestId('extension-install-review')).toBeHidden()
+  const review = page.getByTestId('extension-install-review')
+  await expect(review.locator('[data-permission="programs"] [data-operation="node"]')).toBeVisible()
+  await expect(review.locator('[data-permission="remotePrograms"] [data-operation="node"]')).toBeVisible({ visible: remote })
+  await review.getByTestId('extension-confirm-install').click()
+  await expect(review).toBeHidden()
   await sidebar.getByRole('button', { name: '任务', exact: true }).click()
+  const maximize = page.getByTestId('context-panel-maximize')
+  if (await maximize.getAttribute('aria-pressed') === 'false')
+    await maximize.click()
+  const entry = page.locator('[data-file-sidebar="tests.snapshot.compare"]')
+  await entry.click()
+  const iframe = page.locator('iframe[data-extension-view]:visible')
+  const frame = iframe.contentFrame()
+  return { entry, iframe, frame, compare: frame.getByRole('button', { name: 'Compare' }) }
 }
 
-for (const feature of ['search', 'repository']) {
-  test(`workspace runtime keeps files usable and resumes ${feature} after an explicit feature update`, async ({ buddy }, testInfo) => {
-    const instance = await buddy.createInstance(`runtime-${feature}`)
-    const folder = path.join(instance.home, 'project')
-    await fs.mkdir(folder)
-    await fs.writeFile(path.join(folder, 'hello.txt'), 'example')
-    if (feature === 'repository') {
-      const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgSign=false', ...args], { cwd: folder })
-      git('init', '--quiet', '--initial-branch=main', '--template=')
-      git('add', 'hello.txt')
-      git('commit', '--quiet', '-m', 'Initial workspace')
-    }
-    const { app, page } = await instance.launch({ storageAuthority: 'sqlite' })
-    await createSpace(app, page, folder, '兼容工作区')
-    const space = await page.evaluate(async () => (await window.lexoraDesktop.localChat.spaces.list()).find(item => item.name === '兼容工作区'))
-    await app.evaluate(({ ipcMain }, { space, feature }) => {
-      space.ssh = { user: 'demo', uid: 1000, home: '/home/demo', alias: 'dev-server', identity: 'a'.repeat(64) }
+async function expectRemoteProgramsDenied(app, page, testInfo) {
+  const { frame, compare } = await openSnapshotSidebar(app, page, testInfo)
+  await compare.press('Enter')
+  await expect(frame.locator('output')).toHaveText(Array.from({ length: 3 }).fill('EXTENSION_LOCAL_WORKSPACE_REQUIRED').join(' '))
+  await expect(page.getByTestId('workspace-runtime-prompt')).toHaveCount(0)
+}
+
+for (const transport of ['WSL', 'SSH']) {
+  test(`workspace runtime gates an authorized ${transport} program sidebar and resumes the bound comparison`, async ({ buddy }, testInfo) => {
+    const { app, page, space } = await createRemoteFixture(buddy, `runtime-programs-${transport}`, transport)
+    await app.evaluate(({ ipcMain }, space) => {
       const target = 'linux-x64'
-      const optionalUpdate = { version: '1.2.1', recommended: '1.2.3', target }
-      let installed = feature === 'repository'
+      const channel = 'lexora:extensions:request'
+      const original = ipcMain._invokeHandlers.get(channel)
+      const remote = space.ssh ? 'SSH' : 'WSL'
+      const text = `export const ${remote}Model = true\n`
+      const requests = []
+      globalThis.programRequests = requests
       let downloaded = false
-      let upgraded = false
-      globalThis.runtimeRequests = []
-      for (const [channel, handler] of Object.entries({
+      let ready = false
+      let session
+      for (const [name, handler] of Object.entries({
         'lexora:buddy:spaces:list': () => [space],
         'lexora:app:workspace-runtime:access': (_, input) => {
           if (input.spaceId !== space.id || input.directoryId !== space.primaryDirectory.id || input.revision !== space.primaryDirectory.revision)
             return { status: 'failed', reason: 'directory' }
-          globalThis.runtimeRequests.push([input.feature ?? 'base', input.install ?? 'check'])
-          if (!installed) {
-            if (input.install !== target)
-              return { status: 'install', target, cached: true }
-            installed = true
-          }
-          if (input.feature === feature && input.install === target && downloaded)
-            upgraded = true
-          if (upgraded)
+          if (!input.feature)
             return { status: 'ready' }
-          return input.feature ? { status: 'update', target, feature } : { status: 'ready', optionalUpdate }
+          requests.push([input.feature, input.install ?? 'check'])
+          if (input.feature === 'programs' && input.install === target && downloaded)
+            ready = true
+          return ready ? { status: 'ready' } : { status: 'update', target, feature: input.feature }
         },
         'lexora:app:workspace-runtime:manage': (_, action) => {
-          globalThis.runtimeRequests.push([action.type, action.target])
-          if (feature === 'search' && globalThis.runtimeRequests.filter(([type]) => type === 'download').length === 1)
-            return { status: 'failed', reason: 'download' }
+          requests.push([action.type, action.target])
           downloaded = action.type === 'download' && action.target === target
           return downloaded ? { status: 'done' } : { status: 'failed', reason: 'cache' }
         },
+        [channel]: async (event, request) => {
+          if (request.action === 'openView' && request.view.extensionId === 'tests.snapshot') {
+            session = await original(event, request)
+            globalThis.programDirectory = request.view.directory
+            return session
+          }
+          if (request.action !== 'viewRequest' || request.method !== 'workspace.execute')
+            return original(event, request)
+          if (!ready || !session || request.viewId !== session.id || request.token !== session.token || request.generation !== session.generation)
+            throw new Error('Unexpected workspace program session')
+          const op = request.params
+          if (op.kind === 'stat' && op.paths.length === 1 && op.paths[0] === 'model.ts')
+            return [{ kind: 'file', size: text.length, modified: '1', executable: false }]
+          if (op.kind === 'readText' && op.path === 'model.ts')
+            return { text }
+          if (op.kind === 'run' && op.program === 'node')
+            return { code: 0, stdout: `export const ${remote}Baseline = true\n`, stderr: '', binary: false, truncated: false }
+          throw new Error('Unexpected workspace program operation')
+        },
       })) {
-        ipcMain.removeHandler(channel)
-        ipcMain.handle(channel, handler)
+        ipcMain.removeHandler(name)
+        ipcMain.handle(name, handler)
       }
-    }, { space, feature })
-    await page.reload()
-    await expect(page.getByText('兼容工作区', { exact: true }).first()).toBeVisible()
-    const toggle = page.getByTestId('context-panel-toggle')
-    if (await toggle.getAttribute('aria-expanded') === 'false')
-      await toggle.click()
-    await page.getByTestId('task-context-open-files').click()
-    const panel = page.getByTestId('task-context-panel')
-    const prompt = panel.getByTestId('workspace-runtime-prompt')
-    const file = panel.getByTestId('context-file-tree').locator('[data-path="hello.txt"]')
-    const requests = () => app.evaluate(() => globalThis.runtimeRequests)
-    if (feature === 'search')
-      await prompt.getByRole('button', { name: '安装并加载文件' }).click()
-    await expect(file).toBeVisible()
-    await expect(prompt).toHaveCount(0)
-    await panel.locator('[data-file-sidebar="runtime"]').click()
-    await expect(prompt).toContainText('当前版本 v1.2.1 可以继续使用，也可更新至 v1.2.3')
-    await prompt.getByRole('button', { name: '返回文件' }).click()
-    await expect(file).toBeVisible()
-    expect(await requests()).toEqual(feature === 'search' ? [['base', 'check'], ['base', 'linux-x64']] : [['base', 'check']])
-    if (feature === 'repository')
-      await installRepositoryPlugin(app, page, testInfo)
-    const entry = panel.locator(`[data-file-sidebar="${feature === 'search' ? 'search' : 'tests.repository.changes'}"]`)
-    await entry.click()
-    await expect(prompt).toContainText(feature === 'search' ? '不支持目录搜索' : '不支持 Git 仓库操作')
-    await expect(panel.locator('.directory-search')).toHaveCount(0)
-    await expect(page.locator('iframe[data-extension-view]')).toHaveCount(0)
-    expect((await requests()).at(-1)).toEqual([feature, 'check'])
-    await panel.screenshot({ animations: 'disabled', path: testInfo.outputPath(`runtime-${feature}.png`) })
-    if (feature === 'search') {
-      await prompt.getByRole('button', { name: '更新并继续' }).click()
-      await expect(prompt.getByRole('alert')).toContainText('下载运行包失败')
-    }
-    await prompt.getByRole('button', { name: '返回文件' }).click()
-    await expect(file).toBeVisible()
-    if (feature === 'search')
-      await entry.click()
-    else
-      await page.locator('[data-header-launcher="tests.repository.graph"]').click()
-    await expect(prompt.getByRole('button', { name: '更新并继续' })).toBeVisible()
-    await expect(page.locator('iframe[data-extension-view]')).toHaveCount(0)
+    }, space)
+    await openRemoteContext(page)
+    await expect(page.getByTestId('context-file-tree').locator('[data-path="hello.txt"]')).toBeVisible()
+    const { compare, iframe } = await openSnapshotSidebar(app, page, testInfo, { remote: true })
+    const prompt = page.getByTestId('workspace-runtime-prompt')
+    await expect(prompt).toContainText('当前运行时不支持在此工作区运行插件程序')
+    await expect(prompt).toContainText(transport)
+    await expect(iframe).toHaveCount(0)
+    expect(await app.evaluate(() => globalThis.programRequests)).toEqual([['programs', 'check']])
     await prompt.getByRole('button', { name: '更新并继续' }).click()
     await expect(prompt).toHaveCount(0)
-    expect((await requests()).slice(-3)).toEqual([[feature, 'check'], ['download', 'linux-x64'], [feature, 'linux-x64']])
-    if (feature === 'search') {
-      const query = panel.getByPlaceholder('搜索文件内容')
-      await expect(query).toBeFocused()
-      await query.fill('example')
-      await expect(panel.locator('[data-result-path="hello.txt"]').first()).toBeVisible()
-      await expect(panel.locator('[data-file-sidebar="runtime"]')).toHaveCount(0)
-    }
-    else {
-      await expect(page.frameLocator('iframe[data-extension-view]:visible').locator('body')).toContainText('Initial workspace')
-    }
+    await compare.click()
+    const diff = page.locator('[data-comparison="extension"]')
+    await expect(diff).toContainText(`${transport}Baseline`)
+    await expect(diff).toContainText(`${transport}Model`)
+    expect(await app.evaluate(() => globalThis.programDirectory)).toEqual({
+      spaceId: space.id,
+      directoryId: space.primaryDirectory.id,
+      revision: space.primaryDirectory.revision,
+      path: '',
+    })
+    expect(await app.evaluate(() => globalThis.programRequests)).toEqual([['programs', 'check'], ['download', 'linux-x64'], ['programs', 'linux-x64']])
   })
 }
 
-test('chat opens bound files in one directory, and an installed extension can only open listed changes', async ({ buddy }, testInfo) => {
+test('workspace runtime keeps files usable and resumes search after an explicit feature update', async ({ buddy }, testInfo) => {
+  const { app, page, space } = await createRemoteFixture(buddy, 'runtime-search', 'SSH')
+  await app.evaluate(({ ipcMain }, space) => {
+    const target = 'linux-x64'
+    const optionalUpdate = { version: '1.2.1', recommended: '1.2.3', target }
+    let installed = false
+    let downloaded = false
+    let upgraded = false
+    globalThis.runtimeRequests = []
+    for (const [channel, handler] of Object.entries({
+      'lexora:buddy:spaces:list': () => [space],
+      'lexora:app:workspace-runtime:access': (_, input) => {
+        if (input.spaceId !== space.id || input.directoryId !== space.primaryDirectory.id || input.revision !== space.primaryDirectory.revision)
+          return { status: 'failed', reason: 'directory' }
+        globalThis.runtimeRequests.push([input.feature ?? 'base', input.install ?? 'check'])
+        if (!installed) {
+          if (input.install !== target)
+            return { status: 'install', target, cached: true }
+          installed = true
+        }
+        if (input.feature === 'search' && input.install === target && downloaded)
+          upgraded = true
+        if (upgraded)
+          return { status: 'ready' }
+        return input.feature ? { status: 'update', target, feature: input.feature } : { status: 'ready', optionalUpdate }
+      },
+      'lexora:app:workspace-runtime:manage': (_, action) => {
+        globalThis.runtimeRequests.push([action.type, action.target])
+        if (globalThis.runtimeRequests.filter(([type]) => type === 'download').length === 1)
+          return { status: 'failed', reason: 'download' }
+        downloaded = action.type === 'download' && action.target === target
+        return downloaded ? { status: 'done' } : { status: 'failed', reason: 'cache' }
+      },
+    })) {
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, handler)
+    }
+  }, space)
+  await openRemoteContext(page)
+  const panel = page.getByTestId('task-context-panel')
+  const prompt = panel.getByTestId('workspace-runtime-prompt')
+  const file = panel.getByTestId('context-file-tree').locator('[data-path="hello.txt"]')
+  const requests = () => app.evaluate(() => globalThis.runtimeRequests)
+  await prompt.getByRole('button', { name: '安装并加载文件' }).click()
+  await expect(file).toBeVisible()
+  await expect(prompt).toHaveCount(0)
+  await panel.locator('[data-file-sidebar="runtime"]').click()
+  await expect(prompt).toContainText('当前版本 v1.2.1 可以继续使用，也可更新至 v1.2.3')
+  await prompt.getByRole('button', { name: '返回文件' }).click()
+  await expect(file).toBeVisible()
+  await expectRemoteProgramsDenied(app, page, testInfo)
+  expect(await requests()).toEqual([['base', 'check'], ['base', 'linux-x64']])
+  const entry = panel.locator('[data-file-sidebar="search"]')
+  await entry.click()
+  await expect(prompt).toContainText('不支持目录搜索')
+  await expect(panel.locator('.directory-search')).toHaveCount(0)
+  expect((await requests()).at(-1)).toEqual(['search', 'check'])
+  await panel.screenshot({ animations: 'disabled', path: testInfo.outputPath('runtime-search.png') })
+  await prompt.getByRole('button', { name: '更新并继续' }).click()
+  await expect(prompt.getByRole('alert')).toContainText('下载运行包失败')
+  await prompt.getByRole('button', { name: '返回文件' }).click()
+  await expect(file).toBeVisible()
+  await entry.click()
+  await prompt.getByRole('button', { name: '更新并继续' }).click()
+  await expect(prompt).toHaveCount(0)
+  expect((await requests()).slice(-3)).toEqual([['search', 'check'], ['download', 'linux-x64'], ['search', 'linux-x64']])
+  const query = panel.getByPlaceholder('搜索文件内容')
+  await expect(query).toBeFocused()
+  await query.fill('example')
+  await expect(panel.locator('[data-result-path="hello.txt"]').first()).toBeVisible()
+  await expect(panel.locator('[data-file-sidebar="runtime"]')).toHaveCount(0)
+})
+
+test('chat opens bound files together and a program sidebar refreshes comparisons only on request', async ({ buddy }, testInfo) => {
   await withArtifactPreview(buddy, {
-    label: 'git-workbench',
+    label: 'workspace-snapshot',
     markdown: '[Settings](settings.ts#L3)\n\n[Model](model.ts)\n\nSee [Notes](README.md) for details.',
     async prepare(directory) {
-      const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgSign=false', ...args], { cwd: directory })
       await fs.writeFile(path.join(directory, 'README.md'), '# Notes\n')
       await fs.writeFile(path.join(directory, 'settings.ts'), 'export const wrap = true\n\nexport const preview = false\n')
-      git('init', '--quiet', '--initial-branch=main', '--template=')
-      git('add', 'README.md', 'settings.ts')
-      git('commit', '--quiet', '-m', 'Start workspace')
-      git('switch', '--quiet', '-c', 'model')
-      await fs.writeFile(path.join(directory, 'model.ts'), 'export const version = 1\n')
-      git('add', 'model.ts')
-      git('commit', '--quiet', '-m', 'Add model')
-      git('switch', '--quiet', 'main')
-      git('merge', '--no-ff', '--quiet', 'model', '-m', 'Merge model')
-      await fs.appendFile(path.join(directory, 'model.ts'), 'export const editable = true\n')
-      await fs.mkdir(path.join(directory, 'src', 'models'), { recursive: true })
-      await fs.writeFile(path.join(directory, 'src', 'models', 'user.ts'), 'export const id = 1\n')
-      git('add', 'src')
-      await fs.writeFile(path.join(directory, 'src', 'models', 'account.ts'), 'export const name = "account"\n')
+      await fs.writeFile(path.join(directory, 'baseline.ts'), 'export const baseModel = true\n')
+      await fs.writeFile(path.join(directory, 'model.ts'), 'export const initialModel = true\n')
       return ['README.md']
     },
   }, async ({ app, page, directory }) => {
@@ -903,41 +955,49 @@ test('chat opens bound files in one directory, and an installed extension can on
     await expect(tabs.first().getByRole('tab')).toHaveAttribute('aria-selected', 'true')
     await page.getByTestId('task-context-panel').screenshot({ path: testInfo.outputPath('chat-files.png') })
     await expect(tabs).toHaveCount(3)
-    await page.getByTestId('context-panel-maximize').click()
-    const index = path.join(directory, '.git', 'index')
-    const before = await fs.readFile(index)
-    const changes = page.locator('[data-file-sidebar="tests.repository.changes"]')
-    const graphAction = page.locator('[data-header-launcher="tests.repository.graph"]')
-    await expect(changes).toHaveCount(0)
-    await expect(graphAction).toHaveCount(0)
-    await installRepositoryPlugin(app, page, testInfo)
-    if (await page.getByTestId('context-panel-maximize').getAttribute('aria-pressed') === 'false')
-      await page.getByTestId('context-panel-maximize').click()
-    await changes.click()
-    const frame = page.frameLocator('iframe[data-extension-view]:visible')
-    const unchanged = frame.getByRole('button', { name: 'README.md', exact: true })
-    await unchanged.click()
-    await expect(unchanged).toHaveAttribute('data-opened', 'false')
-    await expect(tabs.first().getByRole('tab')).toHaveAttribute('aria-selected', 'true')
-    await fs.writeFile(path.join(directory, 'fresh.ts'), 'export const fresh = 1')
-    await expect(frame.getByRole('button', { name: 'fresh.ts', exact: true })).toBeVisible()
-    await frame.getByRole('button', { name: 'model.ts', exact: true }).click()
-    await expect(page.locator('[data-file-tab="model.ts"] [role=tab]')).toHaveAttribute('aria-selected', 'true')
-    await graphAction.click()
-    const graph = frame.getByText('Merge model', { exact: false })
-    await expect(graph).toBeVisible()
-    expect(await fs.readFile(index)).toEqual(before)
-    await page.evaluate(() => window.lexoraDesktop.extensions.enable('tests.repository', false))
-    await expect(graphAction).toHaveCount(0)
-    await expect(graph).toHaveCount(0)
-    await expect(page.locator('.file-workbench')).toBeVisible()
-    await expect(changes).toHaveCount(0)
-    await page.evaluate(() => window.lexoraDesktop.extensions.enable('tests.repository', true))
-    await expect(changes).toBeVisible()
-    await expect(graphAction).toBeVisible()
-    await page.evaluate(() => window.lexoraDesktop.extensions.uninstall('tests.repository'))
-    await expect(graphAction).toHaveCount(0)
-    await expect(changes).toHaveCount(0)
+    const { entry, iframe, frame, compare } = await openSnapshotSidebar(app, page, testInfo)
+    const snapshot = page.getByRole('tab', { name: 'model.ts (Snapshot)', exact: true })
+    const diff = page.locator('[data-comparison="extension"]')
+    const editor = page.getByTestId('workbench-text-editor').filter({ visible: true }).locator('.view-lines')
+    await compare.click()
+    await expect(snapshot).toHaveAttribute('aria-selected', 'true')
+    await expect(tabs).toHaveCount(4)
+    await expect(diff).toContainText('baseModel')
+    await expect(diff).toContainText('initialModel')
+    await entry.click()
+    await expect(entry).toHaveAttribute('aria-pressed', 'false')
+    await expect(iframe).toBeHidden()
+    await expect(diff).toContainText('initialModel')
+    await fs.writeFile(path.join(directory, 'model.ts'), 'export const updatedModel = true\n')
+    await page.getByRole('tab', { name: 'model.ts', exact: true }).click()
+    await expect(editor).toContainText('updatedModel')
+    await snapshot.click()
+    await expect(diff).toContainText('initialModel')
+    await expect(diff).not.toContainText('updatedModel')
+    await entry.click()
+    await compare.click()
+    await expect(diff).toContainText('updatedModel')
+    await expect(diff).not.toContainText('initialModel')
+    await expect(snapshot).toHaveAttribute('aria-selected', 'true')
+    await expect(tabs).toHaveCount(4)
+    await frame.getByRole('button', { name: 'Open original' }).click()
+    const resources = page.locator('.desktop-task-context-panel__tab-select')
+    await expect(resources).toHaveCount(2)
+    await expect(resources.last()).toContainText('model.ts')
+    await expect(resources.last()).toHaveAttribute('aria-selected', 'true')
+    await expect(editor).toContainText('updatedModel')
+    await resources.first().click()
+    await expect(diff).toContainText('updatedModel')
+    await page.evaluate(() => window.lexoraDesktop.extensions.enable('tests.snapshot', false))
+    await expect(entry).toHaveCount(0)
+    await expect(iframe).toHaveCount(0)
+    await expect(tabs).toHaveCount(3)
+    await page.evaluate(() => window.lexoraDesktop.extensions.enable('tests.snapshot', true))
+    await entry.click()
+    await expect(compare).toBeVisible()
+    await expect(tabs).toHaveCount(3)
+    await page.evaluate(() => window.lexoraDesktop.extensions.uninstall('tests.snapshot'))
+    await expect(entry).toHaveCount(0)
   })
 })
 

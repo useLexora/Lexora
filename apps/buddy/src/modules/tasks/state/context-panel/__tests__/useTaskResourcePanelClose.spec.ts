@@ -1,9 +1,12 @@
 import type { DesktopBrowserState } from '@buddy-electron/shared/desktopApi'
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
+import type { ExtensionStatus } from '@buddy-shared/extensions/extensionApi'
 import type { WorkspaceRuntimeCacheResult } from '@buddy-shared/releases/workspaceRuntime'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { RuntimeAccessRequest, RuntimeAccessResult } from '@buddy-shared/spaces/workspaceRuntimeAccess'
 import type { TerminalPresentation, TerminalTarget } from '@buddy-shared/terminal/desktopTerminal'
+import type { WorkbenchView } from '@/workbench/common/workbench'
+import { extensionManifestSchema } from '@buddy-shared/extensions/extensionManifest'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
@@ -13,6 +16,7 @@ import { useWorkbenchLaunchers } from '@/workbench/browser/useWorkbenchLaunchers
 import { ContributionRegistry } from '@/workbench/services/ContributionRegistry'
 import { WorkbenchController } from '@/workbench/services/WorkbenchController'
 import { useTaskResourcePanel } from '../useTaskResourcePanel'
+import { remoteProgramTarget } from '../useWorkspaceRuntimeGate'
 import { contextPanelFixture } from './contextPanelFixture'
 
 type PanelOptions = Parameters<typeof useTaskResourcePanel>[0]
@@ -88,10 +92,12 @@ function artifact(artifactId = 'report'): LocalArtifact {
 }
 
 describe('workspace runtime feature ownership', () => {
-  function setup() {
+  function setup(kind: 'local' | 'wsl' | 'ssh' = 'wsl') {
+    const user = { uid: 1000, user: 'demo', home: '/home/demo' }
     const space = {
       ...multiDirSpace(),
-      wsl: { distributionId: crypto.randomUUID(), distributionName: 'Linux', uid: 1000, user: 'demo', home: '/home/demo' },
+      wsl: kind === 'wsl' ? { ...user, distributionId: crypto.randomUUID(), distributionName: 'Linux' } : undefined,
+      ssh: kind === 'ssh' ? { ...user, alias: 'remote', identity: 'a'.repeat(64) } : undefined,
     }
     const target = 'linux-x64'
     const access = vi.fn<(input: RuntimeAccessRequest) => Promise<RuntimeAccessResult>>(async input => input.feature
@@ -109,10 +115,70 @@ describe('workspace runtime feature ownership', () => {
       throw new Error('Expected a file tab')
     const gate = f.panel.runtimeGate
     const base = gate.gateFor(tab)!
-    const mode = shallowRef<'optional' | 'search' | 'repository'>()
+    const mode = shallowRef<'optional' | 'search' | 'programs'>()
     const feature = f.scope.run(() => gate.useFeatureGate(() => tab.target, () => mode.value))!
     return { f, gate, base, tab, mode, feature, access, manage }
   }
+
+  it('checks the live grant and matching directory launcher for sidebar and resource views, not persisted permissions', async () => {
+    const { f, tab, gate } = setup()
+    const extensionId = 'tests.programs'
+    const viewType = `${extensionId}.panel`
+    const sidebarId = `${extensionId}.sidebar`
+    const resourceId = `${extensionId}.resource`
+    const manifest = extensionManifestSchema.parse({
+      schemaVersion: 1,
+      apiVersion: 5,
+      id: extensionId,
+      name: 'Programs',
+      version: '1.0.0',
+      engines: { lexora: '*' },
+      permissions: { programs: ['rg'], remotePrograms: ['rg'] },
+      contributes: {
+        views: [{ id: viewType, title: 'Panel', entry: 'panel.js', resource: 'none' }],
+        launchers: [
+          { id: sidebarId, title: 'Files', view: viewType, target: 'files.sidebar' },
+          { id: resourceId, title: 'Panel', view: viewType, target: 'resource.menu' },
+        ],
+      },
+    })
+    const plugin: ExtensionStatus = { manifest, revision: 'one', enabled: true, compatible: true, development: false, pending: null, state: 'inactive', generation: null, error: null, activationMs: null, logs: [] }
+    const data = { extensionId, viewType, directory: { ...tab.target }, launcherId: resourceId, remotePrograms: ['rg'] }
+    const view: WorkbenchView = { id: 'panel', title: 'Panel', type: viewType, location: 'context', state: {}, resource: { id: 'one', scheme: 'extension', data } }
+    const sidebar = { ...view, state: { contextTabId: tab.id, sidebar: sidebarId }, resource: { ...view.resource, data: { ...data, launcherId: sidebarId } } }
+    expect(remoteProgramTarget([plugin], sidebar, tab)).toEqual(tab.target)
+    expect(remoteProgramTarget([plugin], sidebar)).toBeUndefined()
+    expect(remoteProgramTarget([plugin], view, tab)).toBeUndefined()
+    expect(remoteProgramTarget([plugin], sidebar, { ...tab, target: { ...tab.target, revision: 2 } })).toBeUndefined()
+    expect(remoteProgramTarget([{ ...plugin, state: 'blocked' }], view)).toBeUndefined()
+    expect(remoteProgramTarget([plugin], { ...view, type: 'tests.programs.other' })).toBeUndefined()
+    const installed = shallowRef<ExtensionStatus[]>([{ ...plugin, manifest: { ...manifest, permissions: { ...manifest.permissions, remotePrograms: undefined } } }])
+    const prompt = f.scope.run(() => gate.useFeatureGate(() => remoteProgramTarget(installed.value, view), () => 'programs'))!
+    expect(prompt.value).toBeUndefined()
+    installed.value = [plugin]
+    await nextTick()
+    await nextTick()
+    expect(prompt.value).toMatchObject({ stage: 'blocked', requiredFeature: 'programs', action: 'update' })
+    installed.value = [{ ...plugin, enabled: false }]
+    await nextTick()
+    expect(prompt.value).toBeUndefined()
+  })
+
+  it.each(['local', 'wsl', 'ssh'] as const)('checks programs only on Linux workspaces and isolates the base gate (%s)', async (kind) => {
+    const { gate, tab, mode, feature, access } = setup(kind)
+    mode.value = 'programs'
+    await nextTick()
+    await nextTick()
+    if (kind === 'local') {
+      expect(feature.value).toBeUndefined()
+      expect(access.mock.calls).toHaveLength(0)
+    }
+    else {
+      expect(feature.value).toMatchObject({ stage: 'blocked', requiredFeature: 'programs', action: 'update' })
+      expect(access.mock.calls.at(-1)?.[0]).toEqual({ spaceId: tab.target.spaceId, directoryId: tab.target.directoryId, revision: tab.target.revision, feature: 'programs' })
+    }
+    expect(gate.canLoadFiles(tab)).toBe(true)
+  })
 
   it('isolates cancellation, failure and success of a voluntary target update from files and terminal startup', async () => {
     const { f, tab, gate, base, mode, feature, manage } = setup()
@@ -138,7 +204,7 @@ describe('workspace runtime feature ownership', () => {
     expect(gate.canLoadFiles(tab)).toBe(true)
   })
 
-  it('does not install for an abandoned search or replace a newer repository prompt after a late download', async () => {
+  it('does not install for an abandoned search or replace a voluntary update prompt after a late download', async () => {
     const { gate, tab, mode, feature, manage, access } = setup()
     const download = deferred<WorkspaceRuntimeCacheResult>()
     manage.mockReturnValueOnce(download.promise)
@@ -147,11 +213,11 @@ describe('workspace runtime feature ownership', () => {
     await nextTick()
     expect(feature.value?.requiredFeature).toBe('search')
     const updating = gate.run(feature.value!)
-    mode.value = 'repository'
+    mode.value = 'optional'
     await nextTick()
     download.resolve({ status: 'done' })
     await updating
-    expect(feature.value).toMatchObject({ stage: 'blocked', requiredFeature: 'repository', action: 'update' })
+    expect(feature.value).toMatchObject({ stage: 'blocked', optionalUpdate: { version: '1.2.1' }, action: 'update' })
     expect(access.mock.calls.map(([input]) => input.install)).not.toContain('linux-x64')
     expect(gate.canLoadFiles(tab)).toBe(true)
   })

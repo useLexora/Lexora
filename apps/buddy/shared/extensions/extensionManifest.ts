@@ -83,8 +83,10 @@ export const extensionPlacementSchema = z.discriminatedUnion('kind', [
   return { ...placement, height }
 })
 export type ExtensionPlacement = z.infer<typeof extensionPlacementSchema>
+const programNames = z.array(workspaceProgramNameSchema).max(16).refine(names => new Set(names).size === names.length)
 export const extensionPermissionsSchema = z.object({
-  programs: z.array(workspaceProgramNameSchema).max(16).refine(names => new Set(names).size === names.length).optional(),
+  programs: programNames.optional(),
+  remotePrograms: programNames.optional(),
   shells: z.boolean().default(false),
   inference: z.boolean().default(false),
   inferenceGpu: z.boolean().default(false),
@@ -107,7 +109,6 @@ export const extensionPermissionsSchema = z.object({
   localResources: z.boolean().default(false),
   resourceExport: z.boolean().default(false),
   fileEditing: z.boolean().default(false),
-  repositoryWrite: z.boolean().default(false),
   themeManagement: z.boolean().default(false),
   network: z.array(z.string().url().max(512).refine((value) => {
     const url = new URL(value)
@@ -177,6 +178,8 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
     }))],
   })).refine(contributes => contributes.fileHandlers.length <= 32, 'Too many file handlers'),
 }).superRefine((manifest, context) => {
+  if (manifest.permissions.repositoryWrite === true)
+    context.addIssue({ code: 'custom', message: 'Retired extension permission' })
   if (manifest.apiVersion >= 5 && Object.keys(manifest.permissions).some(key => !Object.hasOwn(extensionPermissionsSchema.shape, key)))
     context.addIssue({ code: 'custom', message: 'Unknown API 5 permission' })
   if (manifest.executionScope === 'service' && (manifest.apiVersion < 5 || !manifest.entry || manifest.permissions.schedules))
@@ -220,8 +223,6 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
     issue('Agent capabilities and settings require API 3')
   if (manifest.permissions.legacyTaskCleanup && (manifest.apiVersion < 5 || manifest.executionScope !== 'desktop' || (!manifest.contributes.views.length && !manifest.contributes.menus.some(menu => menu.target === 'extension.actions'))))
     context.addIssue({ code: 'custom', message: 'Legacy task cleanup requires API 5 and a desktop view or plugin action' })
-  if (manifest.permissions.repositoryWrite && (manifest.apiVersion < 4 || !manifest.permissions.data.includes('repository.changes') || !manifest.contributes.launchers.some(launcher => launcher.target === 'files.sidebar')))
-    issue('Repository writes require API 4, repository changes and a file sidebar')
   if (manifest.apiVersion < 4 && (manifest.permissions.references || manifest.permissions.fileEditing))
     issue('References and file editing require API 4')
   if (manifest.apiVersion < 4 && (manifest.contributes.fileHandlers.length || manifest.contributes.launchers.length || manifest.contributes.views.some(view => view.resource === 'optional-file')))
@@ -241,6 +242,8 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
       issue('Launchers require an owned context view accepting no resource')
   }
   const programs = manifest.permissions.programs ?? []
+  if (manifest.permissions.remotePrograms?.some(name => !programs.includes(name)))
+    issue('Remote programs must be declared in programs')
   if (programs.length && (manifest.apiVersion < 5 || manifest.executionScope !== 'desktop' || !manifest.contributes.launchers.some(item => item.target)))
     issue('Local programs require API 5 and a directory-bound desktop launcher')
   const executableSettings = new Set<string>()
@@ -301,8 +304,6 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
       issue('Setting modules cannot combine a view with setting groups')
   }
   for (const group of settings.groups) {
-    if (group.program === 'git' && (!settings.modules.some(module => module.id === group.module && module.section === 'integrations') || !manifest.permissions.data.some(source => source === 'repository.changes' || source === 'repository.history')))
-      issue('Git executable settings require a repository data source and an owned integration module')
     if (!settings.modules.some(module => module.id === group.module) && !extensionSettingsModules.includes(group.module))
       issue('Setting groups must reference an owned or built-in module')
   }
@@ -375,13 +376,18 @@ export function extensionPackageManifest(manifest: ExtensionManifest) {
   return { ...manifest, contributes: { ...contributes, ...(packagedNavigation ? { navigation: packagedNavigation } : {}) }, permissions: Object.fromEntries(Object.entries(manifest.permissions).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(extensionPermissionDefaults[key]))) }
 }
 
+export function extensionRetired(manifest: ExtensionMetadata) {
+  return 'retired' in manifest && manifest.retired === true
+}
+
 export function extensionCompatible(manifest: ExtensionManifest, version: string): boolean {
-  return manifest.apiVersion <= EXTENSION_API_VERSION && satisfies(version, manifest.engines.lexora, { includePrerelease: true })
+  return !extensionRetired(manifest) && manifest.apiVersion <= EXTENSION_API_VERSION && satisfies(version, manifest.engines.lexora, { includePrerelease: true })
 }
 
 export function addedExtensionPermissions(previous: ExtensionPermissions | undefined, next: ExtensionPermissions): string[] {
   return [
     ...(next.programs ?? []).filter(name => !previous?.programs?.includes(name)).map(name => `programs:${name}`),
+    ...(next.remotePrograms ?? []).filter(name => !previous?.remotePrograms?.includes(name)).map(name => `remotePrograms:${name}`),
     ...(next.shells && !previous?.shells ? ['shells'] : []),
     ...(next.inferenceGpu && !previous?.inferenceGpu ? ['inferenceGpu'] : []),
     ...(next.inference && !previous?.inference ? ['inference'] : []),
@@ -405,7 +411,6 @@ export function addedExtensionPermissions(previous: ExtensionPermissions | undef
     ...(next.localResources && !previous?.localResources ? ['localResources'] : []),
     ...(next.resourceExport && !previous?.resourceExport ? ['resourceExport'] : []),
     ...(next.fileEditing && !previous?.fileEditing ? ['fileEditing'] : []),
-    ...(next.repositoryWrite && !previous?.repositoryWrite ? ['repositoryWrite'] : []),
     ...next.network.filter(origin => !previous?.network.includes(origin)).map(origin => `network:${origin}`),
   ]
 }

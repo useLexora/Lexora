@@ -16,11 +16,8 @@ export function extensionDataSources(context: ExtensionContext, surface: Extensi
 export function createExtensionDataClient(context: ExtensionContext, surface: ExtensionSurface, publish: (update: { id: string, snapshot: ExtensionDataSnapshot | null }) => void): ExtensionDataClient {
   return new ExtensionDataClient({
     sources: () => extensionDataSources(context, surface),
-    canWriteRepository: () => surface.visible && surface.eligible && surface.ready && surface.active && context.state.installed.value.some(plugin =>
-      plugin.manifest.id === surface.input.extensionId && plugin.generation === surface.session?.generation
-      && plugin.enabled && plugin.compatible && !['failed', 'blocked'].includes(plugin.state) && plugin.manifest.permissions.repositoryWrite),
     binding: (source) => {
-      if (!surface.eligible || (!surface.visible && (source === 'repository.changes' || source === 'repository.history')))
+      if (!surface.eligible)
         return null
       return context.data?.binding(surface.input, source) ?? null
     },

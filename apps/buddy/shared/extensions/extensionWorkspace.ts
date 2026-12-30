@@ -16,9 +16,8 @@ export const workspaceConfirmationSchema = z.object({
 }).strict()
 export type WorkspaceConfirmation = z.infer<typeof workspaceConfirmationSchema>
 export const workspaceFileSchema = z.object({ path: workspaceRelativePathSchema }).strict()
-export const workspaceComparisonSchema = workspaceFileSchema.extend({ key: label, label })
+export const workspaceComparisonSchema = workspaceFileSchema.extend({ key: label, label, result: textComparisonSchema })
 export type WorkspaceComparison = z.infer<typeof workspaceComparisonSchema>
-export const workspaceDiffReplySchema = z.object({ id: z.uuid(), result: textComparisonSchema }).strict()
 export const workspacePreviewSchema = workspaceFileSchema.extend({
   result: textComparisonSchema,
   description: z.string().max(200).optional(),

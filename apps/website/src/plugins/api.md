@@ -18,6 +18,7 @@ description: "查阅清单、后台上下文、视图、Agent 调用与事件的
 | `AgentToolContext` / `AgentActionContext` | 原任务中的工具或独立动作 | [Agent](./agent) |
 | `ReferenceInput` / `ReferenceReveal` | 材料快照和来源定位 | [引用](./references) |
 | `ExtensionDataApi` / `ExtensionDataSnapshot` | 绑定范围的只读来源、状态与观察 | [视图数据](./views#只读数据与绑定范围) |
+| `WorkspaceApi` / `TextComparison` | 在绑定目录运行程序、读取文件和比较文本 | [工作区程序](./views#工作区程序) |
 | `InferenceContribution` / `InferenceApi` / `InferenceBinding` | 推理声明、环境、资源、绑定与凭据 | [模型与多模态](./inference) |
 | `InferenceModule` / `InferenceBackend` / `InferenceCall` | 原生初始化、输入会话与输出协议 | [原生入口](./inference#原生入口与协议) |
 | `SkillContribution` / `McpConnectorContribution` / `SubagentContribution` | 独立的 Skill、连接与 NPC 声明 | [能力包](./capabilities) |

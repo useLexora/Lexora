@@ -41,7 +41,7 @@
 | 插件中心和原生设置的中英文文案 | 清单顶层 `localizations` | [清单](protocol.md#多语言文案)、[设置](settings.md#设置译文) |
 | 原生设置与实时生效条件 | `settings`、`configuration`、`conditions` | [设置](settings.md)、[条件](conditions.md) |
 | 关闭页面后仍通知或定时执行 | 后台命令、`notifications`、`schedules` | [命令](commands.md#通知与定时命令) |
-| 运行本机程序、处理目录文件、打开 Diff | API 5 桌面目录入口，`permissions.programs` 与 `context.workspace` | [本机程序](programs.md) |
+| 在绑定目录运行程序、读写文件、打开 Diff | API 5 桌面入口，`context.workspace` 与 `permissions.programs`；WSL/SSH 另需 `permissions.remotePrograms` | [工作区程序](programs.md) |
 | 检测用户已有命令解释器 | 声明式 `shells`；运行仍归宿主 | [Shell](shells.md) |
 
 ## 状态归属与验收

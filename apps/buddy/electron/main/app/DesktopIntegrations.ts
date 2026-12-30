@@ -212,7 +212,7 @@ export class DesktopIntegrations {
     this.#subscriptions.push(() => themes.dispose())
     await themes.initialize(runtime.config!.desktop.theme, nativeTheme.shouldUseDarkColors)
     const extensions = registerExtensionIpc({
-      programDefaults: { get git() { return runtime.config?.desktop.gitExecutable } },
+      readLegacyGitExecutable: () => runtime.configStore.readLegacyGitExecutable(),
       workspaceProgram: async (input, signal) => spaceFilesRpc.workspaceProgram.response.parse(await service.request(spaceFilesRpc.workspaceProgram.method, input, { signal, timeoutMs: null })),
       documents: {
         commit: async (input, signal) => localDocumentRpc.commit.response.parse(await service.request(localDocumentRpc.commit.method, input, { signal, timeoutMs: null })),
@@ -545,12 +545,6 @@ export class DesktopIntegrations {
     }))
     this.#subscriptions.push(registerLocalChatIpc({
       spaceDirectorySelections,
-      gitProgram: {
-        current: () => runtime.config?.desktop.gitExecutable,
-        save: async (gitExecutable) => {
-          await runtime.configStore.updateGitExecutable(gitExecutable, config => this.applyConfig(config))
-        },
-      },
       notificationInbox,
       recordDiagnostic: this.#environment.events.scope({ component: 'desktop.gateway' }).publish,
       readWebCredential: () => runtime.readWebCredential(),

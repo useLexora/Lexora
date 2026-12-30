@@ -355,8 +355,11 @@ export async function resolveSshFileOwner(runtime: PreparedLinuxRuntime, profile
   return resolved
 }
 
-export function spawnLinuxFileService(runtime: PreparedLinuxRuntime, owner: string, bootstrap: string, signal?: AbortSignal) {
-  return spawnRuntime(runtime, bootstrap, ['files', runtime.release.version, runtime.release.sha256, String(runtime.uid), z.uuid().parse(owner)], signal)
+export function spawnLinuxFileService(runtime: PreparedLinuxRuntime, owner: string, bootstrap: string, signal?: AbortSignal, workspace?: LinuxWorkspace) {
+  if (workspace)
+    assertLinuxTarget(runtime, workspace)
+  const identity = workspace ? [workspace.home, workspace.user] : []
+  return spawnRuntime(runtime, bootstrap, ['files', runtime.release.version, runtime.release.sha256, String(runtime.uid), z.uuid().parse(owner), ...identity], signal)
 }
 
 function assertLinuxTarget(runtime: PreparedLinuxRuntime, workspace: LinuxWorkspace) {

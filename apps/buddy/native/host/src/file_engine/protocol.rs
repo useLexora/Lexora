@@ -5,27 +5,15 @@ pub const MAX_FRAME: usize = 128 * 1024 * 1024;
 pub const MAX_TEXT: usize = 16 * 1024 * 1024;
 
 pub fn ready() -> serde_json::Value {
+    #[cfg(target_os = "linux")]
+    let extensions = ["search", "programs"];
+    #[cfg(not(target_os = "linux"))]
+    let extensions = ["search"];
     serde_json::json!({
         "event": "ready",
         "version": VERSION,
-        "extensions": ["search", "repository"],
+        "extensions": extensions,
     })
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum RepositoryGroup {
-    Index,
-    Working,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub enum RepositoryAction {
-    Stage { path: String },
-    Unstage { path: String },
-    Discard { path: String },
-    Commit { message: String },
 }
 
 #[derive(Deserialize)]
@@ -57,29 +45,15 @@ pub enum Command {
         path: String,
         cursor: Option<String>,
     },
-    GitProgram {
-        executable: Option<String>,
-    },
-    Repository {
-        root: String,
-        history: bool,
-        executable: Option<String>,
-    },
-    RepositoryDiff {
-        root: String,
-        executable: Option<String>,
-        path: String,
-        group: RepositoryGroup,
-    },
-    RepositoryAction {
-        root: String,
-        executable: Option<String>,
-        stamp: String,
-        action: RepositoryAction,
-    },
     Search {
         root: String,
         options: SearchOptions,
+    },
+    #[cfg(target_os = "linux")]
+    WorkspaceProgram {
+        root: String,
+        operation_id: String,
+        operation: WorkspaceProgramOperation,
     },
     Read {
         root: String,
@@ -117,6 +91,28 @@ pub enum Command {
     },
     Leases,
     Shutdown,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WorkspaceProgramOperation {
+    Stat {
+        paths: Vec<String>,
+    },
+    ReadText {
+        path: String,
+    },
+    Run {
+        program: String,
+        args: Vec<String>,
+        #[serde(default)]
+        stdin: String,
+        #[serde(default)]
+        env: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        write: Vec<String>,
+    },
 }
 
 #[derive(Clone, Deserialize)]

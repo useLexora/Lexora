@@ -24,16 +24,12 @@ async function createConfigStore(content?: string) {
 }
 
 describe('lexoraConfigStore', () => {
-  it('persists the selected Git program across unrelated edits and clears the override on reset', async () => {
-    const { store, configPath } = await createConfigStore('[desktop]\nfuture=true\n')
-    const program = '/opt/Git Tools/bin/git'
-    await store.updateGitExecutable(program, async () => {})
+  it('retains the old Git path for migration without exposing it in desktop settings', async () => {
+    const { store, configPath } = await createConfigStore('[desktop]\ngit_executable="/opt/Git Tools/bin/git"\nfuture=true\n')
     await store.update({ desktop: { language: 'en-US' } })
-    const reopened = new LexoraConfigStore({ configPath })
-    expect((await reopened.read()).desktop.gitExecutable).toBe(program)
-    await reopened.updateGitExecutable(undefined, async () => {})
-    expect((await new LexoraConfigStore({ configPath }).read()).desktop.gitExecutable).toBeUndefined()
-    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ desktop: { future: true, language: 'en-US' } })
+    expect(await store.readLegacyGitExecutable()).toBe('/opt/Git Tools/bin/git')
+    expect((await store.read()).desktop).not.toHaveProperty('gitExecutable')
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ desktop: { future: true, language: 'en-US', git_executable: '/opt/Git Tools/bin/git' } })
   })
 
   it('keeps composer preferences opt-in and persists the choice across unrelated updates and restarts', async () => {

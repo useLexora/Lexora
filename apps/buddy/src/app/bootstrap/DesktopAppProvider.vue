@@ -21,7 +21,7 @@ import { DesktopRecoveryHost, reviewOperationKey } from '@/modules/operation-rec
 import { useCloudBackupFeedback, usePluginSettings, useProvideSettingsContext } from '@/modules/settings'
 import { useProvideSkillsContext } from '@/modules/skills'
 import { DesktopSkillReviewHost } from '@/modules/skills/ui'
-import { sessionReferenceNavigationKey, useProvideTaskEnvironment, useTaskIndex } from '@/modules/tasks'
+import { remoteProgramTarget, sessionReferenceNavigationKey, useProvideTaskEnvironment, useTaskIndex } from '@/modules/tasks'
 import { DesktopSpaceDialog, DesktopSpaceIcon, registerTaskProjectionRenderer } from '@/modules/tasks/ui'
 import { useProvideDesktopUpdates } from '@/modules/updates'
 import { DesktopUpdateHost } from '@/modules/updates/ui'
@@ -346,6 +346,7 @@ const desktopUi = useProvideDesktopUi({
 onScopeDispose(registerTaskProjectionRenderer(desktopUi, buddyDirectory.profiles, desktopTheme.overrides))
 useProvideTaskEnvironment({
   resources,
+  remoteProgramTarget: (view, owner) => remoteProgramTarget(extensions.installed.value, view, owner),
   browser: api.browser,
   browserGuests,
   clipboard: api.clipboard,
@@ -369,7 +370,6 @@ useProvideSettingsContext({
   featureDiscovery: { open: featureDiscovery.open, unreadCount: computed(() => featureDiscovery.unread.value.length) },
   registry: settingsRegistry,
   pluginSettings: usePluginSettings(extensions.installed, extensions.api),
-  gitProgram: api.localChat.spaces.gitProgram,
   shortcuts,
   browser: api.browser,
   applicationSettings: stores.applicationSettings,

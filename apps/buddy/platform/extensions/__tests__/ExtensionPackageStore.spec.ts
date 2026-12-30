@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import { afterEach, describe, expect, it } from 'vitest'
 import { extensionJsonSchema } from '../../../shared/extensions/extensionApi'
-import { addedExtensionPermissions, extensionManifestSchema } from '../../../shared/extensions/extensionManifest'
+import { extensionCompatibilityIssue } from '../../../shared/extensions/extensionCompatibility'
+import { addedExtensionPermissions, extensionCompatible, extensionManifestSchema } from '../../../shared/extensions/extensionManifest'
 import { compileExtensionSource } from '../compileExtensionSource'
 import { readExtensionDirectory, unpackExtension } from '../extensionFiles'
 import { extensionActivationOrder, ExtensionPackageStore } from '../ExtensionPackageStore'
@@ -41,22 +42,81 @@ describe('extension package contract', () => {
     const first = await reviewPackage(root, store, value)
     expect(first.addedPermissions).toEqual(['programs:git'])
     await store.install(first.token)
-    const update = { ...value, version: '1.1.0', permissions: { ...value.permissions, programs: ['git', 'rg'] } }
-    expect((await reviewPackage(root, store, update)).addedPermissions).toEqual(['programs:rg'])
+    const update = { ...value, version: '1.1.0', permissions: { ...value.permissions, programs: ['git', 'rg'], remotePrograms: ['git'] } }
+    expect((await reviewPackage(root, store, update)).addedPermissions).toEqual(['programs:rg', 'remotePrograms:git'])
     for (const invalid of [
       { apiVersion: 4 },
       { executionScope: 'service' },
       { permissions: { programs: ['git', 'git'] } },
+      { permissions: { programs: ['git'], remotePrograms: ['git', 'git'] } },
+      { permissions: { programs: ['git'], remotePrograms: ['rg'] } },
       { permissions: { programs: ['rg'] } },
       { contributes: { ...value.contributes, launchers: [] } },
       { contributes: { ...value.contributes, settings: { ...value.contributes.settings, items: [{ ...item, default: '/bin/git' }] } } },
     ])
       expect(extensionManifestSchema.safeParse({ ...value, ...invalid }).success).toBe(false)
-    const loaded = new ExtensionPackageStore(store.root, store.appVersion, undefined, { git: '/custom/git' })
+    const loaded = new ExtensionPackageStore(store.root, store.appVersion, undefined, async () => '/custom/git')
     await loaded.load()
-    expect(await loaded.configuration(value.id)).toEqual({ executable: '/custom/git' })
+    expect(await loaded.configuration(value.id)).toEqual({ executable: '' })
+    await loaded.saveConfiguration(value.id, { executable: '/other/git' })
     await loaded.saveConfiguration(value.id, { executable: '' })
     expect(await loaded.configuration(value.id)).toEqual({ executable: '' })
+  })
+
+  it.each([undefined, ''])('retains old repository packages without activating them and migrates only an unset path (%s)', async (existing) => {
+    const { root, store } = await fixture()
+    const other = manifest({ apiVersion: 5 })
+    await store.install((await reviewPackage(root, store, other)).token)
+    const id = 'lexora.git'
+    const path = join(store.root, 'installed.json')
+    const index = JSON.parse(await readFile(path, 'utf8'))
+    const reader = index.installed[other.id]
+    reader.current.manifest.permissions.repositoryWrite = false
+    const old = structuredClone(reader)
+    old.current.manifest = { ...manifest({ id, apiVersion: 4 }), permissions: { repositoryWrite: true, data: ['repository.changes', 'repository.history'] } }
+    old.pending = structuredClone(old.current)
+    old.pending.manifest.version = '1.0.1'
+    old.enabled = false
+    index.installed[id] = old
+    await writeFile(path, JSON.stringify(index))
+    if (existing !== undefined)
+      await store.saveConfiguration(id, { executable: existing })
+    await store.saveData(id, { retained: true }, 1)
+    const loaded = new ExtensionPackageStore(store.root, store.appVersion, undefined, async () => '/custom/git')
+    await loaded.load()
+    const legacy = loaded.installed[id]!.current.manifest
+    expect(extensionCompatible(legacy, store.appVersion)).toBe(false)
+    expect(extensionCompatibilityIssue(legacy, store.appVersion)?.reason).toBe('capability-retired')
+    expect(loaded.unavailable).toEqual([])
+    expect(loaded.installed[other.id]!.current.manifest).toEqual(other)
+    await expect(loaded.promote(id)).rejects.toThrow('EXTENSION_INCOMPATIBLE')
+    await loaded.enable(other.id, false)
+    expect(JSON.parse(await readFile(path, 'utf8')).installed[id]).toEqual(old)
+    const view = `${id}.status`
+    const next = manifest({
+      id,
+      version: '1.1.0',
+      apiVersion: 5,
+      permissions: { programs: ['git'], remotePrograms: ['git'], clipboardWrite: true },
+      contributes: {
+        views: [{ id: view, entry: 'view.js', title: 'Changes', resource: 'none' }],
+        launchers: [{ id: `${id}.show`, view, target: 'files.sidebar', title: 'Show' }],
+        settings: {
+          modules: [{ id: `${id}.settings`, title: 'Settings' }],
+          groups: [{ id: `${id}.paths`, module: `${id}.settings`, title: 'Paths' }],
+          items: [{ id: `${id}.exe`, group: `${id}.paths`, type: 'string', title: 'Git', key: 'executable', program: 'git', default: '' }],
+        },
+      },
+    })
+    const review = await reviewPackage(root, loaded, next)
+    expect(review.addedPermissions).toEqual(['programs:git', 'remotePrograms:git', 'clipboardWrite'])
+    await loaded.install(review.token)
+    const reopened = new ExtensionPackageStore(store.root, store.appVersion, undefined, async () => '/custom/git')
+    await reopened.load()
+    await reopened.promote(id)
+    expect(reopened.installed[id]).toMatchObject({ enabled: false, pending: null, current: { manifest: next } })
+    expect(await reopened.configuration(id)).toEqual({ executable: existing ?? '/custom/git' })
+    expect(await reopened.data(id)).toEqual({ version: 1, value: { retained: true } })
   })
 
   it('installs and reloads known contributions while ignoring unsupported declarations without granting them', async () => {

@@ -41,9 +41,12 @@ The `when` condition uses public page context. Visibility callbacks report wheth
 
 For slots and controls, show/hide changes availability in the current background lifecycle. Store persistent preferences separately. `setActive(false)` yields to the host's default content when the plugin has nothing to display.
 
-## Local programs and workspaces
+## Workspace programs
 
-For an API 5 desktop plugin, declare `permissions.programs: ["git"]` and explicitly target `files.sidebar`, `resource.header` or `resource.menu` in the launcher. The view stays bound to the local folder it opened with. This requires a host with program permissions, not available in 0.27.1 or earlier. WSL and SSH folders never fall back to local execution.
+In an API 5 desktop plugin (`executionScope: "desktop"`), explicitly target `files.sidebar`, `resource.header` or `resource.menu` in the launcher. The folder bound when the view opens determines where programs run. The plugin cannot switch targets. This feature is unavailable in 0.27.1 or earlier.
+
+- Local folders: declare `permissions.programs: ["git"]`. Users can select a local executable or restore automatic discovery in [native settings](./settings#native-settings).
+- WSL or SSH folders: both reads and writes also require `permissions.remotePrograms: ["git"]`. This list must be a subset of `programs` and requires separate user review. The target needs a runtime that supports workspace programs and the program itself. Remote execution never uses a locally configured path or falls back to the local machine.
 
 ```ts
 const result = await context.workspace.run('git', ['--version'])
@@ -51,11 +54,13 @@ if (result.code === 0)
   root.textContent = result.stdout.trim()
 ```
 
-Pass arguments as an array and the program name without a path or extension. A setting item with `type: "string", program: "git", default: ""` lets users pick the executable or restore automatic discovery. Review the [runtime boundaries](./permissions#runtime-boundaries) first.
+Pass arguments as an array and the program name without a path or extension. For example, use the same `run` method to read Git history or stage changes, and parse the results in your plugin. Review the [runtime boundaries](./permissions#runtime-boundaries) first.
 
-Use `stat` and `readText` with relative paths and `onDidChange` for folder changes. When confirmation is appropriate, call `confirm` and recheck the state before acting. List affected paths in the `write` option to coordinate file locks and unsaved edits.
+Use `stat` and `readText` with relative paths and `onDidChange` for folder changes. When confirmation is appropriate, wait for `confirm` to return `true` and recheck the state before acting. For writes, list affected relative paths in the `write` option of `run` to coordinate file locks and unsaved edits.
 
-In a file sidebar, call `openFile` for the original file or register `setDiffProvider` and call `openDiff` for a file comparison tab. In a resource view, `await context.workspace.previewDiff({ path, result: { before, after } })` shows a read-only comparison on the left while the plugin keeps the right pane. The promise resolves when the comparison closes or is replaced.
+In a file sidebar, call `openFile` for the original file. Fetch both texts in the plugin and call `await context.workspace.openDiff({ key, path, label, result: { before, after } })` to show a read-only snapshot. The host reuses the tab and updates its snapshot when `viewId`, `key` and `path` match. Each panel can hold up to 64 file comparisons, with a total of 16 Mi UTF-16 code units across both sides of all comparisons.
+
+In a resource view, `await context.workspace.previewDiff({ path, result: { before, after } })` shows a temporary read-only comparison on the left while the plugin keeps the right pane. Temporary comparisons do not count toward the file comparison limits. The promise resolves when the comparison closes or is replaced.
 
 ## Read-only data and bound scope
 

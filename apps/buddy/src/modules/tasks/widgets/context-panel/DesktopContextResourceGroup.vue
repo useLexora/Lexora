@@ -10,7 +10,6 @@ import type { LiveDetachHandle } from '@/platform/desktop/chromeTabDrag'
 import { useMessage } from 'naive-ui'
 import { computed, defineAsyncComponent, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { repositoryTarget } from '@/modules/tasks/state/context-panel/useWorkspaceRuntimeGate'
 import { useTaskEnvironment } from '@/modules/tasks/taskContext'
 import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import { contentWindows } from '@/platform/desktop/contentWindows'
@@ -48,7 +47,7 @@ const message = useMessage()
 const contextTarget = () => ({ groupId: props.groupId, scope: props.panel.scope.value })
 const { actions, launch } = useWorkbenchLaunchers(controller, contextTarget)
 const { actions: headerActions, launch: launchHeader } = useWorkbenchLaunchers(controller, contextTarget, 'resource.header')
-const { browserGuests, clipboard } = useTaskEnvironment()
+const { browserGuests, clipboard, remoteProgramTarget } = useTaskEnvironment()
 const main = computed(() => props.groupId === 'main')
 const overviewOpen = shallowRef(false)
 const dismissedHint = shallowRef('')
@@ -66,8 +65,8 @@ function detachGroup() {
     void props.panel.transferGroup('main', 'new')
 }
 const activeTab = computed(() => props.panel.groupActiveTab(props.groupId))
-const repository = computed(() => props.visible && activeTab.value?.kind === 'view' ? repositoryTarget(layout.value.views[activeTab.value.viewId]) : undefined)
-const viewGate = props.panel.runtimeGate.useFeatureGate(() => repository.value, () => 'repository')
+const programTarget = computed(() => props.visible && activeTab.value?.kind === 'view' ? remoteProgramTarget(layout.value.views[activeTab.value.viewId]) : undefined)
+const viewGate = props.panel.runtimeGate.useFeatureGate(() => programTarget.value, () => 'programs')
 const gate = shallowRef<RuntimeGate>()
 watch([activeTab, () => props.visible], ([tab, visible]) => {
   if (!tab || (tab.kind !== 'files' && tab.kind !== 'terminal')) {

@@ -19,6 +19,7 @@ Turn a useful workflow into an installable plugin. Provide interfaces, file hand
 | --- | --- |
 | Pages, panels, menus and input commands | [Views and interaction](./views) |
 | File previews, editing, saving and recovery | [Files and documents](./files) |
+| Run programs and compare files in local, WSL or SSH folders | [Workspace programs](./views#workspace-programs) |
 | Send selected material to a task and reveal its source | [References](./references) |
 | Model-callable tools, task events and menu actions | [Agent tools and task actions](./agent) |
 | Local or API chat, speech, image reading and generation backends | [Provide models and multimodal capabilities](./inference) |

@@ -86,7 +86,6 @@ const desktopConfigSchema = z.object({
   }).passthrough().prefault({}),
   images: imagePreferencesSchema.optional(),
   speech: speechPreferencesSchema.optional(),
-  git_executable: z.string().min(1).max(4096).optional(),
   plugin_author: extensionAuthorSchema.default(''),
   background_close_notice_shown: z.boolean().default(false),
   chat: z.object({
@@ -316,8 +315,9 @@ export class LexoraConfigStore {
     }, apply, () => {})
   }
 
-  updateGitExecutable(executable: string | undefined, apply: (config: LexoraConfig) => Promise<void>) {
-    return this.#update(current => ({ ...current, desktop: { ...current.desktop, gitExecutable: executable } }), apply, () => {})
+  async readLegacyGitExecutable() {
+    const legacy = z.object({ desktop: z.object({ git_executable: z.string().min(1).max(4096) }) })
+    return legacy.safeParse(await this.#readFile()).data?.desktop.git_executable
   }
 
   updateImages(transform: (current: ImagePreferences) => ImagePreferences, apply?: (config: LexoraConfig) => Promise<void> | void): Promise<LexoraConfig> {
@@ -471,7 +471,6 @@ function decodeConfig(value: unknown): LexoraConfig {
       backgroundCloseNoticeShown: config.desktop.background_close_notice_shown,
       images: config.desktop.images,
       speech: config.desktop.speech,
-      gitExecutable: config.desktop.git_executable,
       pluginAuthor: config.desktop.plugin_author,
       chat: {
         outlinePosition: config.desktop.chat.outline_position,
@@ -557,7 +556,6 @@ function encodeConfig(config: LexoraConfig) {
       background_close_notice_shown: config.desktop.backgroundCloseNoticeShown,
       images: config.desktop.images,
       speech: config.desktop.speech,
-      git_executable: config.desktop.gitExecutable,
       plugin_author: config.desktop.pluginAuthor,
       chat: {
         outline_position: config.desktop.chat.outlinePosition,

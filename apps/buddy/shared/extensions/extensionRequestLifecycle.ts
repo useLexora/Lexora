@@ -1,7 +1,6 @@
 // View-side RPC completion policy only. Host responsiveness is monitored by
 // an independent heartbeat, never by pausing deadlines for this method list.
 const ioMethods = new Set([
-  'data.applyChange',
   'workspace.execute',
   'workspace.confirm',
   'workspace.previewDiff',

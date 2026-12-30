@@ -1,7 +1,9 @@
 import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
 import type { Ref } from 'vue'
 import type { TaskCapability, TaskMessageTarget, TaskResourcePanel, TaskResultIntent } from './contracts'
+import type { TaskFilesContextTab } from './model/context-panel/taskContextPanel'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
+import type { WorkbenchView } from '@/workbench/common/workbench'
 import { createInjectionState } from '@vueuse/core'
 
 export interface TaskEnvironment {
@@ -12,6 +14,7 @@ export interface TaskEnvironment {
   resultIntent: Readonly<Ref<TaskResultIntent | null>>
   unseenAutomationRuns: Readonly<Ref<ReadonlyMap<string, ReadonlySet<string>>>>
   resources: TaskResourcePanel
+  remoteProgramTarget: (view?: WorkbenchView, owner?: TaskFilesContextTab) => TaskFilesContextTab['target'] | undefined
 }
 
 export interface TaskContext extends TaskEnvironment {

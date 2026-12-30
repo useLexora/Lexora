@@ -1424,6 +1424,8 @@ export class ExtensionService {
         || (operation.kind === 'run' && !manifest.permissions.programs.includes(operation.program))) {
         throw new Error('EXTENSION_METHOD_DENIED')
       }
+      const remote = manifest.permissions.remotePrograms
+      const remoteAllowed = operation.kind === 'run' ? remote?.includes(operation.program) : !!remote?.length
       const field = operation.kind === 'run' && manifest.contributes.settings.items.find(item => item.type === 'string' && item.program === operation.program)
       const configured = field && (await this.store.configuration(manifest.id))[field.key]
       assertView()
@@ -1431,6 +1433,7 @@ export class ExtensionService {
         target,
         operation,
         executable: typeof configured === 'string' && configured ? configured : undefined,
+        ...(remoteAllowed && { remoteAllowed }),
       }, AbortSignal.any([view.abort.signal, view.running.abort.signal]))
       assertView()
     }

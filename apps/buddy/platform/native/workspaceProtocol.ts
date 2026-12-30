@@ -2,22 +2,19 @@ import { z } from 'zod'
 
 const extensions = z.array(z.string().min(1)).optional()
 
-export type FileEngineExtension = 'repository' | 'search'
+export type FileEngineExtension = 'search' | 'programs'
 
 export const fileEngineReady = z.object({
   event: z.literal('ready'),
   version: z.literal(2),
   extensions,
   search: z.boolean().optional(),
-  repository: z.boolean().optional(),
-}).transform((frame): ReadonlySet<string> => {
-  if (frame.extensions)
-    return new Set(frame.extensions)
-  const supported = new Set<string>()
-  if (frame.search)
+}).transform((frame): ReadonlySet<FileEngineExtension> => {
+  const supported = new Set<FileEngineExtension>()
+  if (frame.extensions?.includes('search') ?? frame.search)
     supported.add('search')
-  if (frame.repository)
-    supported.add('repository')
+  if (frame.extensions?.includes('programs'))
+    supported.add('programs')
   return supported
 })
 
