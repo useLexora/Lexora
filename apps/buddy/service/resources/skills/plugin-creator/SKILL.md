@@ -47,7 +47,7 @@ description: 创建、修改并验证可安装的 Lexora 桌面插件，包括�
 
 默认编写自包含 TS/JS 和包内资源，复制 API 类型为 `lexora.d.ts` 并仅作 type import。视图导出 `render(context, container)`；确有后台职责时再提供 `activate(context)`。源码包设为 `format: "source"`，无需用户安装工具链。第三方库需先构建为浏览器可用的 compiled 包，不能运行时导入 npm 或 CDN。
 
-通过 `lexora_plugin_build` 构建，依据诊断修复。安装走用户可见的确认流程；构建结果中的审核状态不等于已安装。需要核实版本、待应用更新或加载错误时使用 `lexora_plugin_inspect`。确在用户提供的独立 SDK 环境中开发时，改读 [SDK 工作流](references/sdk-workflow.md)。
+通过 `lexora_plugin_build` 构建，依据诊断修复。安装走用户可见的确认流程；构建结果中的审核状态不等于已安装。需要核实版本、待应用更新或加载错误时使用 `lexora_plugin_inspect`。
 
 ## 4. 验证与交付
 

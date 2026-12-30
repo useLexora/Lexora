@@ -4,7 +4,7 @@
 
 - [开发文档](https://uselexora.app/plugins/)：从第一个插件到文件编辑、Agent 能力和分发。
 - [本地能力索引](../service/resources/skills/plugin-creator/references/capabilities.md)：按开发目标找到接口专题。
-- [清单与兼容性](../service/resources/skills/plugin-creator/references/protocol.md)、[公共类型](sdk/index.d.ts)：核对字段与调用签名。
+- [清单与兼容性](../service/resources/skills/plugin-creator/references/protocol.md)、[公共类型](../service/resources/skills/plugin-creator/references/api.d.ts)：核对字段与调用签名。
 - [Lexora Plugins](https://github.com/useLexora/plugins)：插件源码与市场目录。
 
 也可以在 Lexora 对话中输入 `$plugin-creator` 和需求，由伙伴生成源码与安装包，确认安装后继续迭代。
@@ -23,8 +23,6 @@ node extensions/tools.mjs pack .output/extensions/my-plugin .output/extensions/m
 
 先构建 Electron，再用 `node extensions/tools.mjs dev /path/to/plugin` 打开独立开发窗口。它使用临时配置，修改后重新构建并加载；不会替代正式安装包验证。
 
-## 独立 SDK
-
-`node extensions/tools.mjs export-sdk /path/to/plugin-sdk/sdk` 导出开发工具和公共类型快照。类型可复制为插件内的 `lexora.d.ts`，仅通过 `import type` 引用，无需安装 npm SDK 包。已取得独立 SDK 的作者使用 [SDK 工作流](../service/resources/skills/plugin-creator/references/sdk-workflow.md)。
+将公共类型声明复制为插件内的 `lexora.d.ts`，仅通过 `import type` 引用。
 
 自包含 TS/JS 使用 `source` 包；Vue、React 和其他运行时依赖由作者预先构建为 `compiled` 包。身份、权限、生命周期与保存行为见专题说明，开发和升级时保持插件 ID 稳定。

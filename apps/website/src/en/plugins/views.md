@@ -99,7 +99,7 @@ export function render(context: ViewContext, container: HTMLElement) {
 
 `setDocumentInfo({title,dirty})` changes metadata, not file content. Use onBeforeClose to wait for saving, and maintain recovery drafts during editing; see [Files and documents](./files).
 
-Clipboard read/write requires independent permissions and foreground visibility and focus. Text plus HTML is limited to 4 MiB. Operations fail after closing or losing focus; navigator.clipboard does not replace the SDK bridge.
+Clipboard read/write requires independent permissions and foreground visibility and focus. Text plus HTML is limited to 4 MiB. Operations fail after closing or losing focus; use `context.clipboard` instead of `navigator.clipboard`.
 
 ## Verify the interface
 

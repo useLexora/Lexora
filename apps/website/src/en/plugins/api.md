@@ -5,7 +5,7 @@ description: "Find manifest fields and public types for backgrounds, views, Agen
 
 # API reference
 
-Choose interfaces by execution context. The declaration below is included directly from the current public SDK; match required permissions and the target host version.
+Choose plugin APIs by execution context and check the target host version and required permissions.
 
 ## Find an object
 
@@ -35,9 +35,9 @@ Optional author attribution is independent of identity; icon points to a package
 
 ## Complete type declaration
 
-Copy this declaration as lexora.d.ts and use import type. Independent SDK export uses the same source. A declared interface may require a newer host than the installed version.
+Copy this declaration into your plugin as `lexora.d.ts` and use `import type` only. Check that the target host version supports each API you use.
 
-::: details Expand the public SDK types
+::: details Expand the plugin API type declarations
 <<< @/../../buddy/service/resources/skills/plugin-creator/references/api.d.ts
 :::
 

@@ -56,7 +56,7 @@ An incremental API within version 4 may require Lexora 0.17.0. API 4 alone does 
 
 Check target-host support for incremental inference, MCP/NPC and view-data APIs too. New data sources, GPU access or supervised inference platforms require renewed review; an earlier grant does not approve an expanded scope.
 
-The application capability catalog describes its running host. An independent SDK catalog describes that SDK snapshot. When an optional API is absent, offer an upgrade or disable the feature instead of reporting success.
+Check the capability catalog in Lexora to see what the running host supports. When an optional API is absent, offer an upgrade or disable the feature instead of reporting success.
 
 ## Handle failure explicitly
 

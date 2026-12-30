@@ -5,7 +5,6 @@ import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { build } from 'vite'
 import { buildExtensionDirectory, packExtensionDirectory, readExtensionPackage } from '../platform/extensions/extensionPackageAuthoring.ts'
 import { extensionCompatible, extensionManifestSchema } from '../shared/extensions/extensionManifest.ts'
 
@@ -13,14 +12,7 @@ async function run() {
   const buddy = fileURLToPath(new URL('../', import.meta.url))
   const version = JSON.parse(await fs.readFile(path.join(buddy, 'buddy.version.json'), 'utf8')).version
   const [command, input, output] = process.argv.slice(2)
-  assert(input && ['export-sdk', 'check', 'build', 'pack', 'dev'].includes(command), 'Usage: node extensions/tools.mjs export-sdk|check|build|pack|dev <folder> [output]')
-  if (command === 'export-sdk') {
-    const destination = path.resolve(input)
-    await build({ configFile: false, publicDir: false, build: { outDir: destination, emptyOutDir: false, minify: false, lib: { entry: path.join(buddy, 'extensions/sdk/authoring.ts'), formats: ['es'], fileName: () => 'authoring.mjs' }, rolldownOptions: { external: [/^node:/, 'typescript', 'zod', 'semver'] } } })
-    await fs.copyFile(path.join(buddy, 'service/resources/skills/plugin-creator/references/api.d.ts'), path.join(destination, 'index.d.ts'))
-    await fs.copyFile(path.join(buddy, 'extensions/sdk/plugin.mjs'), path.join(destination, 'plugin.mjs'))
-    return
-  }
+  assert(input && ['check', 'build', 'pack', 'dev'].includes(command), 'Usage: node extensions/tools.mjs check|build|pack|dev <folder> [output]')
   const source = path.resolve(input)
   const manifest = extensionManifestSchema.parse(JSON.parse(await fs.readFile(path.join(source, 'extension.json'), 'utf8')))
   assert(extensionCompatible(manifest, version), `Extension requires Lexora ${manifest.engines.lexora} / API ${manifest.apiVersion}`)

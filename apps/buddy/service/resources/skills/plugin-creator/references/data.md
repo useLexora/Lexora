@@ -41,7 +41,7 @@
 观察注册或撤回的运输失败进入现有错误诊断，不产生未处理的 Promise 拒绝。观察者的同步异常与异步拒绝由既有事件机制隔离。应用恢复后订阅收到当前快照差异，不保证重放每个中间数值。
 
 ```ts
-import type { ViewModule } from './sdk'
+import type { ViewModule } from './lexora'
 
 export const render: ViewModule['render'] = (context, container) => {
   context.data.observe({ source: 'task.metrics', scope: 'bound' }, (snapshot) => {

@@ -5,7 +5,7 @@ description: "查阅清单、后台上下文、视图、Agent 调用与事件的
 
 # API 参考
 
-按执行上下文选择接口。下面的声明直接取自当前公共 SDK 类型；使用者仍须匹配目标宿主版本与所需权限。
+按执行上下文选择插件接口，并核对目标宿主版本与所需权限。
 
 ## 按对象查询
 
@@ -35,9 +35,9 @@ description: "查阅清单、后台上下文、视图、Agent 调用与事件的
 
 ## 完整类型声明
 
-复制声明为插件内 `lexora.d.ts`，仅通过 `import type` 使用。独立 SDK 导出同一份类型；声明存在不表示目标安装版已经具备所有增量能力。
+将声明复制为插件内的 `lexora.d.ts`，仅通过 `import type` 引用。使用新接口前，请确认目标宿主版本支持该接口。
 
-::: details 展开公共 SDK 类型
+::: details 展开插件 API 类型声明
 <<< @/../../buddy/service/resources/skills/plugin-creator/references/api.d.ts
 :::
 
