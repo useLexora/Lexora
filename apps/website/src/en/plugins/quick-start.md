@@ -17,8 +17,6 @@ cd Lexora
 pnpm install
 ```
 
-An existing independent Lexora Plugin SDK can also check and package this plugin. The repository CLI exports tools and a type snapshot; no npm SDK package is required. See [Build and distribute](./distribution#independent-sdk).
-
 Create a counter directory beside the Lexora checkout. Copy apps/buddy/service/resources/skills/plugin-creator/references/api.d.ts from the checkout to counter/lexora.d.ts. It is a type declaration, not a runtime dependency.
 
 ```text
@@ -60,7 +58,7 @@ Create extension.json:
 }
 ```
 
-No file, network or model access is needed. The tutorial uses example.counter; generate a separate identity through the application or SDK createExtensionId for your own project, update contribution IDs, and preserve it thereafter.
+No file, network or model access is needed. This tutorial uses `example.counter`. For your own plugin, generate an identity in Lexora and update the contribution IDs to match. Keep these IDs across upgrades.
 
 See [Translate plugin listings and settings](./settings#translate-plugin-listings-and-settings) to localize names, descriptions, tags and native settings.
 

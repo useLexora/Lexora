@@ -20,7 +20,7 @@
 
 系统剪贴板使用独立的 `permissions.clipboardRead` 与 `permissions.clipboardWrite` 授权，默认均为 `false`。交互视图用 `context.clipboard.read()` 读取 `{text?,html?}`，用 `context.clipboard.write({text?,html?})` 原子替换这些格式；至少传一项，空字符串有效，文本与 HTML 的 UTF-8 总量最多 4 MiB。HTML 内容与属性保留，不传递图片、文件路径或其他原生格式。没有支持的格式时读取返回 `{}`；过大内容或失败操作会拒绝 Promise。
 
-剪贴板调用要求安装授权及当前前台窗口中可见、聚焦的插件 iframe；读取交付前和写入前均复验视图身份与焦点。此授权不是逐次用户手势检查：已聚焦的插件可主动调用，用户无需每次确认。失焦、隐藏、关闭或插件停用后不可调用；后台入口、Worker、装饰、内容插槽和替换控件不提供此能力。纯视图插件无需后台入口。iframe 的浏览器 `navigator.clipboard` 权限仍被禁止，编辑器应注入此 SDK 适配器；浏览器原生 `paste` 事件的 `clipboardData` 与异步剪贴板 API 是不同路径。
+剪贴板调用要求安装授权及当前前台窗口中可见、聚焦的插件 iframe；读取交付前和写入前均复验视图身份与焦点。此授权不是逐次用户手势检查：已聚焦的插件可主动调用，用户无需每次确认。失焦、隐藏、关闭或插件停用后不可调用；后台入口、Worker、装饰、内容插槽和替换控件不提供此能力。纯视图插件无需后台入口。iframe 的浏览器 `navigator.clipboard` 权限仍被禁止，编辑器应使用基于 `context.clipboard` 的适配器；浏览器原生 `paste` 事件的 `clipboardData` 与异步剪贴板 API 是不同路径。
 
 这两项增量 API 应先检查 `typeof context.setDocumentInfo === 'function'` 和 `context.clipboard`，缺失时提示升级宿主；清单兼容范围使用实际支持此能力的宿主版本。
 

@@ -14,8 +14,6 @@
 
 通过 `lexora_tool_search` 查找 `lexora_plugin_build`，然后调用它：
 
-如果当前明确是在独立 Lexora Plugin SDK 仓库中开发、没有 Lexora 内置工具，使用 [SDK 工作流](sdk-workflow.md)。普通 Lexora 对话不需要这条分支。
-
 ```json
 { "source": "plugins/my-plugin", "output": "my-plugin-1.0.0.lexora-extension", "review": true }
 ```
@@ -28,7 +26,7 @@
 
 排查失败时先用检查结果中的错误码、方法、阶段和字段路径定位，再对照 [API 类型](api.d.ts) 与对应协议、插件源码核验请求。独立线索合批查询，定位后只读相关范围；诊断不足时明确缺少什么证据，不反复扫描安装包来猜接口。
 
-通过 `lexora_output_present` 交付源码目录与安装包。不要只在回答中粘贴代码，也不要下载 SDK 或建立另一套构建工程。
+通过 `lexora_output_present` 交付源码目录与安装包。不要只在回答中粘贴代码，也不要另建构建工程。
 
 ## 验证与迭代
 

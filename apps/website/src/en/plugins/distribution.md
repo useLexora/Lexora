@@ -1,6 +1,6 @@
 ---
 title: "Build and distribute"
-description: "Use repository tools or the independent SDK to build, debug and distribute packages."
+description: "Build, debug and distribute plugin packages with the repository CLI."
 ---
 
 # Build and distribute
@@ -19,30 +19,11 @@ node extensions/tools.mjs pack .output/extensions/my-plugin .output/extensions/m
 
 Check validates compatibility and package contents, build creates the artifact, and pack reports size and SHA-256. Place output outside source to avoid packaging generated files recursively.
 
-## Independent SDK
-
-From `apps/buddy`, export authoring tools and public types:
-
-```sh
-node extensions/tools.mjs export-sdk /path/to/plugin-sdk/sdk
-```
-
-This exports `authoring.mjs`, `plugin.mjs` and `index.d.ts`. It neither installs an npm SDK package nor generates a complete independent project. If you already have an independent Lexora Plugin SDK, install its dependencies using its declared package manager and run:
-
-```sh
-pnpm check /path/to/plugin-repository my-plugin
-pnpm run package /path/to/plugin-repository my-plugin
-pnpm run package:source /path/to/plugin-repository my-plugin
-pnpm dev /path/to/plugin-repository my-plugin
-```
-
-Sources live in repository/plugins/name, packages in the SDK's .output/packages. Packaging incrementally updates catalog/v1/index.json by plugin ID without uploading. The repository license is attached during packaging; retain third-party notices.
-
-Copy sdk/index.d.ts into the plugin as lexora.d.ts. Generate a new identity with authoring.mjs createExtensionId when appropriate, and preserve an existing identity through upgrades.
+Include applicable licenses and third-party notices in the directory you package. `pack` creates a local installation package without uploading it or updating the marketplace catalog.
 
 ## Development and debugging
 
-The application can load a development directory. Repository dev needs a prior Electron build and uses a separate temporary profile; rebuild and reload after changes. The independent SDK's dev command follows its own watch workflow.
+Load a development directory in Lexora, or build Electron first and run `node extensions/tools.mjs dev /path/to/plugin` to open a development window with a temporary profile. Rebuild and reload after changes.
 
 Inspect active and pending versions, entry loading and diagnostics. Build, permission and runtime failures need different fixes. Successful loading does not prove saving, tool invocation or interaction.
 

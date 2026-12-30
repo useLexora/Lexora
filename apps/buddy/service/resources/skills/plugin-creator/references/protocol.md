@@ -133,4 +133,4 @@ export function formatMessage({ protocol, text }) {
 | Worker、WASM、插件 Skills、命令解释器 | [计算](workers.md)、[Skills](skills.md)、[Shell](shells.md) |
 | 随插件提供远端 MCP 连接 | [MCP 连接](mcp-connectors.md) |
 | 随插件提供专业 NPC | [伙伴：NPC](buddies.md) |
-| 权限与独立开发 | [权限](permissions.md)、[SDK 工作流](sdk-workflow.md) |
+| 权限声明与审核 | [权限](permissions.md) |

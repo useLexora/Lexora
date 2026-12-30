@@ -1,6 +1,6 @@
 ---
 title: "构建与分发"
-description: "选择仓库工具或独立 SDK，构建、调试并分发可安装的插件包。"
+description: "使用仓库命令行工具构建、调试并分发插件包。"
 ---
 
 # 构建与分发
@@ -19,30 +19,11 @@ node extensions/tools.mjs pack .output/extensions/my-plugin .output/extensions/m
 
 check 校验清单、兼容性和包文件；build 生成产物；pack 返回包大小和 SHA-256。输出目录放在源码之外，避免把生成物重新打入插件。
 
-## 独立 SDK
-
-在 `apps/buddy` 中导出开发工具与公共类型快照：
-
-```sh
-node extensions/tools.mjs export-sdk /path/to/plugin-sdk/sdk
-```
-
-这会导出 `authoring.mjs`、`plugin.mjs` 与 `index.d.ts`，不是安装一个 npm SDK 包，也不自动生成完整的独立工程。已有独立 Lexora Plugin SDK 的作者，在 SDK 目录按其 packageManager 安装依赖后运行：
-
-```sh
-pnpm check /path/to/plugin-repository my-plugin
-pnpm run package /path/to/plugin-repository my-plugin
-pnpm run package:source /path/to/plugin-repository my-plugin
-pnpm dev /path/to/plugin-repository my-plugin
-```
-
-源码约定在 `<仓库>/plugins/<插件名>/`，安装包位于 SDK 的 `.output/packages/`。打包按插件 ID 增量更新该仓库的 `catalog/v1/index.json`，不会上传。仓库根许可证在打包时附加；保留第三方组件的许可与声明。
-
-类型从 `sdk/index.d.ts` 复制为插件内 `lexora.d.ts`。新身份可用 `authoring.mjs` 的 `createExtensionId` 生成；已有插件持续沿用原 ID。
+打包前，将适用的许可证和第三方声明放入待打包目录。`pack` 只生成本地安装包，不会上传或更新市场目录。
 
 ## 开发与调试
 
-应用可加载开发目录。仓库 CLI 的 dev 命令需先构建 Electron，使用独立临时配置；修改后重新构建并加载。独立 SDK 的开发命令按该工具提供的监听流程运行。
+在 Lexora 中加载开发目录，或先构建 Electron，再运行 `node extensions/tools.mjs dev /path/to/plugin`，使用临时配置打开开发窗口。修改后重新构建并加载。
 
 检查当前版本、待应用更新、入口加载状态与诊断。构建失败、权限失败和运行时失败分别处理。加载成功不等于文件保存、工具调用或界面行为已经通过。
 
