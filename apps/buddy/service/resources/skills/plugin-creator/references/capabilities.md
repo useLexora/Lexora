@@ -33,6 +33,7 @@
 | 让主模型主动调用插件 | `agent.tools`，声明读写类别 | [Agent](agent.md) |
 | 输入、完成事件或任务菜单触发动作 | `agent.actions` 与精确触发声明 | [动作](agent.md#任务动作)、[事件](events.md) |
 | 请求已配置模型、读取当前任务 | 本次调用的 `models` / `task`，按权限开放 | [模型与任务](agent.md#模型与任务权限) |
+| 提供飞书、钉钉、Telegram、微信消息渠道 | `contributes.messageChannels`，只格式化本次授权文本 | [消息渠道](protocol.md#消息渠道) |
 | 提供本地或 API 对话、语音和图像模型 | `contributes.inference`，管理页面归插件 | [后台推理](inference.md) |
 | 提供可搜索的工作方法与配套资源 | `contributes.skills` | [Skills](skills.md) |
 | 提供由宿主管理认证与启用的远端连接 | `contributes.mcpConnectors`，可独立声明 | [MCP 连接](mcp-connectors.md) |

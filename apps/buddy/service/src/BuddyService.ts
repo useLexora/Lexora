@@ -27,6 +27,7 @@ import { buddyUserMessageContentV1Schema, getBuddyUserContentActorReferences } f
 
 import { composerDraftsRpc } from '../../shared/conversation/composerApi'
 import { CONVERSATION_CHANGED, conversationHistoryChanged, conversationTimelineChanged } from '../../shared/conversation/conversationApi'
+import { deliveryChanged } from '../../shared/delivery/deliveryApi'
 import { Emitter } from '../../shared/events/Emitter'
 
 import { executionsChanged } from '../../shared/executions/executionPresentationApi'
@@ -133,6 +134,8 @@ import { registerConversationRpc } from './conversations/registerConversationRpc
 import { registerConversationTreeRpc } from './conversations/registerConversationTreeRpc'
 import { registerTaskMarkRpc } from './conversations/registerTaskMarkRpc'
 import { createBuddyCapabilityFactory } from './createBuddyCapabilityFactory'
+import { registerDeliveryRpc } from './delivery/registerDeliveryRpc'
+import { startDeliveryService } from './delivery/startDeliveryService'
 import { DirectoryGrantService } from './directories/DirectoryGrantService'
 import { observeRunDiagnostics } from './events/observeRunDiagnostics'
 import { RunEventCorruptionError } from './events/RunEventFailure'
@@ -145,7 +148,7 @@ import { ImageRequestStore } from './images/ImageRequestStore'
 import { ImageTransformService } from './images/ImageTransformService'
 import { OpenAiImageGenerationService } from './images/OpenAiImageGenerationService'
 import { RoutedImageGateway } from './images/RoutedImageGateway'
-import { registerNotificationRpc } from './notifications/registerNotificationRpc'
+import { registerDesktopNotificationContextRpc, registerNotificationRpc } from './notifications/registerNotificationRpc'
 import { startAttentionServices } from './notifications/startAttentionServices'
 import { RuntimePlatformLifecycle } from './platform/RuntimePlatformLifecycle'
 import { bindExtensionActions } from './plugins/bindExtensionActions'
@@ -904,6 +907,16 @@ export async function startBuddyService(
       automationService,
       runLifecycleService,
       notify,
+      record,
+    })
+    const deliveryService = await startDeliveryService(host, {
+      database: options.database,
+      eventLog: options.eventLog,
+      automationService,
+      automationTurns,
+      runLifecycleService,
+      messageChannels: options.platform.messageChannels,
+      notifyChanged: kind => clients.notify('management', deliveryChanged.method, { kind }),
       record,
     })
     let automationScheduler: AutomationScheduler | null = null
@@ -1678,6 +1691,7 @@ export async function startBuddyService(
       const count = await runRecoveryService.recoverInterruptedRuns()
       record({ event: 'runtime.runs_recovered', level: 'info', count })
     })
+    deliveryService.resume({ lifecycle: conversationLifecycle, archive: conversationArchive, metadata: conversationMetadata, turns: turnRequests })
 
     let privateNetwork: PrivateNetworkController | null = null
     const registerClient = await host.start('runtime.rpc', ({ defer }) => {
@@ -1712,6 +1726,7 @@ export async function startBuddyService(
         const rpc = connection
         const conditionalRpc = commandContext && role === 'product' ? candidateLegacyRegistrar(connection) : connection
         if (role === 'management') {
+          registerDesktopNotificationContextRpc({ rpc, database: options.database, conversations })
           privateNetwork?.register(rpc)
           registerRuntimeRequest(rpc, composerDraftsRpc.lookupBranch, target => composerDrafts.findByScope({ kind: 'conversation_branch', ...target }))
           if (linuxRuntime) {
@@ -1758,6 +1773,7 @@ export async function startBuddyService(
             runs,
             service: automationService,
           })
+          registerDeliveryRpc(rpc, deliveryService)
           registerMcpConnectorRpc(rpc, connectorService)
           registerSpaceRpc({
             rpc,

@@ -135,6 +135,22 @@ const resources = computed<ReviewResource[]>(() => {
       scope: english.value ? 'Send tool-provided text to configured models; usage may incur costs. Credentials stay in Lexora.' : '将工具文本发送至已配置的模型，可能产生费用；凭据不交给插件。',
     },
     {
+      key: 'messageChannels',
+      title: english.value ? 'Message channels' : '消息渠道',
+      icon: Link20Regular,
+      operations: (p.messageChannels ?? []).map(protocol => ({
+        key: protocol,
+        label: {
+          'feishu-webhook': english.value ? 'Feishu webhook' : '飞书群机器人',
+          'dingtalk-webhook': english.value ? 'DingTalk webhook' : '钉钉群机器人',
+          'telegram-bot': english.value ? 'Telegram bot' : 'Telegram 机器人',
+          'weixin-ilink': english.value ? 'Weixin iLink' : '微信 iLink',
+        }[protocol],
+        permissions: [`messageChannels:${protocol}`],
+      })),
+      scope: english.value ? 'The plugin formats the text you authorize for each delivery. Lexora sends it to your chosen destination without sharing credentials or granting network access to the plugin.' : '插件仅格式化每次获准发送的文本。Lexora 负责发送到你指定的目标，不向插件提供凭据或联网权限。',
+    },
+    {
       key: 'inference',
       title: english.value ? 'Model inference' : '模型推理',
       icon: Sparkle20Regular,

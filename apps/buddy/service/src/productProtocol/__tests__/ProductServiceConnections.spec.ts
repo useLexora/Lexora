@@ -9,6 +9,8 @@ import { artifactQuote } from '../../../../shared/artifacts/__tests__/artifactSe
 import { buddySettingsSchema } from '../../../../shared/buddies/buddySettings'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
 import { composerDraftsRpc } from '../../../../shared/conversation/composerApi'
+import { deliveryChanged, deliveryRpc } from '../../../../shared/delivery/deliveryApi'
+import { messageChannelHostRpc } from '../../../../shared/messageChannels/messageChannelApi'
 import { DEFAULT_NETWORK_PERMISSIONS } from '../../../../shared/permissions/networkPermissions'
 import { DEFAULT_RUNTIME_PREFERENCES, runtimePreferencesRpc } from '../../../../shared/runtime/runtimePreferences'
 import { terminalLaunchRpc } from '../../../../shared/terminal/terminalLaunch'
@@ -26,6 +28,35 @@ import { openBuddyDatabase, openBuddyMigrationCandidate } from '../../storage/da
 import { createDraftOwnershipRepository } from '../../storage/draftOwnershipRepository'
 
 describe('product service transport ownership', () => {
+  it('keeps delivery management and target authorization off product and mobile connections', async () => {
+    const f = await fixture()
+    const management = createServiceConnection()
+    try {
+      const target = { targetId: 'test-group', bindingId: 'first-binding' }
+      f.peer.client.onRequest(messageChannelHostRpc.resolveTargets.method, () => [{ ...target, connectionId: 'account', name: 'Test group' }])
+      f.service.connectClient('product', f.peer.server)
+      f.service.connectClient('management', management.server)
+      const mobile = await f.connect('test-phone')
+      for (const { method } of [...Object.values(deliveryRpc), ...Object.values(messageChannelHostRpc)]) {
+        await expect(f.peer.client.request(method, {})).rejects.toMatchObject({ code: -32601 })
+        await mobile.send(method, {})
+        expect(mobile.error()).toMatchObject({ code: 'METHOD_NOT_AVAILABLE' })
+      }
+      await expect(management.client.request(messageChannelHostRpc.send.method, {})).rejects.toMatchObject({ code: -32601 })
+      const rule = { scope: 'global', trigger: 'approval', expectedRevision: null, enabled: true, targets: [target] }
+      await expect(management.client.request(deliveryRpc.saveRule.method, { ...rule, content: 'result' })).rejects.toMatchObject({ data: { code: 'VALIDATION_FAILED' } })
+      expect(await management.client.request(deliveryRpc.listRules.method, {})).toEqual([])
+      const saved = await management.client.request(deliveryRpc.saveRule.method, { ...rule, content: 'status' })
+      expect(await management.client.request(deliveryRpc.listRules.method, {})).toEqual([saved])
+      expect(management.received).toContainEqual({ jsonrpc: '2.0', method: deliveryChanged.method, params: { kind: 'rules' } })
+      expect(f.peer.received).not.toContainEqual(expect.objectContaining({ method: deliveryChanged.method }))
+    }
+    finally {
+      management.close()
+      await f.close()
+    }
+  })
+
   it('keeps legacy reads while requiring product admission for SQLite writes', async () => {
     const { service, peer, close } = await fixture()
     try {

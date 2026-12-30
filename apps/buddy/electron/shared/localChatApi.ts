@@ -28,10 +28,12 @@ import type { DraftRecoveryApi } from '../../shared/conversation/draftRecovery'
 import type { HistorySearchInput, HistorySearchPage } from '../../shared/conversation/historySearchApi'
 import type { LocalTaskMark, LocalTaskMarkState, TaskMarkClearInput, TaskMarkInput, TaskMarkReadInput, TaskResultReadInput } from '../../shared/conversation/taskMarkApi'
 import type { LocalWorkspaceSetting, LocalWorkspaceStateValue } from '../../shared/conversation/workspaceApi'
+import type { DeliveryApi } from '../../shared/delivery/deliveryApi'
 import type { LocalExecutionInputsPage } from '../../shared/executions/executionInputReceipt'
 import type { ExecutionActivityRequest, ExecutionAnswer, ExecutionEventsRequest, ExecutionInputsRequest, ExecutionListRequest, ExecutionsChanged, ExecutionScope, ExecutionSend, ExecutionSendDraft, ExecutionTarget, LocalExecution, LocalExecutionActivity, LocalExecutionDetail, LocalExecutionEventsPage } from '../../shared/executions/executionPresentationApi'
 import type { DirectoryPage, FilePreview } from '../../shared/files/filePreview'
 import type { TaskFile, TaskFileLink, TaskFileTarget } from '../../shared/files/taskFileApi'
+import type { MessageChannelApi } from '../../shared/messageChannels/messageChannelApi'
 import type { WebSettings, WebSettingsSnapshot } from '../../shared/network/webProtocol'
 import type { NotificationsChanged } from '../../shared/notifications/notificationApi'
 import type { LocalApproval } from '../../shared/permissions/approvalApi'
@@ -216,6 +218,23 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   conversationsReadEventPage: 'lexora:buddy:conversations:read-event-page',
   conversationsListOutline: 'lexora:buddy:conversations:list-outline',
   conversationsListTimeline: 'lexora:buddy:conversations:list-timeline',
+  deliveryChanged: 'lexora:buddy:delivery:changed',
+  deliveryListRules: 'lexora:buddy:delivery:list-rules',
+  deliverySaveRule: 'lexora:buddy:delivery:save-rule',
+  deliveryRemoveRule: 'lexora:buddy:delivery:remove-rule',
+  deliveryListDeliveries: 'lexora:buddy:delivery:list-deliveries',
+  deliveryRetry: 'lexora:buddy:delivery:retry',
+  messageChannelsChanged: 'lexora:buddy:message-channels:changed',
+  messageChannelsList: 'lexora:buddy:message-channels:list',
+  messageChannelsSaveConnection: 'lexora:buddy:message-channels:save-connection',
+  messageChannelsSetEnabled: 'lexora:buddy:message-channels:set-enabled',
+  messageChannelsRemoveConnection: 'lexora:buddy:message-channels:remove-connection',
+  messageChannelsSaveTarget: 'lexora:buddy:message-channels:save-target',
+  messageChannelsRemoveTarget: 'lexora:buddy:message-channels:remove-target',
+  messageChannelsTest: 'lexora:buddy:message-channels:test',
+  messageChannelsBeginLogin: 'lexora:buddy:message-channels:begin-login',
+  messageChannelsPollLogin: 'lexora:buddy:message-channels:poll-login',
+  messageChannelsCancelLogin: 'lexora:buddy:message-channels:cancel-login',
   notificationsChanged: 'lexora:buddy:notifications:changed',
   notificationsList: 'lexora:buddy:notifications:list',
   notificationsMarkAllSeen: 'lexora:buddy:notifications:mark-all-seen',
@@ -301,6 +320,8 @@ interface LocalMutationResult {
 }
 
 export interface LocalChatApi {
+  delivery: DeliveryApi
+  messageChannels: MessageChannelApi
   draftRecovery?: DraftRecoveryApi
   questions: {
     list: (input: ExecutionScope) => Promise<UserQuestionRequest[]>

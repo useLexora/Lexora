@@ -152,7 +152,10 @@ const source = computed(() => props.review.development ? (english.value ? 'Devel
       <NCheckbox v-model:checked="applyUpdate" :disabled="busy">
         {{ labels.applyAfterInstall }}
       </NCheckbox>
-      <p v-if="applyUpdate" class="mt-1 mb-0 text-[12px] text-muted leading-[1.6]">
+      <NAlert v-if="applyUpdate && review.replacesMessageChannels" type="warning" class="mt-2" data-testid="extension-channel-revocation">
+        {{ labels.channelRevocation }}
+      </NAlert>
+      <p v-else-if="applyUpdate" class="mt-1 mb-0 text-[12px] text-muted leading-[1.6]">
         {{ labels.applyUpdateHint }}
       </p>
     </div>

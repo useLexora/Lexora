@@ -178,7 +178,7 @@ export class ExtensionPackageStore {
     const previousSupervisedPlatforms = supervisedInferencePlatforms(current?.current.manifest.contributes.inference)
     if (supervisedInferencePlatforms(manifest.contributes.inference).some(platform => !previousSupervisedPlatforms.includes(platform)) && !addedPermissions.includes('inference'))
       addedPermissions.push('inference')
-    return { token, manifest, iconUrl, sha256: revision, development, currentVersion: current?.current.manifest.version ?? null, previousExecutionScope: current?.current.manifest.executionScope ?? null, addedPermissions, fileAssociations }
+    return { token, manifest, iconUrl, sha256: revision, development, currentVersion: current?.current.manifest.version ?? null, previousExecutionScope: current?.current.manifest.executionScope ?? null, ...(current?.current.manifest.contributes.messageChannels && { replacesMessageChannels: true }), addedPermissions, fileAssociations }
   }
 
   #checkReviewBytes(files: ReadonlyMap<string, Uint8Array>, replaced?: string): void {
@@ -227,7 +227,7 @@ export class ExtensionPackageStore {
     return true
   }
 
-  async install(token: string, signal?: AbortSignal, choices: FileOpeningChoice[] = [], acceptUnverified = false): Promise<string> {
+  async install(token: string, signal?: AbortSignal, choices: FileOpeningChoice[] = [], acceptUnverified = false, beforeChannelInstall?: (id: string) => Promise<void>): Promise<string> {
     const candidate = this.#candidate(token, acceptUnverified)
     this.#candidates.delete(token)
     const { package: pkg } = candidate
@@ -248,6 +248,12 @@ export class ExtensionPackageStore {
     if (current && !candidate.development && !gt(pkg.manifest.version, current.current.manifest.version))
       throw new Error('EXTENSION_VERSION_NOT_NEWER')
     this.#assertReviewedDependencies(candidate, this.installed)
+    if (!current && pkg.manifest.contributes.messageChannels) {
+      if (!beforeChannelInstall)
+        throw new Error('EXTENSION_MESSAGE_CHANNEL_REVOCATION_UNAVAILABLE')
+      await beforeChannelInstall(pkg.manifest.id)
+      signal?.throwIfAborted()
+    }
     const parent = join(this.root, 'packages', pkg.manifest.id)
     const target = this.packageRoot(pkg)
     const temporary = join(parent, `.install-${randomUUID()}`)

@@ -1,11 +1,9 @@
 import type { DesktopNotificationTestResult } from '../../shared/notifications/desktopNotification'
+import type { RuntimeRequestInput } from '../../shared/runtime/apiContract'
 import type { DesktopOpenTarget, LexoraConfig } from '../shared/desktopApi'
 import type { DesktopNotificationSettings } from './desktopNotificationPolicy'
-import type { DesktopRuntimeGateway } from './localChatIpc'
-import { conversationResponseSchemas } from '../../shared/conversation/conversationApi'
-import { executionPresentationRpc } from '../../shared/executions/executionPresentationApi'
-import { runsRequestSchemas, runsResponseSchemas } from '../../shared/runs/runApi'
-
+import { desktopNotificationContextRpc, desktopNotificationEventType } from '../../shared/notifications/notificationApi'
+import { runNotifications } from '../../shared/runs/runApi'
 import { shouldShowDesktopNotification } from './desktopNotificationPolicy'
 
 export interface DesktopNotificationInput {
@@ -19,21 +17,25 @@ export interface DesktopSystemNotification {
   onShow: (listener: () => void) => void
   onFailed: (listener: () => void) => void
   show: () => void
+  close: () => void
 }
 
 export type DesktopNotificationTarget = Extract<DesktopOpenTarget, { conversationId: string }> & { runId: string }
+
+type NotificationSource = 'task' | 'extension' | 'test'
+type DisplayResult = 'shown' | 'failed' | 'unknown' | 'cancelled'
 
 export interface DesktopNotificationServiceOptions {
   createNotification: (input: DesktopNotificationInput) => DesktopSystemNotification
   getLanguage: () => LexoraConfig['desktop']['language']
   getSettings: () => DesktopNotificationSettings
   getSoundSelection: () => string
-  playSound: (isEligible: () => boolean, source: 'task' | 'test') => void
+  playSound: (isEligible: () => boolean, source: NotificationSource) => void
   isSupported: () => boolean
   isWindowFocused: () => boolean
   openApp: () => void
   openTarget: (target: DesktopNotificationTarget) => Promise<void> | void
-  request: DesktopRuntimeGateway['request']
+  request: (method: typeof desktopNotificationContextRpc.method, input: RuntimeRequestInput<typeof desktopNotificationContextRpc>, options: { signal: AbortSignal, timeoutMs: number }) => Promise<unknown>
 }
 
 const BODY_LABELS = {
@@ -71,45 +73,53 @@ const BODY_LABELS = {
   },
 } as const
 
+const DISPLAY_TIMEOUT_MS = 5000
+const MAX_EVENT_AGE_MS = 60_000
+const MAX_RECENT_EVENTS = 1024
+
+interface PendingEvent {
+  controller: AbortController
+  runId: string
+  approvalId?: string
+}
+
 export class DesktopNotificationService {
   readonly #options: DesktopNotificationServiceOptions
-  readonly #shownEvents = new Set<string>()
-  readonly #pendingEvents = new Set<string>()
+  readonly #recentEvents = new Set<string>()
+  readonly #pendingEvents = new Map<string, PendingEvent>()
+  readonly #lifetime = new AbortController()
   #testing: Promise<DesktopNotificationTestResult> | null = null
 
   constructor(options: DesktopNotificationServiceOptions) {
     this.#options = options
   }
 
+  disconnect(): void {
+    for (const event of this.#pendingEvents.values())
+      event.controller.abort()
+    this.#pendingEvents.clear()
+  }
+
+  dispose(): void {
+    this.#lifetime.abort()
+    this.disconnect()
+    this.#recentEvents.clear()
+  }
+
   async test(): Promise<DesktopNotificationTestResult> {
-    if (!this.#options.isSupported())
+    if (this.#lifetime.signal.aborted || !this.#options.isSupported())
       return 'unavailable'
     if (this.#testing)
       return this.#testing
     const labels = BODY_LABELS[this.#options.getLanguage()]
     this.#testing = new Promise<DesktopNotificationTestResult>((resolve) => {
-      let failed = false
-      let settled = false
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const finish = (result: DesktopNotificationTestResult) => {
-        if (settled)
-          return
-        settled = true
-        clearTimeout(timer)
-        failed = result !== 'shown'
-        resolve(result)
-      }
-      timer = setTimeout(finish, 5000, 'failed')
-      try {
-        const notification = this.#createNotification({ title: labels.testTitle, body: labels.testBody }, () => !failed, 'test')
-        notification.onClick(this.#options.openApp)
-        notification.onShow(() => finish('shown'))
-        notification.onFailed(() => finish('failed'))
-        notification.show()
-      }
-      catch {
-        finish('failed')
-      }
+      this.#present({ title: labels.testTitle, body: labels.testBody }, {
+        source: 'test',
+        signal: this.#lifetime.signal,
+        isEligible: () => true,
+        onClick: this.#options.openApp,
+        finish: result => resolve(result === 'shown' ? 'shown' : 'failed'),
+      })
     })
     try {
       return await this.#testing
@@ -119,87 +129,155 @@ export class DesktopNotificationService {
     }
   }
 
+  async showExtension(input: { title: string, body: string }, signal: AbortSignal, isCurrent: () => boolean): Promise<boolean> {
+    const isEligible = () => isCurrent() && this.#canShow()
+    if (signal.aborted || !isEligible())
+      return false
+    return new Promise<boolean>((resolve) => {
+      this.#present(input, {
+        source: 'extension',
+        signal: AbortSignal.any([this.#lifetime.signal, signal]),
+        isEligible,
+        finish: result => resolve(result === 'shown' && isCurrent()),
+      })
+    })
+  }
+
   async handle(notification: { method: string, params: unknown }): Promise<void> {
-    if (notification.method !== 'run.event')
+    if (this.#lifetime.signal.aborted || notification.method !== runNotifications.event.method)
       return
-    const event = runsRequestSchemas.runStateEvent.safeParse(notification.params)
+    const event = runNotifications.event.params.safeParse(notification.params)
     if (!event.success)
       return
-    const eventKey = `${event.data.runId}:${event.data.sequence}:${event.data.type}`
-    if (this.#shownEvents.has(eventKey) || this.#pendingEvents.has(eventKey))
-      return
-    if (!shouldShowDesktopNotification({
-      eventType: event.data.type,
-      isWindowFocused: this.#options.isWindowFocused(),
-      settings: this.#options.getSettings(),
-    })) {
-      return
-    }
-
-    this.#pendingEvents.add(eventKey)
-    try {
-      const run = runsResponseSchemas.run.parse(
-        await this.#options.request('runs.get', { runId: event.data.runId }),
-      )
-      const [conversationResult, executionsResult] = await Promise.all([
-        this.#options.request('conversations.get', { conversationId: run.conversationId }),
-        this.#options.request('executions.list', { conversationId: run.conversationId, branchId: run.branchId, rootRunIds: [run.rootRunId ?? run.id] }),
-      ])
-      const conversation = conversationResponseSchemas.conversation.parse(conversationResult)
-      const execution = executionPresentationRpc.list.response.parse(executionsResult).find(item => item.runId === run.id)
-      if (!execution)
-        return
-      const isSubtask = execution.kind === 'npc_child' || execution.kind === 'actor_child'
-      if (!shouldShowDesktopNotification({
-        eventType: event.data.type,
-        isSubtask,
-        isWindowFocused: this.#options.isWindowFocused(),
-        settings: this.#options.getSettings(),
-      })) {
-        return
+    const { runId, sequence, createdAt, payload } = event.data
+    const eventType = event.data.type
+    const approvalId = typeof payload === 'object' && payload && 'id' in payload && typeof payload.id === 'string' ? payload.id : undefined
+    if (eventType === 'approval.resolved' || eventType === 'run.completed' || eventType === 'run.failed' || eventType === 'run.cancelled') {
+      for (const pending of this.#pendingEvents.values()) {
+        if (pending.runId === runId && pending.approvalId && (eventType !== 'approval.resolved' || pending.approvalId === approvalId))
+          pending.controller.abort()
       }
-      const labels = BODY_LABELS[this.#options.getLanguage()]
-      const eventType = event.data.type as keyof typeof labels.task
-      const title = conversation.title?.trim() || labels.untitled
-      const task = execution.task.replace(/\s+/g, ' ').trim()
-      const systemNotification = this.#createNotification({
-        body: isSubtask
-          ? [`${execution.buddyName} · ${labels.subtask[eventType]}`, task].filter(Boolean).join('\n')
-          : labels.task[eventType],
-        title: isSubtask ? `${labels.subtaskName} #${execution.ordinal} · ${title}` : title,
-      }, () => shouldShowDesktopNotification({
-        eventType: event.data.type,
-        isSubtask,
-        isWindowFocused: this.#options.isWindowFocused(),
-        settings: this.#options.getSettings(),
-      }), 'task')
-      systemNotification.onClick(() => {
-        void this.#options.openTarget({
-          conversationId: run.conversationId,
-          runId: run.id,
-          ...(execution.kind === 'root' && run.purpose !== 'conversation.compaction' && (eventType === 'run.completed' || eventType === 'run.failed') ? { reveal: 'result' } : {}),
-        })
-      })
-      systemNotification.show()
-      this.#shownEvents.add(eventKey)
     }
-    finally {
-      this.#pendingEvents.delete(eventKey)
+    const type = desktopNotificationEventType.options.find(value => value === eventType)
+    if (!type || !this.#canShow())
+      return
+    const key = `${runId}:${sequence}:${type}`
+    const timestamp = Date.parse(createdAt)
+    const isFresh = () => Math.abs(Date.now() - timestamp) < MAX_EVENT_AGE_MS
+    if (!isFresh() || this.#recentEvents.has(key) || this.#pendingEvents.has(key))
+      return
+
+    const controller = new AbortController()
+    const { signal } = controller
+    this.#pendingEvents.set(key, { runId, controller, approvalId: type === 'approval.requested' ? approvalId : undefined })
+    const finish = (result: DisplayResult) => {
+      if (this.#pendingEvents.get(key)?.controller !== controller)
+        return
+      this.#pendingEvents.delete(key)
+      // A timeout is not proof of display, but replaying it may send a duplicate banner.
+      if (result === 'shown' || result === 'unknown') {
+        this.#recentEvents.add(key)
+        if (this.#recentEvents.size > MAX_RECENT_EVENTS)
+          this.#recentEvents.delete(this.#recentEvents.values().next().value!)
+      }
+    }
+    try {
+      const raw = await this.#options.request(desktopNotificationContextRpc.method, {
+        runId,
+        sequence,
+        type,
+        createdAt,
+        includeSubtasks: this.#options.getSettings().subtaskNotificationsEnabled,
+      }, { signal, timeoutMs: DISPLAY_TIMEOUT_MS })
+      if (signal.aborted)
+        return finish('cancelled')
+      const context = desktopNotificationContextRpc.response.parse(raw)
+      if (!context || context.runId !== runId)
+        return finish('cancelled')
+      const isSubtask = context.kind === 'npc_child' || context.kind === 'actor_child'
+      const isEligible = () => isFresh() && this.#canShow(isSubtask)
+      if (!isEligible())
+        return finish('cancelled')
+      const labels = BODY_LABELS[this.#options.getLanguage()]
+      const title = context.title?.trim() || labels.untitled
+      const target: DesktopNotificationTarget = {
+        conversationId: context.conversationId,
+        runId,
+        ...('revealResult' in context && context.revealResult ? { reveal: 'result' } : {}),
+      }
+      this.#present({
+        title: isSubtask ? `${labels.subtaskName} #${context.ordinal} · ${title}` : title,
+        body: isSubtask
+          ? [`${context.buddyName} · ${labels.subtask[type]}`, context.task.replace(/\s+/g, ' ').trim()].filter(Boolean).join('\n')
+          : labels.task[type],
+      }, { source: 'task', signal, isEligible, onClick: () => void this.#options.openTarget(target), finish })
+    }
+    catch (error) {
+      finish('failed')
+      if (!signal.aborted)
+        throw error
     }
   }
 
-  #createNotification(input: DesktopNotificationInput, isEligible: () => boolean, source: 'task' | 'test'): DesktopSystemNotification {
-    const selection = this.#options.getSoundSelection()
-    const notification = this.#options.createNotification({ ...input, ...(selection !== 'system' ? { silent: true } : {}) })
-    if (selection !== 'system') {
-      let sounded = false
-      notification.onShow(() => {
-        if (sounded)
-          return
-        sounded = true
-        this.#options.playSound(() => this.#options.getSoundSelection() === selection && isEligible(), source)
-      })
+  #canShow(isSubtask = false): boolean {
+    return !this.#lifetime.signal.aborted && shouldShowDesktopNotification({
+      isSubtask,
+      isWindowFocused: this.#options.isWindowFocused(),
+      settings: this.#options.getSettings(),
+    }) && this.#options.isSupported()
+  }
+
+  #present(input: DesktopNotificationInput, options: {
+    source: NotificationSource
+    signal: AbortSignal
+    isEligible: () => boolean
+    onClick?: () => void
+    finish: (result: DisplayResult) => void
+  }): void {
+    const { source, signal, isEligible, onClick } = options
+    let result: DisplayResult | undefined
+    let native: DesktopSystemNotification | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    function cancel() {
+      finish('cancelled')
     }
-    return notification
+    function finish(outcome: DisplayResult) {
+      if (result)
+        return
+      result = outcome
+      clearTimeout(timer)
+      signal.removeEventListener('abort', cancel)
+      options.finish(outcome)
+      if (outcome === 'unknown' || outcome === 'cancelled') {
+        try {
+          native?.close()
+        }
+        catch { /* The platform may have already dismissed the banner. */ }
+      }
+    }
+    try {
+      const selection = this.#options.getSoundSelection()
+      native = this.#options.createNotification({ ...input, ...(selection !== 'system' ? { silent: true } : {}) })
+      if (onClick) {
+        native.onClick(() => {
+          if ((!result || result === 'shown') && !this.#lifetime.signal.aborted)
+            onClick()
+        })
+      }
+      native.onFailed(() => finish('failed'))
+      native.onShow(() => {
+        if (result)
+          return
+        finish('shown')
+        if (selection !== 'system')
+          this.#options.playSound(() => !this.#lifetime.signal.aborted && this.#options.getSoundSelection() === selection && isEligible(), source)
+      })
+      signal.addEventListener('abort', cancel, { once: true })
+      timer = setTimeout(finish, DISPLAY_TIMEOUT_MS, 'unknown')
+      native.show()
+    }
+    catch {
+      finish('failed')
+    }
   }
 }

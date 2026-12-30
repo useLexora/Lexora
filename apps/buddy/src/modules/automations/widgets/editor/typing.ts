@@ -26,5 +26,5 @@ export interface AutomationEditorProps {
 
 export interface AutomationEditorEmits {
   cancel: []
-  save: [draft: AutomationDefinitionDraft]
+  save: [draft: AutomationDefinitionDraft, configureDelivery: boolean]
 }

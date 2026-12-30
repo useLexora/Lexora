@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { isDeepStrictEqual } from 'node:util'
+import { afterTransactionCommit, withTransaction } from './transaction'
 
 export type NotificationOrigin = 'account' | 'local-runtime' | 'platform-public'
 
@@ -26,15 +28,23 @@ export interface ObserveNotificationInput {
   resolvedAt: string | null
 }
 
+export interface NotificationChange {
+  readonly id: string
+  readonly kind: 'added' | 'changed' | 'removed'
+}
+
 export interface NotificationAttentionRepository {
+  commit: (work: () => NotificationChange[], publish: (changes: NotificationChange[], unseenCount: number) => void, previousUnseen?: number) => boolean
   countUnseenApplicationNotifications: () => number
   findById: (notificationId: string) => NotificationAttentionRecord | null
   list: () => NotificationAttentionRecord[]
-  markAllSeen: (seenAt: string) => number
+  markAllSeen: (seenAt: string) => NotificationChange[]
   markResolved: (notificationId: string, resolvedAt: string) => boolean
   markSeen: (notificationId: string, revision: string, seenAt: string) => boolean
-  observe: (input: ObserveNotificationInput) => NotificationAttentionRecord
-  pruneResolvedLocalBefore: (before: string) => number
+  observe: (input: ObserveNotificationInput, current?: NotificationAttentionRecord | null) => NotificationChange | null
+  observeMany: (inputs: ObserveNotificationInput[]) => NotificationChange[]
+  hasExpired: (before: string) => boolean
+  pruneResolvedLocalBefore: (before: string) => NotificationChange[]
   remove: (notificationId: string) => boolean
 }
 
@@ -51,17 +61,19 @@ interface NotificationAttentionRow {
   resolved_at: string | null
 }
 
+const applicationKinds = `kind IN ('model.source-parameters-updated', 'automation.run.completed', 'automation.run.failed')`
+const expired = `origin = 'local-runtime' AND resolved_at < ? AND ${applicationKinds}`
+
 export function createNotificationAttentionRepository(
   database: DatabaseSync,
 ): NotificationAttentionRepository {
-  const find = database.prepare(`
-    SELECT * FROM notification_attention_states WHERE notification_id = ?
-  `)
-  const list = database.prepare(`
-    SELECT * FROM notification_attention_states
-    ORDER BY occurred_at DESC, notification_id DESC
-  `)
-  const observe = database.prepare(`
+  const find = database.prepare('SELECT * FROM notification_attention_states WHERE notification_id = ?')
+  const findMany = database.prepare(`SELECT * FROM notification_attention_states
+    WHERE notification_id IN (SELECT value FROM json_each(?))`)
+  const list = database.prepare(`SELECT * FROM notification_attention_states WHERE ${applicationKinds}`)
+  const countUnseen = database.prepare(`SELECT COUNT(*) AS count FROM notification_attention_states
+    WHERE ${applicationKinds} AND seen_revision IS NOT revision`)
+  const upsert = database.prepare(`
     INSERT INTO notification_attention_states (
       notification_id, origin, kind, revision, seen_revision, payload_json,
       occurred_at, first_observed_at, last_observed_at, resolved_at
@@ -73,50 +85,81 @@ export function createNotificationAttentionRepository(
       payload_json = excluded.payload_json,
       occurred_at = excluded.occurred_at,
       last_observed_at = excluded.last_observed_at,
-      resolved_at = CASE
-        WHEN excluded.resolved_at IS NULL THEN NULL
-        ELSE COALESCE(notification_attention_states.resolved_at, excluded.resolved_at)
-      END
+      resolved_at = excluded.resolved_at
   `)
   const markSeen = database.prepare(`
     UPDATE notification_attention_states
     SET seen_revision = revision, last_observed_at = ?
-    WHERE notification_id = ? AND revision = ?
+    WHERE notification_id = ? AND revision = ? AND seen_revision IS NOT revision AND ${applicationKinds}
   `)
   const markAllSeen = database.prepare(`
     UPDATE notification_attention_states
     SET seen_revision = revision, last_observed_at = ?
-    WHERE seen_revision IS NULL OR seen_revision <> revision
+    WHERE seen_revision IS NOT revision AND ${applicationKinds}
+    RETURNING notification_id AS id, 'changed' AS kind
   `)
   const markResolved = database.prepare(`
     UPDATE notification_attention_states
-    SET resolved_at = COALESCE(resolved_at, ?), last_observed_at = ?
-    WHERE notification_id = ?
+    SET resolved_at = ?, last_observed_at = ?
+    WHERE notification_id = ? AND resolved_at IS NULL
   `)
-  const pruneResolvedLocalBefore = database.prepare(`
-    DELETE FROM notification_attention_states
-    WHERE origin = 'local-runtime' AND resolved_at IS NOT NULL AND resolved_at < ?
-  `)
-  const remove = database.prepare(`
-    DELETE FROM notification_attention_states WHERE notification_id = ?
-  `)
+  const hasExpired = database.prepare(`SELECT 1 FROM notification_attention_states WHERE ${expired} LIMIT 1`)
+  const pruneResolvedLocalBefore = database.prepare(`DELETE FROM notification_attention_states
+    WHERE ${expired} RETURNING notification_id AS id, 'removed' AS kind`)
+  const remove = database.prepare('DELETE FROM notification_attention_states WHERE notification_id = ?')
+
+  function findById(notificationId: string): NotificationAttentionRecord | null {
+    const row = find.get(notificationId) as NotificationAttentionRow | undefined
+    return row ? toRecord(row) : null
+  }
+
+  function observe(input: ObserveNotificationInput, current = findById(input.notificationId)): NotificationChange | null {
+    if (current && current.origin === input.origin && current.kind === input.kind
+      && current.revision === input.revision && current.occurredAt === input.occurredAt
+      && current.resolvedAt === input.resolvedAt && isDeepStrictEqual(current.payload, input.payload)) {
+      return null
+    }
+    upsert.run(
+      input.notificationId,
+      input.origin,
+      input.kind,
+      input.revision,
+      JSON.stringify(input.payload),
+      input.occurredAt,
+      input.observedAt,
+      input.observedAt,
+      input.resolvedAt,
+    )
+    return { id: input.notificationId, kind: current ? 'changed' : 'added' }
+  }
+
+  function countUnseenApplicationNotifications(): number {
+    return Number(countUnseen.get()!.count)
+  }
 
   return {
-    countUnseenApplicationNotifications() {
-      const row = database.prepare(`SELECT COUNT(*) AS count FROM notification_attention_states
-        WHERE kind IN ('model.source-parameters-updated', 'automation.run.completed', 'automation.run.failed')
-          AND seen_revision IS NOT revision`).get()!
-      return Number(row.count)
+    commit(work, publish, previousUnseen) {
+      const nested = database.isTransaction
+      return withTransaction(database, () => {
+        const changes = work()
+        if (!changes.length)
+          return false
+        // New observations start unseen. Avoid recounting the whole inbox on every
+        // backfill page; an outer transaction can have unpublished receipt writes.
+        const unseenCount = !nested && previousUnseen !== undefined && changes.every(change => change.kind === 'added')
+          ? previousUnseen + changes.length
+          : countUnseenApplicationNotifications()
+        afterTransactionCommit(database, () => publish(changes, unseenCount), () => console.error('NOTIFICATION_OBSERVER_FAILED'))
+        return true
+      })
     },
-    findById(notificationId) {
-      const row = find.get(notificationId) as NotificationAttentionRow | undefined
-      return row ? toRecord(row) : null
-    },
+    countUnseenApplicationNotifications,
+    findById,
     list() {
       return (list.all() as unknown as NotificationAttentionRow[]).map(toRecord)
     },
     markAllSeen(seenAt) {
-      return Number(markAllSeen.run(seenAt).changes)
+      return markAllSeen.all(seenAt) as unknown as NotificationChange[]
     },
     markResolved(notificationId, resolvedAt) {
       return Number(markResolved.run(resolvedAt, resolvedAt, notificationId).changes) === 1
@@ -124,34 +167,22 @@ export function createNotificationAttentionRepository(
     markSeen(notificationId, revision, seenAt) {
       return Number(markSeen.run(seenAt, notificationId, revision).changes) === 1
     },
-    observe(input) {
-      observe.run(
-        input.notificationId,
-        input.origin,
-        input.kind,
-        input.revision,
-        JSON.stringify(input.payload),
-        input.occurredAt,
-        input.observedAt,
-        input.observedAt,
-        input.resolvedAt,
-      )
-      return requireRecord(find.get(input.notificationId), input.notificationId)
+    observe,
+    observeMany(inputs) {
+      if (inputs.length === 1) {
+        const change = observe(inputs[0]!)
+        return change ? [change] : []
+      }
+      const rows = findMany.all(JSON.stringify(inputs.map(input => input.notificationId))) as unknown as NotificationAttentionRow[]
+      const current = new Map(rows.map(row => [row.notification_id, toRecord(row)]))
+      return inputs.flatMap(input => observe(input, current.get(input.notificationId) ?? null) ?? [])
     },
-    pruneResolvedLocalBefore(before) {
-      return Number(pruneResolvedLocalBefore.run(before).changes)
-    },
+    hasExpired: before => !!hasExpired.get(before),
+    pruneResolvedLocalBefore: before => pruneResolvedLocalBefore.all(before) as unknown as NotificationChange[],
     remove(notificationId) {
       return Number(remove.run(notificationId).changes) === 1
     },
   }
-}
-
-function requireRecord(value: unknown, notificationId: string): NotificationAttentionRecord {
-  const row = value as NotificationAttentionRow | undefined
-  if (!row)
-    throw new Error(`Lexora Buddy notification attention was not persisted: ${notificationId}`)
-  return toRecord(row)
 }
 
 function toRecord(row: NotificationAttentionRow): NotificationAttentionRecord {

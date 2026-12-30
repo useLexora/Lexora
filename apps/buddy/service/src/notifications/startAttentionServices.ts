@@ -10,6 +10,7 @@ import type { RunRepository } from '../storage/runRepository'
 import { notificationsChanged } from '../../../shared/notifications/notificationApi'
 import { TaskAttentionProjection } from '../conversations/TaskAttentionProjection'
 import { TaskMarkService } from '../conversations/TaskMarkService'
+import { createAutomationRunNotifications } from '../storage/automationRunNotification'
 import { createNotificationAttentionRepository } from '../storage/notificationAttentionRepository'
 import { createTaskMarkRepository } from '../storage/taskMarkRepository'
 import { AttentionNotificationService } from './AttentionNotificationService'
@@ -21,7 +22,7 @@ export async function startAttentionServices(host: ServiceHost, options: {
   runs: Pick<RunRepository, 'findById'>
   providersRepository: Pick<ProviderRepository, 'models'>
   providerService: Pick<ProviderService, 'onDidCommit'>
-  automationService: Pick<AutomationService, 'onDidCommit' | 'listHistory'>
+  automationService: Pick<AutomationService, 'onDidCommit'>
   runLifecycleService: Pick<RunLifecycleService, 'onDidReconcile'>
   notify: (method: string, params: unknown) => void
   record: ApplicationDiagnosticReporter
@@ -30,29 +31,12 @@ export async function startAttentionServices(host: ServiceHost, options: {
   const notificationService = await host.start('runtime.notifications', ({ defer }) => {
     const service = new AttentionNotificationService({
       attention: createNotificationAttentionRepository(options.database),
-      listAutomationRuns: () => automationService.listHistory({ limit: 100 }).items.flatMap(
-        (occurrence) => {
-          if (!occurrence.runId || !occurrence.conversationId)
-            return []
-          const run = runs.findById(occurrence.runId)
-          if (!run?.completedAt || (run.status !== 'completed' && run.status !== 'failed'))
-            return []
-          return [{
-            automationId: occurrence.automationId,
-            automationName: occurrence.executionSnapshot.name,
-            completedAt: run.completedAt,
-            conversationId: occurrence.conversationId,
-            errorCode: run.errorCode,
-            runId: run.id,
-            status: run.status,
-          }]
-        },
-      ),
+      automationRuns: createAutomationRunNotifications(options.database),
       listModels: () => providersRepository.models.list(),
     })
     const changed = service.onDidCommit(event => notify(notificationsChanged.method, { revision: event.revision }))
     const diagnostics = service.onDidCommit(event => record({ event: `notifications.${event.reason}`, level: 'info', operationId: event.operationId, revision: event.revision, count: event.changes.length }))
-    const projection = new NotificationProjection({ service, providers: providerService, automations: automationService, runs: options.eventLog, runRecords: runs, lifecycle: runLifecycleService, record })
+    const projection = new NotificationProjection({ service, providers: providerService, automations: automationService, runs: options.eventLog, lifecycle: runLifecycleService, record })
     defer(async () => {
       await projection.dispose()
       service.dispose()

@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TaskMarkService } from '../../conversations/TaskMarkService'
+import { createAutomationRunNotifications } from '../../storage/automationRunNotification'
 import { openBuddyDatabase } from '../../storage/database'
 import { createNotificationAttentionRepository } from '../../storage/notificationAttentionRepository'
 import { createRunRepository } from '../../storage/runRepository'
 import { createTaskMarkRepository } from '../../storage/taskMarkRepository'
 import { withTransaction } from '../../storage/transaction'
 import { AttentionNotificationService } from '../AttentionNotificationService'
-import { seedAutomationResult as automated } from './automationResultFixture'
+import { seedAutomationRun as automated } from './automationResultFixture'
 
 const databases = new Set<DatabaseSync>()
 const directories: string[] = []
@@ -29,7 +30,7 @@ function open(databasePath = ':memory:') {
   const history = vi.fn(() => {
     throw new Error('Must not reconcile other sources on read')
   })
-  const notifications = new AttentionNotificationService({ attention, listModels: history, listAutomationRuns: history })
+  const notifications = new AttentionNotificationService({ attention, listModels: history, automationRuns: { page: history, find: history } })
   const repository = createTaskMarkRepository(database, change => notifications.publishRunSeen(change))
   const marks = new TaskMarkService(repository)
   const events: NotificationCommit[] = []
@@ -106,10 +107,24 @@ describe('exact run-result acknowledgment in SQLite', () => {
     expect(reopened.repository.getState('task')).toEqual(read)
     const row = reopened.attention.findById('local:automation-run:run-task')!
     expect(row.seenRevision).toBe(row.revision)
-    const projection = new AttentionNotificationService({ attention: reopened.attention, listModels: () => [], listAutomationRuns: () => [{ automationId: (row.payload as { automationId: string }).automationId, automationName: 'task', completedAt: row.revision, conversationId: 'task', errorCode: 'AUTOMATION_RUN_TIMEOUT', runId: 'run-task', status: 'failed' }] })
+    const projection = new AttentionNotificationService({ attention: reopened.attention, listModels: () => [], automationRuns: createAutomationRunNotifications(reopened.database) })
+    projection.reconcileAutomationHistory(null)
     expect(projection.list()).toMatchObject({ unseenCount: 0, items: [{ attention: 'seen', revision: row.revision }] })
+    expect(projection.snapshot.revision).toBe(0)
     expect(reopened.marks.acknowledgeRunResult(input)).toEqual(read)
     expect(reopened.events).toEqual([])
+  })
+
+  it('restores an already-seen result revision without requiring a duplicate receipt update', () => {
+    const f = open()
+    const input = automated(f.database, 'task')
+    f.marks.acknowledgeRunResult(input)
+    const id = 'local:automation-run:run-task'
+    const original = f.attention.findById(id)!
+    f.database.prepare('UPDATE notification_attention_states SET revision = ? WHERE notification_id = ?').run('stale-projection', id)
+    expect(f.marks.acknowledgeRunResult(input).unread).toBe(false)
+    expect(f.attention.findById(id)).toMatchObject({ revision: original.revision, seenRevision: original.revision })
+    expect(f.events.at(-1)).toMatchObject({ reason: 'seen', changes: [{ id, kind: 'changed' }], unseenCount: 0 })
   })
 
   it.each(['setRead', 'clear'] as const)('%s acknowledges the matching projected notification, but manual unread does not resurrect it', (method) => {

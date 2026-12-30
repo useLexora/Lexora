@@ -10,6 +10,7 @@ import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopExperimentalTag from '@/shared/ui/tag/DesktopExperimentalTag.vue'
 import { useConnections } from '../connectionsContext'
+import ConnectionTabs from './ConnectionTabs.vue'
 
 const props = defineProps<{
   nodes: ConnectionNode[]
@@ -94,9 +95,10 @@ defineExpose({ clear })
 
 <template>
   <header class="toolbar flex flex-none items-center bg-surface border-b border-b-solid border-b-border" :lang="language">
-    <h1 class="m-0 font-600 text-strong whitespace-nowrap">
+    <h1 class="sr-only">
       {{ t('desktop.navigation.connections') }}
     </h1>
+    <ConnectionTabs />
     <div class="targets flex items-center" role="group" :aria-label="t('connections.add')">
       <NButton type="primary" :disabled="disabled" :aria-label="t('connections.pair')" data-testid="pair-mobile-device" @click="emit('pair')">
         <template #icon>
@@ -153,10 +155,6 @@ defineExpose({ clear })
   padding: 0 clamp(14px, 2cqw, 26px);
   min-height: 72px;
   gap: clamp(12px, 1.5cqw, 22px);
-
-  h1 {
-    font-size: clamp(17px, 1.6cqw, 20px);
-  }
 }
 
 .targets,
@@ -223,21 +221,43 @@ defineExpose({ clear })
   }
 }
 
-@container (max-width: 1190px) {
-  .toolbar:lang(en):has(.targets > :nth-child(3)) {
+@container (max-width: 1400px) {
+  .toolbar:where(:lang(en):has(.targets > :nth-child(3))) {
     @include stacked;
   }
 }
 
-@container (max-width: 995px) {
-  .toolbar:lang(en) {
+@container (max-width: 1220px) {
+  .toolbar:where(:lang(en)) {
     @include stacked;
   }
 }
 
-@container (max-width: 900px) {
+@container (max-width: 1080px) {
   .toolbar {
     @include stacked;
+  }
+}
+
+@container (max-width: 736px) {
+  .toolbar {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+  }
+
+  .actions {
+    grid-area: auto;
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+
+  .search {
+    flex: 1 1 132px;
+  }
+
+  .targets {
+    flex-wrap: wrap;
   }
 }
 
@@ -262,13 +282,9 @@ defineExpose({ clear })
     display: none;
   }
 
-  .targets {
-    flex-wrap: wrap;
-
-    :deep(.n-button) {
-      font-size: 12px;
-      padding-inline: 7px;
-    }
+  .targets :deep(.n-button) {
+    font-size: 12px;
+    padding-inline: 7px;
   }
 
   .search-feedback {

@@ -7,6 +7,7 @@ import { changesChanged } from '../../../shared/changes/changeApi'
 import { connectorNotifications } from '../../../shared/connectors/connectorApi'
 import { composerResourcesChanged } from '../../../shared/conversation/composerApi'
 import { CONVERSATION_CHANGED, conversationHistoryChanged, conversationSchema, conversationTimelineChanged } from '../../../shared/conversation/conversationApi'
+import { deliveryChanged } from '../../../shared/delivery/deliveryApi'
 import { executionsChanged } from '../../../shared/executions/executionPresentationApi'
 import { webSettingsChanged } from '../../../shared/network/webApi'
 import { notificationsChanged } from '../../../shared/notifications/notificationApi'
@@ -25,6 +26,7 @@ export function registerLocalChatNotifications(options: RegisterLocalChatIpcOpti
   let notificationRevision = 0
   const notifyCenter = () => sendToRenderer(options.getWindow(), LOCAL_CHAT_IPC_CHANNELS.notificationsChanged, { revision: ++notificationRevision })
   const inboxSubscription = options.notificationInbox?.onChanged(notifyCenter)
+  const stopChannelChanges = options.messageChannels?.subscribeChanged(() => sendToRenderer(options.getWindow(), LOCAL_CHAT_IPC_CHANNELS.messageChannelsChanged, {}))
   const stopStateSubscription = options.runtime.onStateChange((state) => {
     const parsed = runtimeResponseSchemas.runtimeState.safeParse(state)
     if (parsed.success)
@@ -36,6 +38,12 @@ export function registerLocalChatNotifications(options: RegisterLocalChatIpcOpti
       const event = contract.params.safeParse(notification.params)
       if (event.success)
         sendToRenderer(options.getWindow(), contract === artifactsChanged ? LOCAL_CHAT_IPC_CHANNELS.artifactsChanged : LOCAL_CHAT_IPC_CHANNELS.changesChanged, event.data)
+      return
+    }
+    if (notification.method === deliveryChanged.method) {
+      const change = deliveryChanged.params.safeParse(notification.params)
+      if (change.success)
+        sendToRenderer(options.getWindow(), LOCAL_CHAT_IPC_CHANNELS.deliveryChanged, change.data.kind)
       return
     }
     if (notification.method === taskMetricsChanged.method) {
@@ -169,6 +177,7 @@ export function registerLocalChatNotifications(options: RegisterLocalChatIpcOpti
   })
   return () => {
     inboxSubscription?.dispose()
+    stopChannelChanges?.()
     stopNotificationSubscription()
     stopStateSubscription()
   }

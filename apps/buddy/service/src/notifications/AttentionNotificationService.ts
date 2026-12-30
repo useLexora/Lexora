@@ -1,7 +1,8 @@
-import type { AutomationRunNotificationSource, RunNotificationChange } from '../storage/automationRunNotification'
+import type { AutomationRunCursor, AutomationRunNotifications, AutomationRunNotificationSource, RunNotificationChange } from '../storage/automationRunNotification'
 import type {
   NotificationAttentionRecord,
   NotificationAttentionRepository,
+  NotificationChange,
 } from '../storage/notificationAttentionRepository'
 import type { ProviderModelStateRecord } from '../storage/providerModelStateRepository'
 import { randomUUID } from 'node:crypto'
@@ -58,7 +59,7 @@ export interface AttentionNotificationList {
 
 export interface AttentionNotificationServiceOptions {
   attention: NotificationAttentionRepository
-  listAutomationRuns: () => AutomationRunNotificationSource[]
+  automationRuns: AutomationRunNotifications
   listModels: () => ProviderModelStateRecord[]
   now?: () => string
 }
@@ -67,7 +68,7 @@ export interface NotificationCommit {
   readonly revision: number
   readonly operationId: string
   readonly reason: 'reconcile' | 'seen' | 'removed'
-  readonly changes: readonly { readonly id: string, readonly kind: 'added' | 'changed' | 'removed' }[]
+  readonly changes: readonly NotificationChange[]
   readonly unseenCount: number
 }
 
@@ -75,55 +76,49 @@ export class AttentionNotificationService {
   readonly #commits = new Emitter<NotificationCommit>(() => console.error('NOTIFICATION_OBSERVER_FAILED'))
   readonly onDidCommit = this.#commits.event
   #revision = 0
+  #publishedUnseen: number | undefined
   #disposed = false
   readonly #attention: NotificationAttentionRepository
-  readonly #listAutomationRuns: () => AutomationRunNotificationSource[]
+  readonly #automationRuns: AutomationRunNotifications
   readonly #listModels: () => ProviderModelStateRecord[]
   readonly #now: () => string
 
   constructor(options: AttentionNotificationServiceOptions) {
     this.#attention = options.attention
-    this.#listAutomationRuns = options.listAutomationRuns
+    this.#automationRuns = options.automationRuns
     this.#listModels = options.listModels
     this.#now = options.now ?? (() => new Date().toISOString())
   }
 
   list(): AttentionNotificationList {
-    this.reconcile()
+    this.#pruneExpired(this.#now())
     return this.#read()
   }
 
   get snapshot() { return copyEventSnapshot({ revision: this.#revision, ...this.#read() }) }
 
-  reconcile(): void {
-    this.#commit('reconcile', () => this.#reconcile())
-  }
-
   markAllSeen(): AttentionNotificationList {
-    this.#commit('seen', () => {
-      const now = this.#now()
-      this.#reconcile(now)
-      this.#attention.markAllSeen(now)
-    })
+    const now = this.#now()
+    this.#pruneExpired(now)
+    this.#commit('seen', () => this.#attention.markAllSeen(now))
     return this.#read()
   }
 
   markSeen(notificationId: string, revision: string): AttentionNotificationList {
-    this.#commit('seen', () => {
-      const now = this.#now()
-      this.#reconcile(now)
-      this.#attention.markSeen(notificationId, revision, now)
-    })
+    const now = this.#now()
+    this.#pruneExpired(now)
+    this.#commit('seen', () => this.#attention.markSeen(notificationId, revision, now) ? [{ id: notificationId, kind: 'changed' }] : [])
     return this.#read()
   }
 
   // The exact receipt is already durable: publish its change without projecting other sources.
   publishRunSeen({ id, kind, unseenCount }: RunNotificationChange): void {
-    this.#commits.fire(copyEventSnapshot({ revision: ++this.#revision, operationId: randomUUID(), reason: 'seen', changes: [{ id, kind }], unseenCount }))
+    this.#publish('seen', [{ id, kind }], unseenCount)
   }
 
   removeAutomationRun(runId: string): boolean {
-    return this.#commit('removed', () => this.#attention.remove(`local:automation-run:${runId}`))
+    const id = `local:automation-run:${runId}`
+    return this.#commit('removed', () => this.#attention.remove(id) ? [{ id, kind: 'removed' }] : [])
   }
 
   dispose(): void {
@@ -131,46 +126,27 @@ export class AttentionNotificationService {
     this.#commits.dispose()
   }
 
-  #read(): AttentionNotificationList {
-    const items = this.#attention.list().filter(isApplicationNotification).map(toNotification).sort(compareNotifications)
-    return { items, unseenCount: items.filter(item => item.attention === 'unseen').length }
-  }
-
-  #commit<T>(reason: NotificationCommit['reason'], work: () => T): T {
-    if (this.#disposed)
-      throw new Error('NOTIFICATIONS_DISPOSED')
-    const before = new Map(this.#read().items.map(item => [item.id, item]))
-    try {
-      return work()
+  reconcileAutomationHistory(cursor: AutomationRunCursor | null): AutomationRunCursor | null {
+    this.#assertOpen()
+    const now = this.#now()
+    const cutoff = new Date(notificationRetentionCutoff(now)).toISOString()
+    if (!cursor) {
+      this.#publishedUnseen = undefined
+      this.#pruneExpired(now)
     }
-    finally {
-      const result = this.#read()
-      const after = new Map(result.items.map(item => [item.id, item]))
-      const changes: NotificationCommit['changes'][number][] = []
-      for (const id of new Set([...before.keys(), ...after.keys()])) {
-        if (JSON.stringify(before.get(id)) !== JSON.stringify(after.get(id)))
-          changes.push({ id, kind: before.has(id) ? after.has(id) ? 'changed' : 'removed' : 'added' })
-      }
-      if (changes.length)
-        this.#commits.fire(copyEventSnapshot({ revision: ++this.#revision, operationId: randomUUID(), reason, changes, unseenCount: result.unseenCount }))
-    }
+    const page = this.#automationRuns.page(cutoff, cursor)
+    this.#observeRuns(page.runs, now, this.#publishedUnseen)
+    return page.next
   }
 
-  #reconcile(now = this.#now()): void {
-    this.#reconcileModelUpdates(now)
-    this.#reconcileAutomationRuns(now)
-    this.#attention.pruneResolvedLocalBefore(new Date(notificationRetentionCutoff(now)).toISOString())
+  reconcileAutomationRuns(runIds: readonly string[]): void {
+    this.#assertOpen()
+    this.#observeRuns(this.#automationRuns.find(runIds), this.#now())
   }
 
-  #reconcileAutomationRuns(now: string): void {
-    for (const run of this.#listAutomationRuns()) {
-      const observation = automationRunObservation(run, now)
-      if (observation)
-        this.#attention.observe(observation)
-    }
-  }
-
-  #reconcileModelUpdates(now: string): void {
+  reconcileModels(): void {
+    this.#assertOpen()
+    const now = this.#now()
     const pending = this.#listModels().filter(model => (
       model.overrideContextWindow !== null
       && model.overrideMaxTokens !== null
@@ -178,8 +154,11 @@ export class AttentionNotificationService {
     ))
     const current = this.#attention.findById(MODEL_UPDATE_NOTIFICATION_ID)
     if (pending.length === 0) {
-      if (current?.resolvedAt === null)
-        this.#attention.markResolved(MODEL_UPDATE_NOTIFICATION_ID, now)
+      if (current?.resolvedAt === null) {
+        this.#commit('reconcile', () => this.#attention.markResolved(MODEL_UPDATE_NOTIFICATION_ID, now)
+          ? [{ id: MODEL_UPDATE_NOTIFICATION_ID, kind: 'changed' }]
+          : [])
+      }
       return
     }
     const latest = pending.reduce((value, model) => (
@@ -188,18 +167,56 @@ export class AttentionNotificationService {
     const revision = current && current.revision > latest.sourceRevision
       ? current.revision
       : latest.sourceRevision
-    this.#attention.observe({
-      kind: 'model.source-parameters-updated',
-      notificationId: MODEL_UPDATE_NOTIFICATION_ID,
-      observedAt: now,
-      occurredAt: Number.isNaN(Date.parse(latest.sourceRevision))
-        ? latest.updatedAt
-        : latest.sourceRevision,
-      origin: 'local-runtime',
-      payload: { modelCount: pending.length },
-      resolvedAt: null,
-      revision,
+    this.#commit('reconcile', () => {
+      const change = this.#attention.observe({
+        kind: 'model.source-parameters-updated',
+        notificationId: MODEL_UPDATE_NOTIFICATION_ID,
+        observedAt: now,
+        occurredAt: Number.isNaN(Date.parse(latest.sourceRevision))
+          ? latest.updatedAt
+          : latest.sourceRevision,
+        origin: 'local-runtime',
+        payload: { modelCount: pending.length },
+        resolvedAt: null,
+        revision,
+      }, current)
+      return change ? [change] : []
     })
+  }
+
+  #observeRuns(runs: AutomationRunNotificationSource[], now: string, previousUnseen?: number): void {
+    const observations = runs.flatMap(run => automationRunObservation(run, now) ?? [])
+    if (observations.length)
+      this.#commit('reconcile', () => this.#attention.observeMany(observations), previousUnseen)
+  }
+
+  #pruneExpired(now: string): void {
+    this.#assertOpen()
+    const cutoff = new Date(notificationRetentionCutoff(now)).toISOString()
+    if (this.#attention.hasExpired(cutoff))
+      this.#commit('reconcile', () => this.#attention.pruneResolvedLocalBefore(cutoff))
+  }
+
+  #read(): AttentionNotificationList {
+    const items = this.#attention.list().map(toNotification).sort(compareNotifications)
+    return { items, unseenCount: items.filter(item => item.attention === 'unseen').length }
+  }
+
+  #assertOpen(): void {
+    if (this.#disposed)
+      throw new Error('NOTIFICATIONS_DISPOSED')
+  }
+
+  #commit(reason: NotificationCommit['reason'], work: () => NotificationChange[], previousUnseen?: number): boolean {
+    this.#assertOpen()
+    return this.#attention.commit(work, (changes, unseenCount) => this.#publish(reason, changes, unseenCount), previousUnseen)
+  }
+
+  #publish(reason: NotificationCommit['reason'], changes: NotificationChange[], unseenCount: number): void {
+    if (this.#disposed)
+      return
+    this.#publishedUnseen = unseenCount
+    this.#commits.fire(copyEventSnapshot({ revision: ++this.#revision, operationId: randomUUID(), reason, changes, unseenCount }))
   }
 }
 
@@ -252,10 +269,4 @@ function toNotification(record: NotificationAttentionRecord): AttentionNotificat
     resolvedAt: record.resolvedAt,
     revision: record.revision,
   }
-}
-
-function isApplicationNotification(record: NotificationAttentionRecord): boolean {
-  return record.kind === 'model.source-parameters-updated'
-    || record.kind === 'automation.run.completed'
-    || record.kind === 'automation.run.failed'
 }

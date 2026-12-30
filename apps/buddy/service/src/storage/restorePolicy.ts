@@ -1,11 +1,18 @@
 import type { DatabaseSync } from 'node:sqlite'
 
+// Delivery authorizations and frozen intents belong to one local generation only.
+export function discardSnapshotDeliveries(database: DatabaseSync): void {
+  database.exec('DELETE FROM delivery_records; DELETE FROM delivery_rules')
+}
+
 export function sanitizeRestoredDatabase(database: DatabaseSync, preserveCredentials = false): void {
   const persistence = Boolean(database.prepare('SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = \'storage_profile\'').get())
   database.exec('PRAGMA secure_delete = ON; BEGIN IMMEDIATE')
   try {
+    if (persistence)
+      discardSnapshotDeliveries(database)
     database.exec(`
-      UPDATE automations SET status = 'paused', next_run_at = NULL;
+      UPDATE automations SET status = 'paused', blocked_reason = NULL, next_run_at = NULL;
       UPDATE automation_occurrences
         SET status = 'cancelled', finished_at = COALESCE(finished_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
             lease_owner = NULL, lease_expires_at = NULL,

@@ -13,7 +13,10 @@ import type {
   ChatMessageScrollMetrics,
   ChatSearchPosition,
 } from '@/modules/tasks/widgets/transcript/chatMessageViewport'
-import { computed, useTemplateRef } from 'vue'
+import { NButton } from 'naive-ui'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
+import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { DesktopDeliveryRuleDialog } from '@/modules/delivery/ui'
 import { projectChatFollowupMessageIds } from '@/modules/tasks/model/transcript/chatMessageActions'
 import { createChatMessageBranchNavigatorProjector } from '@/modules/tasks/model/transcript/chatMessageBranches'
 import { createChatTranscriptDisplayRowProjector } from '@/modules/tasks/model/transcript/chatMessageTime'
@@ -24,6 +27,7 @@ import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import { useExecutionTree } from '../../state/runs/chatExecutionContext'
 import { useConversationOutline } from '../workspace/useConversationOutline'
 
+defineOptions({ inheritAttrs: false })
 const props = defineProps<{
   activeBranchId: string
   actionsDisabled: boolean
@@ -72,6 +76,24 @@ const activeBranchId = computed(() => props.activeBranchId)
 const activeConversationId = computed(() => props.conversationId)
 const runTranscriptProjector = createChatRunTranscriptProjector()
 const executionTree = useExecutionTree()
+const { t } = useBuddyI18n(() => props.language)
+const reminderId = shallowRef<string | null>(null)
+const reminderRun = computed(() => reminderId.value ? runningRoot(reminderId.value) : null)
+watch([activeConversationId, activeBranchId], () => {
+  reminderId.value = null
+})
+
+function runningRoot(runId: string) {
+  if (props.stoppingRunId === runId)
+    return
+  const execution = executionTree?.groups.value.byRun.get(runId)
+  if (execution && execution.kind !== 'root')
+    return
+  return props.runs.findLast(run => run.id === runId && run.conversationId === props.conversationId
+    && run.branchId === props.activeBranchId && run.purpose === 'chat' && run.status === 'running'
+    && (run.rootRunId === undefined || run.rootRunId === run.id))
+}
+
 const transcriptProjector = createChatTranscriptProjector()
 const displayRowProjector = createChatTranscriptDisplayRowProjector()
 const branchNavigatorProjector = createChatMessageBranchNavigatorProjector()
@@ -175,6 +197,7 @@ defineExpose<BuddyChatMessageListHandle>({
 <template>
   <BuddyChatMessageList
     ref="messageList"
+    v-bind="$attrs"
     :active-branch-id="activeBranchId"
     :actions-disabled="actionsDisabled"
     :branch-navigation-disabled="branchNavigationDisabled"
@@ -209,8 +232,19 @@ defineExpose<BuddyChatMessageListHandle>({
     @select-outline-message="emit('selectOutlineMessage', $event)"
     @scroll="(metrics, options) => emit('scroll', metrics, options)"
   >
+    <template #activityAction="{ runId }">
+      <NButton v-if="runningRoot(runId)" size="tiny" quaternary @click="reminderId = runId">
+        {{ t('delivery.title.run') }}
+      </NButton>
+    </template>
     <template v-if="$slots.tail" #tail>
       <slot name="tail" />
     </template>
   </BuddyChatMessageList>
+  <DesktopDeliveryRuleDialog
+    v-if="reminderRun" :key="reminderRun.id" :language="language"
+    :subject="{ scope: 'run', runId: reminderRun.id }"
+    :label="t('delivery.runStarted', { time: new Date(reminderRun.startedAt).toLocaleString(language) })"
+    @close="reminderId = null"
+  />
 </template>

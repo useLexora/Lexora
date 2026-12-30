@@ -5,7 +5,9 @@ import { registerBuddiesIpc } from './local-chat/buddies'
 import { registerComposerIpc } from './local-chat/composer'
 import { registerConnectorsIpc } from './local-chat/connectors'
 import { registerConversationIpc } from './local-chat/conversation'
+import { registerDeliveryIpc } from './local-chat/delivery'
 import { registerExecutionsIpc } from './local-chat/executions'
+import { registerMessageChannelsIpc } from './local-chat/messageChannels'
 import { registerLocalChatNotifications } from './local-chat/notifications'
 import { registerPrivateNetworkIpc } from './local-chat/privateNetwork'
 import { registerPromptsIpc } from './local-chat/prompts'
@@ -35,6 +37,8 @@ export function registerLocalChatIpc(options: RegisterLocalChatIpcOptions): () =
   registerSpacesIpc(context)
   registerSkillsIpc(context)
   registerConnectorsIpc(context)
+  registerMessageChannelsIpc(context)
+  registerDeliveryIpc(context)
   registerConversationIpc(context)
   registerTaskFilesIpc(context)
   registerTaskMarksIpc(context)

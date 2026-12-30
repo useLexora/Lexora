@@ -27,6 +27,8 @@ import DesktopExtensionInstallReview from './DesktopExtensionInstallReview.vue'
 import DesktopExtensionUnavailableCard from './DesktopExtensionUnavailableCard.vue'
 import DesktopExtensionUninstallDialog from './DesktopExtensionUninstallDialog.vue'
 
+type PluginChange = 'enable' | 'disable' | 'applyUpdate'
+
 const { state, language, startCreation, authoring, settingsLocation, workbench } = useExtensionContext()
 const { installed, unavailable } = state
 const { snapshot: catalog, loading: catalogLoading, error: catalogError, refresh: refreshCatalog } = useExtensionCatalog(state.api)
@@ -58,6 +60,7 @@ const incompatibleReview = shallowRef<ExtensionIncompatibleReview | null>(null)
 const diagnostics = shallowRef<string | null>(null)
 const installationLog = shallowRef(false)
 const authorSettings = shallowRef(false)
+const channelAction = shallowRef<{ item: ExtensionStatus, action: PluginChange } | null>(null)
 const { removing, removalImpact, askRemove, remove, cancel: cancelRemoval } = useExtensionRemoval({ api: state.api, run, isBusy: id => state.busyIds.has(id), dismissInstall: state.dismissInstall })
 let disposed = false
 const message = useMessage()
@@ -156,6 +159,32 @@ function reviewUpdate(entry: ExtensionCatalogListing) {
   void run(async () => acceptReview(await state.api.reviewCatalog(entry.manifest.id, entry.manifest.version)), entry.manifest.id)
 }
 function applyUpdate(id: string) {
+  const item = installed.value.find(item => item.manifest.id === id)
+  if (item?.pending)
+    requestChange(item, 'applyUpdate')
+}
+function requestChange(item: ExtensionStatus, action: PluginChange) {
+  if (item.manifest.contributes.messageChannels)
+    channelAction.value = { item, action }
+  else
+    change(item.manifest.id, action)
+}
+function confirmChannelChange() {
+  const request = channelAction.value
+  channelAction.value = null
+  if (!request)
+    return
+  const { item, action } = request
+  const current = installed.value.find(entry => entry.manifest.id === item.manifest.id)
+  if (!current || current.revision !== item.revision || current.enabled !== item.enabled || current.pending?.revision !== item.pending?.revision)
+    return
+  change(item.manifest.id, action)
+}
+function change(id: string, action: PluginChange) {
+  if (action !== 'applyUpdate') {
+    void run(() => state.api.enable(id, action === 'enable'), id)
+    return
+  }
   state.dismissInstall(id)
   void run(async () => {
     await state.api.applyUpdate(id)
@@ -235,7 +264,7 @@ onScopeDispose(() => {
         :can-open="!!openLocation(item)"
         @progress="installationLog = true"
         @dismiss-install="state.dismissInstall(item.manifest.id)"
-        @toggle="run(() => state.api.enable(item.manifest.id, !item.enabled), item.manifest.id)"
+        @toggle="requestChange(item, item.enabled ? 'disable' : 'enable')"
         @restart="run(() => state.api.restart(item.manifest.id), item.manifest.id)"
         @apply-update="applyUpdate(item.manifest.id)"
         @review-update="reviewUpdate"
@@ -264,7 +293,20 @@ onScopeDispose(() => {
   </NModal>
   <DesktopExtensionInstallReview v-if="review" :key="review.token" :review="review" :language="language" :busy="state.busyIds.has(review.manifest.id)" @cancel="cancel" @install="install" />
   <DesktopExtensionIncompatibleReview v-if="incompatibleReview" :review="incompatibleReview" :language="language" @close="cancel" />
-  <DesktopExtensionUninstallDialog v-if="removing && removalImpact" :name="extensionDisplay(removing.manifest, language).name" :impact="removalImpact" :language="language" :busy="state.busyIds.has(removing.manifest.id)" @cancel="cancelRemoval" @remove="remove" />
+  <NModal v-if="channelAction" show preset="dialog" type="warning" :title="`${labels[channelAction.action]} · ${extensionDisplay(channelAction.item.manifest, language).name}`" @update:show="value => { if (!value) channelAction = null }">
+    <p data-testid="extension-channel-revocation">
+      {{ channelAction.action === 'enable' ? labels.channelEnable : labels.channelRevocation }}
+    </p>
+    <template #action>
+      <NButton @click="channelAction = null">
+        {{ labels.cancel }}
+      </NButton>
+      <NButton type="warning" :disabled="state.busyIds.has(channelAction.item.manifest.id)" @click="confirmChannelChange">
+        {{ labels[channelAction.action] }}
+      </NButton>
+    </template>
+  </NModal>
+  <DesktopExtensionUninstallDialog v-if="removing && removalImpact" :name="extensionDisplay(removing.manifest, language).name" :message-channels="!!removing.manifest.contributes.messageChannels" :impact="removalImpact" :language="language" :busy="state.busyIds.has(removing.manifest.id)" @cancel="cancelRemoval" @remove="remove" />
   <NModal :show="!!selected" preset="card" :title="labels.diagnostics" class="extension-dialog" @update:show="value => { if (!value) diagnostics = null }">
     <template v-if="selected">
       <h2>{{ extensionDisplay(selected.manifest, language).name }}</h2>

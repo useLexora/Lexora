@@ -34,7 +34,7 @@ function workerEntry(entry: string | URL, root: URL): URL {
   }
 }
 
-export function createExtensionWorkers<T extends ExtensionWorkerInstance>(root: URL, owner: AbortSignal, NativeWorker: ExtensionWorkerConstructor<T>): ExtensionWorkerApi<T> {
+export function createExtensionWorkers<T extends ExtensionWorkerInstance>(root: URL, owner: AbortSignal, NativeWorker: ExtensionWorkerConstructor<T>, isolatedBootstrap?: (url: string) => string): ExtensionWorkerApi<T> {
   return Object.freeze({
     async create(entry: string | URL, options: ExtensionWorkerOptions = {}): Promise<T> {
       const signal = options.signal ? AbortSignal.any([owner, options.signal]) : owner
@@ -42,7 +42,12 @@ export function createExtensionWorkers<T extends ExtensionWorkerInstance>(root: 
       const url = workerEntry(entry, root)
       const type = options.type ?? 'classic'
       let source: string
-      if (type === 'module') {
+      if (isolatedBootstrap) {
+        if (type !== 'module')
+          throw new Error('EXTENSION_WORKER_ENTRY_INVALID')
+        source = isolatedBootstrap(url.href)
+      }
+      else if (type === 'module') {
         source = `const queued = [];
 const channel = new MessageChannel();
 const nativeAdd = EventTarget.prototype.addEventListener;
@@ -103,13 +108,16 @@ import(${JSON.stringify(url.href)}).then(ready, error => { setTimeout(() => { th
         source = `${await response.text()}\n//# sourceURL=${url.href}`
       }
       signal.throwIfAborted()
-      const blobUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
+      // Only trusted bootstrap code goes in a data URL. Unlike a blob, each worker
+      // gets a new opaque origin, not the host's storage and broadcast namespace.
+      const workerUrl = isolatedBootstrap ? `data:text/javascript;charset=utf-8,${encodeURIComponent(source)}` : URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
       let worker: T
       try {
-        worker = new NativeWorker(blobUrl, { type: 'classic', name: options.name, credentials: 'omit' })
+        worker = new NativeWorker(workerUrl, { type: 'classic', name: options.name, credentials: 'omit' })
       }
       catch (error) {
-        URL.revokeObjectURL(blobUrl)
+        if (!isolatedBootstrap)
+          URL.revokeObjectURL(workerUrl)
         throw error
       }
       const terminate = worker.terminate.bind(worker)
@@ -120,7 +128,8 @@ import(${JSON.stringify(url.href)}).then(ready, error => { setTimeout(() => { th
         stopped = true
         signal.removeEventListener('abort', stop)
         worker.removeEventListener('error', stop)
-        URL.revokeObjectURL(blobUrl)
+        if (!isolatedBootstrap)
+          URL.revokeObjectURL(workerUrl)
         terminate()
       }
       worker.terminate = stop

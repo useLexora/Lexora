@@ -18,6 +18,7 @@ import {
 import { NButton, NDropdown, NEmpty, NModal } from 'naive-ui'
 import { computed, h, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
+import { DesktopDeliveryHistoryDialog } from '@/modules/delivery/ui'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import {
   automationEffectiveStatusKey,
@@ -38,6 +39,8 @@ const emit = defineEmits<{
 const { t } = useBuddyI18n(() => props.language)
 const collapsedGroupKeys = shallowRef<ReadonlySet<string>>(new Set())
 const deleteTarget = shallowRef<AutomationOccurrenceView | null>(null)
+const deliveryId = shallowRef<string | null>(null)
+const deliveryOccurrence = computed(() => props.occurrences.find(item => item.id === deliveryId.value))
 const statusIconComponents = {
   approval: ApprovalsApp20Regular,
   completed: Checkmark20Regular,
@@ -60,6 +63,9 @@ const groups = computed(() => {
   }))
 })
 const actionOptions = computed<DropdownOption[]>(() => [{
+  key: 'delivery',
+  label: t('delivery.history'),
+}, {
   icon: () => h(DesktopIcon, { name: 'delete' }),
   key: 'delete',
   label: t('desktop.automations.action.delete'),
@@ -131,6 +137,8 @@ function statusIconComponent(
 }
 
 function handleAction(occurrence: AutomationOccurrenceView, action: string | number): void {
+  if (action === 'delivery')
+    deliveryId.value = occurrence.id
   if (action === 'delete')
     deleteTarget.value = occurrence
 }
@@ -229,6 +237,10 @@ function confirmDelete(): void {
     </template>
   </NEmpty>
 
+  <DesktopDeliveryHistoryDialog
+    v-if="deliveryOccurrence" :key="deliveryOccurrence.id" :language="language" :occurrence="deliveryOccurrence"
+    @close="deliveryId = null"
+  />
   <NModal
     :show="deleteTarget !== null"
     preset="dialog"

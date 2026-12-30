@@ -10,7 +10,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-async function mount(impact: ExtensionCapabilityImpact) {
+async function mount(impact: ExtensionCapabilityImpact, messageChannels = false) {
   const root = document.createElement('div')
   document.body.append(root)
   const choices: boolean[] = []
@@ -18,6 +18,7 @@ async function mount(impact: ExtensionCapabilityImpact) {
     name: 'Legal pack',
     language: 'zh-CN',
     busy: false,
+    messageChannels,
     impact,
     onRemove: clearData => choices.push(clearData),
   }) })
@@ -48,6 +49,13 @@ it('explains retained configuration and dependency loss without deleting user co
   buttons.find(button => button.textContent?.trim() === '卸载')!.click()
   buttons.find(button => button.textContent?.trim() === '卸载并清理')!.click()
   expect(choices).toEqual([false, true])
+})
+
+it('warns that ordinary channel removal clears credentials before either removal choice', async () => {
+  const choices = await mount({ retained: [], dependents: [] }, true)
+  expect(document.querySelector('[data-testid="extension-channel-revocation"]')?.textContent).toContain('凭据会被清除')
+  expect(document.body.textContent).not.toContain('供重新安装后使用')
+  expect(choices).toEqual([])
 })
 
 it('does not invent affected capabilities or dependents for a successful empty preview', async () => {

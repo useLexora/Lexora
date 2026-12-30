@@ -23,6 +23,7 @@ import { BUDDY_ARCHIVE_TRIGGER_NAMES, BUDDY_SCHEMA_LINEAGE } from './migrations/
 import { BUDDY_PERSISTENCE_SCHEMA_LINEAGE } from './migrations/v43Persistence'
 import { TASK_HISTORY_TRIGGERS } from './migrations/v46TaskHistory'
 import { migrateBuddyAvatars } from './migrations/v48BuddyAvatarImages'
+import { BUDDY_V51_DELIVERY_DEFINITIONS } from './migrations/v51Delivery'
 
 import {
   BUDDY_MIGRATION_SCHEMA_VERSION,
@@ -189,6 +190,11 @@ function openDatabase(options: OpenBuddyDatabaseOptions, targetVersion: number, 
       }
       finally { database.exec('PRAGMA foreign_keys = ON') }
     }
+    else if (currentVersion >= BUDDY_SCHEMA_VERSION && currentVersion < targetVersion) {
+      // Post-JSONL upgrades keep foreign keys enabled. Commit the increment and
+      // user_version only after the final schema and foreign key checks succeed.
+      withTransaction(database, () => migrateBuddyDatabase(database, currentVersion, targetVersion, verifyExistingForeignKeys))
+    }
     else {
       migrateBuddyDatabase(database, currentVersion, targetVersion, verifyExistingForeignKeys)
     }
@@ -242,6 +248,8 @@ function validateDatabaseVersion(database: DatabaseSync, targetVersion: number, 
     assertAvatarSchema(database)
   if (currentVersion >= 49)
     assertBuddyExecutionSchema(database)
+  if (currentVersion >= 51)
+    assertDeliverySchema(database)
   if (sqliteAuthority && currentVersion !== 0) {
     if (currentVersion < 43)
       throw new BuddyDatabaseVersionError('explicit persistence migration required')
@@ -284,6 +292,15 @@ function migrateBuddyDatabase(database: DatabaseSync, currentVersion: number, ta
 
 export function buddyExecutionColumn(database: DatabaseSync) {
   return database.prepare('SELECT 1 FROM pragma_table_info(\'buddies\') WHERE name = \'execution_revision\'').get() ? 'execution_revision' : 'revision'
+}
+
+function assertDeliverySchema(database: DatabaseSync): void {
+  // Matching names alone would allow a non-unique replacement for a deduplication index.
+  const definitions = new Set(database.prepare(`
+    SELECT sql FROM sqlite_schema WHERE tbl_name IN ('delivery_rules', 'delivery_records') AND type IN ('table', 'index')
+  `).all().map(row => row.sql))
+  if (BUDDY_V51_DELIVERY_DEFINITIONS.some(sql => !definitions.has(sql)))
+    throw new BuddyDatabaseVersionError('incomplete delivery schema')
 }
 
 function assertBuddyExecutionSchema(database: DatabaseSync): void {
@@ -452,6 +469,8 @@ function applyMigration(database: DatabaseSync, migration: BuddySchemaMigration)
       database.exec(migration.sql)
       if (migration.version === 48)
         migrateBuddyAvatars(database)
+      if (migration.version === 51)
+        assertDeliverySchema(database)
       if (migration.version === 43) {
         assertSchemaLineage(database, BUDDY_PERSISTENCE_SCHEMA_LINEAGE)
         assertCurrentSchema(database)

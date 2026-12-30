@@ -8,6 +8,34 @@ const roots: string[] = []
 afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
+
+it('restricts channel hosts to data workers and package scripts without changing ordinary plugin worker origins', async () => {
+  const { root, store } = await createStore()
+  roots.push(root)
+  const protocol = new ExtensionProtocol(store)
+  const channel = manifest({ apiVersion: 5, executionScope: 'service', permissions: { messageChannels: ['telegram-bot'] }, contributes: { messageChannels: [{ id: 'news', name: 'News', protocol: 'telegram-bot' }] } })
+  for (const value of [channel, manifest()]) {
+    const endpoint = protocol.register({ manifest: value, revision: 'a'.repeat(64), hashes: {}, source: null }, 'host')
+    let respond!: (request: Request) => Promise<Response>
+    protocol.install({ protocol: { handle: (_scheme: string, handler: typeof respond) => {
+      respond = handler
+    } } } as unknown as Session, 'host', endpoint.token)
+    const response = await respond(new Request(endpoint.url))
+    expect(response.status).toBe(200)
+    const directives = response.headers.get('content-security-policy')!.split('; ')
+    const origin = `lexora-extension://${endpoint.token}`
+    if (value === channel) {
+      expect(directives).toEqual(expect.arrayContaining(['default-src \'none\'', 'connect-src \'none\'', 'worker-src data:', `script-src ${origin}/__host.js ${origin}/__package/`, 'sandbox allow-scripts']))
+      expect(directives.join('; ')).not.toContain('blob:')
+    }
+    else {
+      expect(directives).toContain(`worker-src ${origin}/__package/ blob:`)
+      expect(directives).toContain(`connect-src ${origin}/__package/ ${origin}/__resource/ ${origin}/__selected/`)
+    }
+    endpoint.dispose()
+  }
+})
+
 it('serves verified package media with range semantics and invalidates disposed endpoints', async () => {
   const { root, store } = await createStore()
   roots.push(root)

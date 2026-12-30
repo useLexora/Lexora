@@ -7,6 +7,7 @@
 | `themeManagement: true` | 校验、预览和保存用户主题；仅声明主题无需此权限 |
 | `shells: true` | 声明并检测固定命令解释器候选；执行仍归宿主 |
 | `agent: true` | 追加 Agent 指令、可调用工具或任务动作 |
+| `messageChannels: ["feishu-webhook"]` | API 5 专用 service 包。仅格式化已授权文本，按协议新增审核；不获得网络、任务、目标或凭据访问权。见[消息渠道](protocol.md#消息渠道) |
 | `inference: true` | 提供后台模型能力，资源准备与调用见 [后台推理](inference.md) |
 | `inferenceGpu: true` | 允许声明 GPU 的推理运行时使用计算设备 |
 | `inferenceNetwork: ["https://example.com"]` | 允许推理运行时通过宿主向指定服务发送模型输入，凭据由宿主管理 |

@@ -101,6 +101,37 @@ describe('automation editor route', () => {
     }
   })
 
+  it('binds delivery to the saved revision without letting an authorization retry recreate the plan', async () => {
+    const scope = effectScope()
+    const id = shallowRef<string | null>(null)
+    const api = actions()
+    let creates = 0
+    api.create = async () => ({ status: 'succeeded', value: { ...definition(`new-${++creates}`), revision: 4 } })
+    api.update = async automation => ({ status: 'succeeded', value: { ...automation, revision: 7 } })
+    const editor = scope.run(() => useAutomationEditorRoute({
+      automationId: id,
+      automations: api,
+      language: 'zh-CN',
+      onSaved: () => { throw new Error('Should stay in the delivery step') },
+      ready: Promise.resolve(),
+    }))!
+    try {
+      await editor.save(draft, true)
+      await editor.save(draft, true)
+      expect(editor.savedForDelivery.value).toMatchObject({ id: 'new-1', revision: 4 })
+      expect(creates).toBe(1)
+      id.value = 'existing'
+      expect(editor.savedForDelivery.value).toBeNull()
+      await settle()
+      await editor.save(draft, true)
+      expect(editor.savedForDelivery.value).toMatchObject({ id: 'existing', revision: 7 })
+      expect(editor.error.value).toBeNull()
+    }
+    finally {
+      scope.stop()
+    }
+  })
+
   it('does not navigate a different editor when an earlier save succeeds', async () => {
     const scope = effectScope()
     const id = shallowRef<string | null>('first')
