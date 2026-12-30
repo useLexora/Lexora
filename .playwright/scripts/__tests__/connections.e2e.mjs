@@ -139,11 +139,15 @@ test('mobile connections can pair and revoke devices without manual addressing',
   await expect(details).toContainText('未连接', { timeout: 15000 })
   await expect(route).toHaveCount(0)
   await page.keyboard.press('Escape')
+  const pairedNode = await device.evaluateHandle(node => node)
   await settings.getByTestId('pair-mobile-device').click()
   await expect(code).toBeVisible()
+  await expect(device).toBeHidden()
   await expect(pairingCode.getByRole('button', { name: '重新生成配对码' })).toBeEnabled()
   await settings.getByRole('button', { name: '结束配对' }).click()
   await expect(device).toHaveAccessibleName(/已授权/)
+  expect(await device.evaluate((node, previous) => node === previous, pairedNode), 'ending pairing should reuse the device node').toBe(true)
+  await pairedNode.dispose()
   await toggle.click()
   await expect(indicator).toHaveCount(0)
   await expect(device).toHaveAccessibleName(/已授权.*已暂停连接/)
@@ -294,6 +298,14 @@ test('one Cloud sign-in gives the profile and relay controls the same account wi
   expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
+async function expectBesideDetails(node, details) {
+  await expect(node).toBeInViewport({ ratio: 0.999 })
+  await expect.poll(async () => {
+    const [box, panel] = await Promise.all([node.boundingBox(), details.boundingBox()])
+    return panel.x - box.x - box.width
+  }, { message: 'the selected node must stay clear of the details panel' }).toBeGreaterThanOrEqual(0)
+}
+
 test('connection map shows every SSH host and keeps outgoing actions usable with incoming access off', async ({ buddy }, testInfo) => {
   const instance = await buddy.createInstance('connection-map')
   const desktop = await instance.launch({ storageAuthority: 'sqlite' })
@@ -322,9 +334,40 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
     ipcMain.handle(devices, () => ['Pixel 9', 'Pixel Tablet'].map((name, i) => ({ deviceId: `test-device-${i}`, state: 'active', name, routes: [] })))
   }
   await desktop.app.evaluate(installHosts)
-  await page.locator('#desktop-app-sidebar nav').getByRole('button', { name: '连接', exact: true }).click()
+  const nav = page.locator('#desktop-app-sidebar nav')
   const map = page.getByTestId('connection-map')
   const details = page.getByTestId('connection-details')
+  async function openMap() {
+    const [frame] = await Promise.all([
+      page.waitForFunction(() => {
+        const counts = {}
+        for (const node of document.querySelectorAll('[data-testid="connection-map"] [data-connection-kind]')) {
+          if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+            continue
+          const kind = node.dataset.connectionKind
+          counts[kind] = (counts[kind] ?? 0) + 1
+        }
+        return Object.keys(counts).length && counts
+      }, null, { polling: 'raf' }),
+      nav.getByRole('button', { name: '连接', exact: true }).click(),
+    ])
+    expect(await frame.jsonValue(), 'first visible map frame').toMatchObject({ local: 1, runtime: 1, mobile: 2, ssh: 5 })
+    await frame.dispose()
+  }
+  async function expectFloatingDetails(canvas) {
+    await expect.poll(async () => {
+      const panel = await details.boundingBox()
+      return {
+        canvas: await map.boundingBox(),
+        top: panel.y - canvas.y,
+        bottom: canvas.y + canvas.height - panel.y - panel.height,
+        right: canvas.x + canvas.width - panel.x - panel.width,
+      }
+    }).toEqual({ canvas, top: expect.closeTo(16, 0), bottom: expect.closeTo(16, 0), right: expect.closeTo(16, 0) })
+    await map.getByRole('button', { name: /^(恢复自动布局|Restore automatic layout)$/ }).click({ trial: true })
+    await page.mouse.move(canvas.x + 12, canvas.y + 12)
+  }
+  await openMap()
   const incoming = page.getByRole('switch', { name: '允许连接到本机' })
   const hosts = map.locator('[data-connection-kind="ssh"]')
   const device = map.getByRole('button', { name: /Pixel 9/ })
@@ -341,22 +384,26 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
   await runtime.hover()
   await expect(page.getByText('可按需下载或导入')).toBeVisible()
   await screenshot('runtime-hint')
+  const canvas = await map.boundingBox()
   const start = await device.boundingBox()
-  const x = start.x + start.width / 2
-  const y = start.y + start.height / 2
-  await page.mouse.move(x, y)
-  await page.mouse.down()
-  await page.mouse.move(x + 65, y + 32, { steps: 5 })
-  await page.mouse.up()
-  await expect.poll(async () => (await device.boundingBox()).x - start.x).toBeGreaterThan(55)
-  await expect(details).toBeHidden()
-  await map.getByRole('button', { name: '放大' }).click()
-  await expect(map.getByText('110%')).toBeVisible()
-  await map.getByRole('button', { name: '恢复自动布局' }).click()
-  await expect.poll(async () => (await device.boundingBox()).x).toBeCloseTo(start.x, 0)
+  await device.click()
+  await expect(details).toContainText('Pixel 9')
+  await expectFloatingDetails(canvas)
+  await expect(page.getByText('可按需下载或导入')).toBeHidden()
+  expect(await device.boundingBox(), 'an unobstructed device should not move').toEqual(start)
+  await screenshot('mobile-details-light')
+  await page.keyboard.press('Escape')
+  const rightmost = await hosts.last().boundingBox()
   await hosts.last().click()
   await expect(details).toContainText('data-box')
+  await expectFloatingDetails(canvas)
+  expect(rightmost.x + rightmost.width).toBeGreaterThan((await details.boundingBox()).x)
+  await expectBesideDetails(hosts.last(), details)
+  const revealed = await hosts.last().boundingBox()
+  expect(revealed.width).toBeCloseTo(rightmost.width, 0)
+  expect(revealed.height).toBeCloseTo(rightmost.height, 0)
   await page.keyboard.press('Escape')
+  await expect.poll(async () => (await hosts.last().boundingBox()).x).toBeCloseTo(rightmost.x, 0)
   const search = page.getByRole('textbox', { name: '在图中查找' })
   await search.fill('host-4.example')
   await search.press('Enter')
@@ -367,11 +414,27 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
   await expect(testedAt).toBeVisible()
   const completed = await testedAt.getAttribute('datetime')
   await expect(incoming).not.toBeChecked()
-  const nav = page.locator('#desktop-app-sidebar nav')
+  await page.keyboard.press('Escape')
+  await expect.poll(async () => (await device.boundingBox()).x).toBeCloseTo(start.x, 0)
+  const x = start.x + start.width / 2
+  const y = start.y + start.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 65, y + 32, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(async () => (await device.boundingBox()).x - start.x).toBeGreaterThan(55)
+  await expect(details).toBeHidden()
+  await map.getByRole('button', { name: '放大' }).click()
+  await expect(map.getByText('110%')).toBeVisible()
+  const moved = await device.boundingBox()
   await nav.getByRole('button', { name: '伙伴', exact: true }).click()
   await expect(map).toHaveCount(0)
-  await nav.getByRole('button', { name: '连接', exact: true }).click()
+  await openMap()
   await expect(hosts.last()).toHaveAccessibleName(/data-box.*上次测试成功/)
+  await expect(map.getByText('110%')).toBeVisible()
+  await expect.poll(() => device.boundingBox()).toMatchObject({ x: expect.closeTo(moved.x, 0), y: expect.closeTo(moved.y, 0) })
+  await map.getByRole('button', { name: '恢复自动布局' }).click()
+  await expect.poll(async () => (await device.boundingBox()).x).toBeCloseTo(start.x, 0)
   await hosts.last().click()
   await expect(details).toContainText('上次测试')
   await expect(details).toContainText('连接成功')
@@ -418,8 +481,12 @@ test('connection map shows every SSH host and keeps outgoing actions usable with
   await expect(runtime).toHaveAccessibleName(/Shared runtime.*No Linux runtime cached/)
   await expect(runtime.getByTestId('runtime-missing')).toBeVisible()
   await screenshot('map-dark-narrow')
+  const narrowCanvas = await map.boundingBox()
   await runtime.click()
   await expect(details.locator('[data-runtime-target]')).toHaveCount(2)
+  await expectFloatingDetails(narrowCanvas)
+  await expectBesideDetails(runtime, details)
+  await expectBesideDetails(runtime.getByText('Shared runtime', { exact: true }), details)
   await screenshot('runtime-dark-narrow')
   expect(desktop.diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 
@@ -660,7 +727,9 @@ test('connection map context menu opens standalone terminal and task windows wit
   await expect(details).toBeVisible()
   await expect(details.getByRole('button', { name: '新建终端' })).toHaveCount(0)
   await expect(details.getByRole('button', { name: '新建任务' })).toHaveCount(0)
-  await activeSsh.click()
+  await activeSsh.press('Enter')
+  await expect(details).toContainText('build-box')
+  await expectBesideDetails(activeSsh, details)
   await expect(details.getByRole('button', { name: '新建终端' })).toHaveCount(0)
   await expect(details.getByRole('button', { name: '新建任务' })).toHaveCount(0)
   await page.keyboard.press('Escape')

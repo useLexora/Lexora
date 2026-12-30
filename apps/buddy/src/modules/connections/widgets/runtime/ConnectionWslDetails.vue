@@ -13,9 +13,9 @@ import ConnectionWslRescan from './ConnectionWslRescan.vue'
 
 const props = defineProps<{ state: WorkspaceConnections, language: BuddyLocale, distribution: WslDistribution }>()
 const { t } = useBuddyI18n(() => props.language)
-const { busy, listing, preparing } = props.state
+const { busy, listing, listFailed, preparing } = props.state
 const pending = computed(() => preparing.value?.id === props.distribution.id)
-const release = computed(() => props.distribution.prepared)
+const release = computed(() => listFailed.value ? undefined : props.distribution.prepared)
 const selected = shallowRef<WslDistribution | null>(null)
 </script>
 
@@ -51,7 +51,7 @@ const selected = shallowRef<WslDistribution | null>(null)
       </template>
     </dl>
     <div class="grid gap-2">
-      <NButton block type="primary" :loading="pending" :disabled="listing || busy" @click="selected = distribution">
+      <NButton block type="primary" :loading="pending" :disabled="listing || busy || listFailed" @click="selected = distribution">
         <template #icon>
           <DesktopIcon :component="PlugConnected20Regular" :size="18" />
         </template>

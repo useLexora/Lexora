@@ -73,7 +73,7 @@ const notice = computed(() => {
             {{ hostName }}
           </h2>
         </div>
-        <DesktopPrivateNetworkSettings :status="status" :disabled="state.disabled.value" :act="state.act" @channel="state.setChannel" />
+        <DesktopPrivateNetworkSettings :status="status" :disabled="state.disabled.value" :act="state.resetIdentity" @channel="state.setChannel" />
         <p v-if="qr && !busy" class="m-0 text-xs text-muted leading-relaxed">
           {{ hint }}
         </p>

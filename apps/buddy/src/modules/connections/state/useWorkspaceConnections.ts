@@ -12,7 +12,8 @@ export function useWorkspaceConnections() {
   const listFailed = shallowRef(false)
   const preparing = shallowRef<{ id: string, local: boolean, result: Promise<Preparation> } | null>(null)
   const cache = shallowRef<WorkspaceRuntimeCache | null>(null)
-  const inspecting = shallowRef(false)
+  const checking = shallowRef(false)
+  const inspecting = computed(() => checking.value && !cache.value)
   const operation = shallowRef<RuntimeOperation | null>(null)
   const progress = shallowRef<number>()
   const packages = computed(() => cache.value?.entries.map((entry) => {
@@ -23,7 +24,7 @@ export function useWorkspaceConnections() {
     return { entry, previous, status }
   }) ?? [])
   const runtimeReady = computed(() => packages.value.some(item => item.status === 'verified'))
-  const busy = computed(() => !!operation.value || !!preparing.value)
+  const busy = computed(() => checking.value || !!operation.value || !!preparing.value)
   let listGeneration = 0
   let cacheGeneration = 0
   let disposed = false
@@ -35,7 +36,7 @@ export function useWorkspaceConnections() {
   })
 
   function ready(id: string) {
-    return !!distributions.value.find(item => item.id === id)?.prepared
+    return !listFailed.value && !!distributions.value.find(item => item.id === id)?.prepared
   }
 
   async function refreshWsl() {
@@ -43,19 +44,17 @@ export function useWorkspaceConnections() {
       return
     const generation = ++listGeneration
     listing.value = true
-    listFailed.value = false
     try {
       const items = await requireDesktopApi().app.wsl.listDistributions()
       if (generation === listGeneration) {
         distributions.value = items
+        listFailed.value = false
         return items.length
       }
     }
     catch {
-      if (generation === listGeneration) {
-        distributions.value = []
+      if (generation === listGeneration)
         listFailed.value = true
-      }
     }
     finally {
       if (generation === listGeneration)
@@ -67,12 +66,13 @@ export function useWorkspaceConnections() {
     if (disposed)
       return
     const generation = ++cacheGeneration
-    inspecting.value = true
+    checking.value = true
     try {
       const snapshot = await requireDesktopApi().app.workspaceRuntime.inspect()
-      if (generation === cacheGeneration)
+      if (generation === cacheGeneration) {
         cache.value = snapshot
-      return snapshot
+        return snapshot
+      }
     }
     catch {
       if (generation === cacheGeneration)
@@ -80,16 +80,17 @@ export function useWorkspaceConnections() {
     }
     finally {
       if (generation === cacheGeneration)
-        inspecting.value = false
+        checking.value = false
     }
   }
 
   async function refresh() {
-    await Promise.all([refreshRuntime(), refreshWsl()])
+    // A pending mutation already refreshes the cache when it finishes.
+    await Promise.all([operation.value || preparing.value ? undefined : refreshRuntime(), refreshWsl()])
   }
 
   async function manage(action: RuntimeOperation): Promise<WorkspaceRuntimeCacheResult> {
-    if (disposed || busy.value || inspecting.value)
+    if (disposed || busy.value)
       return { status: 'canceled' }
     operation.value = action
     try {
@@ -121,7 +122,7 @@ export function useWorkspaceConnections() {
   async function prepare(distribution: WslDistribution, local: boolean): Promise<Preparation> {
     const { id, name } = distribution
     const previous = preparing.value
-    if (disposed || !wslSupported || listing.value || operation.value || !distributions.value.some(item => item.id === id && item.name === name)
+    if (disposed || !wslSupported || listing.value || listFailed.value || operation.value || !distributions.value.some(item => item.id === id && item.name === name)
       || (previous && (!local || previous.local || previous.id !== id))) {
       return { status: 'canceled' }
     }

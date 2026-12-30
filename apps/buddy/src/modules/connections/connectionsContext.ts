@@ -1,13 +1,15 @@
 import type { DesktopPlatform } from '@buddy-electron/shared/desktopApi'
-import type { PrivateNetworkManagementApi, PrivateNetworkStatus } from '@buddy-shared/privateNetwork/management'
+import type { PairedDevice, PrivateNetworkManagementApi, PrivateNetworkStatus } from '@buddy-shared/privateNetwork/management'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { DeviceTerminalTarget } from '@buddy-shared/terminal/desktopTerminal'
 import type { Ref, VNodeChild } from 'vue'
+import type { ConnectionMapState } from './model/connectionLayout'
 import type { ConnectionSpaceTarget } from './model/connectionNodeMenu'
 import { createInjectionState } from '@vueuse/core'
 import { computed, shallowRef, watch } from 'vue'
 import { contentWindows } from '@/platform/desktop/contentWindows'
 import { useSshHosts } from './state/useSshHosts'
+import { useWorkspaceConnections } from './state/useWorkspaceConnections'
 
 export type ConnectionTerminalOutcome = 'opened' | 'passwordRequired' | 'wslRuntime' | 'failed'
 
@@ -29,6 +31,10 @@ interface ConnectionsOptions {
 
 const [useProvideConnections, injectConnections] = createInjectionState((options: ConnectionsOptions) => {
   const ssh = useSshHosts()
+  const workspace = useWorkspaceConnections()
+  const mapState: ConnectionMapState = { positions: new Map() }
+  const devices = shallowRef<PairedDevice[]>([])
+  const devicesUnavailable = shallowRef(false)
   const status = shallowRef<PrivateNetworkStatus | null>(null)
   const incomingAllowed = computed(() => status.value?.enabled === true)
   let revision = 0
@@ -41,8 +47,11 @@ const [useProvideConnections, injectConnections] = createInjectionState((options
   async function refreshStatus() {
     const request = ++revision
     const result = options.ready.value ? await options.api.status({}).catch(() => null) : null
-    if (request === revision)
-      status.value = result
+    if (request !== revision)
+      return
+    if (!result && (status.value || devices.value.length))
+      devicesUnavailable.value = true
+    status.value = result
   }
 
   const busy = shallowRef(false)
@@ -76,9 +85,9 @@ const [useProvideConnections, injectConnections] = createInjectionState((options
     const timer = window.setTimeout(refreshStatus, delay)
     onCleanup(() => window.clearTimeout(timer))
   })
-  watch(options.ready, refreshStatus, { immediate: true })
+  watch(options.ready, refreshStatus, { immediate: true, flush: 'sync' })
   const cloud = { account, authorization, busy, act, verify, ready: options.ready }
-  return { ...options, ssh, status, incomingAllowed, refreshStatus, applyStatus, cloud }
+  return { ...options, ssh, workspace, mapState, devices, devicesUnavailable, status, incomingAllowed, refreshStatus, applyStatus, cloud }
 })
 
 export { useProvideConnections }

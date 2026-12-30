@@ -177,7 +177,7 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 :is(.selected, .match) .caption {
-  background: var(--buddy-accent-surface);
+  background: linear-gradient(var(--buddy-accent-surface), var(--buddy-accent-surface)), var(--map-bg);
   color: var(--buddy-accent-text);
 }
 
