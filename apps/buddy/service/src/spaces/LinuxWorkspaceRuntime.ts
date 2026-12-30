@@ -243,7 +243,7 @@ export class LinuxWorkspaceRuntime {
     lifetime.throwIfAborted()
     const engine = new NativeFileEngine(join(this.#buddyHome, 'file-operations'), undefined, {
       readyTimeoutMs: 120_000,
-      spawn: () => spawnLinuxFileService(runtime, owner, bootstrap, lifetime),
+      spawn: () => spawnLinuxFileService(runtime, owner, bootstrap, lifetime, workspace),
       upload: linuxFileUpload(runtime, workspace, owner, bootstrap, lifetime),
       readBytes: (root, path, maxBytes, signal, metadata) => readLinuxFileBytes(runtime, bootstrap, root, path, maxBytes, signal ? AbortSignal.any([signal, lifetime]) : lifetime, metadata),
     })

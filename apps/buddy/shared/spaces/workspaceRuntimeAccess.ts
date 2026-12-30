@@ -5,7 +5,7 @@ import { workspaceRuntimeTargets } from '../releases/workspaceRuntime'
 import { spaceFileTargetSchema } from './spaceFileApi'
 
 const target = z.enum(workspaceRuntimeTargets)
-const feature = z.enum(['search', 'repository']).optional()
+const feature = z.enum(['search', 'programs']).optional()
 export const workspaceRuntimeAccess = {
   method: 'desktopWorkspace.runtimeAccess',
   input: spaceFileTargetSchema.omit({ path: true }).extend({ install: target.optional(), feature }).strict(),

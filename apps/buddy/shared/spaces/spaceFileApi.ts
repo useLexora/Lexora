@@ -4,7 +4,6 @@ import { z } from 'zod'
 import { directoryPageSchema, fileEntrySchema, filePreviewSchema } from '../files/filePreview'
 import { mediaPreviewLocationSchema } from '../files/mediaPreview'
 import { idSchema } from '../runtime/apiValidation'
-import { gitProgramSchema, repositoryActionResultSchema, repositoryActionSchema, repositoryDiffSchema, repositoryGroupSchema, repositorySnapshotSchema, repositoryStampSchema } from './repository'
 import { workspaceProgramOperationSchema, workspaceProgramResultSchema } from './workspaceProgram'
 
 export const spaceFileTargetSchema = z.object({
@@ -114,20 +113,10 @@ export const fileSearchResultSchema = z.object({
 export type FileSearch = z.infer<typeof fileSearchSchema>
 export type FileSearchResult = z.infer<typeof fileSearchResultSchema>
 
-const gitProgramRequestSchema = z.object({ executable: z.string().min(1).max(4096).optional() }).strict()
-export const repositoryRequestSchema = spaceFileTargetSchema.extend({ path: z.literal(''), history: z.boolean() })
-export const repositoryDiffRequestSchema = spaceFileTargetSchema.extend({ path: z.string().min(1).max(4096), group: repositoryGroupSchema })
-export type RepositoryDiffRequest = z.infer<typeof repositoryDiffRequestSchema>
-export const repositoryActionRequestSchema = spaceFileTargetSchema.extend({ path: z.literal(''), stamp: repositoryStampSchema, action: repositoryActionSchema })
-export type RepositoryActionRequest = z.infer<typeof repositoryActionRequestSchema>
-export const repositoryServiceRequestSchema = repositoryRequestSchema.extend(gitProgramRequestSchema.shape)
-export { repositorySnapshotSchema }
-export type RepositoryRequest = z.infer<typeof repositoryRequestSchema>
-export type RepositorySnapshot = z.infer<typeof repositorySnapshotSchema>
-
 const workspaceProgramRequestSchema = z.object({
   target: spaceFileTargetSchema.extend({ path: z.literal('') }),
   operation: workspaceProgramOperationSchema,
+  remoteAllowed: z.boolean().optional(),
   executable: z.string().min(1).max(4096).optional(),
 }).strict().refine(({ operation, executable }) => {
   if (executable === undefined)
@@ -142,10 +131,6 @@ export type WorkspaceProgramRequest = z.infer<typeof workspaceProgramRequestSche
 
 export const spaceFilesRpc = {
   workspaceProgram: { method: 'spaceFiles.workspaceProgram', input: workspaceProgramRequestSchema, response: workspaceProgramResultSchema },
-  gitProgram: { method: 'spaceFiles.gitProgram', input: gitProgramRequestSchema, response: gitProgramSchema.nullable() },
-  repositoryDiff: { method: 'spaceFiles.repositoryDiff', input: repositoryDiffRequestSchema.extend(gitProgramRequestSchema.shape), response: repositoryDiffSchema },
-  repositoryAction: { method: 'spaceFiles.repositoryAction', input: repositoryActionRequestSchema.extend(gitProgramRequestSchema.shape), response: repositoryActionResultSchema },
-  repository: { method: 'spaceFiles.repository', input: repositoryServiceRequestSchema, response: repositorySnapshotSchema },
   search: { method: 'spaceFiles.search', input: fileSearchSchema, response: fileSearchResultSchema },
   resolveMedia: { method: 'spaceFiles.resolveMedia', input: spaceFileTargetSchema, response: mediaPreviewLocationSchema },
   mutate: { method: 'spaceFiles.mutate', input: spaceFileMutationSchema, response: spaceFileOperationSchema },

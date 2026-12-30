@@ -399,23 +399,12 @@ export interface DocumentApi {
   reveal: (document: Pick<EditableDocument, 'id'>) => Promise<void>
 }
 
-export type ExtensionDataSource = 'task.metrics' | 'context.usage' | 'repository.changes' | 'repository.history'
+export type ExtensionDataSource = 'task.metrics' | 'context.usage'
 export interface ExtensionDataQuery<Source extends ExtensionDataSource = ExtensionDataSource> {
   readonly source: Source
   readonly scope: 'bound'
 }
-export type RepositoryFileStatus = '' | 'M' | 'A' | 'D' | '?' | 'U'
 export interface ExtensionDataValues {
-  'repository.changes': {
-    branch: string
-    changes: { path: string, index: RepositoryFileStatus, working: RepositoryFileStatus }[]
-    limited: boolean
-  } | null
-  'repository.history': {
-    branch: string
-    commits: { id: string, summary: string, author: string, time: number, labels: string[], parents: string[] }[]
-    limited: boolean
-  } | null
   'task.metrics': {
     taskId: string
     branchId: string
@@ -441,15 +430,11 @@ export type ExtensionDataSnapshot<Source extends ExtensionDataSource = Extension
     readonly value: EventSnapshot<ExtensionDataValues[Key]>
   } | {
     readonly source: Key
-    readonly status: 'denied' | 'no_target' | 'unavailable' | (Key extends 'repository.changes' | 'repository.history' ? 'git_missing' | 'git_invalid' : never)
+    readonly status: 'denied' | 'no_target' | 'unavailable'
     readonly value: null
   }
 }[Source]
-export type RepositoryAction = { kind: 'stage' | 'unstage' | 'discard', path: string } | { kind: 'commit', message: string }
-export type RepositoryActionResult = 'ok' | 'stale' | 'identity' | 'in_progress' | 'policy' | 'cancelled' | 'failed' | 'denied' | 'unsaved'
 export interface ExtensionDataApi {
-  applyChange: (action: RepositoryAction) => Promise<RepositoryActionResult>
-  openChange: (path: string, mode?: 'editor' | 'preview' | 'index' | 'working') => Promise<boolean>
   read: <Source extends ExtensionDataSource>(query: ExtensionDataQuery<Source>) => Promise<ExtensionDataSnapshot<Source>>
   observe: <Source extends ExtensionDataSource>(query: ExtensionDataQuery<Source>, listener: (snapshot: ExtensionDataSnapshot<Source>) => unknown) => Disposable
 }
@@ -516,8 +501,7 @@ export interface WorkspaceApi {
   onDidChange: (listener: () => void) => Disposable
   confirm: (input: { title: string, content: string, accept: string, destructive?: boolean }) => Promise<boolean>
   openFile: (path: string) => Promise<boolean>
-  setDiffProvider: (provider: (item: { key: string, path: string }) => Promise<TextComparison>) => void
-  openDiff: (item: { key: string, path: string, label: string }) => Promise<boolean>
+  openDiff: (item: { key: string, path: string, label: string, result: TextComparison }) => Promise<boolean>
   /** Resolves when the read-only comparison pane is closed or replaced. */
   previewDiff: (input: { path: string, result: TextComparison, description?: string, backLabel?: string, share?: number }) => Promise<void>
   closePreview: () => Promise<void>
@@ -594,7 +578,6 @@ export interface ExtensionDataEvents {
 }
 export interface ViewStateEvents {
   'workspace:changed': Record<string, never>
-  'workspace:diff:requested': { readonly id: string, readonly key: string, readonly path: string }
   'view:settings-header-action:activated': { readonly id: string }
   'view:visibility:changed': { readonly visible: boolean }
   'view:environment:changed': { readonly environment: ViewEnvironment }

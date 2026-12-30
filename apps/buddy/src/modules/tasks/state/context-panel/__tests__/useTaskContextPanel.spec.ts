@@ -28,27 +28,57 @@ describe('useTaskContextPanel', () => {
     expect(readContextTab(tab)).toEqual(tab)
   })
 
-  it('keeps working tree and index comparisons separate from editable and restored paths', () => {
+  it('updates only the matching view, key and path without persisting comparisons or replacing editable documents', () => {
     const space = fileSpace()
     const panel = createTaskPanel({ spaces: shallowRef([space]), activeSpace: shallowRef(space) })
     panel.openFiles(space.id)
     const id = panel.activeTab.value!.id
-    const working = { path: 'src/model.ts', group: 'working', viewId: 'sidebar' } as const
-    const index = { ...working, group: 'index' } as const
-    panel.selectComparison(id, working)
-    panel.selectComparison(id, index)
-    panel.selectComparison(id, { ...working })
-    expect(panel.activeTab.value).toMatchObject({ target: { path: '' }, comparisons: { active: working, items: [working, index] } })
-    panel.removeComparisons(id, [working])
-    expect(panel.activeTab.value).toMatchObject({ comparisons: { active: index, items: [index] } })
-    panel.selectFile(id, working.path)
-    expect(panel.activeTab.value).toMatchObject({ documents: [working.path], comparisons: { items: [index] } })
-    panel.selectComparison(id, index)
-    const saved = panel.snapshot().tabs[0]
-    expect(saved).toMatchObject({ documents: [working.path], target: { path: working.path } })
-    expect(saved).not.toHaveProperty('comparisons')
-    panel.removeComparisons(id, [index])
-    expect(panel.activeTab.value).toMatchObject({ target: { path: working.path }, comparisons: undefined })
+    const draft = { path: 'src/model.ts', group: 'extension', viewId: 'sidebar', key: 'draft', label: 'Draft', result: 'clean' } as const
+    const saved = { ...draft, key: 'saved' }
+    const otherPath = { ...draft, path: 'src/other.ts' }
+    const otherView = { ...draft, viewId: 'another' }
+    const updated = { ...draft, label: 'Updated', result: { before: 'old', after: 'new' } }
+    for (const item of [draft, saved, otherPath, otherView, updated])
+      expect(panel.selectComparison(id, item)).toBe(true)
+    expect(panel.activeTab.value).toMatchObject({ target: { path: '' }, comparisons: { active: updated, items: [updated, saved, otherPath, otherView] } })
+    panel.removeComparisons(id, [draft, otherPath, otherView])
+    expect(panel.activeTab.value).toMatchObject({ comparisons: { active: saved, items: [saved] } })
+    panel.selectFile(id, draft.path)
+    expect(panel.activeTab.value).toMatchObject({ documents: [draft.path], comparisons: { items: [saved] } })
+    panel.selectComparison(id, saved)
+    const snapshot = panel.snapshot().tabs[0]
+    expect(snapshot).toMatchObject({ documents: [draft.path], target: { path: draft.path } })
+    expect(snapshot).not.toHaveProperty('comparisons')
+    panel.removeComparisons(id, [saved])
+    expect(panel.activeTab.value).toMatchObject({ target: { path: draft.path }, comparisons: undefined })
+  })
+
+  it('shares snapshot count and text budgets across file tabs, charging only the replacement and releasing closed items', () => {
+    const space = fileSpace()
+    const panel = createTaskPanel({ spaces: shallowRef([space]), activeSpace: shallowRef(space) })
+    panel.openFiles(space.id)
+    const first = panel.activeTab.value!.id
+    const status = { path: 'a.ts', group: 'extension', viewId: 'one', key: 'base', label: 'Base', result: 'clean' } as const
+    const side = 'x'.repeat(2 * 1024 * 1024)
+    const large = { ...status, result: { before: side, after: side } }
+    for (let i = 0; i < 4; i++)
+      expect(panel.selectComparison(first, { ...large, key: String(i) })).toBe(true)
+    expect(panel.selectComparison(first, { ...large, key: '0', label: 'Updated' })).toBe(true)
+    panel.openFiles(space.id)
+    const second = panel.activeTab.value!.id
+    const extra = { ...status, viewId: 'two', result: { before: '', after: 'x' } }
+    expect(panel.selectComparison(second, extra)).toBe(false)
+    expect(panel.activeTab.value).not.toHaveProperty('comparisons')
+    expect(panel.selectComparison(first, { ...status, key: '0' })).toBe(true)
+    expect(panel.selectComparison(second, extra)).toBe(true)
+    for (let i = 0; i < 59; i++)
+      expect(panel.selectComparison(second, { ...status, viewId: 'two', key: String(i) })).toBe(true)
+    const overflow = { ...status, key: 'overflow' }
+    expect(panel.selectComparison(second, overflow)).toBe(false)
+    expect(panel.activeTab.value).toMatchObject({ comparisons: { active: { key: '58' } } })
+    expect(panel.selectComparison(second, { ...extra, label: 'Updated' })).toBe(true)
+    panel.removeComparisons(second, [extra])
+    expect(panel.selectComparison(second, overflow)).toBe(true)
   })
 
   it('refuses stale directory revisions instead of opening another binding', () => {

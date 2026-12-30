@@ -1,4 +1,7 @@
-import type { FileComparison, FileDocument, TaskFilesContextTab } from './taskContextPanel'
+import type { FileComparison, FileDocument, TaskContextTab, TaskFilesContextTab } from './taskContextPanel'
+
+const MAX_COMPARISONS = 64
+const MAX_COMPARISON_CODE_UNITS = 16 * 1024 * 1024
 
 export type FileSelection = TaskFilesContextTab['selection']
 
@@ -22,14 +25,31 @@ export function openDocument(tab: TaskFilesContextTab, path: string, selection?:
 export function documentKey(item: FileDocument) {
   if (typeof item === 'string')
     return item
-  return item.group === 'extension' ? `\0extension:${JSON.stringify([item.viewId, item.key, item.path])}` : `\0${item.group}:${item.path}`
+  return `\0extension:${JSON.stringify([item.viewId, item.key, item.path])}`
 }
 
 export function openComparison(tab: TaskFilesContextTab, active: FileComparison): TaskFilesContextTab {
   const items = [...tab.comparisons?.items ?? []]
-  const index = items.findIndex(item => documentKey(item) === documentKey(active))
+  const key = documentKey(active)
+  const index = items.findIndex(item => documentKey(item) === key)
   items[index < 0 ? items.length : index] = active
   return { ...tab, comparisons: { items, active }, treeTarget: undefined }
+}
+
+export function fitsComparisonBudget(tabs: readonly TaskContextTab[], next: TaskFilesContextTab) {
+  let count = 0
+  let units = 0
+  for (const tab of tabs) {
+    const current = tab.id === next.id ? next : tab
+    if (current.kind !== 'files' || !current.comparisons)
+      continue
+    count += current.comparisons.items.length
+    for (const { result } of current.comparisons.items) {
+      if (typeof result !== 'string')
+        units += result.before.length + result.after.length
+    }
+  }
+  return count <= MAX_COMPARISONS && units <= MAX_COMPARISON_CODE_UNITS
 }
 
 export function closeComparisons(tab: TaskFilesContextTab, removed: readonly FileComparison[]): TaskFilesContextTab {

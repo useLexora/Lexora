@@ -7,6 +7,7 @@ export { projectDesktopTerminalTranscript } from './model/transcript/terminalTra
 export { createFileLinkMenu } from './state/artifacts/createFileLinkMenu'
 export { createWebLinkMenu } from './state/context-panel/createWebLinkMenu'
 export { useTaskResourcePanel } from './state/context-panel/useTaskResourcePanel'
+export { remoteProgramTarget } from './state/context-panel/useWorkspaceRuntimeGate'
 export { matchesDraftRecovery } from './state/drafts/matchedDraftRecovery'
 
 export { provideExecutionEnvironment } from './state/runs/chatExecutionContext'

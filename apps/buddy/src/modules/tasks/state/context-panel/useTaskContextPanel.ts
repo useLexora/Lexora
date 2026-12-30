@@ -9,7 +9,7 @@ import { absolutePathBasename } from '@buddy-shared/files/fileName'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
 import { computed, readonly, watch } from 'vue'
 import { useContextPanelControl } from '@/platform/desktop/useContextPanelControl'
-import { closeComparisons, mapDocuments, openComparison, openDocument } from '../../model/context-panel/fileDocuments'
+import { closeComparisons, fitsComparisonBudget, mapDocuments, openComparison, openDocument } from '../../model/context-panel/fileDocuments'
 import { readContextSelection, readContextTab } from '../../model/context-panel/readContextTab'
 import { agentBrowserTab, artifactTabId, browserTabId, contextTabSource, spaceTaskBrowserTab, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
 import { useContextPanelTabs } from './useContextPanelTabs'
@@ -248,7 +248,14 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
   }
 
   function selectComparison(tabId: string, comparison: FileComparison) {
-    store.update(tab => tab.id === tabId && tab.kind === 'files' ? openComparison(tab, comparison) : tab)
+    const current = store.resources.value.find(tab => tab.id === tabId)
+    if (current?.kind !== 'files')
+      return false
+    const next = openComparison(current, comparison)
+    if (!fitsComparisonBudget(store.resources.value, next))
+      return false
+    store.update(tab => tab.id === tabId ? next : tab)
+    return true
   }
 
   function removeComparisons(tabId: string, removed: readonly FileComparison[]) {

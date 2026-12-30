@@ -1,21 +1,16 @@
 import type {
-  ExtensionChangeMode,
   ExtensionDataQuery,
   ExtensionDataSnapshot,
   ExtensionDataSource,
 } from '@buddy-shared/extensions/extensionData'
-import type { RepositoryAction, RepositoryActionResult } from '@buddy-shared/spaces/repository'
 import { extensionDataQuerySchema } from '@buddy-shared/extensions/extensionData'
 
 export interface ExtensionDataBinding {
   key: string
   read: () => Promise<ExtensionDataSnapshot>
-  apply?: (snapshot: ExtensionDataSnapshot<'repository.changes'>, action: RepositoryAction, current: () => boolean) => Promise<RepositoryActionResult>
-  open?: (snapshot: ExtensionDataSnapshot, path: string, mode: ExtensionChangeMode) => boolean | Promise<boolean>
 }
 
 export interface ExtensionDataClientOptions {
-  canWriteRepository?: () => boolean
   sources: () => readonly ExtensionDataSource[]
   binding: (source: ExtensionDataSource) => ExtensionDataBinding | null
   publish: (update: { id: string, snapshot: ExtensionDataSnapshot | null }) => void
@@ -42,7 +37,6 @@ interface SourceState {
   epoch: number
   revision: number
   inFlight?: Promise<ReadResult>
-  snapshot?: ExtensionDataSnapshot
 }
 
 function emptySnapshot(source: ExtensionDataSource, status: EmptyStatus): ExtensionDataSnapshot {
@@ -56,7 +50,6 @@ export class ExtensionDataClient {
   private timer?: ReturnType<typeof setTimeout>
   private readers = 0
   private disposed = false
-  private writing = false
 
   constructor(private readonly options: ExtensionDataClientOptions) {}
 
@@ -75,45 +68,6 @@ export class ExtensionDataClient {
       this.readers--
       this.releaseIfIdle()
     }
-  }
-
-  async applyChange(action: RepositoryAction): Promise<RepositoryActionResult> {
-    if (this.disposed || this.writing || !this.options.canWriteRepository?.())
-      return 'denied'
-    const { state, binding } = this.inspect('repository.changes')
-    const { snapshot, epoch } = state
-    if (!binding?.apply || snapshot?.source !== 'repository.changes' || !snapshot.value)
-      return 'denied'
-    const current = () => !this.disposed && !!this.options.canWriteRepository?.() && this.inspect('repository.changes').state.epoch === epoch
-    this.writing = true
-    try {
-      const result = await binding.apply(snapshot, action, current)
-      if (result !== 'cancelled' && result !== 'denied' && current()) {
-        state.snapshot = undefined
-        state.revision++
-        state.inFlight = undefined
-        const changes = [...this.observations.values()].filter(entry => entry.query.source === 'repository.changes')
-        await Promise.all(changes.map((observation) => {
-          observation.pending = undefined
-          return this.publishObservation(observation)
-        }))
-      }
-      return result
-    }
-    catch {
-      this.refresh()
-      return 'failed'
-    }
-    finally {
-      this.writing = false
-    }
-  }
-
-  async openChange(path: string, mode: ExtensionChangeMode): Promise<boolean> {
-    if (this.disposed)
-      return false
-    const { state, binding } = this.inspect('repository.changes')
-    return state.snapshot && binding?.open ? binding.open(state.snapshot, path, mode) : false
   }
 
   observe({ id, query }: { id: string, query: ExtensionDataQuery }): void {
@@ -185,7 +139,6 @@ export class ExtensionDataClient {
       this.states.set(source, state)
     }
     else if (state.status !== status || state.key !== key) {
-      state.snapshot = undefined
       state.status = status
       state.key = key
       state.epoch++
@@ -247,11 +200,9 @@ export class ExtensionDataClient {
   private currentSnapshot(source: ExtensionDataSource, result: ReadResult): ExtensionDataSnapshot {
     if (this.disposed)
       return emptySnapshot(source, 'unavailable')
-    const { state, binding } = this.inspect(source)
+    const { state } = this.inspect(source)
     if (state.epoch !== result.epoch || result.snapshot.source !== source)
       return this.emptyCurrent(source, state)
-    if (state.revision === result.revision && (binding?.open || binding?.apply))
-      state.snapshot = result.snapshot.status === 'ready' ? result.snapshot : undefined
     return result.snapshot
   }
 

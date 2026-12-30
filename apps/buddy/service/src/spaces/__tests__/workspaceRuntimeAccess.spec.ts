@@ -1,3 +1,4 @@
+import type { RuntimeAccessRequest } from '../../../../shared/spaces/workspaceRuntimeAccess'
 import { join } from 'node:path'
 import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -35,7 +36,7 @@ async function fixture() {
     }
     return { distribution: { id: workspace.distributionId, name: workspace.distributionName }, uid: workspace.uid, release: { version, target, sha256: 'a'.repeat(64) } }
   })
-  return { state, runtime, check: (install?: 'linux-x64' | 'linux-arm64', feature?: 'search' | 'repository') => accessWorkspaceRuntime(files, runtime, { ...binding, install, feature }) }
+  return { state, runtime, check: (install?: 'linux-x64' | 'linux-arm64', feature?: RuntimeAccessRequest['feature']) => accessWorkspaceRuntime(files, runtime, { ...binding, install, feature }) }
 }
 
 it('only installs after confirmation for the observed architecture and rechecks previously connected targets', async () => {
@@ -62,7 +63,7 @@ it('keeps the detected architecture available for offline import without authori
   expect(state.writes).toBe(0)
 })
 
-it('only requires an update for an explicitly requested missing extension and preserves the old runtime on failure', async () => {
+it.each(['search', 'programs'] as const)('only requires an update for the missing %s extension and preserves the old runtime on failure', async (feature) => {
   const { check, state, runtime } = await fixture()
   const updating = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
@@ -82,15 +83,14 @@ it('only requires an update for an explicitly requested missing extension and pr
       distribution: { id: workspace.distributionId, name: workspace.distributionName },
       uid: workspace.uid,
       release: requireRecommended ? { target, version, sha256: 'a'.repeat(64) } : old,
-      extensions: new Set(requireRecommended ? ['search', 'repository'] : ['search']),
+      extensions: new Set(requireRecommended ? [feature] : []),
     }
   })
   const ready = { status: 'ready', optionalUpdate: { version: old.version, recommended, target } }
   expect(await check()).toEqual(ready)
-  expect(await check(undefined, 'search')).toEqual(ready)
-  expect(await check(undefined, 'repository')).toEqual({ status: 'update', target, feature: 'repository' })
+  expect(await check(undefined, feature)).toEqual({ status: 'update', target, feature })
   expect(state.writes).toBe(0)
-  const failed = check(target, 'repository')
+  const failed = check(target, feature)
   await updating.promise
   const existing = runtime.prepare(workspace)
   try {
@@ -101,7 +101,14 @@ it('only requires an update for an explicitly requested missing extension and pr
   }
   expect(await failed).toMatchObject({ status: 'failed', reason: 'storage' })
   expect(await check()).toEqual(ready)
-  expect(await check(target, 'repository')).toEqual({ status: 'ready' })
+  expect(await check(target, feature)).toEqual({ status: 'ready' })
+})
+
+it('reports a recommended runtime without programs as unsupported, not as a reason to reinstall', async () => {
+  const { check, state } = await fixture()
+  state.installed = true
+  expect(await check(undefined, 'programs')).toEqual({ status: 'failed', reason: 'unsupported' })
+  expect(state.writes).toBe(0)
 })
 
 it('requests an update without starting an ineligible installation', async () => {

@@ -28,7 +28,7 @@ API 4 的 `contributes.fileHandlers` 按精确后缀注册处理器，分别声�
 
 ### 选择入口位置
 
-一个插件可以声明多个入口，每个入口使用独立的 `id`。省略 `target` 时，入口出现在资源面板的「＋」菜单和空白页。设置 `files.sidebar` 可在文件管理右侧打开视图，设置 `resource.header` 可从资源面板顶部打开独立标签。从「＋」菜单打开绑定当前目录的仓库视图时使用 `resource.menu`。
+一个插件可以声明多个入口，每个入口使用独立的 `id`。省略 `target` 时，入口出现在资源面板的「＋」菜单和空白页。设置 `files.sidebar` 可在文件管理右侧打开视图，设置 `resource.header` 可从资源面板顶部打开独立标签。从「＋」菜单打开绑定当前目录的视图时使用 `resource.menu`。
 
 ```json
 {
@@ -39,7 +39,7 @@ API 4 的 `contributes.fileHandlers` 按精确后缀注册处理器，分别声�
 }
 ```
 
-两个位置都以空资源启动。需要读取文件时，通过资源选择器取得授权。只需要变更路径或提交记录时，可以单独申请[仓库数据](./views#只读数据与绑定范围)。
+入口以空资源启动。需要用户选择文件时，通过资源选择器取得授权。要在绑定的本机、WSL 或 SSH 目录中运行程序，见[工作区程序](./views#工作区程序)。
 
 入口的 `icon` 支持 `branch`、`graph`、`folder` 和 `changes`。按入口 ID 在 `localizations.<locale>.launcherTitles` 下配置本地化标题。
 

@@ -5,7 +5,7 @@ export default {
   'connectionRuntime.prompt.files': '将在 {name} 中准备运行时，完成后自动加载文件。',
   'connectionRuntime.prompt.terminal': '将在 {name} 中准备运行时，完成后自动打开终端。',
   'connectionRuntime.prompt.search': '当前运行时不支持目录搜索。更新后可继续搜索。',
-  'connectionRuntime.prompt.repository': '当前运行时不支持 Git 仓库操作。更新后可继续查看仓库。',
+  'connectionRuntime.prompt.programs': '当前运行时不支持在此工作区运行插件程序。更新后可继续使用此插件。',
   'connectionRuntime.prompt.feature': '准备好 {name} 中的运行时后，将自动打开此功能。',
   'connectionRuntime.prompt.optional': '当前版本 v{version} 可以继续使用，也可更新至 v{recommended}。',
   'connectionRuntime.feature.install': '安装并继续',

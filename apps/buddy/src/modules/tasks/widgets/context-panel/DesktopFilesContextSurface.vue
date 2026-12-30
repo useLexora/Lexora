@@ -5,7 +5,7 @@ import type { TaskResourcePanel } from '../../state/context-panel/useTaskResourc
 import type { RuntimeGate } from '../../state/context-panel/useWorkspaceRuntimeGate'
 import type { useWorkspaceFilePreview, WorkspaceFilesApi } from './useWorkspaceFilePreview'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { ArrowClockwise20Regular, Box24Regular, DocumentCopy20Regular } from '@vicons/fluent'
+import { Box24Regular, DocumentCopy20Regular } from '@vicons/fluent'
 import { useElementSize } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
@@ -16,16 +16,16 @@ import DesktopContextSplit from '@/shared/ui/files/DesktopContextSplit.vue'
 import DesktopFileAction from '@/shared/ui/files/DesktopFileAction.vue'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { diffLayoutIcon } from '@/shared/ui/icon/diffLayoutIcon'
+import DesktopTextComparison from '@/shared/ui/monaco/DesktopTextComparison.vue'
 import { useWorkbenchLaunchers } from '@/workbench/browser/useWorkbenchLaunchers'
 import { useWorkbench } from '@/workbench/browser/workbenchContext'
 import WorkbenchLauncherIcon from '@/workbench/browser/WorkbenchLauncherIcon.vue'
 import WorkbenchSurface from '@/workbench/browser/WorkbenchSurface.vue'
 import { documentKey, documentPaths } from '../../model/context-panel/fileDocuments'
-import { repositoryTarget } from '../../state/context-panel/useWorkspaceRuntimeGate'
+import { useTaskEnvironment } from '../../taskContext'
 import DesktopDirectorySearch from './DesktopDirectorySearch.vue'
 import DesktopFileOutline from './DesktopFileOutline.vue'
 import DesktopFileTabs from './DesktopFileTabs.vue'
-import DesktopRepositoryDiff from './DesktopRepositoryDiff.vue'
 import { hasOutline } from './fileOutline'
 import WorkspaceRuntimePrompt from './WorkspaceRuntimePrompt.vue'
 
@@ -46,7 +46,6 @@ const compact = computed(() => width.value > 0 && width.value < 500)
 const dismissedHint = shallowRef('')
 const comparison = computed(() => props.tab.comparisons?.active)
 const active = computed(() => comparison.value ?? props.tab.target.path)
-const diff = useTemplateRef<InstanceType<typeof DesktopRepositoryDiff>>('diff')
 const content = useTemplateRef<HTMLElement>('content')
 const { width: contentWidth } = useElementSize(content)
 const split = shallowRef<boolean>()
@@ -56,6 +55,7 @@ const treeTarget = computed(() => ({ ...props.tab.target, path: props.tab.treeTa
 const paths = computed(() => documentPaths(props.tab))
 const documents = computed(() => [...paths.value, ...props.tab.comparisons?.items ?? []])
 const { controller, copies, layout } = useWorkbench()
+const { remoteProgramTarget } = useTaskEnvironment()
 const message = useMessage()
 const tabs = useTemplateRef<InstanceType<typeof DesktopFileTabs>>('tabs')
 const search = useTemplateRef<InstanceType<typeof DesktopDirectorySearch>>('search')
@@ -74,8 +74,8 @@ const sidebarGate = props.panel.runtimeGate.useFeatureGate(() => props.tab.targe
     return 'search'
   if (fileView.value?.sidebar === 'runtime')
     return 'optional'
-  if (repositoryTarget(sidebarView.value))
-    return 'repository'
+  if (sidebarView.value && remoteProgramTarget(sidebarView.value, props.tab))
+    return 'programs'
 })
 watch(() => sidebarGate.value?.stage, (stage) => {
   if (stage === 'ready' && sidebarGate.value?.feature === 'search')
@@ -211,13 +211,12 @@ function shortcut(event: KeyboardEvent) {
           <template #outline>
             <DesktopFileOutline v-if="!comparison && activeView" :key="activeView.id" ref="outline" :resource="activeView.resource" :view-key="activeView.id" :host="content" :language="language" @jump="jumpToOutline" />
           </template>
-          <template v-if="comparison">
-            <DesktopFileAction :icon="diffLayoutIcon(sideBySide)" :label="t(sideBySide ? 'desktop.context.inlineDiff' : 'desktop.context.splitDiff')" @click="split = !sideBySide" />
-            <DesktopFileAction :icon="ArrowClockwise20Regular" :label="t('desktop.files.refreshDiff')" @click="diff?.refresh()" />
-          </template>
+          <DesktopFileAction v-if="comparison" :icon="diffLayoutIcon(sideBySide)" :label="t(sideBySide ? 'desktop.context.inlineDiff' : 'desktop.context.splitDiff')" @click="split = !sideBySide" />
           <slot v-else name="file-toolbar" :tab="tab" />
         </DesktopFileTabs>
-        <DesktopRepositoryDiff v-if="comparison" :key="documentKey(comparison)" ref="diff" :comparison="comparison" :target="tab.target" :files="files" :language="language" :wrap="fileView.wrap" :side-by-side="sideBySide" />
+        <div v-if="comparison" :key="documentKey(comparison)" class="flex-1 min-w-0 min-h-0" :data-comparison="comparison.group">
+          <DesktopTextComparison :result="comparison.result" :path="comparison.path" :language="language" :wrap="fileView.wrap" :side-by-side="sideBySide" />
+        </div>
         <slot v-else-if="tab.target.path" name="file" :tab="tab" :wrap="fileView.wrap" :set-wrap="(value: boolean) => fileView!.wrap = value" />
         <div v-else class="grid place-content-center flex-1 min-w-0 min-h-0 text-[12px] text-muted">
           <button type="button" class="border-0 rounded-[6px] p-2 bg-transparent hover:bg-hover text-inherit cursor-pointer inline-flex items-center gap-[8px]" @click="show('search', true)">

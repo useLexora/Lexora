@@ -20,6 +20,48 @@ use std::{
 };
 
 type Output = Arc<Mutex<std::io::Stdout>>;
+type Job = Box<dyn FnOnce() + Send>;
+
+struct Workers {
+    closed: Arc<AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Workers {
+    fn start(jobs: mpsc::Receiver<Job>, closed: Arc<AtomicBool>) -> Self {
+        let jobs = Arc::new(Mutex::new(jobs));
+        // Leave room for search while all four workspace program slots are active.
+        let count = if cfg!(target_os = "linux") { 5 } else { 1 };
+        let threads = (0..count)
+            .map(|_| {
+                let jobs = jobs.clone();
+                let closed = closed.clone();
+                std::thread::spawn(move || {
+                    loop {
+                        let job = match jobs.lock() {
+                            Ok(receiver) => receiver.recv(),
+                            Err(_) => return,
+                        };
+                        let Ok(job) = job else { return };
+                        if closed.load(Ordering::Acquire) {
+                            return;
+                        }
+                        job();
+                    }
+                })
+            })
+            .collect();
+        Self { closed, threads }
+    }
+}
+
+impl Drop for Workers {
+    fn drop(&mut self) {
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
 
 #[derive(Default)]
 struct Controls {
@@ -28,8 +70,32 @@ struct Controls {
 }
 
 impl Controls {
-    fn cancellation(&mut self, id: &str) -> Arc<AtomicBool> {
-        self.cancellations.entry(id.to_owned()).or_default().clone()
+    fn cancellation(&mut self, id: &str) -> &mut Arc<AtomicBool> {
+        self.cancellations.entry(id.to_owned()).or_default()
+    }
+
+    fn begin(&mut self, id: &str) -> Result<Arc<AtomicBool>> {
+        let flag = self.cancellation(id);
+        if Arc::get_mut(flag).is_none() {
+            return Err(Error::IdConflict);
+        }
+        Ok(flag.clone())
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct ActiveProgram {
+    id: String,
+    controls: Arc<Mutex<Controls>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ActiveProgram {
+    fn drop(&mut self) {
+        if let Ok(mut controls) = self.controls.lock() {
+            controls.cancellations.remove(&self.id);
+        }
     }
 }
 
@@ -45,6 +111,8 @@ pub fn serve(directory: &Path) -> Result<()> {
     let (sender, receiver) = mpsc::sync_channel(256);
     let reader_sender = sender.clone();
     let reader_controls = controls.clone();
+    let closed = Arc::new(AtomicBool::new(false));
+    let reader_closed = closed.clone();
     std::thread::spawn(move || {
         let mut reader = std::io::BufReader::new(std::io::stdin());
         loop {
@@ -80,18 +148,15 @@ pub fn serve(directory: &Path) -> Result<()> {
                 return;
             }
         }
+        reader_closed.store(true, Ordering::Release);
         let _ = reader_sender.send(Input::Closed);
     });
     let changed = Arc::new(Mutex::new(Vec::new()));
     let watcher = DirectoryWatches::new(changed.clone());
-    let (searches, jobs) = mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(16);
-    std::thread::spawn(move || {
-        for job in jobs {
-            job();
-        }
-    });
+    let (tasks, jobs) = mpsc::sync_channel(16);
     let mut engine = Engine {
-        searches,
+        tasks,
+        workers: Workers::start(jobs, closed),
         sessions: HashMap::new(),
         listings: io::ListingCache::default(),
         roots: Roots::default(),
@@ -113,13 +178,13 @@ pub fn serve(directory: &Path) -> Result<()> {
                     send(&engine.output, json!({ "id": request.id, "result": null }))?;
                     break;
                 }
-                if !engine.dispatch(&request)? {
-                    engine.pending.push_back(request);
+                if let Some(waiting) = engine.dispatch(request)? {
+                    engine.pending.push_back(waiting);
                 }
                 let mut remaining = VecDeque::new();
                 while let Some(request) = engine.pending.pop_front() {
-                    if !engine.dispatch(&request)? {
-                        remaining.push_back(request);
+                    if let Some(waiting) = engine.dispatch(request)? {
+                        remaining.push_back(waiting);
                     }
                 }
                 engine.pending = remaining;
@@ -151,7 +216,9 @@ pub fn serve(directory: &Path) -> Result<()> {
 }
 
 struct Engine {
-    searches: mpsc::SyncSender<Box<dyn FnOnce() + Send>>,
+    // Close the queue before joining workers, keeping the journal locked until all jobs stop.
+    tasks: mpsc::SyncSender<Job>,
+    workers: Workers,
     sessions: HashMap<String, std::sync::Weak<AtomicBool>>,
     listings: io::ListingCache,
     roots: Roots,
@@ -163,6 +230,15 @@ struct Engine {
     watched: HashMap<PathBuf, String>,
     pending: VecDeque<Request>,
     active_leases: HashMap<String, Vec<Claim>>,
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.workers.closed.store(true, Ordering::Release);
+        for session in self.sessions.values().filter_map(std::sync::Weak::upgrade) {
+            session.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Engine {
@@ -213,84 +289,32 @@ impl Engine {
         });
     }
 
-    fn dispatch(&mut self, request: &Request) -> Result<bool> {
-        let result = if let Command::GitProgram { executable } = &request.command {
-            let executable = executable.clone();
-            match self.schedule(request.id, move || {
-                super::git::program(executable.as_deref())
-            }) {
-                Ok(()) => return Ok(true),
+    fn dispatch(&mut self, request: Request) -> Result<Option<Request>> {
+        let id = request.id;
+        let result = match request.command {
+            Command::Search { root, options } => self.schedule_search(id, &root, options),
+            #[cfg(target_os = "linux")]
+            Command::WorkspaceProgram {
+                root,
+                operation_id,
+                operation,
+            } => self.schedule_program(id, &root, operation_id, operation),
+            ref command => match self.handle(command) {
+                Ok(Some(value)) => {
+                    send(&self.output, json!({ "id": id, "result": value }))?;
+                    return Ok(None);
+                }
+                Ok(None) => return Ok(Some(request)),
                 Err(error) => Err(error),
-            }
-        } else if let Command::Repository {
-            root,
-            history,
-            executable,
-        } = &request.command
-        {
-            let executable = executable.clone();
-            let history = *history;
-            match self.roots.get(root).and_then(|root| {
-                self.schedule(request.id, move || {
-                    super::git::snapshot(&root, history, executable.as_deref())
-                })
-            }) {
-                Ok(()) => return Ok(true),
-                Err(error) => Err(error),
-            }
-        } else if let Command::RepositoryDiff {
-            root,
-            executable,
-            path,
-            group,
-        } = &request.command
-        {
-            let executable = executable.clone();
-            let path = path.clone();
-            let group = *group;
-            match self.roots.get(root).and_then(|root| {
-                self.schedule(request.id, move || {
-                    super::git::diff(&root, executable.as_deref(), &path, group)
-                })
-            }) {
-                Ok(()) => return Ok(true),
-                Err(error) => Err(error),
-            }
-        } else if let Command::RepositoryAction {
-            root,
-            executable,
-            stamp,
-            action,
-        } = &request.command
-        {
-            let executable = executable.clone();
-            let stamp = stamp.clone();
-            let action = action.clone();
-            match self.roots.get(root).and_then(|root| {
-                self.schedule(request.id, move || {
-                    super::git::apply(&root, executable.as_deref(), &stamp, &action)
-                })
-            }) {
-                Ok(()) => return Ok(true),
-                Err(error) => Err(error),
-            }
-        } else if let Command::Search { root, options } = &request.command {
-            match self.schedule_search(request.id, root, options) {
-                Ok(()) => return Ok(true),
-                Err(error) => Err(error),
-            }
-        } else {
-            self.handle(&request.command)
+            },
         };
-        match result {
-            Ok(Some(result)) => send(&self.output, json!({ "id": request.id, "result": result }))?,
-            Ok(None) => return Ok(false),
-            Err(error) => send(
+        if let Err(error) = result {
+            send(
                 &self.output,
-                json!({ "id": request.id, "error": error.to_string() }),
-            )?,
+                json!({ "id": id, "error": error.to_string() }),
+            )?;
         }
-        Ok(true)
+        Ok(None)
     }
 
     fn schedule(
@@ -299,7 +323,7 @@ impl Engine {
         job: impl FnOnce() -> Result<Value> + Send + 'static,
     ) -> Result<()> {
         let output = self.output.clone();
-        self.searches
+        self.tasks
             .try_send(Box::new(move || {
                 let response = match job() {
                     Ok(result) => json!({"id":id, "result":result}),
@@ -310,11 +334,43 @@ impl Engine {
             .map_err(|_| Error::Cancelled)
     }
 
+    #[cfg(target_os = "linux")]
+    fn schedule_program(
+        &self,
+        id: u64,
+        key: &str,
+        operation_id: String,
+        operation: super::protocol::WorkspaceProgramOperation,
+    ) -> Result<()> {
+        if uuid::Uuid::parse_str(&operation_id).is_err() {
+            return Err(Error::Invalid);
+        }
+        let root = self.roots.get(key)?;
+        let cancelled = self
+            .controls
+            .lock()
+            .map_err(|_| Error::Recovery)?
+            .begin(&operation_id)?;
+        let active = ActiveProgram {
+            id: operation_id,
+            controls: self.controls.clone(),
+            cancelled,
+        };
+        let closed = self.workers.closed.clone();
+        let deadline = std::time::Instant::now() + Duration::from_secs(25);
+        self.schedule(id, move || {
+            let result =
+                super::programs::execute(&root, &operation, &active.cancelled, &closed, deadline);
+            drop(active);
+            result
+        })
+    }
+
     fn schedule_search(
         &mut self,
         id: u64,
         key: &str,
-        options: &super::protocol::SearchOptions,
+        options: super::protocol::SearchOptions,
     ) -> Result<()> {
         let root = self.roots.get(key)?;
         self.sessions
@@ -335,7 +391,6 @@ impl Engine {
         let cancelled = Arc::new(AtomicBool::new(false));
         self.sessions
             .insert(options.session.clone(), Arc::downgrade(&cancelled));
-        let options = options.clone();
         self.schedule(id, move || {
             super::search::search(&root, &options, &cancelled)
         })
@@ -491,7 +546,7 @@ impl Engine {
                     .controls
                     .lock()
                     .map_err(|_| Error::Recovery)?
-                    .cancellation(&request.operation_id);
+                    .begin(&request.operation_id)?;
                 let output = self.output.clone();
                 let operation_id = request.operation_id.clone();
                 let progress = |bytes: u64| {
@@ -576,13 +631,9 @@ impl Engine {
                 self.pending = retained;
                 Value::Null
             }
-            Command::Search { .. }
-            | Command::GitProgram { .. }
-            | Command::Repository { .. }
-            | Command::RepositoryDiff { .. }
-            | Command::RepositoryAction { .. } => {
-                return Err(Error::Invalid);
-            }
+            Command::Search { .. } => return Err(Error::Invalid),
+            #[cfg(target_os = "linux")]
+            Command::WorkspaceProgram { .. } => return Err(Error::Invalid),
             Command::Shutdown => Value::Null,
         };
         Ok(Some(result))

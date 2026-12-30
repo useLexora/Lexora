@@ -13,6 +13,8 @@ API 3 contributes.settings contains modules, groups and items. Groups may connec
 
 Items support boolean, string, number, select and model values with valid defaults. The host renders and saves them; the background reads configuration.get().
 
+For API 5 [workspace programs](./views#workspace-programs), declare `type: "string", program: "git", default: ""` on a string setting in `items`. Each name in `permissions.programs` can have at most one such setting. Users can select a matching local executable or restore automatic discovery. WSL and SSH never use this path.
+
 Register configuration.onChange for immediate application and return a Promise that resolves when applying finishes. The ordinary configuration:changed event only observes saved data. Missing handlers, failure or timeout can cause the host to restart the plugin with the saved configuration.
 
 ## Translate plugin listings and settings

@@ -14,9 +14,8 @@
 | `tasks: "read" / "title"` | 读取当前任务标题元数据；title 额外允许安全改名 |
 | `data: ["task.metrics"]` | 仅读取宿主为当前视图绑定的任务与分支统计；包含任务、分支标识，不含正文、日志或凭据。见 [数据来源](data.md) |
 | `data: ["context.usage"]` | 仅读取宿主为当前视图绑定的角色上下文用量；包含任务、分支、角色和可空运行标识，不授予任意任务读取。可与其他已知来源组合，默认均不授予。见 [数据来源](data.md) |
-| `data: ["repository.changes", "repository.history"]` | 按需读取绑定目录的变更路径和状态、提交历史，见[仓库数据](data.md) |
-| `programs: ["git"]` | API 5，目录入口的桌面视图可用当前账户权限运行已声明的[本机程序](programs.md)，包括工作区外文件、凭据和网络访问 |
-| `repositoryWrite: true` | API 4，需同时声明 `repository.changes` 和 `files.sidebar` 入口。暂存、取消暂存、丢弃和提交由宿主执行，后两项需用户确认 |
+| `programs: ["git"]` | API 5，桌面视图在绑定的本机目录运行[工作区程序](programs.md) |
+| `remotePrograms: ["git"]` | 允许在绑定的 WSL/SSH 目录运行相应程序，必须是 `programs` 的子集，需额外审核 |
 | `taskMessages: true` | 工具或动作调用期间读取原任务可见分支的有限消息文本，详见 [任务权限](agent.md#模型与任务权限) |
 | `windowEffects: true` | 窗口 CSS、锚点装饰、窗口效果与无内容的对话输入活动 |
 | `controls: ["model.reasoning"]` | 提供可由用户选用的思考等级控件 |
@@ -28,5 +27,7 @@
 | `fileEditing: true` | 在交互视图中打开用户明确选择的文件，按版本保存原件及恢复草稿（API 4） |
 | `resourceExport: true` | 用户通过系统另存为窗口确认目标后，保存插件提供的字节 |
 | `network: ["https://example.com"]` | 通过宿主向列出的 HTTPS origin 发 GET 请求、下载文件或打开外链 |
+
+工作区不是沙箱。本机和远端程序均以目标端账户权限运行，可能读写工作区外的文件、访问凭据和网络。
 
 未声明权限默认为关闭，清单只需列出实际申请的权限，SDK 打包时会省略默认值。API 5 拒绝未知权限；旧 API 对不认识的声明不授予能力；已知字段仍按类型和权限校验。需要新版能力时，通过 `engines.lexora` 和 API 版本声明兼容范围。视图无法访问 Node、宿主 DOM、全局键盘、网络 fetch 或任意本地文件。资源和网络调用通过 API；用户在安装确认中查看权限。系统剪贴板使用独立的读写权限，仅面向当前前台可见且聚焦的交互视图，详见 [视图与剪贴板](views.md#视图类型)。不提供任意系统消息、屏幕截图或跨插件事件订阅。

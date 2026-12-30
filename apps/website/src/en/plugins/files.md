@@ -26,6 +26,12 @@ API 4 fileHandlers register exact suffixes and separate preview/open behavior. U
 
 This is a contributes fragment: declare the referenced view and replace example IDs. Launchers open none/optional-file views with a null resource; file handlers receive a resource from the host.
 
+### Choose a launcher location
+
+Give each launcher a distinct `id`. Without a `target`, it appears in the resource panel’s “+” menu and on its empty page. Use `files.sidebar` for the file manager’s right sidebar, `resource.header` for a separate tab opened from the panel header, or `resource.menu` to bind the current folder from the “+” menu.
+
+Use the resource picker when users need to choose a file. To run a program in a bound local, WSL or SSH folder, see [Workspace programs](./views#workspace-programs).
+
 ## Read and create resources
 
 | Operation | API |

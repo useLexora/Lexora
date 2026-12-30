@@ -9,7 +9,7 @@ import { createDirectorySearch } from './useDirectorySearch'
 export type WorkspaceFilesApi = TaskChatWorkspace['context']['files']
 interface FileView {
   generation: number
-  tab: TaskFilesContextTab
+  target: TaskFilesContextTab['target']
   nodes: ExplorerNode[]
   expandedKeys: string[]
   treeVisible: boolean
@@ -24,7 +24,7 @@ interface FileView {
   requests: Map<string, Promise<void>>
 }
 
-export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | null>>, api: Omit<WorkspaceFilesApi, 'searchDirectory' | 'repositoryDiff' | 'readDocument' | 'saveDocument'>, hasTab: (id: string) => boolean) {
+export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | null>>, api: Omit<WorkspaceFilesApi, 'searchDirectory' | 'readDocument' | 'saveDocument'>, hasTab: (id: string) => boolean) {
   const views = shallowReactive(new Map<string, FileView>())
   let disposed = false
   watchEffect(() => {
@@ -41,13 +41,12 @@ export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | 
   watch(tab, (value) => {
     if (!value)
       return
-    let view = views.get(value.id)
-    if (!view || view.tab.target.directoryId !== value.target.directoryId || view.tab.target.revision !== value.target.revision || view.tab.target.spaceId !== value.target.spaceId) {
-      view = shallowReactive<FileView>({ generation: 0, tab: value, nodes: [], expandedKeys: [], treeVisible: true, manualTree: false, treeWidth: 234, sidebar: 'files', search: createDirectorySearch(), wrap: false, stale: false, treeFailed: false, loadingKeys: shallowReactive(new Set<string>()), requests: new Map() })
+    const target = views.get(value.id)?.target
+    if (!target || target.directoryId !== value.target.directoryId || target.revision !== value.target.revision || target.spaceId !== value.target.spaceId) {
+      const view = shallowReactive<FileView>({ generation: 0, target: value.target, nodes: [], expandedKeys: [], treeVisible: true, manualTree: false, treeWidth: 234, sidebar: 'files', search: createDirectorySearch(), wrap: false, stale: false, treeFailed: false, loadingKeys: shallowReactive(new Set<string>()), requests: new Map() })
       views.set(value.id, view)
-      void refresh(value)
+      void refresh()
     }
-    view.tab = value
   }, { immediate: true, flush: 'sync' })
 
   const browsing = computed(() => current.value?.treeVisible && current.value.sidebar === 'files')
@@ -183,8 +182,8 @@ export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | 
     }
   }
 
-  async function refresh(targetTab?: TaskFilesContextTab | null): Promise<void> {
-    const value = targetTab ?? tab.value
+  async function refresh(): Promise<void> {
+    const value = tab.value
     if (!value)
       return
     const view = views.get(value.id)
@@ -221,7 +220,7 @@ export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | 
   const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
   onScopeDispose(api.onFilesChanged((event) => {
     for (const [id, view] of views) {
-      if (view.tab.target.directoryId !== event.directoryId || view.tab.target.revision !== event.directoryRevision)
+      if (view.target.directoryId !== event.directoryId || view.target.revision !== event.directoryRevision)
         continue
       clearTimeout(refreshTimers.get(id))
       refreshTimers.set(id, setTimeout(() => {
@@ -229,7 +228,7 @@ export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | 
         if (!retained(id, view))
           return
         if (view === current.value && browsing.value)
-          void refresh(view.tab)
+          void refresh()
         else
           view.stale = true
       }, 200))

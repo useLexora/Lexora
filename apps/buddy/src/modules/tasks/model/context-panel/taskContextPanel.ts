@@ -2,9 +2,8 @@ import type { DesktopContextPanelMode } from '@buddy-electron/shared/desktopApi'
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
-import type { TextComparison, WorkspaceComparison } from '@buddy-shared/extensions/extensionWorkspace'
+import type { WorkspaceComparison } from '@buddy-shared/extensions/extensionWorkspace'
 import type { LocalRunOutput } from '@buddy-shared/runs/runApi'
-import type { RepositoryGroup } from '@buddy-shared/spaces/repository'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { BrowserRestore } from './browserTabRestore'
 import type { WorkbenchContextScope, WorkbenchLauncherIcon } from '@/workbench/common/workbench'
@@ -62,10 +61,7 @@ export interface TaskBrowserContextTab extends ContextTabSource {
   restore?: BrowserRestore
 }
 
-export type FileComparison = { viewId: string } & (
-  | { path: string, group: RepositoryGroup, status?: 'deleted' | 'untracked' }
-  | (WorkspaceComparison & { group: 'extension', read: () => Promise<TextComparison> })
-)
+export type FileComparison = WorkspaceComparison & { viewId: string, group: 'extension' }
 export type FileDocument = string | FileComparison
 
 export interface TaskFilesContextTab extends ContextTabSource {

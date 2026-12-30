@@ -10,38 +10,76 @@ import { expect, it } from 'vitest'
 import { shallowRef } from 'vue'
 import { createWorkbenchDataPort } from '../createWorkbenchDataPort'
 
-it('only exposes the requested repository metadata while the view, owner and directory authorization match', async () => {
-  const directory = { spaceId: 'space-a', directoryId: 'directory-a', revision: 1, path: '' }
-  const input = { viewId: 'panel', extensionId: 'tests.repository', viewType: 'tests.repository.status' } as ExtensionViewInput
+function workspaceFixture() {
+  const directory = { spaceId: 'space-a', directoryId: 'directory-a', revision: 1, path: '' } as const
+  const input = { viewId: 'panel', extensionId: 'tests.files', viewType: 'tests.files.status', directory } as ExtensionViewInput
   const panel = { type: input.viewType, state: { contextTabId: 'owner' }, resource: { scheme: 'extension', data: { extensionId: input.extensionId, directory } } }
-  const controller = { layout: { views: { panel } } } as unknown as WorkbenchController
-  const primaryDirectory = { id: directory.directoryId, revision: 1 }
-  const fileSpaces = shallowRef([{ id: directory.spaceId, primaryDirectory, additionalDirectories: [] }])
-  const owner = { kind: 'files', id: 'owner', target: { ...directory, path: 'active.ts' } }
+  const layoutChanges = new Emitter<void>(() => {})
+  const controller = { layout: { views: { panel } }, onDidChangeLayout: layoutChanges.event } as unknown as WorkbenchController
+  const space = { id: directory.spaceId, primaryDirectory: { id: directory.directoryId, revision: 1 }, additionalDirectories: [] }
+  const fileSpaces = shallowRef([space])
+  const item = { key: 'old-new', path: 'file.ts', label: 'Changes', result: { before: 'old', after: 'new' } }
+  const comparison = { ...item, group: 'extension', viewId: input.viewId }
+  const other = { ...comparison, viewId: 'other' }
+  const owner = { kind: 'files', id: 'owner', target: { ...directory, path: 'active.ts' }, comparisons: { items: [other] } }
   const allTabs = shallowRef([owner])
-  const opened: unknown[] = []
-  const resources = () => ({ allTabs, fileSpaces, selectComparison: (id: string, comparison: unknown) => opened.push({ id, comparison }) } as unknown as TaskResourcePanel)
-  const changes = [{ path: 'removed.ts', working: 'D', index: '' }]
-  const commits = [{ summary: 'private history' }]
-  const api = { spaces: { repository: async () => ({ changes, commits, limited: false, branch: 'main' }) } } as unknown as LocalChatApi
+  const resources = () => ({
+    allTabs,
+    fileSpaces,
+    groupOf: () => 'group',
+    groupActiveTab: () => allTabs.value[0],
+    selectComparison(id: string, value: typeof comparison) {
+      if (id !== owner.id || owner.comparisons.items.length >= 2)
+        return false
+      owner.comparisons.items.push(value)
+      return true
+    },
+    removeComparisons(id: string, values: (typeof comparison)[]) {
+      if (id === owner.id)
+        owner.comparisons.items = owner.comparisons.items.filter(item => !values.includes(item))
+    },
+  } as unknown as TaskResourcePanel)
+  const api = { spaces: { onFilesChanged: () => () => {} } } as unknown as LocalChatApi
   const port = createWorkbenchDataPort({ api, resources, controller, pool: {} as TaskWorkspacePool })
-  const source = 'repository.changes'
-  const binding = port.binding(input, source)!
-  const snapshot = await binding.read()
-  expect(snapshot.value).toEqual({ branch: 'main', changes, limited: false })
-  expect(await binding.open!(snapshot, 'removed.ts', 'preview')).toBe(false)
-  expect(await binding.open!(snapshot, 'removed.ts', 'index')).toBe(false)
-  expect(await binding.open!(snapshot, 'unlisted.ts', 'working')).toBe(false)
-  expect(await binding.open!(snapshot, 'removed.ts', 'working')).toBe(true)
-  expect(opened).toEqual([{ id: owner.id, comparison: { path: 'removed.ts', viewId: input.viewId, group: 'working', status: 'deleted' } }])
-  expect(await port.binding(input, 'repository.history')!.read()).toEqual({ source: 'repository.history', status: 'ready', value: { branch: 'main', commits, limited: false } })
-  expect(port.binding({ ...input, extensionId: 'tests.other' }, source)).toBeNull()
-  allTabs.value = []
-  expect(await binding.open!(snapshot, 'removed.ts', 'working')).toBe(false)
-  expect(port.binding(input, source)).toBeNull()
-  allTabs.value = [owner]
-  fileSpaces.value = [{ ...fileSpaces.value[0]!, primaryDirectory: { ...primaryDirectory, revision: 2 } }]
-  expect(port.binding(input, source)).toBeNull()
+  return { port, input, directory, owner, allTabs, fileSpaces, space, comparison, other, item }
+}
+
+it('forwards the complete diff to the owning tab, reflects budget rejection and closes only that view’s comparisons', () => {
+  const { port, input, item, owner, comparison, other, fileSpaces } = workspaceFixture()
+  const workspace = port.workspace!(input)!
+  expect(workspace.local).toBe(true)
+  expect(workspace.openDiff(item)).toBe(true)
+  expect(owner.comparisons.items).toEqual([other, comparison])
+  expect(workspace.openDiff({ ...item, key: 'another' })).toBe(false)
+  fileSpaces.value = []
+  expect(port.workspace!(input)).toBeUndefined()
+  workspace.closeDiffs()
+  expect(owner.comparisons.items).toEqual([other])
+  expect(workspace.openDiff(item)).toBe(false)
+})
+
+it('rejects missing, mismatched or revoked directory bindings and notifies observers immediately', () => {
+  const { port, input, directory, allTabs, owner, fileSpaces, space } = workspaceFixture()
+  expect(port.workspace!({ ...input, directory: undefined })).toBeUndefined()
+  expect(port.workspace!({ ...input, directory: { ...directory, revision: 2 } })).toBeUndefined()
+  expect(port.workspace!({ ...input, extensionId: 'tests.other' })).toBeUndefined()
+  const available: boolean[] = []
+  const stop = port.observeChanges(input, () => available.push(!!port.workspace!(input)))
+  try {
+    allTabs.value = []
+    allTabs.value = [owner]
+    fileSpaces.value = [{ ...space, primaryDirectory: { ...space.primaryDirectory, revision: 2 } }]
+    expect(available).toEqual([false, true, false])
+  }
+  finally { stop() }
+  fileSpaces.value = [space]
+  expect(available).toHaveLength(3)
+})
+
+it.each(['ssh', 'wsl'])('never treats a %s directory as a local program target', (remote) => {
+  const { port, input, fileSpaces, space } = workspaceFixture()
+  fileSpaces.value = [{ ...space, [remote]: {} }]
+  expect(port.workspace!(input)?.local).toBe(false)
 })
 
 function fixture() {

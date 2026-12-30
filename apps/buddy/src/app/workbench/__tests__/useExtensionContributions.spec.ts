@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { ExtensionApi, ExtensionStatus, ExtensionWorkbenchEvent } from '@buddy-shared/extensions/extensionApi'
 import type { ExtensionViews } from '@/modules/extensions'
+import type { TaskResourcePanel } from '@/modules/tasks/contracts'
 import type { ViewCloseDecision } from '@/workbench/services/WorkbenchController'
 import type { WorkbenchPersistence } from '@/workbench/services/WorkbenchPersistence'
 import { extensionManifestSchema } from '@buddy-shared/extensions/extensionManifest'
@@ -15,7 +16,7 @@ import { useExtensionContributions } from '../useExtensionContributions'
 
 const scopes: ReturnType<typeof effectScope>[] = []
 afterEach(() => scopes.splice(0).forEach(scope => scope.stop()))
-function setup(resolveContextTarget?: ConstructorParameters<typeof WorkbenchController>[3]) {
+function setup(resolveContextTarget?: ConstructorParameters<typeof WorkbenchController>[3], resources?: () => TaskResourcePanel) {
   const status: ExtensionStatus = { manifest: extensionManifestSchema.parse({ schemaVersion: 1, id: 'tests.music', name: 'Music', version: '1.0.0', apiVersion: 2, engines: { lexora: '*' }, contributes: { views: [{ id: 'tests.music.player', title: 'Player', entry: 'player.js', resource: 'none' }], placements: [{ id: 'tests.music.dock', kind: 'view', view: 'tests.music.player', location: 'workbench.top' }] } }), revision: 'first', enabled: true, compatible: true, development: false, pending: null, state: 'active', generation: crypto.randomUUID(), error: null, activationMs: null, logs: [] }
   const installed = shallowRef([status])
   const ready = shallowRef(false)
@@ -39,7 +40,7 @@ function setup(resolveContextTarget?: ConstructorParameters<typeof WorkbenchCont
   const scope = effectScope()
   scopes.push(scope)
   const contributions = scope.run(() => useExtensionUiContributions(installed, controller.configuration))!
-  scope.run(() => useExtensionContributions({ controller, renderers: new ViewRendererRegistry(), persistence, installed, api: api as ExtensionApi, views, ui: contributions, ready: () => ready.value }))!
+  scope.run(() => useExtensionContributions({ controller, resources, renderers: new ViewRendererRegistry(), persistence, installed, api: api as ExtensionApi, views, ui: contributions, ready: () => ready.value }))!
   const show = (): Extract<ExtensionWorkbenchEvent, { kind: 'placement' }> => ({ kind: 'placement', requestId: crypto.randomUUID(), extensionId: status.manifest.id, generation: status.generation!, placementId: 'tests.music.dock', visible: true })
   return { setBeforeClose: (value: () => Promise<ViewCloseDecision>) => {
     beforeClose = value
@@ -58,6 +59,32 @@ function withLauncher(f: ReturnType<typeof setup>, resource: 'none' | 'optional-
     },
   }) }]
 }
+
+it('enables a program launcher only while the target file tab has an authorized directory', async () => {
+  const folder = { id: 'folder', root: '/workspace', revision: 1 }
+  const space = { id: 'space', primaryDirectory: folder, additionalDirectories: [] }
+  const fileSpaces = shallowRef([space])
+  const tab = { id: 'owner', kind: 'files', target: { spaceId: space.id, directoryId: folder.id, revision: folder.revision, path: '' } }
+  const resources = () => ({ fileSpaces, groupActiveTab: () => tab } as unknown as TaskResourcePanel)
+  const f = setup(target => target, resources)
+  const command = 'tests.music.launch'
+  f.installed.value = [{ ...f.status, revision: 'program', manifest: extensionManifestSchema.parse({
+    ...f.status.manifest,
+    apiVersion: 5,
+    permissions: { programs: ['rg'] },
+    contributes: {
+      views: f.status.manifest.contributes.views,
+      launchers: [{ id: command, title: 'Search', view: 'tests.music.player', target: 'files.sidebar' }],
+    },
+  }) }]
+  f.ready.value = true
+  const invocation = { contextTarget: { groupId: 'first', scope: 'task:a', fileTabId: tab.id } } as const
+  expect(f.controller.commands.isEnabled(command, invocation)).toBe(true)
+  fileSpaces.value = []
+  expect(await f.controller.commands.execute(command, invocation)).toEqual({ status: 'unavailable' })
+  fileSpaces.value = [{ ...space, primaryDirectory: { ...folder, revision: 2 } }]
+  expect(f.controller.commands.isEnabled(command, invocation)).toBe(false)
+})
 
 it('keeps the original launcher target until commit and cancels a stale target without a main view', async () => {
   const open = new Set(['first', 'second'])

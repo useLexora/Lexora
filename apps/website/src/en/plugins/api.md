@@ -18,6 +18,7 @@ Choose interfaces by execution context. The declaration below is included direct
 | AgentToolContext / AgentActionContext | Original-task tools and independent actions | [Agent](./agent) |
 | ReferenceInput / ReferenceReveal | Material snapshots and source reveal | [References](./references) |
 | `ExtensionDataApi` / `ExtensionDataSnapshot` | Bound read-only sources, states and observation | [View data](./views#read-only-data-and-bound-scope) |
+| `WorkspaceApi` / `TextComparison` | Run programs, read files and compare text in the bound folder | [Workspace programs](./views#workspace-programs) |
 | `InferenceContribution` / `InferenceApi` / `InferenceBinding` | Inference declarations, environment, resources, binding and credentials | [Models and multimodal capabilities](./inference) |
 | `InferenceModule` / `InferenceBackend` / `InferenceCall` | Native initialization, input sessions and output protocol | [Native entry](./inference#native-entry-and-protocol) |
 | `SkillContribution` / `McpConnectorContribution` / `SubagentContribution` | Independent Skill, connection and NPC declarations | [Capabilities](./capabilities) |

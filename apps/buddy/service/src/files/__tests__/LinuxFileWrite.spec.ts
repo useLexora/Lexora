@@ -28,13 +28,17 @@ vi.mock('../../../../platform/ssh/sshTransport', async importOriginal => ({
   sshCommand: localTransport,
 }))
 
+const directoryProbe = vi.fn()
+
 function localTransport(target: { home?: string, name?: string }, script: string, args: string[]) {
+  if (args[0] === 'directory')
+    directoryProbe()
   if (!['files', 'directory', 'metadata', 'stream', 'stage'].includes(args[0]!))
     throw new Error('Unexpected Linux command')
   const home = target.home ?? target.name!
   if (args[0] === 'stage' && (args.length !== 9 || args[5] !== home || !/^[a-f0-9-]{36}$/.test(args[7]!) || !/^\d+$/.test(args[8]!)))
     throw new Error('Invalid staging request')
-  return { binary: '/bin/sh', args: ['-c', script, 'workspace', ...args], env: { HOME: home } }
+  return { binary: '/bin/sh', args: ['-c', script, 'workspace', ...args], env: { HOME: home, PATH: home } }
 }
 
 const digest = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
@@ -74,7 +78,7 @@ async function fixture(kind: 'ssh' | 'wsl' = 'ssh', wrap?: (upload: LinuxFileUpl
   const engine = new NativeFileEngine(join(home, 'forbidden-host'), undefined, {
     readyTimeoutMs: 10000,
     spawn: () => {
-      helper = spawnLinuxFileService(runtime, owner, bootstrap, lifetime.signal)
+      helper = spawnLinuxFileService(runtime, owner, bootstrap, lifetime.signal, workspace)
       return helper
     },
     upload: wrap ? wrap(upload) : upload,
@@ -109,8 +113,124 @@ async function fixture(kind: 'ssh' | 'wsl' = 'ssh', wrap?: (upload: LinuxFileUpl
   })
   await engine.ready()
   const session = new LinuxSessionWorkspace(space, files)
-  return { session, directory, publication, home, engine, workspace, runtime, owner, primary, helper: () => helper }
+  const target = { spaceId: space.id, directoryId: primary.id, revision: primary.revision, path: '' as const }
+  return { session, directory, publication, home, engine, workspace, runtime, owner, primary, helper: () => helper, files, space, target }
 }
+
+describe.skipIf(process.platform !== 'linux')('workspace programs on Linux', () => {
+  it.each(['ssh', 'wsl'] as const)('runs Git, reads text and stats through the %s engine without honoring a desktop executable or inherited PATH', async (kind) => {
+    const { files, directory, target, home, engine } = await fixture(kind)
+    const executable = join(home, 'git')
+    await writeFile(executable, '#!/bin/sh\nexit 91\n', { mode: 0o700 })
+    const request = { target, remoteAllowed: true }
+    const git = (args: string[], write?: string[]) => files.workspaceProgram({ ...request, executable, operation: { kind: 'run', program: 'git', args, write } })
+    const changed = vi.fn()
+    files.onDidChange(changed)
+    expect(await git(['init', '--quiet'], ['.git'])).toMatchObject({ code: 0 })
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ kind: 'changed', directoryId: target.directoryId, directoryRevision: target.revision }))
+    await writeFile(join(directory, 'note'), 'test')
+    expect(await git(['add', '--', 'note'], ['.git/index'])).toMatchObject({ code: 0 })
+    expect(await git(['diff', '--cached', '--name-only'])).toMatchObject({ code: 0, stdout: 'note\n' })
+    expect(await files.workspaceProgram({ ...request, operation: { kind: 'readText', path: 'note' } })).toEqual({ text: 'test' })
+    expect(await files.workspaceProgram({ ...request, operation: { kind: 'stat', paths: ['.git', 'note', 'absent'] } })).toMatchObject([{ kind: 'directory' }, { kind: 'file', size: 4 }, { kind: 'missing' }])
+    expect(directoryProbe).toHaveBeenCalledTimes(1)
+    expect(await engine.leases()).toEqual([])
+  })
+
+  it('denies missing consent, stale grants, private roots and their ancestors before opening a remote directory', async () => {
+    const { files, target, primary, home } = await fixture()
+    const operation = { kind: 'stat' as const, paths: ['note'] }
+    for (const remoteAllowed of [undefined, false])
+      await expect(files.workspaceProgram({ target, operation, remoteAllowed })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    await expect(files.workspaceProgram({ target: { ...target, revision: 2 }, operation, remoteAllowed: true })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+    for (const root of [home, join(home, '.ssh'), '/proc/self']) {
+      Object.assign(primary, { root, canonicalRoot: root })
+      await expect(files.workspaceProgram({ target, operation, remoteAllowed: true })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    }
+    expect(directoryProbe).not.toHaveBeenCalled()
+  })
+
+  it('rejects a different target or requested root even when a warm engine and revision are available', async () => {
+    const { files, target, space, primary, directory } = await fixture()
+    const request = { target, remoteAllowed: true, operation: { kind: 'stat' as const, paths: ['note'] } }
+    await files.workspaceProgram(request)
+    const ssh = space.ssh!
+    space.ssh = { ...ssh, identity: 'c'.repeat(64) }
+    await expect(files.workspaceProgram(request)).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    space.ssh = ssh
+    primary.root = `${directory}-other`
+    await expect(files.workspaceProgram(request)).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+  })
+
+  it('rechecks the SSH binding after acquiring a lease and the directory grant before returning results', async () => {
+    const { files, target, engine, space, primary, directory } = await fixture()
+    const operation = { kind: 'run' as const, program: 'sh', args: ['-c', 'echo ok > result'], write: ['result'] }
+    const request = { target, operation, remoteAllowed: true }
+    const ssh = space.ssh!
+    const acquire = engine.acquire.bind(engine)
+    vi.spyOn(engine, 'acquire').mockImplementationOnce(async (...args) => {
+      await acquire(...args)
+      space.ssh = { ...ssh, identity: 'c'.repeat(64) }
+    })
+    await expect(files.workspaceProgram(request)).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    expect(await readdir(directory)).toEqual([])
+    expect(await engine.leases()).toEqual([])
+    space.ssh = ssh
+    const release = engine.release.bind(engine)
+    vi.spyOn(engine, 'release').mockImplementationOnce(async (...args) => {
+      const result = await release(...args)
+      primary.revision++
+      return result
+    })
+    await expect(files.workspaceProgram(request)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+    expect(await readFile(join(directory, 'result'), 'utf8')).toBe('ok\n')
+    expect(await engine.leases()).toEqual([])
+  })
+
+  it('collapses large write sets to a root lease and cancels a blocked acquisition without running', async () => {
+    const { files, engine, target, directory } = await fixture()
+    const blocker = randomUUID()
+    await engine.register('blocking', directory)
+    await engine.acquire(blocker, [{ root: 'blocking', path: 'unrelated', subtree: true }])
+    const write = Array.from({ length: 129 }, (_, index) => `item-${index}`)
+    const operation = { kind: 'run' as const, program: 'sh', args: ['-c', 'echo ok > item-0'], write }
+    const request = { target, remoteAllowed: true, operation }
+    try {
+      const deadline = AbortSignal.timeout(350)
+      await expect(files.workspaceProgram(request, deadline)).rejects.toThrow()
+      expect(deadline.aborted).toBe(true)
+      expect(await readdir(directory)).toEqual([])
+      expect(await engine.leases()).toEqual([blocker])
+    }
+    finally {
+      await engine.release(blocker)
+    }
+    expect(await files.workspaceProgram(request)).toMatchObject({ code: 0 })
+    expect(await readFile(join(directory, 'item-0'), 'utf8')).toBe('ok\n')
+    expect(await engine.leases()).toEqual([])
+  })
+
+  it.each(['cancel', 'revoke'])('stops an active remote program before releasing its lease on %s', async (mode) => {
+    const { files, target, directory, engine, helper } = await fixture()
+    const original = helper()
+    const controller = new AbortController()
+    const operation = { kind: 'run' as const, program: 'sh', args: ['-c', 'echo $$ > started; exec sleep 30'], write: ['started'] }
+    const pending = files.workspaceProgram({ target, operation, remoteAllowed: true }, controller.signal)
+    const rejected = expect(pending).rejects.toThrow()
+    const pid = () => readFile(join(directory, 'started'), 'utf8').then(Number, () => 0)
+    await expect.poll(pid, { timeout: 5000 }).toBeGreaterThan(1)
+    const child = await pid()
+    expect(await engine.leases()).toHaveLength(1)
+    if (mode === 'cancel')
+      controller.abort()
+    else
+      files.revoke([target.directoryId])
+    await rejected
+    expect(() => process.kill(child, 0)).toThrow()
+    expect(await engine.leases()).toEqual([])
+    expect(helper()).toBe(original)
+  })
+})
 
 describe.skipIf(process.platform !== 'linux')('create-only Linux binary writes', () => {
   it.each(['ssh', 'wsl'] as const)('publishes exact bytes via the %s engine and never overwrites an existing file', async (kind) => {

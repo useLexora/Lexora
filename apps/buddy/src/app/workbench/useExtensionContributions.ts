@@ -46,7 +46,7 @@ export function useExtensionContributions(options: { resources?: () => TaskResou
           if (!view)
             continue
           const label = () => item.manifest.localizations?.[options.language?.value ?? 'zh-CN']?.launcherTitles?.[launcher.id] ?? launcher.title
-          const bound = !!launcher.target && (!!item.manifest.permissions.programs?.length || item.manifest.permissions.data.some(source => source === 'repository.changes' || source === 'repository.history'))
+          const bound = !!launcher.target && !!item.manifest.permissions.programs?.length
           const directory = (target?: WorkbenchContextTarget) => target && options.resources && resolveExtensionDirectory(options.resources(), target)
           scope.launcher({
             id: launcher.id,

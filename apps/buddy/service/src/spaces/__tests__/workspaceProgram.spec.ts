@@ -74,6 +74,9 @@ describe('workspace program contract', () => {
     }
     expect(workspaceProgramOperationSchema.safeParse({ kind: 'stat', paths: Array.from({ length: 551 }).fill('x') }).success).toBe(false)
     expect(workspaceProgramOperationSchema.safeParse({ ...node, executable: '/bin/node' }).success).toBe(false)
+    expect(workspaceProgramOperationSchema.safeParse({ ...node, remoteAllowed: true }).success).toBe(false)
+    expect(rpc.input.parse({ target, operation: node, remoteAllowed: true })).toMatchObject({ remoteAllowed: true })
+    expect(rpc.input.safeParse({ target, operation: node, remoteAllowed: 'true' }).success).toBe(false)
     expect(workspaceProgramOperationSchema.safeParse({ kind: 'readText', path: 'x', write: ['x'] }).success).toBe(false)
     expect(rpc.input.safeParse({ target: { ...target, path: 'x' }, operation: node }).success).toBe(false)
     for (const executable of ['node', './node', '/usr/bin/other', 'C:\\tools\\other.exe'])
@@ -168,7 +171,7 @@ describe('workspace file authority', () => {
     }
   })
 
-  it('denies stale grants, protected descendants, replaced directory identities and nonlocal workspaces', async () => {
+  it('denies stale grants, protected descendants, replaced directory identities and nonlocal workspaces without consent', async () => {
     const f = await fixture()
     const operation = { kind: 'stat' as const, paths: ['x'] }
     await expect(f.files.workspaceProgram({ target: { ...f.target, revision: 2 }, operation })).rejects.toThrow()

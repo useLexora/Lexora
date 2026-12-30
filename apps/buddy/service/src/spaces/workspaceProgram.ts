@@ -14,6 +14,7 @@ import { resolveWorkspaceProgram, runWorkspaceProgram } from './workspaceProgram
 
 interface ProgramContext {
   root: string
+  remote: boolean
   cwd: string
   requestedRoot: string
   engine: NativeFileEngine
@@ -91,21 +92,25 @@ async function readText({ cwd, signal }: ProgramContext, path: string) {
 }
 
 export async function executeWorkspaceProgram({ operation, executable }: WorkspaceProgramRequest, context: ProgramContext): Promise<WorkspaceProgramResult> {
-  if (operation.kind !== 'run' && executable !== undefined)
-    throw new BuddyServiceError('VALIDATION_FAILED')
-  if (operation.kind === 'stat')
-    return inspectPaths(context, operation.paths)
-  if (operation.kind === 'readText')
-    return readText(context, operation.path)
-
   const { engine, root, signal } = context
-  const write = [...new Set(operation.write)]
+  const dispatch = context.remote ? engine.bindWorkspaceProgram(root, context.cwd) : undefined
+  const write = operation.kind === 'run' ? [...new Set(operation.write)] : []
   const lease = write.length ? randomUUID() : undefined
   if (lease) {
     const claims = (write.length > 128 ? [''] : write).map(path => ({ root, path, subtree: true }))
     await engine.acquire(lease, claims, true, signal)
   }
   try {
+    if (dispatch) {
+      await context.authorize()
+      return await dispatch(operation, signal, lease)
+    }
+    if (operation.kind !== 'run' && executable !== undefined)
+      throw new BuddyServiceError('VALIDATION_FAILED')
+    if (operation.kind === 'stat')
+      return await inspectPaths(context, operation.paths)
+    if (operation.kind === 'readText')
+      return await readText(context, operation.path)
     if (lease && (await inspectPaths(context, write)).some(entry => entry.kind === 'other'))
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const program = await resolveWorkspaceProgram(context, operation, executable)
@@ -116,6 +121,6 @@ export async function executeWorkspaceProgram({ operation, executable }: Workspa
   }
   finally {
     if (lease)
-      await engine.release(lease)
+      await engine.release(lease, false, context.remote ? signal : undefined)
   }
 }

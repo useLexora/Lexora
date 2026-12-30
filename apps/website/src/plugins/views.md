@@ -41,9 +41,12 @@ context.subscriptions.add(
 
 插槽和控件的 `show/hide` 表示当前宿主生命周期中的启用状态。持久偏好由插件保存，`setActive(false)` 可表示当前没有可展示内容，宿主随后呈现默认内容。
 
-## 本机程序与工作区
+## 工作区程序
 
-在 API 5 桌面插件中，将 `permissions.programs` 设为 `["git"]`，为入口明确指定 `files.sidebar`、`resource.header` 或 `resource.menu`。视图绑定到打开时的本机目录。此能力需要支持程序权限的新版本，0.27.1 及更早版本不可用。WSL 和 SSH 不会回退到本机执行。
+在 API 5 桌面插件（`executionScope: "desktop"`）中，为入口明确指定 `files.sidebar`、`resource.header` 或 `resource.menu`。视图打开时绑定的目录决定程序在哪里运行，插件不能切换执行端。0.27.1 及更早版本不支持此能力。
+
+- 本机目录：声明 `permissions.programs: ["git"]`。用户可在[原生设置](./settings#声明原生设置)中选择本机程序或恢复自动检测。
+- WSL 或 SSH 目录：查看和写入还需 `permissions.remotePrograms: ["git"]`。该列表必须是 `programs` 的子集，需用户额外审核。目标端需有支持工作区程序的运行时和相应程序。远端不使用本机设置的程序路径，也不会回退到本机执行。
 
 ```ts
 const result = await context.workspace.run('git', ['--version'])
@@ -51,11 +54,13 @@ if (result.code === 0)
   root.textContent = result.stdout.trim()
 ```
 
-参数按数组传递，程序名称不含路径或扩展名。添加 `type: "string", program: "git", default: ""` 的设置项，用户即可选择本机程序或恢复自动检测。调用前请了解[程序权限](./permissions#运行环境)。
+程序名不含路径或扩展名，参数按数组传递。例如，插件可用同一 `run` 接口查询 Git 历史或暂存变更，自行解析结果。调用前请了解[程序权限](./permissions#运行环境)。
 
-用 `stat` 和 `readText` 读取相对路径，用 `onDidChange` 监听目录变化。需要确认时先调用 `confirm`，再检查数据是否仍然有效。运行程序时通过 `write` 列出受影响的相对路径，以协调文件锁和未保存编辑。
+用 `stat` 和 `readText` 读取相对路径，用 `onDidChange` 监听目录变化。需要确认时，先等待 `confirm` 返回 `true`，再复核状态并执行。写入时通过 `run` 的 `write` 选项列出受影响的相对路径，以协调文件锁和未保存编辑。
 
-文件侧栏可用 `openFile` 打开原件，或注册 `setDiffProvider` 后调用 `openDiff` 打开独立的差异页签。在资源视图调用 `await context.workspace.previewDiff({ path, result: { before, after } })`，左侧显示只读比较，右侧仍由插件使用。关闭或替换比较时，等待结束。
+文件侧栏可用 `openFile` 打开原件。由插件取出两侧文本，再用 `await context.workspace.openDiff({ key, path, label, result: { before, after } })` 打开只读快照。宿主按 `viewId`、`key` 和 `path` 复用页签，再次打开会更新快照。同一面板最多 64 项，所有文件对比的两侧正文合计最多 16 Mi 个 UTF-16 代码单元。
+
+在资源视图调用 `await context.workspace.previewDiff({ path, result: { before, after } })`，左侧显示临时只读比较，右侧仍由插件使用。临时比较不占用文件对比页签的配额。关闭或替换比较时，等待结束。
 
 ## 只读数据与绑定范围
 
@@ -71,16 +76,10 @@ if (result.code === 0)
 | --- | --- |
 | `task.metrics` | 绑定任务的可见分支运行树；回合 `turns`、步数 `steps`、输入/输出与缓存 token、`throughput` |
 | `context.usage` | 绑定任务、分支与角色的模型上下文；`tokens`、`window`、`percent`，不是历史累计 token |
-| `repository.changes` | 入口绑定目录的分支、变更路径及暂存区和工作区状态，最多 500 项 |
-| `repository.history` | 入口绑定目录的分支、提交、父提交、标签、作者、时间与摘要，最多 200 条 |
-
-仓库数据绑定到从 `files.sidebar`、`resource.menu` 或 `resource.header` 打开视图时的已授权目录。`limited` 为 true 表示只返回了部分结果。聚焦的文件侧栏可调用 `await context.data.openChange(path, mode)`，路径须来自最近的变更快照。默认 `'editor'` 打开文件，`'preview'` 在新标签页中预览，两者仅适用于未删除的文件。传入 `'index'` 比较 HEAD 与暂存区，传入 `'working'` 比较暂存区与磁盘文件。差异视图要求对应组存在变更，支持已删除的文件。插件只收到打开结果，文件内容由宿主显示。
-
-文件侧栏同时声明 `permissions.repositoryWrite: true` 和 `repository.changes` 数据权限后，可在用户操作时调用 `context.data.applyChange({ kind: 'stage', path })`。`unstage` 取消暂存，`discard` 恢复已跟踪文件的未暂存更改。`context.data.applyChange({ kind: 'commit', message })` 仅提交暂存区。提交和丢弃都需用户确认。`stale` 表示仓库已变化，请等待用户检查新快照。
 
 统计与内置任务面板同源，但内置面板默认全任务，只有范围相同时才可直接比较。`throughput.tokensPerSecond` 是有效样本的输出 token 总数除以输出阶段总时长；无有效样本时为 `null`，`samples` 为 0。缺失上下文或计时事实不能推测补齐。
 
-快照是只读的 `{ source, status, value }`。`ready` 表示读取成功，仓库数据返回 `null` 时说明该目录没有仓库。`denied` 表示缺少来源权限，`no_target` 表示无绑定，`unavailable` 表示暂不可用。仓库数据的 `git_missing` 表示当前工作环境未检测到 Git，`git_invalid` 表示手动选择的程序不可用。非 `ready` 状态下 `value` 为空，请清除旧值。直接读取的协议或运输错误仍会拒绝 Promise。
+快照是只读的 `{ source, status, value }`。`ready` 表示读取成功，`denied` 表示缺少来源权限，`no_target` 表示无绑定，`unavailable` 表示暂不可用。非 `ready` 状态下 `value` 为 `null`，请清除旧值，不要显示为零。直接读取的协议或运输错误仍会拒绝 Promise。
 
 ```ts
 import type { ViewContext } from './lexora'

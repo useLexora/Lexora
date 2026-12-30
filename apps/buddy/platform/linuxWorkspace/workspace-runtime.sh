@@ -311,6 +311,10 @@ case "$action" in
     verify_release "$release" || fail WORKSPACE_INSTALL_INVALID
     journal="$base/state/$owner/files"
     if [ "$action" = files ]; then
+      if [ "$#" != 5 ]; then
+        [ "$#" = 7 ] && [ "$HOME" = "$6" ] && [ "$(id -un)" = "$7" ] || fail WORKSPACE_USER_CHANGED
+      fi
+      export LEXORA_WORKSPACE_PROGRAM_PATH=/usr/local/bin:/usr/bin:/bin
       exec "$release/lexora-buddy-file-reader" --serve "$journal"
     fi
     [ "$#" = 9 ] && [ "$HOME" = "$6" ] && [ "$(id -un)" = "$7" ] || fail WORKSPACE_USER_CHANGED

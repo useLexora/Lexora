@@ -11,11 +11,14 @@ function probe(hello = ready, reply = shutdown) {
 
 describe('workspace runtime activation', () => {
   it.each([
-    ready,
-    '{"event":"ready","repository":true,"search":true,"version":2}',
-    '{"extensions":["future","search"],"version":2,"event":"ready","extra":true}',
-  ])('accepts a valid file handshake regardless of encoding or optional features: %s', (hello) => {
-    expect(() => verifyRuntimeProbe(probe(hello), identity)).not.toThrow()
+    [ready, []],
+    ['{"event":"ready","repository":true,"search":true,"version":2}', ['search']],
+    ['{"extensions":["future","search","programs"],"version":2,"event":"ready","extra":true}', ['search', 'programs']],
+    ['{"extensions":["programs"],"search":true,"version":2,"event":"ready"}', ['programs']],
+    ['{"programs":true,"version":2,"event":"ready"}', []],
+    ['{"extensions":["repository"],"search":true,"version":2,"event":"ready"}', []],
+  ] as const)('prefers extensions over legacy fields and keeps only supported features: %s', (hello, expected) => {
+    expect(verifyRuntimeProbe(probe(hello), identity)).toEqual(new Set(expected))
   })
 
   it.each([

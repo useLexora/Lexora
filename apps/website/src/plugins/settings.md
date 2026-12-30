@@ -13,6 +13,8 @@ API 3 的 `contributes.settings` 包含 `modules`、`groups` 和 `items`。模�
 
 设置项支持 boolean、string、number、select 和 model，必须提供符合类型的默认值。宿主渲染并保存，后台通过 `configuration.get()` 读取。
 
+API 5 的[工作区程序](./views#工作区程序)可在 `items` 的字符串设置项上声明 `type: "string", program: "git", default: ""`。每个 `permissions.programs` 中的程序最多对应一个设置项。用户可选择同名的本机可执行文件或恢复自动检测；WSL/SSH 不使用该路径。
+
 需要配置保存后立即生效时，注册 `configuration.onChange` 并返回应用完成的 Promise。普通 `configuration:changed` 事件仅观察保存事实。没有热应用处理器、处理失败或超时时，宿主可以重启插件来应用已保存配置。
 
 ## 插件中心与设置的中英文文案

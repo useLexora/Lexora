@@ -1,7 +1,8 @@
+import type { ExtensionStatus } from '@buddy-shared/extensions/extensionApi'
 import type { WorkspaceRuntimeCacheResult, WorkspaceRuntimeTarget } from '@buddy-shared/releases/workspaceRuntime'
 import type { RuntimeAccessRequest, RuntimeAccessResult } from '@buddy-shared/spaces/workspaceRuntimeAccess'
 import type { Ref } from 'vue'
-import type { TaskContextTab } from '../../model/context-panel/taskContextPanel'
+import type { TaskContextTab, TaskFilesContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
 import type { WorkbenchView } from '@/workbench/common/workbench'
 import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
@@ -27,20 +28,32 @@ export interface RuntimeGate {
   stage: 'check' | 'download' | 'import' | 'prepare' | 'blocked' | 'ready'
 }
 
-export function repositoryTarget(view?: WorkbenchView) {
-  const resource = view?.resource
-  if (resource?.scheme !== 'extension' || typeof resource.data.launcherId !== 'string')
-    return
-  const parsed = spaceFileTargetSchema.safeParse(resource.data.directory)
-  return parsed.success && !parsed.data.path ? parsed.data : undefined
-}
-
 function bindingFor(tab: TaskContextTab) {
   return tab.kind === 'files' ? tab.target : tab.kind === 'terminal' ? tab.runtimeTarget : undefined
 }
 
 function key({ spaceId, directoryId, revision }: Binding) {
   return JSON.stringify([spaceId, directoryId, revision])
+}
+
+export function remoteProgramTarget(installed: readonly ExtensionStatus[], view?: WorkbenchView, owner?: TaskFilesContextTab) {
+  if (view?.resource.scheme !== 'extension' || view.location !== 'context' || view.placement || view.interactionId)
+    return
+  const { extensionId, launcherId, viewType, directory, resource } = view.resource.data
+  if (typeof launcherId !== 'string' || viewType !== view.type || resource)
+    return
+  const plugin = installed.find(item => item.manifest.id === extensionId && item.enabled && item.compatible && !['blocked', 'failed'].includes(item.state))
+  if (!plugin?.manifest.permissions.remotePrograms?.length)
+    return
+  const launcher = plugin.manifest.contributes.launchers.find(item => item.id === launcherId && item.view === view.type)
+  if (!launcher?.target || (launcher.target === 'files.sidebar') !== !!owner)
+    return
+  const target = spaceFileTargetSchema.safeParse(directory)
+  if (!target.success || target.data.path)
+    return
+  if (owner && (view.state.contextTabId !== owner.id || view.state.sidebar !== launcherId || key(owner.target) !== key(target.data)))
+    return
+  return target.data
 }
 
 export function useWorkspaceRuntimeGate(spaces: UseTaskContextPanelOptions['spaces'], tabs: Readonly<Ref<readonly TaskContextTab[]>>) {
