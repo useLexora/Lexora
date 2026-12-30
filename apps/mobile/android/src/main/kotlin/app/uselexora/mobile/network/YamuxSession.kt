@@ -36,6 +36,8 @@ internal class YamuxSession(private val socket: Socket, timeoutMs: Long = 30000,
     fun open(bridge: RelayBridge, released: () -> Unit): Closeable {
         val stream = synchronized(streams) {
             if (closed || nextId <= 0) throw SocketException("Relay disconnected")
+            // A cancelled waiter can still resume when the shared upgrade completes.
+            if (bridge.socket.isClosed) throw SocketException("Relay bridge closed")
             if (streams.size >= MAX_STREAMS) throw ProtocolFailure("RELAY_RATE_LIMITED")
             val id = nextId
             nextId += 2

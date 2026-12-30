@@ -65,8 +65,8 @@ internal class RelayPeer(val outer: SSLSocket) {
         output.flush()
     }
 
-    fun next(): Frame {
-        check(input.readUnsignedByte() == 0)
+    fun next(version: Int = input.readUnsignedByte()): Frame {
+        check(version == 0)
         val type = input.readUnsignedByte()
         val flags = input.readUnsignedShort()
         val id = input.readInt()
