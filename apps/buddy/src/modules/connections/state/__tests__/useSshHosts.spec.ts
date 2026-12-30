@@ -129,6 +129,27 @@ it('drops results when a host disappears or the host key changes', async () => {
   expect(cache.size).toBe(0)
 })
 
+it('blocks stale SSH actions until revalidated and retains a confirmed removal when reloading fails', async () => {
+  const { ssh, state } = await fixture(manual)
+  ssh.listHosts.mockRejectedValueOnce(new Error('offline'))
+  await state.refresh()
+  expect(state.hosts.value).toEqual([manual])
+  expect(await state.test(manual)).toBe('disabled')
+  expect(await state.change({ alias: manual.alias, action: 'delete' })).toBe('unavailable')
+  expect(await state.update(manual, 'remove')).toBe('unavailable')
+  expect(ssh.test).not.toHaveBeenCalled()
+  expect(ssh.passwordChange).not.toHaveBeenCalled()
+  expect(ssh.updateHost).not.toHaveBeenCalled()
+  const retry = state.refresh()
+  expect(state.listFailed.value).toBe(true)
+  await retry
+  expect(state.listFailed.value).toBe(false)
+  ssh.listHosts.mockRejectedValueOnce(new Error('offline'))
+  expect(await state.update(manual, 'remove')).toBeNull()
+  expect(state.hosts.value).toEqual([])
+  expect(state.listFailed.value).toBe(true)
+})
+
 it('isolates corrupt or unavailable history from listing, testing and removing hosts', async () => {
   const { ssh, state, cache } = await fixture()
   await state.test(host)

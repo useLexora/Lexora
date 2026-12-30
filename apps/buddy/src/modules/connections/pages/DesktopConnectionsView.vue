@@ -7,8 +7,8 @@ import type { ConnectionKind, ConnectionNode, Point } from '../model/connectionG
 import type { ActionableConnectionNode, ConnectionTaskPlan } from '../model/connectionNodeMenu'
 import { Add20Regular, Dismiss20Regular, Folder20Regular, WindowConsole20Regular } from '@vicons/fluent'
 import { useEventListener } from '@vueuse/core'
-import { NAlert, NButton, NDropdown, NScrollbar, useMessage } from 'naive-ui'
-import { computed, defineAsyncComponent, h, onMounted, onScopeDispose, shallowReactive, shallowRef, useTemplateRef, watch } from 'vue'
+import { NAlert, NButton, NDropdown, NScrollbar, NSpin, useMessage } from 'naive-ui'
+import { computed, h, onMounted, onScopeDispose, shallowReactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
@@ -21,7 +21,7 @@ import { useConnections } from '../connectionsContext'
 import { isActionableConnectionNode, nodeTerminalTarget, planNodeNewTask } from '../model/connectionNodeMenu'
 import { mobileNode, sshNode } from '../model/connectionNodes'
 import { useIncomingConnections } from '../state/useIncomingConnections'
-import { useWorkspaceConnections } from '../state/useWorkspaceConnections'
+import ConnectionMap from '../widgets/ConnectionMap.vue'
 import ConnectionToolbar from '../widgets/ConnectionToolbar.vue'
 import LocalConnectionDetails from '../widgets/LocalConnectionDetails.vue'
 import MobilePairingView from '../widgets/MobilePairingView.vue'
@@ -33,15 +33,16 @@ import ConnectionWslDialog from '../widgets/runtime/ConnectionWslDialog.vue'
 import ConnectionSshDetails from '../widgets/ssh/ConnectionSshDetails.vue'
 import ConnectionSshDialog from '../widgets/ssh/ConnectionSshDialog.vue'
 
-const ConnectionMap = defineAsyncComponent(() => import('../widgets/ConnectionMap.vue'))
 const { language } = useDesktopUi()
 const { t } = useBuddyI18n(language)
-const { api, incomingAllowed, hostName, platform, ssh, actions } = useConnections()
+const { incomingAllowed, hostName, platform, ssh, workspace, mapState, actions } = useConnections()
 const message = useMessage()
 const incoming = useIncomingConnections()
-const { devices, status, busy, disabled, accepting, unavailable } = incoming
-const workspace = useWorkspaceConnections()
+const { devices, status, busy, disabled, revokeDisabled, accepting, unavailable } = incoming
 const { wslSupported, runtimeReady, packages, inspecting } = workspace
+const inspector = useTemplateRef<HTMLElement>('inspector')
+const listsReady = shallowRef(false)
+const mapReady = computed(() => !!mapState.viewport || (listsReady.value && incoming.loaded.value))
 const page = shallowRef<'map' | 'pair'>('map')
 const dialog = shallowRef<'ssh' | 'wsl' | 'enable'>()
 const selectedId = shallowRef<string | undefined>(useRoute().query.runtime === '1' ? 'runtime' : undefined)
@@ -76,7 +77,10 @@ const nodes = computed<ConnectionNode[]>(() => [
   { kind: 'local', id: 'local', name: hostName.value, description: `${t('connections.local')} · ${platformName.value} · ${t(incomingAllowed.value ? 'desktop.settings.devices.enable' : 'connections.paused')}`, status: incomingAllowed.value ? 'active' : 'idle' },
   runtime.value,
   ...devices.value.map(device => mobileNode(device, unavailable.value ? null : accepting.value, t)),
-  ...ssh.hosts.value.map(host => sshNode(host, ssh.pending.get(host.alias) === 'test', ssh.results.get(host.alias), t)),
+  ...ssh.hosts.value.map((host): ConnectionNode => {
+    const node = sshNode(host, ssh.pending.get(host.alias) === 'test', ssh.results.get(host.alias), t)
+    return ssh.listFailed.value ? { ...node, status: 'error', description: t('desktop.ssh.listFailed') } : node
+  }),
   ...workspace.distributions.value.map((distribution): ConnectionNode => {
     const ready = workspace.ready(distribution.id)
     return { kind: 'wsl', id: `wsl:${distribution.id}`, distribution, name: distribution.name, description: `WSL 2 · ${t(ready ? 'connectionRuntime.wsl.prepared' : 'connectionRuntime.wsl.unknown')}`, status: ready ? 'active' : 'idle' }
@@ -119,9 +123,9 @@ const menuDisabled = computed(() => {
   if (!node)
     return true
   if (node.kind === 'ssh')
-    return !node.host.available || !node.host.enabled || !!ssh.pending.get(node.host.alias)
+    return ssh.listing.value || ssh.listFailed.value || !node.host.available || !node.host.enabled || !!ssh.pending.get(node.host.alias)
   if (node.kind === 'wsl')
-    return workspace.busy.value
+    return workspace.busy.value || workspace.listing.value || workspace.listFailed.value
   return false
 })
 const menuDropdown = contextMenu.dropdown(() => {
@@ -304,18 +308,18 @@ useEventListener('keydown', (event) => {
   }
 })
 
-onMounted(() => {
-  void ssh.refresh()
-  void workspace.refresh()
+onMounted(async () => {
+  await Promise.all([ssh.refresh(), workspace.refresh()])
+  listsReady.value = true
 })
 </script>
 
 <template>
   <section class="connections flex flex-col min-w-0 min-h-0 flex-1 overflow-hidden text-fg" data-testid="private-network-settings">
     <MobilePairingView v-if="page === 'pair'" :state="incoming" @finish="finishPairing" />
-    <template v-else>
+    <div v-show="page === 'map'" class="flex min-h-0 flex-1 flex-col">
       <ConnectionToolbar
-        ref="toolbar" :nodes="nodes" :disabled="disabled" :busy="busy" :wsl-supported="wslSupported" :active="!dialog"
+        ref="toolbar" :nodes="nodes" :disabled="disabled" :busy="busy" :wsl-supported="wslSupported" :active="page === 'map' && !dialog"
         @pair="pair" @add="dialog = $event" @preview="highlight = $event" @select="select" @configure="incoming.configure"
       />
       <NAlert v-if="unavailable || status?.errorCode" type="warning" :show-icon="false" role="alert">
@@ -340,7 +344,10 @@ onMounted(() => {
         </NButton>
       </NAlert>
       <div class="relative flex min-h-0 flex-1 overflow-hidden">
-        <ConnectionMap :nodes="nodes" :selected="selected?.id" :highlight="highlight" @select="select" @contextmenu="openContextMenu" @dismiss-menu="contextMenu.close" />
+        <ConnectionMap v-if="mapReady" :nodes="nodes" :selected="selected?.id" :highlight="highlight" :inspector="inspector" @select="select" @contextmenu="openContextMenu" @dismiss-menu="contextMenu.close" />
+        <div v-else class="grid flex-1 place-items-center" aria-busy="true">
+          <NSpin :delay="180" />
+        </div>
         <NDropdown
           v-bind="menuDropdown"
           placement="bottom-start"
@@ -349,7 +356,7 @@ onMounted(() => {
           @select="selectMenuAction"
           @clickoutside="event => event.button !== 2 && contextMenu.close()"
         />
-        <aside v-if="selected" :key="selected.id" class="inspector flex flex-none flex-col min-h-0 bg-surface border-l border-l-solid border-l-border" :aria-label="titles[selected.kind]" data-testid="connection-details">
+        <aside v-if="selected" ref="inspector" class="inspector absolute z-2 flex flex-col overflow-hidden rounded-menu bg-raised border border-solid border-border shadow-overlay" :aria-label="titles[selected.kind]" data-testid="connection-details">
           <header class="flex flex-none items-center gap-2 px-5 h-14 border-b border-b-solid border-b-border">
             <h2 class="m-0 text-[15px] font-600">
               {{ titles[selected.kind] }}
@@ -359,10 +366,10 @@ onMounted(() => {
               <DesktopIcon :component="Dismiss20Regular" />
             </NButton>
           </header>
-          <NScrollbar>
+          <NScrollbar :key="selected.id">
             <div class="p-5">
               <LocalConnectionDetails v-if="selected.kind === 'local'" :state="incoming" :platform="platformName" @pair="pair" />
-              <PairedDeviceDetails v-else-if="selected.kind === 'mobile'" :node="selected" :disabled="disabled" @revoke="deviceId => incoming.act(() => api.revoke({ deviceId }))" />
+              <PairedDeviceDetails v-else-if="selected.kind === 'mobile'" :node="selected" :disabled="revokeDisabled" @revoke="incoming.revoke" />
               <ConnectionSshDetails v-else-if="selected.kind === 'ssh'" :host="selected.host" :state="ssh" :language="language" @added="addedSsh" @removed="select()" />
               <ConnectionWslDetails v-else-if="selected.kind === 'wsl'" :distribution="selected.distribution" :state="workspace" :language="language" />
               <ConnectionRuntimeDetails v-else :state="workspace" :language="language" />
@@ -370,7 +377,7 @@ onMounted(() => {
           </NScrollbar>
         </aside>
       </div>
-    </template>
+    </div>
     <ConnectionSshDialog v-if="dialog === 'ssh'" :language="language" :state="ssh" @close="dialog = undefined" @added="addedSsh" />
     <ConnectionWslDialog v-if="dialog === 'wsl'" :language="language" :state="workspace" @close="dialog = undefined" @added="addedWsl" />
     <SshSessionDialog v-if="terminalAuth" :key="terminalAuth.alias" :alias="terminalAuth.alias" :name="terminalAuth.name" :language="language" @close="terminalAuth = null" @connected="continueTerminalAuth" />
@@ -386,21 +393,21 @@ onMounted(() => {
 <style scoped lang="scss">
 .connections {
   container-type: inline-size;
+  --inspector-width: clamp(330px, 27cqw, 394px);
   --map-bg: color-mix(in srgb, var(--buddy-accent-solid) 1%, var(--buddy-surface-base));
   background-color: var(--map-bg);
 }
 
 .inspector {
-  width: clamp(330px, 27cqw, 394px);
-  max-width: 100%;
+  box-sizing: border-box;
+  inset: 16px 16px 16px auto;
+  width: var(--inspector-width);
+  max-width: calc(100% - 32px);
 }
 
-@container (max-width: 990px) {
+@container (max-width: 600px) {
   .inspector {
-    position: absolute;
-    z-index: 2;
-    inset: 0 0 0 auto;
-    width: min(356px, 100%);
+    bottom: 68px;
   }
 }
 </style>

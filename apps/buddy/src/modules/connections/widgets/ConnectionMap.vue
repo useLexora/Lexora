@@ -6,17 +6,20 @@ import { computed, useId, useTemplateRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { useConnections } from '../connectionsContext'
 import ConnectionMapNode from './ConnectionMapNode.vue'
 import { CONNECTION_MAX_ZOOM, CONNECTION_MIN_ZOOM, useConnectionCanvas } from './useConnectionCanvas'
 
 const props = defineProps<{
   nodes: ConnectionNode[]
+  inspector: HTMLElement | null
   selected?: string
   highlight?: string
 }>()
 const emit = defineEmits<{ select: [id?: string], contextmenu: [node: ConnectionNode, point: Point], dismissMenu: [] }>()
 const { language } = useDesktopUi()
 const { t } = useBuddyI18n(language)
+const { mapState } = useConnections()
 const patternId = useId()
 const viewport = useTemplateRef<HTMLElement>('viewport')
 const surface = useTemplateRef<HTMLElement>('surface')
@@ -24,6 +27,8 @@ const records = computed(() => new Map(props.nodes.map(item => [item.id, item]))
 const { hosts, layout, mesh, zoom, dragging, focus, reveal, resetLayout, fit, setZoom } = useConnectionCanvas({
   viewport,
   surface,
+  mapState,
+  inspector: computed(() => props.inspector),
   nodes: computed(() => props.nodes),
   target: computed(() => props.highlight ?? props.selected),
   select,
@@ -55,7 +60,7 @@ function select(id?: string) {
         @select="select(host.node.id)" @reveal="reveal(host.node.id)" @contextmenu="emit('contextmenu', records.get(host.node.id)!, $event)"
       />
     </Teleport>
-    <div class="controls absolute bottom-4 right-4 flex items-center p-0.75 bg-raised border border-solid border-border rounded-menu text-muted">
+    <div class="controls absolute bottom-4 right-4 flex items-center p-0.75 bg-raised border border-solid border-border rounded-menu text-muted" :class="{ 'beside-inspector': selected }">
       <NButton class="buddy-icon-button" size="small" quaternary :aria-label="t('desktop.canvas.zoomOut')" :disabled="zoom <= CONNECTION_MIN_ZOOM" @click="setZoom(zoom - 10)">
         <DesktopIcon :component="Subtract16Regular" />
       </NButton>
@@ -90,6 +95,12 @@ function select(id?: string) {
 .graph {
   --map-link: oklch(from var(--buddy-accent-text) clamp(0.6, l, 0.78) min(calc(c * 2.1), 0.19) h);
   container-type: size;
+}
+
+@container (width > 600px) {
+  .controls.beside-inspector {
+    right: calc(var(--inspector-width) + 32px);
+  }
 }
 
 .paper {

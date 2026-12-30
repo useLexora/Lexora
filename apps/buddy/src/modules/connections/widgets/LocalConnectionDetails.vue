@@ -26,7 +26,7 @@ const { disabled, openingRelease, openMobileRelease } = props.state
       </h3>
       <span class="text-muted text-[13px]">{{ platform }}</span>
     </div>
-    <DesktopPrivateNetworkSettings :status="state.status.value" :disabled="disabled" :act="state.act" @channel="state.setChannel" />
+    <DesktopPrivateNetworkSettings :status="state.status.value" :disabled="disabled" :act="state.resetIdentity" @channel="state.setChannel" />
     <NButton block type="primary" :disabled="disabled" @click="emit('pair')">
       <template #icon>
         <DesktopIcon :component="PhoneDesktopAdd20Regular" />

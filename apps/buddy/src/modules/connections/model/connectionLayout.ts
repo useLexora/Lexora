@@ -2,6 +2,12 @@ import type { ConnectionNode, Point } from './connectionGraph'
 import { connectionArt, connectionBranches } from './connectionGraph'
 import { slope } from './isometricGeometry'
 
+// Coordinates are in grid units so a restored map can adapt to a resized window.
+export interface ConnectionMapState {
+  positions: Map<string, Point>
+  viewport?: { offset: Point, zoom: number, progress: number, vertical: boolean }
+}
+
 export interface DeviceSlot extends Point {
   id: string
   parent?: string

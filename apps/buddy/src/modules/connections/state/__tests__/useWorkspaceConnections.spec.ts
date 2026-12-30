@@ -88,6 +88,56 @@ it('discards a late successful scan after a newer failure and recovers after a n
   expect(state.distributions.value).toEqual([distribution])
 })
 
+it('keeps a failed WSL listing visible but unusable until a successful rescan', async () => {
+  const { state, wsl } = fixture()
+  const prepared = { ...distribution, prepared: { version: cache.version, target: 'linux-x64' as const } }
+  wsl.listDistributions.mockResolvedValueOnce([prepared]).mockRejectedValueOnce(new Error('offline'))
+  await state.refreshWsl()
+  expect(state.ready(distribution.id)).toBe(true)
+  await state.refreshWsl()
+  expect(state.distributions.value).toEqual([prepared])
+  expect(state.ready(distribution.id)).toBe(false)
+  expect(await state.prepare(distribution, false)).toEqual({ status: 'canceled' })
+  expect(wsl.prepare).not.toHaveBeenCalled()
+  const retry = state.refreshWsl()
+  expect(state.listFailed.value).toBe(true)
+  expect(state.ready(distribution.id)).toBe(false)
+  await retry
+  expect(state.listFailed.value).toBe(false)
+  expect(state.distributions.value).toEqual([distribution])
+})
+
+it('uses the last runtime snapshot during a recheck without allowing concurrent cache mutations', async () => {
+  const { state, workspaceRuntime } = fixture()
+  const first = state.refresh()
+  expect(state.inspecting.value).toBe(true)
+  await first
+  const deferred = Promise.withResolvers<WorkspaceRuntimeCache>()
+  workspaceRuntime.inspect.mockReturnValueOnce(deferred.promise)
+  const refresh = state.refresh()
+  expect(state.inspecting.value).toBe(false)
+  expect(state.runtimeReady.value).toBe(true)
+  expect(await state.manage({ type: 'download', target: 'linux-x64' })).toEqual({ status: 'canceled' })
+  expect(workspaceRuntime.manage).not.toHaveBeenCalled()
+  await state.refreshRuntime()
+  deferred.resolve({ ...cache, entries: [] })
+  await refresh
+  expect(state.runtimeReady.value).toBe(true)
+  expect(state.busy.value).toBe(false)
+})
+
+it('does not supersede the post-download verification when the map reopens', async () => {
+  const { state, workspaceRuntime } = fixture(false)
+  const verifying = Promise.withResolvers<WorkspaceRuntimeCache>()
+  workspaceRuntime.inspect.mockReturnValueOnce(verifying.promise)
+  const download = state.manage({ type: 'download', target: 'linux-x64' })
+  await vi.waitFor(() => expect(workspaceRuntime.inspect).toHaveBeenCalledOnce())
+  await state.refresh()
+  verifying.resolve(cache)
+  expect(await download).toEqual({ status: 'done' })
+  expect(state.runtimeReady.value).toBe(true)
+})
+
 it('checks the selected architecture again after a cache mutation, without WSL on other platforms', async () => {
   const { state, wsl, workspaceRuntime } = fixture(false)
   await state.refresh()

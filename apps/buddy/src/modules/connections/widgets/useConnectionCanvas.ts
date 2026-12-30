@@ -1,9 +1,9 @@
 import type { Ref } from 'vue'
 import type { ConnectionNode, Point } from '../model/connectionGraph'
-import type { ConnectionLayout, DeviceSlot } from '../model/connectionLayout'
+import type { ConnectionLayout, ConnectionMapState, DeviceSlot } from '../model/connectionLayout'
 import { Graph } from '@antv/x6'
 import { useElementSize, useEventListener } from '@vueuse/core'
-import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { CANVAS_NODE_SHAPE, createCanvasNodeHost } from '@/shared/ui/canvas/canvasNodeHost'
 import { connectionArt } from '../model/connectionGraph'
 import { connectionLayout } from '../model/connectionLayout'
@@ -18,6 +18,8 @@ const MAX_SCALE = CONNECTION_MAX_ZOOM / 100
 interface CanvasOptions {
   viewport: Readonly<Ref<HTMLElement | null>>
   surface: Readonly<Ref<HTMLElement | null>>
+  inspector: Readonly<Ref<HTMLElement | null>>
+  mapState: ConnectionMapState
   nodes: Readonly<Ref<ConnectionNode[]>>
   target: Readonly<Ref<string | undefined>>
   select: (id?: string) => void
@@ -29,18 +31,20 @@ function anchor(slot: DeviceSlot, point: Point = slot) {
   return { cell: slot.id, anchor: { name: 'nodeCenter', args }, connectionPoint: 'anchor' }
 }
 
-export function useConnectionCanvas({ viewport, surface, nodes, target, select, dismissMenu }: CanvasOptions) {
+export function useConnectionCanvas({ viewport, surface, inspector, mapState, nodes, target, select, dismissMenu }: CanvasOptions) {
   const { width, height } = useElementSize(viewport)
   const { hosts, view } = createCanvasNodeHost()
-  const zoom = shallowRef(100)
+  const zoom = shallowRef(Math.round((mapState.viewport?.zoom ?? 1) * 100))
   const mesh = shallowRef('')
   const layout = shallowRef<ConnectionLayout>()
   const dragging = shallowRef<string>()
   const hover = shallowRef<string>()
   const focus = computed(() => dragging.value ?? hover.value ?? target.value)
-  const positions = new Map<string, Point>()
+  const { positions } = mapState
   let graph: Graph | undefined
   let progress = 0
+  // Only undo the inspector's own shift, never a later user pan or zoom.
+  let inspectorShift = 0
   let cancelled = false
   const pinching = useConnectionPinch(surface, () => graph, MIN_SCALE)
 
@@ -117,6 +121,7 @@ export function useConnectionCanvas({ viewport, surface, nodes, target, select, 
   }
 
   function syncView() {
+    inspectorShift = 0
     const scene = layout.value!
     const value = graph!
     const { tx, ty } = value.translate()
@@ -134,20 +139,37 @@ export function useConnectionCanvas({ viewport, surface, nodes, target, select, 
   function reveal(id?: string) {
     const scene = layout.value
     const slot = id && scene?.slots.get(id)
-    if (!graph || !slot || !scene)
+    if (!graph || !slot || !scene || !viewport.value || !width.value)
       return
     const span = scene.overflow - slot.drift
-    if (span && !positions.has(slot.id)) {
+    const scale = graph.zoom()
+    const w = slot.width * scale
+    const h = slot.height * scale
+    let p = graph.localToGraph(position(slot))
+    if (span && !positions.has(slot.id) && (p.y < 16 || p.y + h > scene.height - 96)) {
       const ratio = Math.min(1, Math.max(0, (slot.y - scene.center.y) / span))
-      graph.translate(graph.translate().tx, scene.height / 2 - 32 - (scene.center.y + ratio * scene.overflow) * graph.zoom())
+      graph.translate(graph.translate().tx, scene.height / 2 - 32 - (scene.center.y + ratio * scene.overflow) * scale)
+      p = graph.localToGraph(position(slot))
     }
-    const p = graph.localToGraph(position(slot))
-    const w = slot.width * graph.zoom()
-    const h = slot.height * graph.zoom()
-    const dx = Math.max(16 - p.x, Math.min(0, scene.width - 16 - p.x - w))
+    // X6 sizes the artwork only; names and connection badges can extend beyond it.
+    const origin = viewport.value.getBoundingClientRect().left
+    let left = p.x
+    let right = p.x + w
+    const labels = graph.findViewByCell(slot.id)?.container.querySelectorAll('.caption, .route')
+    for (const label of labels ?? []) {
+      const bounds = label.getBoundingClientRect()
+      left = Math.min(left, bounds.left - origin)
+      right = Math.max(right, bounds.right - origin)
+    }
+    const edge = inspector.value?.offsetLeft ?? scene.width
+    const available = edge <= 32 ? scene.width : edge
+    const dx = Math.max(16 - left, Math.min(0, available - 16 - right))
     const dy = Math.max(16 - p.y, Math.min(0, scene.height - 96 - p.y - h))
-    if (dx || dy)
+    if (dx || dy) {
+      const shift = inspectorShift + dx
       graph.translateBy(dx, dy)
+      inspectorShift = Math.max(available - scene.width, Math.min(0, shift))
+    }
   }
 
   function finishDrag(free: boolean) {
@@ -219,33 +241,49 @@ export function useConnectionCanvas({ viewport, surface, nodes, target, select, 
     return value
   }
 
+  function camera(scene: ConnectionLayout) {
+    const current = graph!.graphToLocal(scene.width / 2 + inspectorShift, scene.height / 2 - 32)
+    const offset = {
+      x: (current.x - scene.center.x) / scene.step,
+      y: (current.y - scene.center.y - scene.overflow * progress) / scene.step,
+    }
+    return { offset, zoom: graph!.zoom(), progress, vertical: scene.vertical }
+  }
+
   function sync() {
     if (!surface.value || !width.value || !height.value)
       return
     const scene = connectionLayout(nodes.value, width.value, height.value)
-    const value = graph ??= createGraph(surface.value)
     const prev = layout.value
+    const saved = prev ? camera(prev) : mapState.viewport
+    const value = graph ??= createGraph(surface.value)
+    progress = scene.overflow && saved ? saved.progress : 0
     const center = { x: scene.center.x, y: scene.center.y + scene.overflow * progress }
-    if (prev && prev.vertical === scene.vertical) {
-      const current = value.graphToLocal(prev.width / 2, prev.height / 2 - 32)
-      center.x += (current.x - prev.center.x) * scene.step / prev.step
-      center.y += (current.y - prev.center.y - prev.overflow * progress) * scene.step / prev.step
+    if (saved && saved.vertical === scene.vertical) {
+      center.x += saved.offset.x * scene.step
+      center.y += saved.offset.y * scene.step
+    }
+    for (const id of positions.keys()) {
+      if (!scene.slots.has(id))
+        positions.delete(id)
     }
     layout.value = scene
     value.resize(scene.width, scene.height)
     value.batchUpdate('connections', () => {
       for (const node of value.getNodes()) {
-        if (!scene.slots.has(node.id)) {
-          positions.delete(node.id)
+        if (!scene.slots.has(node.id))
           value.removeCell(node)
-        }
       }
       for (const slot of scene.slots.values()) {
         const cell = value.getCellById(slot.id)
-        if (cell?.isNode())
-          cell.resize(slot.width, slot.height)
-        else
+        if (cell?.isNode()) {
+          const size = cell.size()
+          if (size.width !== slot.width || size.height !== slot.height)
+            cell.resize(slot.width, slot.height)
+        }
+        else {
           value.addNode({ id: slot.id, shape: CANVAS_NODE_SHAPE, width: slot.width, height: slot.height, zIndex: 1 })
+        }
       }
       for (const slot of scene.slots.values()) {
         const parent = slot.parent && scene.slots.get(slot.parent)
@@ -259,9 +297,12 @@ export function useConnectionCanvas({ viewport, surface, nodes, target, select, 
       placeNodes()
       paint()
     })
+    if (!prev && saved)
+      value.zoomTo(saved.zoom)
     value.positionPoint(center, scene.width / 2, scene.height / 2 - 32)
     syncView()
-    reveal(target.value)
+    if (target.value)
+      void nextTick(() => reveal(target.value))
   }
 
   function resetLayout() {
@@ -273,11 +314,13 @@ export function useConnectionCanvas({ viewport, surface, nodes, target, select, 
     progress = 0
     graph.positionPoint(scene.center, scene.width / 2, scene.height / 2 - 32)
     placeNodes()
+    reveal(target.value)
   }
 
   function fit() {
     graph?.zoomToFit({ useCellGeometry: true, padding: { left: 64, right: 64, top: 28, bottom: 104 }, maxScale: 1 })
     graph?.translateBy(0, -32)
+    reveal(target.value)
   }
 
   useEventListener(viewport, 'wheel', (event) => {
@@ -310,13 +353,27 @@ export function useConnectionCanvas({ viewport, surface, nodes, target, select, 
   })
 
   const topology = computed(() => nodes.value.map(node => `${node.id}:${connectionArt(node)}`))
-  watch([width, height, topology], ([w, h, next], [oldW, oldH, prev]) => {
-    if (w !== oldW || h !== oldH || next.length !== prev.length || next.some((id, i) => id !== prev[i]))
-      sync()
+  let rendered: string[] = []
+  watch([width, height, topology], ([w, h, next]) => {
+    if (!w || !h)
+      return
+    const scene = layout.value
+    if (scene?.width === w && scene.height === h && next.length === rendered.length && next.every((id, i) => id === rendered[i]))
+      return
+    rendered = next
+    sync()
   }, { flush: 'post' })
   watch([nodes, focus], paint)
-  watch(target, reveal, { flush: 'post' })
-  onBeforeUnmount(() => graph?.dispose())
+  watch([target, inspector], ([id, panel]) => {
+    if (!panel && inspectorShift)
+      graph?.translateBy(-inspectorShift, 0)
+    reveal(id)
+  }, { flush: 'post' })
+  onBeforeUnmount(() => {
+    if (layout.value)
+      mapState.viewport = camera(layout.value)
+    graph?.dispose()
+  })
 
   return { hosts, layout, mesh, zoom, dragging, focus, reveal, resetLayout, fit, setZoom: (percent: number) => graph?.zoomTo(Math.min(MAX_SCALE, Math.max(MIN_SCALE, percent / 100))) }
 }

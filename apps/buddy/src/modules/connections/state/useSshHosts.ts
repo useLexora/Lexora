@@ -99,10 +99,14 @@ export function useSshHosts() {
       cacheTest(host)
   }
 
+  function setHosts(items: SshHost[]) {
+    hosts.value = items
+    setSshHostNames(items)
+  }
+
   async function refresh() {
     const token = ++generation
     listing.value = true
-    listFailed.value = false
     try {
       const items = await api.listHosts()
       if (token !== generation)
@@ -120,8 +124,8 @@ export function useSshHosts() {
         }
         restored = true
       }
-      hosts.value = items
-      setSshHostNames(items)
+      setHosts(items)
+      listFailed.value = false
       return next
     }
     catch {
@@ -146,6 +150,9 @@ export function useSshHosts() {
   async function save({ alias, action }: SshHostChange | SshPasswordChange, run: () => Promise<SshManagementError | SshConnectionError | null>) {
     if (pending.has(alias))
       return 'saveFailed' as const
+    const previous = hosts.value.find(item => item.alias === alias)
+    if (!previous || listing.value || listFailed.value)
+      return 'unavailable' as const
     pending.set(alias, 'save')
     try {
       const error = await run()
@@ -154,9 +161,10 @@ export function useSshHosts() {
           await refresh()
         return error
       }
-      const previous = hosts.value.find(item => item.alias === alias)
-      if (previous && action !== 'rename')
+      if (action !== 'rename')
         clear(previous)
+      if (action === 'remove')
+        setHosts(hosts.value.filter(host => host.alias !== alias || host.binding !== previous.binding))
       if (action === 'save')
         await refreshVerified({ alias })
       else
@@ -171,7 +179,9 @@ export function useSshHosts() {
     }
   }
 
-  function update(host: SshHost, action: SshHostChange['action']) {
+  async function update(host: SshHost, action: SshHostChange['action']) {
+    if (!hosts.value.some(item => item.alias === host.alias && item.binding === host.binding))
+      return 'unavailable' as const
     const change = { alias: host.alias, action }
     return save(change, () => api.updateHost(change))
   }
@@ -182,7 +192,7 @@ export function useSshHosts() {
 
   async function test(host: SshHost, password?: string) {
     const { alias } = host
-    if (!host.available || pending.has(alias))
+    if (listing.value || listFailed.value || pending.has(alias) || !sameConnection(host, hosts.value.find(item => item.alias === alias)))
       return 'disabled' as const
     pending.set(alias, 'test')
     let issue: SshConnectionError | null
@@ -195,7 +205,7 @@ export function useSshHosts() {
     finally {
       pending.delete(alias)
     }
-    if (sameConnection(host, hosts.value.find(item => item.alias === alias)))
+    if (!listFailed.value && sameConnection(host, hosts.value.find(item => item.alias === alias)))
       record(host, issue, password !== undefined)
     return issue
   }
