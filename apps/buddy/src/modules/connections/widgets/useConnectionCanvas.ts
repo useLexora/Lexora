@@ -10,6 +10,11 @@ import { connectionLayout } from '../model/connectionLayout'
 import { connectionRoutes, deviceOrigin, dropPoint } from '../model/isometricGeometry'
 import { useConnectionPinch } from './useConnectionPinch'
 
+export const CONNECTION_MIN_ZOOM = 50
+export const CONNECTION_MAX_ZOOM = 200
+const MIN_SCALE = CONNECTION_MIN_ZOOM / 100
+const MAX_SCALE = CONNECTION_MAX_ZOOM / 100
+
 interface CanvasOptions {
   viewport: Readonly<Ref<HTMLElement | null>>
   surface: Readonly<Ref<HTMLElement | null>>
@@ -37,7 +42,7 @@ export function useConnectionCanvas({ viewport, surface, nodes, target, select, 
   let graph: Graph | undefined
   let progress = 0
   let cancelled = false
-  const pinching = useConnectionPinch(surface, () => graph)
+  const pinching = useConnectionPinch(surface, () => graph, MIN_SCALE)
 
   function devices() {
     const result = new Map<string, DeviceSlot>()
@@ -169,8 +174,8 @@ export function useConnectionCanvas({ viewport, surface, nodes, target, select, 
       createCellView: cell => cell.isNode() ? view : undefined,
       background: { color: 'transparent' },
       panning: { enabled: true, eventTypes: ['leftMouseDown', 'mouseWheelDown'] },
-      scaling: { min: 0.01, max: 1.6 },
-      mousewheel: { enabled: true, factor: 1.12, zoomAtMousePosition: true, minScale: 0.6, maxScale: 1.6, guard: event => event.deltaY < 0 || zoom.value > 60 },
+      scaling: { min: 0.01, max: MAX_SCALE },
+      mousewheel: { enabled: true, factor: 1.12, zoomAtMousePosition: true, minScale: MIN_SCALE, maxScale: MAX_SCALE, guard: event => event.deltaY < 0 || zoom.value > CONNECTION_MIN_ZOOM },
       clickThreshold: 1,
       moveThreshold: 1,
       preventDefaultMouseDown: true,
@@ -277,7 +282,7 @@ export function useConnectionCanvas({ viewport, surface, nodes, target, select, 
 
   useEventListener(viewport, 'wheel', (event) => {
     const scene = layout.value
-    if (!graph || !scene?.overflow || zoom.value < 60 || event.ctrlKey || event.metaKey)
+    if (!graph || !scene?.overflow || zoom.value < CONNECTION_MIN_ZOOM || event.ctrlKey || event.metaKey)
       return
     event.preventDefault()
     event.stopPropagation()
@@ -313,5 +318,5 @@ export function useConnectionCanvas({ viewport, surface, nodes, target, select, 
   watch(target, reveal, { flush: 'post' })
   onBeforeUnmount(() => graph?.dispose())
 
-  return { hosts, layout, mesh, zoom, dragging, focus, reveal, resetLayout, fit, setZoom: (percent: number) => graph?.zoomTo(Math.max(0.6, percent / 100)) }
+  return { hosts, layout, mesh, zoom, dragging, focus, reveal, resetLayout, fit, setZoom: (percent: number) => graph?.zoomTo(Math.min(MAX_SCALE, Math.max(MIN_SCALE, percent / 100))) }
 }

@@ -99,11 +99,11 @@ function handleKeydown(event: KeyboardEvent) {
 
 <style scoped lang="scss">
 .map-node {
-  font-size: clamp(12px, calc(var(--step) * 0.185), 17px);
+  font-size: clamp(12px, calc(var(--step) * 0.14), 14px);
   transition: opacity var(--buddy-motion-state-duration);
 
   &.local {
-    font-size: clamp(14px, calc(var(--step) * 0.205), 20px);
+    font-size: clamp(13px, calc(var(--step) * 0.155), 15px);
   }
 
   &::before {
