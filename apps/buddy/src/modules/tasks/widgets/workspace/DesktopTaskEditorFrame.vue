@@ -4,7 +4,8 @@ import { computed, useTemplateRef } from 'vue'
 
 const pane = useTemplateRef<HTMLElement>('pane')
 const { height: measuredHeight } = useElementSize(pane)
-const height = computed(() => measuredHeight.value || pane.value?.clientHeight || 0)
+// A hidden pane reports zero. Shrinking the composer would clamp the transcript on reveal.
+const height = computed<number>(previous => measuredHeight.value || previous || pane.value?.clientHeight || 0)
 </script>
 
 <template>
