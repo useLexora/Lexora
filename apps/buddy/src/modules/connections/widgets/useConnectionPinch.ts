@@ -14,7 +14,7 @@ function pair(touches: TouchList) {
   }
 }
 
-export function useConnectionPinch(surface: Readonly<Ref<HTMLElement | null>>, graph: () => Graph | undefined) {
+export function useConnectionPinch(surface: Readonly<Ref<HTMLElement | null>>, graph: () => Graph | undefined, minScale = 0.5) {
   const pinch = shallowRef<{ anchor: Point, ratio: number }>()
   const capture = { capture: true, passive: false }
   useEventListener(surface, 'touchstart', (event) => {
@@ -36,7 +36,7 @@ export function useConnectionPinch(surface: Readonly<Ref<HTMLElement | null>>, g
       return
     const { x, y, distance } = pair(event.touches)
     const bounds = value.container.getBoundingClientRect()
-    value.zoomTo(Math.max(0.6, distance * pinch.value.ratio))
+    value.zoomTo(Math.max(minScale, distance * pinch.value.ratio))
     value.positionPoint(pinch.value.anchor, x - bounds.left, y - bounds.top)
   }, capture)
   useEventListener(surface, ['touchend', 'touchcancel'], (event) => {

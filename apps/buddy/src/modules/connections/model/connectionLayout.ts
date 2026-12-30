@@ -42,7 +42,7 @@ export function connectionLayout(nodes: ConnectionNode[], width: number, height:
   const depth = vertical
     ? 5 + (left.length ? 3.6 : 0) + (right.length ? 3 : 0)
     : Math.max(4, extent * 2 * slope + (rows > 2 ? 1.25 : 1.9))
-  const step = Math.max(46, Math.min(width / columns, (height - 112) / depth, 138))
+  const step = Math.max(46, Math.min(width / columns, (height - 112) / depth, 96))
   const rise = step * slope
   const overflow = Math.max(0, rows - visibleRows) * 3 * rise
   const slots = new Map<string, DeviceSlot>()

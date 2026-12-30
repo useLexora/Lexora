@@ -7,7 +7,7 @@ import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import ConnectionMapNode from './ConnectionMapNode.vue'
-import { useConnectionCanvas } from './useConnectionCanvas'
+import { CONNECTION_MAX_ZOOM, CONNECTION_MIN_ZOOM, useConnectionCanvas } from './useConnectionCanvas'
 
 const props = defineProps<{
   nodes: ConnectionNode[]
@@ -56,13 +56,13 @@ function select(id?: string) {
       />
     </Teleport>
     <div class="controls absolute bottom-4 right-4 flex items-center p-0.75 bg-raised border border-solid border-border rounded-menu text-muted">
-      <NButton class="buddy-icon-button" size="small" quaternary :aria-label="t('desktop.canvas.zoomOut')" :disabled="zoom <= 60" @click="setZoom(zoom - 10)">
+      <NButton class="buddy-icon-button" size="small" quaternary :aria-label="t('desktop.canvas.zoomOut')" :disabled="zoom <= CONNECTION_MIN_ZOOM" @click="setZoom(zoom - 10)">
         <DesktopIcon :component="Subtract16Regular" />
       </NButton>
       <NButton size="small" quaternary :aria-label="t('desktop.canvas.resetZoom')" class="font-mono text-xs px-1" @click="setZoom(100)">
         {{ zoom }}%
       </NButton>
-      <NButton class="buddy-icon-button" size="small" quaternary :aria-label="t('desktop.canvas.zoomIn')" :disabled="zoom >= 160" @click="setZoom(zoom + 10)">
+      <NButton class="buddy-icon-button" size="small" quaternary :aria-label="t('desktop.canvas.zoomIn')" :disabled="zoom >= CONNECTION_MAX_ZOOM" @click="setZoom(zoom + 10)">
         <DesktopIcon :component="Add16Regular" />
       </NButton>
       <span class="mx-1 w-px h-4 bg-border" />
