@@ -8,7 +8,7 @@ import type { ActionableConnectionNode, ConnectionTaskPlan } from '../model/conn
 import { Add20Regular, Dismiss20Regular, Folder20Regular, WindowConsole20Regular } from '@vicons/fluent'
 import { useEventListener } from '@vueuse/core'
 import { NAlert, NButton, NDropdown, NScrollbar, NSpin, useMessage } from 'naive-ui'
-import { computed, h, onMounted, onScopeDispose, shallowReactive, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, h, onMounted, onScopeDispose, shallowReactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowModal } from '@/platform/desktop/contentWindowOverlays'
@@ -21,7 +21,6 @@ import { useConnections } from '../connectionsContext'
 import { isActionableConnectionNode, nodeTerminalTarget, planNodeNewTask } from '../model/connectionNodeMenu'
 import { mobileNode, sshNode } from '../model/connectionNodes'
 import { useIncomingConnections } from '../state/useIncomingConnections'
-import ConnectionMap from '../widgets/ConnectionMap.vue'
 import ConnectionToolbar from '../widgets/ConnectionToolbar.vue'
 import LocalConnectionDetails from '../widgets/LocalConnectionDetails.vue'
 import MobilePairingView from '../widgets/MobilePairingView.vue'
@@ -32,6 +31,11 @@ import ConnectionWslDetails from '../widgets/runtime/ConnectionWslDetails.vue'
 import ConnectionWslDialog from '../widgets/runtime/ConnectionWslDialog.vue'
 import ConnectionSshDetails from '../widgets/ssh/ConnectionSshDetails.vue'
 import ConnectionSshDialog from '../widgets/ssh/ConnectionSshDialog.vue'
+
+// Keep the lazy canvas definition at module scope across route visits.
+defineOptions({
+  components: { ConnectionMap: defineAsyncComponent(() => import('../widgets/ConnectionMap.vue')) },
+})
 
 const { language } = useDesktopUi()
 const { t } = useBuddyI18n(language)
