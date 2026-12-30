@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import process from 'node:process'
+import { setTimeout as delay } from 'node:timers/promises'
 import { withArtifactPreview } from '../fixtures/artifact-preview.mjs'
 import { add } from '../fixtures/context-content-windows.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
@@ -1017,7 +1018,10 @@ test('file tabs keep documents and only open a separate resource tab on request'
   const instance = await buddy.createInstance('file-tabs')
   const directory = path.join(instance.home, 'Lexora')
   const source = path.join(directory, 'src')
+  const archive = path.join(directory, 'archive')
   await fs.mkdir(source, { recursive: true })
+  await fs.mkdir(archive)
+  await Promise.all(Array.from({ length: 90 }, (_, i) => fs.writeFile(path.join(archive, `${String(i).padStart(2, '0')}.txt`), '')))
   await fs.writeFile(path.join(directory, 'README.md'), '# Lexora\n')
   await fs.writeFile(path.join(directory, 'preview.md'), '# Preview from tree\n')
   await fs.writeFile(path.join(directory, 'settings.ts'), 'export const wrap = true\n')
@@ -1120,6 +1124,35 @@ test('file tabs keep documents and only open a separate resource tab on request'
   await page.keyboard.press('Control+w')
   await expect(tabs).toHaveCount(2)
   await expect(tabs.last()).toHaveAttribute('data-file-tab', 'settings.ts')
+
+  // Keep the viewport away from both the active document and the first row.
+  const sidebar = page => page.locator('[data-file-sidebar="files"]')
+  const separator = page => page.locator('.file-workbench .desktop-context-split__separator')
+  if (await sidebar(page).getAttribute('aria-pressed') === 'false')
+    await sidebar(page).click()
+  const initialWidth = await separator(page).getAttribute('aria-valuenow')
+  await separator(page).press('ArrowRight')
+  await expect(separator(page)).not.toHaveAttribute('aria-valuenow', initialWidth)
+  const width = await separator(page).getAttribute('aria-valuenow')
+  const tree = page.getByTestId('context-file-tree')
+  await row('archive').click()
+  await expect(row('archive/00.txt')).toBeInViewport()
+  for (let i = 0; i < 5; i++)
+    await tree.press('PageDown')
+  await expect(row('archive/40.txt')).toBeInViewport()
+  const topAnchor = page => page.getByTestId('context-file-tree').evaluate((element) => {
+    const top = element.getBoundingClientRect().top
+    const row = [...element.querySelectorAll('[role="treeitem"]')].find(row => row.getBoundingClientRect().bottom > top)
+    return row && { key: row.dataset.path, offset: Math.round(top - row.getBoundingClientRect().top) }
+  })
+  const anchor = await topAnchor(page)
+  expect(anchor.key).toMatch(/^archive\//)
+  await sidebar(page).click()
+  await expect(tree).toBeHidden()
+  await expect.poll(() => page.evaluate(async () => {
+    const context = (await window.lexoraDesktop.workbench.read())?.layout.auxiliary.context
+    return context?.tabs.find(tab => tab.kind === 'files')?.treeView
+  })).toMatchObject({ treeVisible: false, treeWidth: Number(width), expandedKeys: expect.arrayContaining(['archive']), anchor })
   await instance.stop()
   const { page: restored } = await instance.launch()
   const toggle = restored.getByTestId('context-panel-toggle')
@@ -1127,6 +1160,10 @@ test('file tabs keep documents and only open a separate resource tab on request'
     await toggle.click()
   await expect(restored.locator('[data-file-tab]')).toHaveCount(2)
   await expect(restored.locator('[data-file-tab="settings.ts"] [role=tab]')).toHaveAttribute('aria-selected', 'true')
+  await expect(sidebar(restored)).toHaveAttribute('aria-pressed', 'false')
+  await sidebar(restored).click()
+  await expect(separator(restored)).toHaveAttribute('aria-valuenow', width)
+  await expect.poll(() => topAnchor(restored)).toEqual(anchor)
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 
@@ -1441,16 +1478,30 @@ test('file loading stays local while directories and documents arrive independen
   await page.evaluate(() => window.lexoraDesktop.settings.update({ desktop: { contextPanelMode: 'independent' } }))
   await app.evaluate(({ ipcMain }) => {
     const list = 'lexora:buddy:space-files:list'
+    const history = 'lexora:buddy:space-files:history'
+    const validate = 'lexora:buddy:space-files:revalidate-directories'
     const read = 'lexora:buddy:spaces:document:read'
+    const requests = globalThis.fileTreeRequests = { list: [], checks: [], history: 0 }
     globalThis.fileLoadingGates = new Map([
       [`${list}:`, Promise.withResolvers()],
       [`${list}:src`, Promise.withResolvers()],
       [`${read}:README.md`, Promise.withResolvers()],
     ])
-    for (const channel of [list, read]) {
+    for (const channel of [list, read, history, validate]) {
       const original = ipcMain._invokeHandlers.get(channel)
       ipcMain.removeHandler(channel)
       ipcMain.handle(channel, async (event, input) => {
+        if (channel === list)
+          requests.list.push(input.path)
+        if (channel === history)
+          requests.history++
+        if (channel === validate) {
+          const check = { paths: input.directories.map(entry => entry.path) }
+          requests.checks.push(check)
+          const result = await original(event, input)
+          check.changed = result.changed
+          return result
+        }
         await globalThis.fileLoadingGates.get(`${channel}:${input.path}`)?.promise
         return original(event, input)
       })
@@ -1497,9 +1548,87 @@ test('file loading stays local while directories and documents arrive independen
   await expect(tree.locator('[data-path="src/index.ts"]')).toHaveCount(0)
   await src.click()
   await expect(tree.locator('[data-path="src/index.ts"]')).toBeVisible()
+  const requests = () => app.evaluate(() => globalThis.fileTreeRequests)
+  const beforeFocus = await requests()
+  expect(beforeFocus).toEqual({ list: ['', 'src'], checks: [], history: 1 })
+
+  const feedback = await tree.evaluateHandle((element) => {
+    const busy = new Set()
+    const observer = new MutationObserver((records) => {
+      for (const { target, oldValue } of records) {
+        if (oldValue === 'true' || target.getAttribute('aria-busy') === 'true')
+          busy.add(target.dataset.path ?? '/')
+      }
+    })
+    observer.observe(element, { subtree: true, attributeFilter: ['aria-busy'], attributeOldValue: true })
+    return () => {
+      observer.disconnect()
+      return [...busy]
+    }
+  })
+  // Playwright normally emulates focus, even when another Electron window is active.
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false })
+  const main = await app.browserWindow(page)
+  await main.evaluate(win => win.focus())
+  await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
+  async function switchWindow(away = 0) {
+    const other = await app.evaluateHandle(async ({ BrowserWindow }) => {
+      const win = new BrowserWindow({ width: 320, height: 200, show: false, webPreferences: { sandbox: true } })
+      await win.loadURL('about:blank')
+      win.show()
+      win.focus()
+      return win
+    })
+    try {
+      await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false)
+      if (away) {
+        await delay(away)
+        expect(await page.evaluate(() => document.hasFocus())).toBe(false)
+      }
+    }
+    finally {
+      await other.evaluate(win => win.destroy())
+      await main.evaluate(win => win.focus())
+    }
+    await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
+    await expect(src).toHaveAttribute('aria-expanded', 'true')
+    await expect(readme).toHaveAttribute('aria-selected', 'true')
+    await expect(tree.locator('[data-path="src/index.ts"]')).toBeVisible()
+  }
+  const start = Date.now()
+  await switchWindow()
+  const shortMs = Date.now() - start
+  expect(shortMs).toBeLessThan(30_000)
+  const short = await requests()
+  expect(short).toEqual(beforeFocus)
+  // Only the explicit long-absence check pays the cost of a real 30-second blur.
+  if (process.env.LEXORA_TEST_FILE_LONG_BLUR === '1') {
+    await switchWindow(30_100)
+    await expect.poll(requests).toEqual({ ...short, checks: [{ paths: ['', 'src'], changed: [] }] })
+  }
+  const beforeWrite = await requests()
   await fs.writeFile(path.join(directory, 'src', 'external.ts'), 'export const external = true\n')
   await expect(tree.locator('[data-path="src/external.ts"]')).toBeVisible()
+  await expect(readme).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator('.file-editor')).toContainText('Available while the folder loads.')
+  expect(await feedback.evaluate(stop => stop())).toEqual([])
+  const external = await requests()
+
+  await app.evaluate(() => {
+    globalThis.fileLoadingGates.set('lexora:buddy:space-files:list:', Promise.withResolvers())
+  })
+  const explorer = page.locator('.workspace-explorer')
+  await explorer.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(tree).toHaveAttribute('aria-busy', 'true')
+  await expect(explorer.locator('.n-spin')).toBeVisible()
+  await app.evaluate(() => globalThis.fileLoadingGates.get('lexora:buddy:space-files:list:').resolve())
+  await expect(tree).not.toHaveAttribute('aria-busy', 'true')
+  await expect(tree.locator('[data-path="src/external.ts"]')).toBeVisible()
+  await testInfo.attach('directory-ipc', {
+    body: JSON.stringify({ beforeFocus, shortMs, short, beforeWrite, external, manual: await requests() }),
+    contentType: 'application/json',
+  })
   expect(diagnostics.console.filter(item => item.type === 'pageerror')).toEqual([])
 })
 

@@ -24,6 +24,7 @@ export function useExplorerCommands(options: {
   language: () => string
   api: Pick<LocalChatApi['spaces'], 'revealFile' | 'copyFilePath' | 'cancelFileOperation'>
   refresh: () => Promise<void>
+  mutation: (input: SpaceFileMutation) => void
 }) {
   const operations = useFileOperations()
   const environment = computed(() => operations.environment(options.target().spaceId))
@@ -94,12 +95,15 @@ export function useExplorerCommands(options: {
       const result = await operations.execute(input)
       if (result && result.status !== 'applied')
         fail(result.status === 'needs-recovery' ? 'FILE_ENGINE_INTERRUPTED' : result.error ?? '')
-      if (!stopped)
-        await options.refresh()
+      if (result)
+        options.mutation(input)
       return result
     }
     catch (cause) {
-      fail(cause instanceof Error ? parseLocalChatPublicError(cause.message)?.code ?? cause.message : '')
+      const code = cause instanceof Error ? parseLocalChatPublicError(cause.message)?.code ?? cause.message : ''
+      if (code === 'FILE_ENGINE_INTERRUPTED' || code === 'FILE_RECOVERY_REQUIRED')
+        options.mutation(input)
+      fail(code)
     }
     finally { busy.value = null }
   }

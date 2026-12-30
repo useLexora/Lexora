@@ -242,9 +242,10 @@ export function useContextPanelTabs(options: {
     const tabs = resources.value.map((tab) => {
       if (tab.kind === 'browser')
         return browser(tab)
-      if (tab.kind === 'files' && tab.comparisons) {
-        const { comparisons: _, ...files } = tab
-        return files
+      if (tab.kind === 'files') {
+        const { comparisons: _, selection: _selection, treeTarget, ...files } = tab
+        // Once the view has reported its position, do not replay a prior reveal on restart.
+        return treeTarget && !tab.treeView ? { ...files, treeTarget } : files
       }
       if (tab.kind === 'terminal')
         return tab.sessionId ? { kind: tab.kind, id: tab.id, sessionId: tab.sessionId, scope: tab.scope, pinned: tab.pinned } : null

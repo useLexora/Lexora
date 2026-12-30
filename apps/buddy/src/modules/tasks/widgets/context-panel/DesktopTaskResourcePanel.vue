@@ -28,9 +28,9 @@ const browserApi: DesktopBrowserApi = {
 }
 const { controller, revision } = useWorkbench()
 const opening = useFileOpening()
-const views = useContextResourceViews(props.panel, props.context)
 const mainWindow = window
 const entries = computed(() => contentWindows.windows.value.filter(entry => entry.kind === 'context'))
+const views = useContextResourceViews(props.panel, props.context, () => [mainWindow, ...entries.value.map(entry => entry.window)])
 function canPresent(tab: TaskContextTab) {
   if (tab.kind === 'view') {
     void revision.value

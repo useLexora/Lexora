@@ -53,7 +53,7 @@ import type { LocalBuddyServiceSupervisorState } from '../../shared/runtime/serv
 import type { LocalSkillCatalog, SkillChangeNotice, SkillDetail, SkillDirectoryRequest, SkillFileTarget, SkillInstallPreview, SkillPreviewInput } from '../../shared/skills/skillApi'
 
 import type { LocalSpace, LocalSpaceCreateInput, LocalSpaceFile, LocalSpaceUpdateInput, SpaceChangeNotice } from '../../shared/spaces/spaceApi'
-import type { FileSearch, FileSearchResult, LocalSpaceDirectoryPage, LocalSpaceFilePreview, SpaceDirectoryRequest, SpaceFileTarget } from '../../shared/spaces/spaceFileApi'
+import type { FileSearch, FileSearchResult, LocalSpaceDirectoryPage, LocalSpaceFilePreview, SpaceDirectoryRequest, SpaceDirectoryValidation, SpaceFileTarget } from '../../shared/spaces/spaceFileApi'
 
 import type { LocalUsageAnalytics, LocalUsageTopTasks, LocalUsageTrend, UsagePeriod, UsageTopTasksRequest, UsageTrendRequest } from '../../shared/usage/usageAnalyticsApi'
 import type { LocalUsageSnapshot } from '../../shared/usage/usageApi'
@@ -113,6 +113,7 @@ export const LOCAL_CHAT_IPC_CHANNELS = {
   taskFilesReveal: 'lexora:buddy:task-files:reveal',
   spaceFilesSearch: 'lexora:buddy:space-files:search',
   spaceFilesList: 'lexora:buddy:space-files:list',
+  spaceFilesRevalidateDirectories: 'lexora:buddy:space-files:revalidate-directories',
   spaceFilesRead: 'lexora:buddy:space-files:read',
   spaceFilesReveal: 'lexora:buddy:space-files:reveal',
   spaceFilesCopyPath: 'lexora:buddy:space-files:copy-path',
@@ -475,6 +476,7 @@ export interface LocalChatApi {
     saveDocument: (input: import('../../shared/spaces/spaceFileApi').SpaceSaveDocument) => Promise<import('../../shared/spaces/spaceFileApi').SpaceSaveResult>
     searchDirectory: (input: FileSearch) => Promise<FileSearchResult>
     listDirectory: (input: SpaceDirectoryRequest) => Promise<LocalSpaceDirectoryPage>
+    revalidateDirectories: (input: SpaceDirectoryValidation) => Promise<{ changed: string[] }>
     readFile: (input: SpaceFileTarget) => Promise<LocalSpaceFilePreview>
     revealFile: (input: SpaceFileTarget) => Promise<void>
     copyFilePath: (input: SpaceFileTarget) => Promise<void>

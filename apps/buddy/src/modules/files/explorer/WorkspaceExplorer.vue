@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import type { LocalChatApi } from '@buddy-electron/shared/localChatApi'
-import type { SpaceFileOperation, SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
+import type { SpaceFileMutation, SpaceFileOperation, SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ExplorerNode } from '@/shared/ui/explorer/treeCollection'
 import { ArrowClockwise16Regular, Dismiss20Regular, DocumentAdd20Regular, FolderAdd20Regular, SubtractSquare20Regular } from '@vicons/fluent'
 import { NSpin } from 'naive-ui'
-import { onMounted, onScopeDispose, shallowRef, watch } from 'vue'
+import { onMounted, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowDropdown } from '@/platform/desktop/contentWindowOverlays'
 import { loadDesktopAppInfo } from '@/platform/desktop/desktopCapabilities'
@@ -22,25 +22,28 @@ const props = defineProps<{
   nodes: readonly ExplorerNode[]
   loadingKeys: ReadonlySet<string>
   rootName: string
-  rootReady: boolean
+  anchorReady: boolean
+  reveal?: { path: string, kind: ExplorerNode['kind'] }
   target: SpaceFileTarget
   language: BuddyLocale
-  api: Pick<LocalChatApi['spaces'], 'revealFile' | 'copyFilePath' | 'fileHistory' | 'acknowledgeFileOperation' | 'cancelFileOperation' | 'onFilesChanged'>
-  load: (node: ExplorerNode) => Promise<void>
+  api: Pick<LocalChatApi['spaces'], 'revealFile' | 'copyFilePath' | 'acknowledgeFileOperation' | 'cancelFileOperation'>
+  history: { failed: boolean, operations: SpaceFileOperation[] }
+  retryHistory: () => void
+  mutation: (input: SpaceFileMutation) => void
   refresh: () => Promise<void>
 }>()
-const emit = defineEmits<{ select: [key: string], openInTab: [path: string] }>()
+const emit = defineEmits<{ select: [key: string], openInTab: [path: string], revealed: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const expandedKeys = defineModel<string[]>('expandedKeys', { required: true })
+const anchor = defineModel<{ key: string, offset: number } | null>('anchor', { required: true })
 const menu = useContextMenu<{ node: ExplorerNode | null }>()
-const recoveryFailed = shallowRef(false)
-const recoveryOperations = shallowRef<SpaceFileOperation[]>([])
 const platform = shallowRef<string | null>(null)
 const commands = useExplorerCommands({
   target: () => props.target,
   language: () => props.language,
   api: props.api,
   refresh: () => props.refresh(),
+  mutation: props.mutation,
 })
 const { labels, busy, nameRequest, nameError, canReveal, canPaste, environment } = commands
 const error = shallowRef('')
@@ -71,32 +74,6 @@ const menuDropdown = menu.dropdown(({ node }) => {
     { key: 'refresh', label: text.refresh, show: !file },
   ]
 })
-async function refreshRecovery() {
-  const target = { ...props.target }
-  try {
-    const result = await props.api.fileHistory(target)
-    if (props.target.directoryId === target.directoryId && props.target.revision === target.revision) {
-      recoveryFailed.value = false
-      recoveryOperations.value = result.filter(operation => operation.status === 'needs-recovery')
-    }
-  }
-  catch {
-    if (props.target.directoryId === target.directoryId && props.target.revision === target.revision)
-      recoveryFailed.value = true
-  }
-}
-watch(() => props.rootReady, (ready) => {
-  if (ready)
-    void refreshRecovery()
-}, { immediate: true })
-let timer: ReturnType<typeof setTimeout> | undefined
-onScopeDispose(props.api.onFilesChanged((event) => {
-  if (event.directoryId !== props.target.directoryId || event.directoryRevision !== props.target.revision)
-    return
-  clearTimeout(timer)
-  timer = setTimeout(() => void refreshRecovery(), 250)
-}))
-onScopeDispose(() => clearTimeout(timer))
 function contextmenu(node: ExplorerNode | null, event: MouseEvent) {
   if (!busy.value && !node?.disabled)
     menu.open(event, { node })
@@ -112,8 +89,10 @@ function selectCommand(command: string) {
     void commands.command(command, node)
 }
 async function acknowledge(operation: SpaceFileOperation) {
+  const retry = props.retryHistory
+  error.value = ''
   await props.api.acknowledgeFileOperation({ ...props.target, operationId: operation.operationId }).catch(() => error.value = labels.value.recoveryFailure)
-  await refreshRecovery()
+  retry()
 }
 </script>
 
@@ -128,14 +107,17 @@ async function acknowledge(operation: SpaceFileOperation) {
       <DesktopFileAction :icon="ArrowClockwise16Regular" :label="labels.refresh" @click="refresh()" />
       <DesktopFileAction :icon="SubtractSquare20Regular" :label="labels.collapse" @click="expandedKeys = []" />
     </div>
-    <div v-if="error || (rootReady && recoveryFailed)" class="explorer-notice" role="alert">
+    <div v-if="error || history.failed" class="explorer-notice" role="alert">
       <span>{{ error || labels.failure }}</span>
+      <button v-if="history.failed" type="button" @click="retryHistory()">
+        {{ t('desktop.context.retry') }}
+      </button>
     </div>
     <div class="relative flex min-h-0 flex-1 flex-col">
       <DesktopFileLoading v-if="!nodes.length && loadingKeys.has('')" class="absolute inset-0" :loading="true" tree :label="t('desktop.loading.pane')" />
-      <ExplorerTree v-model:expanded-keys="expandedKeys" :loading-keys="loadingKeys" :aria-busy="loadingKeys.has('')" :nodes="nodes" :selected-key="target.path || null" :language="language" :load="load" @select="emit('select', $event)" @contextmenu="contextmenu" @command="commands.command" />
+      <ExplorerTree v-model:expanded-keys="expandedKeys" v-model:anchor="anchor" :anchor-ready="anchorReady" :reveal="reveal" :loading-keys="loadingKeys" :aria-busy="loadingKeys.has('')" :nodes="nodes" :selected-key="target.path || null" :language="language" @revealed="emit('revealed')" @select="emit('select', $event)" @contextmenu="contextmenu" @command="commands.command" />
     </div>
-    <ExplorerRecovery v-if="recoveryOperations.length" :operations="recoveryOperations" :language="language" :busy="!!busy" @acknowledge="acknowledge" />
+    <ExplorerRecovery v-if="history.operations.length" :operations="history.operations" :language="language" :busy="!!busy" @acknowledge="acknowledge" />
     <ContentWindowDropdown v-bind="menuDropdown" placement="bottom-start" @select="selectCommand" @clickoutside="menu.close" />
     <ExplorerNameDialog :request="nameRequest" :error="nameError" :busy="!!busy" :language="language" :platform="environment === 'wsl' || environment === 'ssh' ? 'linux' : platform" @finish="commands.finishName" @edit="commands.clearNameError" />
   </div>

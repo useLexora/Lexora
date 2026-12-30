@@ -51,6 +51,10 @@ const { width: contentWidth } = useElementSize(content)
 const split = shallowRef<boolean>()
 const sideBySide = computed(() => split.value ?? contentWidth.value >= 720)
 const expanded = computed(() => fileView.value?.treeVisible === true && (!compact.value || fileView.value.manualTree || !active.value || !!props.tab.treeTarget || fileView.value.sidebar !== 'files'))
+watch([expanded, root], ([visible, element], _, cleanup) => {
+  if (visible && element)
+    cleanup(props.filePreview.show())
+}, { flush: 'post' })
 const treeTarget = computed(() => ({ ...props.tab.target, path: props.tab.treeTarget?.path ?? comparison.value?.path ?? props.tab.target.path }))
 const paths = computed(() => documentPaths(props.tab))
 const documents = computed(() => [...paths.value, ...props.tab.comparisons?.items ?? []])
@@ -87,9 +91,9 @@ const entries = computed(() => [
   { id: 'search', label: t('desktop.files.search'), nativeIcon: null, disabled: false },
   ...props.runtime?.optionalUpdate ? [{ id: 'runtime', label: t('connectionRuntime.target'), nativeIcon: Box24Regular, disabled: false }] : [],
 ])
-watch([actions, entries], ([items, builtins]) => {
-  const view = fileView.value
-  if (view && !builtins.some(e => e.id === view.sidebar) && !items.some(e => e.id === view.sidebar))
+let launchingSidebar: string | undefined
+watch([actions, entries, fileView, sidebarView], ([items, builtins, view, sidebar]) => {
+  if (view && view.sidebar !== launchingSidebar && !builtins.some(e => e.id === view.sidebar) && (!items.some(e => e.id === view.sidebar) || !sidebar))
     view.sidebar = 'files'
 }, { immediate: true })
 watch([views, () => props.tab.comparisons], ([current, comparisons]) => {
@@ -154,12 +158,17 @@ async function show(id: string, names?: boolean) {
     search.value?.focus()
   }
   else if (id !== 'files' && id !== 'runtime') {
+    launchingSidebar = id
     try {
       if (await launch(id) && sidebarView.value)
         return
     }
     catch {
       message.error(t('desktop.context.controlFailed'))
+    }
+    finally {
+      if (launchingSidebar === id)
+        launchingSidebar = undefined
     }
     if (view.sidebar === id)
       view.sidebar = 'files'
@@ -233,8 +242,9 @@ function shortcut(event: KeyboardEvent) {
             </button>
           </div>
           <WorkspaceExplorer
-            v-model:expanded-keys="fileView.expandedKeys" :root-name="tab.rootName" :nodes="fileView.nodes" :loading-keys="fileView.loadingKeys" :root-ready="!fileView.treeFailed && !fileView.loadingKeys.has('')" :target="treeTarget"
-            :language="language" :load="filePreview.load" :refresh="filePreview.refresh" :api="files" @select="select" @open-in-tab="openInTab"
+            v-model:expanded-keys="fileView.expandedKeys" v-model:anchor="fileView.anchor" :anchor-ready="fileView.anchorReady" :reveal="fileView.pendingReveal"
+            :root-name="tab.rootName" :nodes="fileView.nodes" :loading-keys="fileView.loadingKeys" :target="treeTarget" :history="fileView.source.history"
+            :language="language" :refresh="filePreview.refresh" :mutation="filePreview.mutation" :retry-history="fileView.source.retryHistory" :api="files" @revealed="fileView.pendingReveal = undefined" @select="select" @open-in-tab="openInTab"
           />
         </template>
         <WorkspaceRuntimePrompt

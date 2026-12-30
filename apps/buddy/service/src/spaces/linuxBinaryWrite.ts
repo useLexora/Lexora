@@ -13,7 +13,7 @@ interface LinuxBinaryWrite {
   source: Uint8Array | LinuxUploadSource
   signal?: AbortSignal
   authorize: () => Promise<void>
-  changed: (operationId: string) => void
+  changed: (operationId: string, path: string) => void
 }
 
 const stagingRoot = 'linux-publication'
@@ -100,7 +100,7 @@ async function publish(options: LinuxBinaryWrite, stage: LinuxStagedFile, signal
       throw new Error(record.error ?? 'FILE_OPERATION_FAILED')
     if (record.status !== 'applied' || (mutation.action.kind === 'writeFile' && record.receipt?.etag !== stage.sha256))
       throw recovery(mutation)
-    options.changed(mutation.operationId)
+    options.changed(mutation.operationId, mutation.path)
   }
   const apply = async (mutation: NativeFileMutation) => {
     await check()

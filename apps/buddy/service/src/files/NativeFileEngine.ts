@@ -17,8 +17,8 @@ import { readNativeBoundedFile } from '../../../platform/filesystem/nativeBounde
 import { fileEngineReady } from '../../../platform/native/workspaceProtocol'
 import { Emitter } from '../../../shared/events/Emitter'
 import { directoryPageSchema } from '../../../shared/files/filePreview'
-import { fileSearchResultSchema } from '../../../shared/spaces/spaceFileApi'
-import { workspaceProgramResultSchema } from '../../../shared/spaces/workspaceProgram'
+import { fileSearchResultSchema, spaceDirectoryValidationSchema } from '../../../shared/spaces/spaceFileApi'
+import { workspaceProgramResultSchema, workspaceRelativePathSchema } from '../../../shared/spaces/workspaceProgram'
 
 export const nativeOperationSchema = z.object({
   operationId: z.string().uuid(),
@@ -49,8 +49,12 @@ const resourceFileSchema = z.union([
   z.object({ status: z.enum(['missing', 'unreadable', 'oversized']) }),
 ])
 const nativeRootSchema = z.object({ identity: z.string(), path: z.string() })
+const changeDetails = z.array(z.object({
+  root: z.string().min(1).max(512),
+  changes: z.array(z.object({ path: workspaceRelativePathSchema, kind: z.enum(['content', 'structure']) })).min(1).max(256),
+})).max(256).refine(details => new Set(details.map(detail => detail.root)).size === details.length)
 const notificationSchema = z.discriminatedUnion('event', [
-  z.object({ event: z.literal('changed'), roots: z.array(z.string()) }),
+  z.object({ event: z.literal('changed'), roots: z.array(z.string()), details: changeDetails.optional().catch(undefined) }),
   z.object({ event: z.literal('operation'), operation: nativeOperationSchema }),
   z.object({ event: z.literal('progress'), operationId: z.string(), bytes: z.number() }),
 ])
@@ -196,15 +200,19 @@ export class NativeFileEngine {
     return this.#send(connection, { type: 'revoke', key }, z.null())
   }
 
-  hasRegisteredRoot(key: string, path: string) {
+  hasRegisteredRoot(key: string, path: string, watch = true) {
     const root = this.#roots.get(key)
-    return !this.#stopping && !this.#connection.failed && root?.connection === this.#connection && root.path === path && root.watch
+    return !this.#stopping && !this.#connection.failed && !this.#revoked.has(key) && root?.connection === this.#connection && root.path === path && (!watch || root.watch)
   }
 
   get resourceSession() {
     if (this.#stopping || this.#connection.failed)
       throw new FileEngineError('FILE_ENGINE_INTERRUPTED')
-    return { id: this.#connection.session, native: this.#connection.extensions?.has('resourceFiles') === true }
+    return {
+      id: this.#connection.session,
+      native: this.#connection.extensions?.has('resourceFiles') === true,
+      directoryVersions: this.#connection.extensions?.has('directoryVersions') === true,
+    }
   }
 
   resourceIndex(root: string, directory: string) {
@@ -249,7 +257,32 @@ export class NativeFileEngine {
     return this.#request({ type: 'search', root, options: { session, query, names, caseSensitive, regexp, wholeWord, include, exclude, disregardIgnore, paths, replacement, preserveCase, excluded } }, fileSearchResultSchema, [root], 'search')
   }
 
-  list(root: string, path: string, cursor?: string) { return this.#request({ type: 'list', root, path, cursor }, directoryPageSchema, [root]) }
+  async list(root: string, path: string, cursor?: string, snapshots = true) {
+    const connection = await this.#requestConnection([root])
+    // Text tools may truncate a page and resume at a different filename.
+    const versioned = snapshots && connection.extensions?.has('directoryVersions') === true
+    // A legacy cursor is a single filename. Never send a snapshot cursor after a downgrade.
+    if (!versioned && cursor?.includes('/'))
+      throw new FileEngineError('CURSOR_EXPIRED')
+    const page = await this.#send(connection, { type: 'list', root, path, cursor, versioned: versioned || undefined }, directoryPageSchema)
+    this.#checkDirectoryConnection(connection, root)
+    if (!versioned)
+      delete page.version
+    return page
+  }
+
+  async checkDirectories(root: string, directories: readonly { path: string, version: string }[]): Promise<boolean[]> {
+    const input = spaceDirectoryValidationSchema.shape.directories.safeParse(directories)
+    if (!input.success)
+      throw new FileEngineError('FILE_INVALID_REQUEST')
+    const connection = await this.#requestConnection([root])
+    if (!connection.extensions?.has('directoryVersions'))
+      return input.data.map(() => false)
+    const unchanged = await this.#send(connection, { type: 'checkDirectories', root, directories: input.data }, z.array(z.boolean()).length(input.data.length))
+    this.#checkDirectoryConnection(connection, root)
+    return unchanged
+  }
+
   read(root: string, path: string) { return this.#request({ type: 'read', root, path }, nativeDocumentSchema, [root]) }
   mutate(request: NativeFileMutation) {
     const roots = [request.root]
@@ -473,12 +506,23 @@ export class NativeFileEngine {
     })))
   }
 
-  async #request<T>(command: object, schema: ZodType<T>, roots: string[] = [], extension?: FileEngineExtension): Promise<T> {
+  #checkDirectoryConnection(connection: FileEngineConnection, root: string) {
+    if (this.#stopping || connection.failed || connection !== this.#connection)
+      throw new FileEngineError('FILE_ENGINE_INTERRUPTED')
+    if (this.#revoked.has(root))
+      throw new FileEngineError('FILE_PERMISSION_REVOKED')
+  }
+
+  async #requestConnection(roots: string[], extension?: FileEngineExtension) {
     const connection = await this.#connect(extension)
     await this.#restoreRoots(connection, roots)
     if (this.#stopping)
       throw new FileEngineError('FILE_ENGINE_UNAVAILABLE')
-    return this.#send(connection, command, schema)
+    return connection
+  }
+
+  async #request<T>(command: object, schema: ZodType<T>, roots: string[] = [], extension?: FileEngineExtension): Promise<T> {
+    return this.#send(await this.#requestConnection(roots, extension), command, schema)
   }
 
   async #awaitResponse(connection: FileEngineConnection, response: Promise<unknown>, signal: AbortSignal) {
@@ -550,7 +594,17 @@ export class NativeFileEngine {
           throw new FileEngineError('FILE_PROTOCOL_FAILED')
         const notification = notificationSchema.safeParse(value)
         if (notification.success) {
-          this.#events.fire(notification.data)
+          const event = notification.data
+          if (event.event === 'changed' && event.details) {
+            const roots = new Set(event.roots)
+            if (!connection.extensions.has('directoryVersions') || event.details.some(({ root }) => {
+              const registered = this.#roots.get(root)
+              return !roots.has(root) || registered?.connection !== connection || !registered.watch || this.#revoked.has(root)
+            })) {
+              delete event.details
+            }
+          }
+          this.#events.fire(event)
           continue
         }
         const response = z.object({ id: z.number().int(), result: z.unknown().optional(), error: z.string().optional() }).parse(value)

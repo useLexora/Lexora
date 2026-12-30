@@ -18,6 +18,7 @@ export function createSpacesApi(): Pick<LocalChatApi, 'spaces'> {
       saveDocument: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.spaceDocumentSave, { ...input }),
       searchDirectory: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.spaceFilesSearch, { ...input }),
       listDirectory: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.spaceFilesList, { ...input }),
+      revalidateDirectories: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.spaceFilesRevalidateDirectories, { ...input, directories: input.directories.map(entry => ({ ...entry })) }),
       readFile: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.spaceFilesRead, { ...input }),
       revealFile: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.spaceFilesReveal, { ...input }),
       copyFilePath: input => ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.spaceFilesCopyPath, { ...input }),

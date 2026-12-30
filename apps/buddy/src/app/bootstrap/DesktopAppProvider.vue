@@ -183,7 +183,11 @@ const lifecycle = useDesktopLifecycle({
     void extensions.refresh()
     await workbench.initialize()
   },
-  flushSurface: workbench.flush,
+  flushSurface: async () => {
+    resources.flushTreeViews()
+    await nextTick()
+    return workbench.flush()
+  },
   prepareQuit: extensionViews.prepareAllClose,
   refreshSurface: workbench.pool.refresh.bind(workbench.pool),
 })

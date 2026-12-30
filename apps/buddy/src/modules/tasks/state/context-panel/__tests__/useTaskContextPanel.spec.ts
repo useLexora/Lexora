@@ -5,6 +5,7 @@ import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 
 import { describe, expect, it } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
+import { createFileTreeView } from '@/modules/tasks/model/context-panel/fileTreeView'
 import { readContextTab } from '@/modules/tasks/model/context-panel/readContextTab'
 import { createTaskPanel } from './contextPanelFixture'
 
@@ -79,6 +80,66 @@ describe('useTaskContextPanel', () => {
     expect(panel.selectComparison(second, { ...extra, label: 'Updated' })).toBe(true)
     panel.removeComparisons(second, [extra])
     expect(panel.selectComparison(second, overflow)).toBe(true)
+  })
+
+  it('restores legacy file tabs and bounds only the recoverable tree intent of invalid snapshots', () => {
+    const space = fileSpace()
+    const panel = createTaskPanel({ spaces: shallowRef([space]) })
+    const target = { spaceId: space.id, directoryId: 'directory', revision: 1, path: 'src/file.ts' }
+    const legacy = { kind: 'files', id: 'old', scope: 'draft:draft-new', target, rootName: 'workspace' }
+    const paths = ['src', 'src', '/absolute', 'D:/data', 'C:relative', '\\\\network\\share', 'one/../two', 'bad//path', '\0', '~/user', './x', 'file:///secret', 'src/lib', 4]
+    panel.restoreSnapshot({ tabs: [
+      legacy,
+      { ...legacy, id: 'damaged', treeView: 'invalid' },
+      { ...legacy, id: 'bad', treeTarget: { path: '../escape', kind: 'directory' }, treeView: { treeWidth: -10, treeVisible: 1, sidebar: 'runtime', expandedKeys: paths, anchor: { key: '/outside', offset: 0 }, search: { query: 'private' } } },
+      { ...legacy, id: 'over', treeView: { treeWidth: 90000, expandedKeys: Array.from({ length: 500 }, (_, i) => `dir-${i}`), sidebar: 'bad/input', anchor: { key: 'src', offset: 24 } } },
+      { ...legacy, id: 'huge', treeView: { expandedKeys: ['a'.repeat(4096), 'b'.repeat(4096), 'c'.repeat(4096)] } },
+      { ...legacy, id: 'absolute', target: { ...target, path: '/etc' } },
+    ] })
+    const tabs = panel.allTabs.value.filter(tab => tab.kind === 'files')
+    expect(tabs.map(tab => tab.id)).toEqual(['old', 'damaged', 'bad', 'over', 'huge'])
+    for (const tab of tabs.slice(0, 2)) {
+      expect(tab.target.path).toBe('src/file.ts')
+      expect(createFileTreeView(tab)).toEqual({ treeVisible: true, treeWidth: 234, expandedKeys: [], sidebar: 'files', anchor: null })
+    }
+    expect(tabs[2]!.treeTarget).toBeUndefined()
+    expect(tabs[2]!.treeView).toEqual({ treeVisible: true, treeWidth: 120, expandedKeys: ['src', 'src/lib'], sidebar: 'files', anchor: null })
+    expect(tabs[3]!.treeView).toMatchObject({ treeWidth: 1200, sidebar: 'files', anchor: null })
+    expect(tabs[3]!.treeView?.expandedKeys).toHaveLength(32)
+    expect(tabs[4]!.treeView?.expandedKeys).toHaveLength(2)
+    expect(JSON.stringify(panel.snapshot())).not.toContain('private')
+  })
+
+  it('revalidates the binding on restore and ignores stale writes, changed identities and revoked roots', async () => {
+    const ssh = { alias: 'fixture-host', identity: 'a'.repeat(64), uid: 1000, user: 'dev', home: '/home/dev' }
+    const space = { ...fileSpace(), ssh }
+    const spaces = shallowRef<readonly LocalSpace[]>([space])
+    const panel = createTaskPanel({ spaces })
+    panel.openFiles(space.id)
+    const original = panel.activeTab.value!
+    if (original.kind !== 'files')
+      throw new Error('Expected files tab')
+    const state = { ...createFileTreeView(original), expandedKeys: ['src'], sidebar: 'example.git' }
+    panel.updateTreeView(original, state)
+    const snapshot = JSON.parse(JSON.stringify(panel.snapshot()))
+    expect(JSON.stringify(snapshot)).not.toContain(ssh.alias)
+    expect(JSON.stringify(snapshot)).not.toContain(ssh.identity)
+    spaces.value = [{ ...space, ssh: { ...ssh, identity: 'b'.repeat(64) } }]
+    await nextTick()
+    expect(panel.allTabs.value).toEqual([])
+    const directory = space.primaryDirectory!
+    for (const changed of [{ ...space, revokedAt: space.updatedAt }, { ...space, primaryDirectory: { ...directory, revision: 2 } }, { ...space, primaryDirectory: { ...directory, revokedAt: space.updatedAt } }]) {
+      const restarted = createTaskPanel({ spaces: shallowRef([changed]) })
+      restarted.restoreSnapshot(snapshot)
+      expect(restarted.allTabs.value).toEqual([])
+    }
+    const restarted = createTaskPanel({ spaces: shallowRef([space]) })
+    restarted.restoreSnapshot(snapshot)
+    restarted.updateTreeView({ ...original, target: { ...original.target, revision: 2 } }, { ...state, treeWidth: 850 })
+    expect(restarted.activeTab.value).toMatchObject({ treeView: state })
+    restarted.closeTab(original.id)
+    restarted.updateTreeView(original, state)
+    expect(restarted.allTabs.value).toEqual([])
   })
 
   it('refuses stale directory revisions instead of opening another binding', () => {

@@ -4,8 +4,10 @@ import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
 import type { WorkspaceComparison } from '@buddy-shared/extensions/extensionWorkspace'
 import type { LocalRunOutput } from '@buddy-shared/runs/runApi'
+import type { DeepReadonly } from '@buddy-shared/runtime/apiValidation'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { BrowserRestore } from './browserTabRestore'
+import type { FileTreeView } from './fileTreeView'
 import type { WorkbenchContextScope, WorkbenchLauncherIcon } from '@/workbench/common/workbench'
 import { browserAgentTabId } from '@buddy-shared/browser/session'
 
@@ -72,6 +74,7 @@ export interface TaskFilesContextTab extends ContextTabSource {
   comparisons?: { items: readonly FileComparison[], active?: FileComparison }
   selection?: { line: number, column: number, length?: number }
   treeTarget?: { path: string, kind: 'file' | 'directory' }
+  treeView?: DeepReadonly<FileTreeView>
   rootName: string
 }
 

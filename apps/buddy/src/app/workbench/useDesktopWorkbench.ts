@@ -52,6 +52,7 @@ import { useWorkbenchDialogs } from './useWorkbenchDialogs'
 import { WorkbenchDiagnostics } from './WorkbenchDiagnostics'
 import { WorkbenchResourceLifetime } from './WorkbenchResourceLifetime'
 import { WorkingCopyAutoSave } from './WorkingCopyAutoSave'
+import { watchWorkingCopyFileChanges } from './workingCopyFileChanges'
 
 export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: string, signal?: AbortSignal) => Promise<ClosePreparation | false>, fileOpening?: ReturnType<typeof useProvideFileOpening>, buddyCatalog?: Readonly<Ref<BuddyCatalog | null>>, api: LexoraDesktopApi, events: ApplicationEvents, stores: DesktopStores, taskIndex: TaskIndexController, router: Router, resources: () => TaskResourcePanel, onError: (error: unknown) => void }) {
   const { api, stores, router } = options
@@ -202,32 +203,27 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
       }
     },
   })
-  const staleFiles = new Set<string>()
-  onScopeDispose(copies.onDidRelease(({ copy }) => staleFiles.delete(copy.key)).dispose)
-  const fileRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  const stopFileChanges = api.localChat.spaces.onFilesChanged((event) => {
-    if (event.kind !== 'changed')
-      return
-    const key = `${event.directoryId}:${event.directoryRevision}`
-    clearTimeout(fileRefreshTimers.get(key))
-    fileRefreshTimers.set(key, setTimeout(() => {
-      fileRefreshTimers.delete(key)
-      const visible = new Set<string>()
+  const fileChanges = watchWorkingCopyFileChanges({
+    spaces: api.localChat.spaces,
+    copies,
+    ready: computed(() => stores.runtimeSupervisor.runtimeState.value.status === 'ready'),
+    canReconcile(resource) {
+      const target = spaceFileTargetSchema.strip().safeParse(resource.data)
+      return target.success && options.resources().runtimeGate.canLoadFiles({ target: target.data })
+    },
+    onError: options.onError,
+    visibleFileIds() {
+      const visible = new Set(Object.values(controller.layout.views).filter(view => view.resource.scheme === 'file' && !view.state.contextTabId).map(view => view.resource.id))
       const resources = options.resources()
       for (const tab of resources.allTabs.value) {
-        if (tab.kind === 'files' && !tab.comparisons?.active && tab.target.directoryId === event.directoryId && resources.groupActiveTab(resources.groupOf(tab.id))?.id === tab.id)
-          visible.add(tab.target.path)
-      }
-      const standalone = new Set(Object.values(controller.layout.views).filter(view => view.resource.scheme === 'file' && !view.state.contextTabId).map(view => resourceKey(view.resource)))
-      for (const copy of copies.copies.values()) {
-        if (copy.resource.data.directoryId !== event.directoryId || copy.resource.data.revision !== event.directoryRevision)
+        if (tab.kind !== 'files' || tab.comparisons?.active)
           continue
-        if (copy.dirty || visible.has(String(copy.resource.data.path)) || standalone.has(copy.key))
-          void copies.refresh(copy.resource).catch(options.onError)
-        else
-          staleFiles.add(copy.key)
+        const group = resources.groupOf(tab.id)
+        if ((group !== 'main' || resources.isOpen.value) && resources.groupActiveTab(group)?.id === tab.id)
+          visible.add(fileResourceId(tab.target))
       }
-    }, 200))
+      return visible
+    },
   })
   const navigation = useTaskNavigation({ api, controller, pool, router, center, focusWindow: id => taskWindows.focus(id), chooseReplacement: dialogs.promptUnsentDraftAction, confirmDiscard: dialogs.promptUnsentDraftCloseAction, onError: options.onError })
   provide(workbenchWindowTargetKey, id => taskWindows.entry(id))
@@ -442,8 +438,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     }
     const previous = existingView()
     if (previous) {
-      if (staleFiles.delete(resourceKey(previous.resource)))
-        void copies.refresh(previous.resource).catch(options.onError)
+      fileChanges.activate(previous.resource)
       if (!tabId)
         controller.focus(previous.id)
       return previous.id
@@ -458,6 +453,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     const release = resourceLifetime.acquire(resource)
     try {
       if (resource.scheme === 'file') {
+        fileChanges.activate(resource)
         const copy = await copies.open(resource)
         if (!copy.etag && copy.error) {
           copies.release(resource)
@@ -650,8 +646,7 @@ export function useDesktopWorkbench(options: { beforeExtensionClose?: (viewId: s
     taskWindows.dispose()
     autoSave.dispose()
     controller.stop()
-    stopFileChanges()
-    for (const timer of fileRefreshTimers.values()) clearTimeout(timer)
+    fileChanges.dispose()
     disposal ??= (async () => {
       await fileOperations.dispose()
       const failures: unknown[] = []

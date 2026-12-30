@@ -1,14 +1,14 @@
 import type { LinuxUploadSource } from '../../../platform/linuxWorkspace/fileUpload'
 import type { LinuxFileReadVersion } from '../../../platform/linuxWorkspace/workspaceRuntime'
-import type { SpaceExecutionContext } from '../../../shared/conversation/space'
 import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
-import type { FileSearch, FileSearchResult, LocalSpaceDirectoryPage, LocalSpaceFilePreview, SpaceDirectoryRequest, SpaceFileMutation, SpaceFileOperation, SpaceFilesChange, SpaceFileTarget, SpaceSaveDocument, SpaceSaveResult, SpaceTextDocument, WorkspaceProgramRequest } from '../../../shared/spaces/spaceFileApi'
+import type { FileSearch, FileSearchResult, LocalSpaceDirectoryPage, LocalSpaceFilePreview, SpaceDirectoryRequest, SpaceDirectoryValidation, SpaceFileMutation, SpaceFileOperation, SpaceFilesChange, SpaceFileTarget, SpaceSaveDocument, SpaceSaveResult, SpaceTextDocument, WorkspaceProgramRequest } from '../../../shared/spaces/spaceFileApi'
 import type { FileAction, NativeFileEngine, NativeFileOperation } from '../files/NativeFileEngine'
 import type { SpaceRepository } from '../storage/spaceRepository'
 import type { ProjectResources } from './LinuxProjectResources'
 import type { LinuxFileSearch, LinuxWorkspaceRuntime } from './LinuxWorkspaceRuntime'
+import type { DirectoryAccess, FileRoute, RegistrationRequest, RoutedTarget } from './SpaceDirectorySession'
+import type { ChangeScope, EntryChange } from './spaceFileChanges'
 import { Buffer } from 'node:buffer'
-import { addAbortListener } from 'node:events'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, posix, relative, resolve, sep } from 'node:path'
 import { BoundedFileReadError } from '../../../platform/filesystem/boundedFile'
@@ -23,7 +23,8 @@ import { inferFileMimeType, isImageMimeType, mediaKindForMimeType } from '../../
 import { FILE_IMAGE_PREVIEW_MAX_BYTES } from '../../../shared/files/filePreview'
 import { FileReadError } from '../../../shared/files/fileReadError'
 import { spaceFileMediaUrl } from '../../../shared/files/mediaPreview'
-import { linuxWorkspaceKey, linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
+import { linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
+import { workspaceRelativePathSchema } from '../../../shared/spaces/workspaceProgram'
 import { decodeText } from '../changes/changeFileContent'
 import { GrantedPathError, resolveGrantedPath } from '../directories/resolveGrantedPath'
 import { readFilePreview } from '../files/readFilePreview'
@@ -34,13 +35,14 @@ import { createLinuxBinaryFile, validateLinuxBinaryWrite } from './linuxBinaryWr
 import { isLinuxFileMissing, mutateLinuxText } from './linuxFileMutation'
 import { LinuxProjectResources } from './LinuxProjectResources'
 import { requireActiveSpace } from './requireActiveSpace'
+import { directoryKey, SpaceDirectorySession, waitForFileAccess } from './SpaceDirectorySession'
 import { matchesSpaceExecutionContext } from './spaceExecutionContext'
+import { changeScope, publicEntry } from './spaceFileChanges'
 import { executeWorkspaceProgram } from './workspaceProgram'
 
 export type SpaceFileChange = SpaceFilesChange
 type LinuxFileRuntime = Pick<LinuxWorkspaceRuntime, 'authorize' | 'prepare' | 'files' | 'searchFiles' | 'dispose'>
-interface FileRoute { root: string, workspace?: LinuxWorkspace, binding?: SpaceExecutionContext }
-interface ResolvedFile extends FileRoute { path: string }
+interface ResolvedFile extends FileRoute { path: string, access?: DirectoryAccess }
 export type LinuxFileTarget = SpaceFileTarget & { expected: Required<FileRoute> }
 export interface LinuxFileSource extends Pick<LinuxFileReadVersion, 'identity' | 'size'> {
   path: string
@@ -52,16 +54,15 @@ export class SpaceFileService {
   readonly #engine: NativeFileEngine
   readonly #changes = new Emitter<SpaceFileChange>(() => console.error('SPACE_FILE_OBSERVER_FAILED'))
   readonly onDidChange = this.#changes.event
-  readonly #roots = new Map<string, SpaceFileTarget & { expected: FileRoute }>()
+  readonly #sessions = new Map<string, SpaceDirectorySession>()
+  readonly #detached = new WeakSet<NativeFileEngine>()
   readonly #operations = new Map<string, { input: SpaceFileTarget, target: FileRoute, engine: NativeFileEngine }>()
   readonly #pending = new Set<Promise<unknown>>()
   readonly #programs = new Map<AbortController, string>()
   readonly #programSlots = new BoundedSemaphore(4, 16)
   readonly #subscriptions = new Map<NativeFileEngine, { dispose: () => void }>()
-  readonly #rootEngines = new Map<string, NativeFileEngine>()
   readonly #resourceSlots = new BoundedSemaphore(4, 32)
   readonly #resourceFiles = new Map<string, { binding: string, files: LinuxProjectResources }>()
-  readonly #checking = new Map<string, Promise<NativeFileEngine>>()
   readonly #linuxRuntime?: LinuxFileRuntime
   #revision = 0
   #disposed = false
@@ -70,25 +71,54 @@ export class SpaceFileService {
     this.#linuxRuntime = linuxRuntime
     this.#spaces = spaces
     this.#engine = engine
-    this.subscribe(engine)
   }
 
   private subscribe(engine: NativeFileEngine) {
     if (this.#subscriptions.has(engine))
       return
-    const subscription = engine.onDidChange((event) => {
-      if (event.event === 'changed') {
-        for (const key of event.roots) {
-          const input = this.#roots.get(key)
-          if (!input || this.#rootEngines.get(key) !== engine)
-            continue
-          try {
-            this.route(input)
-            this.#resourceFiles.delete(key)
-            this.publish(input, '', 'changed')
-          }
-          catch { void engine.revoke(key).catch(() => {}) }
+    const subscription = engine.onDidChange(async (event) => {
+      if (event.event !== 'changed')
+        return
+      const generation = observedGeneration(engine)
+      if (!generation)
+        return
+      const details = new Map(event.details?.map(({ root, changes }) => [root, changes]))
+      const sessions = new Set<SpaceDirectorySession>()
+      for (const key of event.roots) {
+        const session = this.#sessions.get(key)
+        if (session?.engine === engine && session.watching) {
+          session.invalidate()
+          sessions.add(session)
         }
+      }
+      let authorized: LinuxWorkspace | undefined
+      for (const session of sessions) {
+        const { key, target } = session
+        const { workspace } = target.expected
+        if (workspace && !sameLinuxWorkspace(workspace, authorized)) {
+          try {
+            await this.linuxRuntime().authorize(workspace)
+            authorized = workspace
+          }
+          catch {
+            continue
+          }
+        }
+        if (!workspace && session.requestedRoot !== target.expected.root && await realpath(session.requestedRoot).catch(() => null) !== target.expected.root)
+          continue
+        if (this.#disposed || this.#sessions.get(key) !== session || observedGeneration(engine) !== generation)
+          continue
+        try {
+          session.check(target, this.route(target))
+        }
+        catch (error) {
+          if (error instanceof BuddyServiceError)
+            this.release(session, true, error)
+          continue
+        }
+        const scope = changeScope(target.expected, session.registered?.generation === generation ? details.get(key) : undefined)
+        if (scope)
+          this.publish(target, '', 'changed', scope)
       }
     })
     this.#subscriptions.set(engine, subscription)
@@ -105,11 +135,10 @@ export class SpaceFileService {
     if (!target.workspace)
       return this.#engine
     const pending = this.linuxRuntime().files(target.workspace)
-    const engine = await (signal ? waitForLinuxEngine(pending, signal) : pending)
-    if (engine === this.#engine)
+    const engine = await (signal ? waitForFileAccess(pending, signal) : pending)
+    if (engine === this.#engine || this.#detached.has(engine) || this.#disposed)
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     this.route(input, target)
-    this.subscribe(engine)
     return engine
   }
 
@@ -128,8 +157,8 @@ export class SpaceFileService {
   }
 
   async checkRegisteredWorkspace(workspace: LinuxWorkspace, path: string) {
-    for (const input of this.#roots.values()) {
-      if (input.expected.root !== path || !sameLinuxWorkspace(input.expected.workspace, workspace))
+    for (const { target: input, registered } of this.#sessions.values()) {
+      if (!registered || input.expected.root !== path || !sameLinuxWorkspace(input.expected.workspace, workspace))
         continue
       const space = this.#spaces.findById(input.spaceId)
       if (space?.primaryDirectory?.id !== input.directoryId || space.revokedAt || space.primaryDirectory.revision !== input.revision)
@@ -145,34 +174,14 @@ export class SpaceFileService {
     const { workspace, root, directory } = this.route(input)
     if (!workspace || input.path || directory.root !== root || !posix.isAbsolute(root) || isPrivateLinuxPath(workspace, root))
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-    const key = JSON.stringify([input.directoryId, input.revision])
-    const check = JSON.stringify([key, input.spaceId, root, linuxWorkspaceKey(workspace), input.expected.binding])
-    let pending = this.#checking.get(check)
-    if (!pending) {
-      pending = this.track(async () => {
-        const engine = await this.engine(input, { root, workspace })
-        const registered = await engine.register(key, root).catch((error: unknown) => {
-          if (error instanceof Error && ['FILE_PERMISSION_REVOKED', 'FILE_IO_FAILED', 'FILE_NOT_FOUND'].includes(error.message))
-            throw new Error('WSL_WORKSPACE_DIRECTORY_UNAVAILABLE', { cause: error })
-          throw error
-        })
-        if (registered.path !== root) {
-          await engine.revoke(key)
-          throw new Error('WSL_WORKSPACE_DIRECTORY_UNAVAILABLE')
-        }
-        await this.linuxRuntime().authorize(workspace)
-        this.route(input)
-        if (this.#disposed || !this.#subscriptions.has(engine))
-          throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-        this.#roots.set(key, { ...input, expected: { root, workspace } })
-        this.#rootEngines.set(key, engine)
-        return engine
-      }).finally(() => this.#checking.delete(check))
-      this.#checking.set(check, pending)
-    }
-    const engine = await pending
-    this.route(input)
-    return { key, engine, workspace, root }
+    const session = this.session(input)
+    const access = await this.acquire(session, input, { watch: false, upload: false }, true).catch((error: unknown) => {
+      if (error instanceof Error && ['FILE_PERMISSION_REVOKED', 'FILE_IO_FAILED', 'FILE_NOT_FOUND'].includes(error.message))
+        throw new Error('WSL_WORKSPACE_DIRECTORY_UNAVAILABLE', { cause: error })
+      throw error
+    })
+    await this.authorize(input, { root, workspace, access })
+    return { key: session.key, engine: access.engine, workspace, root, access }
   }
 
   async linuxProjectResources(input: LinuxFileTarget): Promise<ProjectResources> {
@@ -183,7 +192,9 @@ export class SpaceFileService {
       return primary.resourcesTrustedAt
     }
     const trust = trusted()
-    const { key, engine, workspace, root } = await this.checkLinuxDirectory(input)
+    const { key, engine, workspace, root, access } = await this.checkLinuxDirectory(input)
+    if (trusted() !== trust)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const binding = JSON.stringify([input.expected.binding, trust])
     const cached = this.#resourceFiles.get(key)
     if (cached?.binding === binding && cached.files.current)
@@ -195,10 +206,15 @@ export class SpaceFileService {
       root,
       slots: this.#resourceSlots,
       prepare: () => this.linuxRuntime().prepare(workspace),
+      recheckRoot: async () => {
+        // Only a registration started after the legacy probe can validate its result.
+        await access.session.waitForPendingRegistration()
+        this.route(input, { root, workspace, access })
+        await this.acquire(access.session, input, { watch: false, upload: false }, true)
+      },
       validate: async () => {
-        await this.linuxRuntime().authorize(workspace)
-        this.route(input)
-        if (this.#disposed || this.#rootEngines.get(key) !== engine || trusted() !== trust)
+        await this.authorize(input, { root, workspace, access })
+        if (trusted() !== trust)
           throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
       },
     })
@@ -239,28 +255,28 @@ export class SpaceFileService {
           active.throwIfAborted()
           requirePublicRoot(expected)
           if (workspace) {
-            const existing = this.registeredProgramRoot(target, expected)
-            if (existing) {
-              await this.linuxRuntime().authorize(workspace)
+            if (expected.root !== expected.directory.root)
+              throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+            const session = this.session({ ...target, expected })
+            const registered = session.current(true)
+            if (registered) {
+              const access = { session, ...registered }
+              await this.authorize(target, { ...expected, access })
               active.throwIfAborted()
-              this.route(target, expected)
-              return existing
+              return { root: session.key, engine: registered.engine, access }
             }
           }
-          const registered = await this.root({ ...target, expected }, 'existing', active)
+          const registered = await this.root({ ...target, expected }, 'program', active)
           active.throwIfAborted()
           return registered
         }
-        const { root, engine } = await register()
+        const { root, engine, access } = await register()
         const authorize = async () => {
           if (!workspace)
             return register()
           active.throwIfAborted()
-          await this.linuxRuntime().authorize(workspace)
+          await this.authorize(target, { ...expected, access })
           active.throwIfAborted()
-          const current = this.route(target, expected)
-          if (current.directory.root !== expected.root || this.#rootEngines.get(root) !== engine)
-            throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
         }
         const result = await executeWorkspaceProgram(input, {
           root,
@@ -284,33 +300,35 @@ export class SpaceFileService {
   }
 
   async search(input: FileSearch): Promise<FileSearchResult> {
-    const { root, engine, target } = await this.root(input)
+    const { root, engine, target } = await this.root(input, 'inspect')
     const { workspace } = target
     const result = await engine.search(root, input, workspace ? privateRoots(workspace) : resolveSensitivePathRoots())
-    if (workspace)
-      await this.linuxRuntime().authorize(workspace)
-    this.route(input, target)
-    const sensitive = workspace ? undefined : createSensitivePathMatcher()
-    return {
-      ...result,
-      hits: result.hits.filter(({ path }) => !path.includes('\\') && !path.startsWith('/') && !path.split('/').includes('..')
-        && !(workspace ? isPrivateLinuxPath(workspace, posix.join(target.root, path)) : sensitive?.matches(resolve(target.root, path)))),
-    }
+    await this.authorize(input, target)
+    const visible = publicEntry(target)
+    return { ...result, hits: result.hits.filter(({ path }) => workspaceRelativePathSchema.safeParse(path).success && visible(path)) }
   }
 
-  async list(input: SpaceDirectoryRequest): Promise<LocalSpaceDirectoryPage> {
-    const { root, engine, target } = await this.root(input)
-    const result = await engine.list(root, input.path, input.cursor)
-    const { workspace } = target
-    if (workspace)
-      await this.linuxRuntime().authorize(workspace)
-    this.route(input, target)
-    if (workspace) {
-      const entries = result.entries.filter(entry => !isPrivateLinuxPath(workspace, posix.join(target.root, entry.path)))
-      return { entries, nextCursor: result.nextCursor && entries.length ? entries.at(-1)!.name : result.nextCursor }
-    }
-    const sensitive = createSensitivePathMatcher()
-    return { ...result, entries: result.entries.filter(entry => !sensitive.matches(resolve(target.root, entry.path))) }
+  async list(input: SpaceDirectoryRequest & RoutedTarget): Promise<LocalSpaceDirectoryPage> {
+    const { target, access } = await this.root(input, 'list')
+    // Agent ls can trim a page to its output budget and continue from the last visible name.
+    const result = await access.session.list(access, input.path, input.cursor, !input.expected?.binding)
+    await this.authorize(input, target)
+    const visible = publicEntry(target)
+    const entries = result.entries.filter(entry => visible(entry.path))
+    // Only old helpers use a file name as the cursor. A snapshot cursor is opaque.
+    const nextCursor = !result.version && result.nextCursor && entries.length ? entries.at(-1)!.name : result.nextCursor
+    return { ...result, entries, nextCursor }
+  }
+
+  async revalidateDirectories({ directories, ...binding }: SpaceDirectoryValidation) {
+    const input = { ...binding, path: '' }
+    const visible = publicEntry(this.route(input))
+    if (directories.some(({ path }) => (path !== '' && !workspaceRelativePathSchema.safeParse(path).success) || !visible(path)))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    const { root, engine, target } = await this.root(input, 'list')
+    const matches = await engine.checkDirectories(root, directories)
+    await this.authorize(input, target)
+    return { changed: directories.filter((_, index) => matches[index] !== true).map(({ path }) => path) }
   }
 
   async inspectLinuxResource(input: SpaceFileTarget) {
@@ -411,7 +429,7 @@ export class SpaceFileService {
       validateLinuxBinaryWrite(input.path, source)
       if (!input.expected?.workspace || !input.expected.binding || !this.route(input).workspace)
         throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-      const { root, engine, target } = await this.root(input, 'linux-upload', signal)
+      const { root, engine, target, access } = await this.root(input, 'linux-upload', signal)
       const { workspace } = target
       if (!workspace)
         throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
@@ -423,10 +441,11 @@ export class SpaceFileService {
         source,
         signal,
         authorize: async () => {
+          // A lost upload reply can still be reconciled by operation ID on the next generation.
           await this.linuxRuntime().authorize(workspace)
-          this.route(input, target)
+          this.assertSession(access.session, input)
         },
-        changed: operationId => this.publish(input, operationId, 'changed'),
+        changed: (operationId, path) => this.changed(input, target, operationId, [{ path, kind: 'structure' }]),
       })
     })
   }
@@ -446,7 +465,7 @@ export class SpaceFileService {
         signal,
         authorize: () => this.linuxRuntime().authorize(workspace),
         assertCurrent: () => this.route(input, target),
-        changed: operationId => this.publish(input, operationId, 'changed'),
+        changed: (operationId, path, kind) => this.changed(input, target, operationId, [{ path, kind }]),
         directoryExists: async (path) => {
           const metadata = await this.linuxStat(input, { ...target, path: posix.join(target.root, path) }).catch((error: unknown) => {
             if (isLinuxFileMissing(error))
@@ -500,9 +519,9 @@ export class SpaceFileService {
   }
 
   async readDocument(input: SpaceFileTarget): Promise<SpaceTextDocument> {
-    const { root, engine, target } = await this.root(input, 'existing').catch(rethrowMissingFile)
+    const { root, engine, target } = await this.root(input, 'read').catch(rethrowMissingFile)
     const result = await engine.read(root, input.path)
-    this.route(input, target)
+    await this.authorize(input, target)
     if (Buffer.byteLength(result.text) > 1024 * 1024)
       throw new BuddyServiceError('VALIDATION_FAILED')
     return { text: result.text, etag: result.etag }
@@ -553,7 +572,7 @@ export class SpaceFileService {
           requirePublicTree(await this.resolve(renamed, 'create'))
         }
         let action: FileAction
-        let destination: { input: SpaceFileTarget, target: FileRoute } | undefined
+        let destination: { input: SpaceFileTarget, target: ResolvedFile } | undefined
         if (input.action.kind === 'copy' || input.action.kind === 'move') {
           const other = input.action.destination
           if (!sameLinuxWorkspace(target.workspace, this.route(other).workspace))
@@ -573,10 +592,26 @@ export class SpaceFileService {
         }
         this.route(input, target)
         const record = await engine.mutate({ root, path: input.path, operationId: input.operationId, action })
-        this.route(input, target)
+        await this.authorize(input, target)
         if (destination)
           this.route(destination.input, destination.target)
-        this.publish(input, input.operationId, 'changed')
+        const changes: EntryChange[] = []
+        if (action.kind !== 'copy')
+          changes.push({ path: input.path, kind: 'structure' })
+        if (action.kind === 'rename')
+          changes.push({ path: action.destination, kind: 'structure' })
+        if (destination) {
+          const entry = { path: destination.input.path, kind: 'structure' } as const
+          if (directoryKey(destination.input) === root) {
+            changes.push(entry)
+          }
+          else {
+            this.changed(destination.input, destination.target, input.operationId, [entry])
+            if (action.kind === 'copy')
+              changes.push({ path: input.path, kind: 'content' })
+          }
+        }
+        this.changed(input, target, input.operationId, changes)
         return this.present(input, record)
       }
       finally { this.#operations.delete(input.operationId) }
@@ -584,16 +619,16 @@ export class SpaceFileService {
   }
 
   async history(input: SpaceFileTarget): Promise<SpaceFileOperation[]> {
-    const { root, engine, target } = await this.root(input)
+    const { root, engine, target } = await this.root(input, 'inspect')
     const records = await engine.history(root)
-    this.route(input, target)
+    await this.authorize(input, target)
     return records.map(record => this.present(input, record))
   }
 
   async query(input: SpaceFileTarget & { operationId: string }): Promise<SpaceFileOperation | null> {
-    const { engine, target } = await this.root(input)
+    const { engine, target } = await this.root(input, 'inspect')
     const record = await engine.query(input.operationId)
-    this.route(input, target)
+    await this.authorize(input, target)
     return record ? this.present(input, record) : null
   }
 
@@ -616,30 +651,41 @@ export class SpaceFileService {
     return null
   }
 
+  private release(session: SpaceDirectorySession, revoke: boolean, reason?: Error) {
+    const { engine, key } = session
+    if (this.#sessions.get(key) !== session)
+      return
+    this.#sessions.delete(key)
+    this.#resourceFiles.delete(key)
+    session.close(reason)
+    if (engine && revoke)
+      void engine.revoke(key).catch(() => {})
+    if (engine && this.#subscriptions.has(engine) && ![...this.#sessions.values()].some(other => other.engine === engine && other.watching)) {
+      this.#subscriptions.get(engine)?.dispose()
+      this.#subscriptions.delete(engine)
+    }
+  }
+
   detach(engine: NativeFileEngine) {
+    this.#detached.add(engine)
     this.#subscriptions.get(engine)?.dispose()
     this.#subscriptions.delete(engine)
-    for (const [key, registered] of this.#rootEngines) {
-      if (registered === engine) {
-        this.#resourceFiles.delete(key)
-        this.#roots.delete(key)
-        this.#rootEngines.delete(key)
-      }
+    for (const session of this.#sessions.values()) {
+      if (session.engine === engine)
+        this.release(session, false)
     }
   }
 
   revoke(directoryIds: readonly string[]): void {
+    if (!directoryIds.length)
+      return
     for (const [controller, directoryId] of this.#programs) {
       if (directoryIds.includes(directoryId))
         controller.abort(new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED'))
     }
-    for (const [key, input] of this.#roots) {
-      if (directoryIds.includes(input.directoryId)) {
-        this.#resourceFiles.delete(key)
-        void this.#rootEngines.get(key)?.revoke(key).catch(() => {})
-        this.#rootEngines.delete(key)
-        this.#roots.delete(key)
-      }
+    for (const session of this.#sessions.values()) {
+      if (directoryIds.includes(session.target.directoryId))
+        this.release(session, true)
     }
   }
 
@@ -647,9 +693,12 @@ export class SpaceFileService {
     this.#disposed = true
     this.#resourceFiles.clear()
     for (const controller of this.#programs.keys()) controller.abort()
+    for (const session of this.#sessions.values()) session.close()
     await Promise.allSettled(this.#pending)
     for (const subscription of this.#subscriptions.values())
       subscription.dispose()
+    this.#subscriptions.clear()
+    this.#sessions.clear()
     await this.#linuxRuntime?.dispose()
     this.#changes.dispose()
   }
@@ -662,32 +711,103 @@ export class SpaceFileService {
     return pending
   }
 
-  private registeredProgramRoot(input: SpaceFileTarget, expected: FileRoute & { directory: { root: string } }) {
-    if (expected.directory.root !== expected.root)
-      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-    const root = JSON.stringify([input.directoryId, input.revision])
-    const registered = this.#roots.get(root)
-    const engine = this.#rootEngines.get(root)
-    if (registered?.spaceId !== input.spaceId || !engine?.hasRegisteredRoot(root, expected.root))
-      return
-    this.route(registered)
-    return { root, engine }
+  private session(input: RoutedTarget) {
+    if (this.#disposed)
+      throw new Error('SPACE_FILES_STOPPED')
+    const route = this.route(input)
+    const existing = this.#sessions.get(directoryKey(input))
+    if (existing) {
+      existing.check(input, route)
+      return existing
+    }
+    const session = new SpaceDirectorySession(input, route)
+    this.#sessions.set(session.key, session)
+    return session
   }
 
-  private async root(input: SpaceFileTarget & { expected?: FileRoute }, mode: 'existing' | 'create' | 'linux-upload' = 'create', signal?: AbortSignal) {
-    const target = await this.resolve(input, mode === 'linux-upload' ? 'create' : mode, signal)
-    const key = JSON.stringify([input.directoryId, input.revision])
-    const engine = await this.engine(input, target, signal)
-    if (mode === 'linux-upload')
-      await engine.registerLinuxWriteRoot(key, target.root)
-    else
-      await engine.register(key, target.root, true, target.workspace ? signal : undefined)
+  private assertSession(session: SpaceDirectorySession, input: RoutedTarget = session.target) {
+    if (this.#disposed || this.#sessions.get(session.key) !== session)
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    try {
+      session.check(input, this.route(input))
+    }
+    catch (error) {
+      // An expired execution binding is not the same thing as revoking this directory.
+      if (input === session.target && error instanceof BuddyServiceError)
+        this.release(session, true, error)
+      throw error
+    }
+  }
+
+  private async acquire(session: SpaceDirectorySession, input: RoutedTarget, request: RegistrationRequest, force: boolean, signal?: AbortSignal): Promise<DirectoryAccess> {
+    const { target } = session
+    const { workspace } = target.expected
+    if (workspace)
+      await this.linuxRuntime().authorize(workspace)
+    signal?.throwIfAborted()
+    this.assertSession(session, input)
+    const current = !force && session.current(request.watch)
+    // Legacy Linux helpers check the open directory's identity, not its current canonical name.
+    if (current && (!workspace || current.engine.resourceSession.directoryVersions))
+      return { session, ...current }
+    const result = await session.acquire(request, (demand, shared) => this.track(() =>
+      waitForFileAccess(this.register(session, demand, shared), shared)), signal)
+    const access = { session, ...result }
+    this.route(input, { ...target.expected, access })
+    return access
+  }
+
+  private async register(session: SpaceDirectorySession, demand: RegistrationRequest, signal: AbortSignal) {
+    const { key, target } = session
+    const { root, workspace } = target.expected
+    this.assertSession(session)
+    const engine = session.engine ?? await this.engine(target, target.expected)
+    signal.throwIfAborted()
+    this.assertSession(session)
+    if (this.#detached.has(engine))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    session.engine = engine
+    const watch = session.registered?.watch || (!demand.upload && demand.watch)
+    if (demand.upload) {
+      await engine.registerLinuxWriteRoot(key, root)
+    }
+    else {
+      const registered = await engine.register(key, root, watch, workspace ? signal : undefined)
+      if (workspace ? registered.path !== root : filePaths.sensitiveKey(registered.path) !== filePaths.sensitiveKey(root)) {
+        const error = workspace ? new Error('WSL_WORKSPACE_DIRECTORY_UNAVAILABLE') : new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+        this.release(session, true, error)
+        throw error
+      }
+    }
+    signal.throwIfAborted()
+    this.assertSession(session)
+    const generation = engine.resourceSession.id
+    if (watch) {
+      session.watching = true
+      this.subscribe(engine)
+    }
+    if (generation !== session.registered?.generation)
+      this.#resourceFiles.delete(key)
+    return { engine, generation, watch }
+  }
+
+  private async root(input: RoutedTarget, mode: 'existing' | 'create' | 'linux-upload' | 'list' | 'read' | 'inspect' | 'program' = 'create', signal?: AbortSignal) {
+    const session = this.session(input)
+    const { expected } = session.target
+    const browse = mode === 'list' || mode === 'read'
+    // Program views and working copies observe changes independently of the file explorer.
+    const watch = mode === 'program' || (browse && !input.expected?.binding)
+    const target = (browse || mode === 'inspect') && expected.workspace && session.requestedRoot === expected.root
+      ? linuxTarget(input, expected.root, expected.workspace)
+      : await this.resolve(input, mode === 'existing' || mode === 'program' || mode === 'read' ? 'existing' : 'create', signal)
+    const access = await this.acquire(session, input, { watch, upload: mode === 'linux-upload' }, !browse, signal)
+    return { root: session.key, engine: access.engine, target: { ...target, access }, access }
+  }
+
+  private async authorize(input: SpaceFileTarget, target: FileRoute & { access: DirectoryAccess }) {
+    if (target.workspace)
+      await this.linuxRuntime().authorize(target.workspace)
     this.route(input, target)
-    this.#rootEngines.set(key, engine)
-    const { spaceId, directoryId, revision } = input
-    const registered = { spaceId, directoryId, revision, path: '', expected: target }
-    this.#roots.set(key, registered)
-    return { root: key, engine, target }
   }
 
   private present(input: SpaceFileTarget, record: NativeFileOperation): SpaceFileOperation {
@@ -711,11 +831,23 @@ export class SpaceFileService {
     return { operationId: record.operationId, kind: record.kind, path, destination, status: record.status, error: record.error, createdAt: record.createdAt, updatedAt: record.updatedAt, temporaryPath: typeof record.receipt?.staging === 'string' ? within(record.receipt.staging) : null, restorable: record.kind === 'trash' && record.status === 'applied' && !!record.receipt && !record.receipt.restoredBy }
   }
 
-  private publish(input: SpaceFileTarget, operationId: string, kind: SpaceFilesChange['kind']): void {
-    this.#changes.fire({ revision: ++this.#revision, operationId, spaceId: input.spaceId, directoryId: input.directoryId, directoryRevision: input.revision, kind })
+  private changed(input: SpaceFileTarget, target: ResolvedFile, operationId: string, changes: EntryChange[]) {
+    // A notification must never turn a committed operation into a lost receipt.
+    try {
+      this.route(input, target)
+    }
+    catch {
+      return
+    }
+    this.publish(input, operationId, 'changed', changeScope(target, changes))
   }
 
-  private route(input: SpaceFileTarget & { expected?: FileRoute }, expected = input.expected) {
+  private publish(input: SpaceFileTarget, operationId: string, kind: SpaceFilesChange['kind'], scope?: ChangeScope): void {
+    this.#sessions.get(directoryKey(input))?.invalidate()
+    this.#changes.fire({ revision: ++this.#revision, operationId, spaceId: input.spaceId, directoryId: input.directoryId, directoryRevision: input.revision, kind, ...scope })
+  }
+
+  private route(input: RoutedTarget, expected: (FileRoute & { access?: DirectoryAccess }) | undefined = input.expected) {
     const space = requireActiveSpace(this.#spaces.findById(input.spaceId))
     const directory = [space.primaryDirectory, ...space.additionalDirectories].find(directory => directory?.id === input.directoryId)
     if (!directory || directory.revision !== input.revision || directory.revokedAt)
@@ -725,6 +857,13 @@ export class SpaceFileService {
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     if (input.expected?.binding && !matchesSpaceExecutionContext(space, input.expected.binding))
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    if (expected?.access) {
+      const { session, generation, engine } = expected.access
+      if (this.#disposed || this.#sessions.get(session.key) !== session || directory.root !== session.requestedRoot)
+        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      if (engine.resourceSession.id !== generation)
+        throw Object.assign(new Error('FILE_ENGINE_INTERRUPTED'), { code: 'FILE_ENGINE_INTERRUPTED' })
+    }
     return { directory, workspace, root: directory.canonicalRoot }
   }
 
@@ -760,14 +899,8 @@ export class SpaceFileService {
   private async resolve(input: SpaceFileTarget, mode: 'existing' | 'create' = 'existing', signal?: AbortSignal): Promise<ResolvedFile> {
     const route = this.route(input)
     const { directory, workspace } = route
-    if ((workspace ? posix.isAbsolute(input.path) || /^[a-z]:/i.test(input.path) : isAbsolute(input.path)) || input.path.includes('\\') || input.path.includes('\0') || input.path.split('/').includes('..'))
-      throw new BuddyServiceError('VALIDATION_FAILED')
     if (workspace) {
-      if (!posix.isAbsolute(directory.canonicalRoot))
-        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-      const path = posix.resolve(directory.canonicalRoot, input.path)
-      if (isPrivateLinuxPath(workspace, path))
-        throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+      const target = linuxTarget(input, directory.canonicalRoot, workspace)
       await this.linuxRuntime().authorize(workspace)
       this.route(input, route)
       signal?.throwIfAborted()
@@ -775,8 +908,10 @@ export class SpaceFileService {
       if (canonicalRoot !== directory.canonicalRoot)
         throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
       this.route(input, route)
-      return { path, root: canonicalRoot, workspace }
+      return target
     }
+    if (isAbsolute(input.path) || input.path.includes('\\') || input.path.includes('\0') || input.path.split('/').includes('..'))
+      throw new BuddyServiceError('VALIDATION_FAILED')
     if (await realpath(directory.root) !== directory.canonicalRoot)
       throw new BuddyServiceError('VALIDATION_FAILED')
     const requestedPath = resolve(directory.canonicalRoot, input.path)
@@ -794,15 +929,23 @@ export class SpaceFileService {
   }
 }
 
-async function waitForLinuxEngine(pending: Promise<NativeFileEngine>, signal: AbortSignal) {
-  const cancelled = Promise.withResolvers<never>()
-  const subscription = addAbortListener(signal, () => cancelled.reject(signal.reason))
+function observedGeneration(engine: NativeFileEngine) {
   try {
-    return await Promise.race([pending, cancelled.promise])
+    return engine.resourceSession.id
   }
-  finally {
-    subscription[Symbol.dispose]()
+  catch {
+    // The next successful connection invalidates all watched roots without details.
+    return undefined
   }
+}
+
+function linuxTarget(input: SpaceFileTarget, root: string, workspace: LinuxWorkspace) {
+  if (posix.isAbsolute(input.path) || /^[a-z]:/i.test(input.path) || input.path.includes('\\') || input.path.includes('\0') || input.path.split('/').includes('..'))
+    throw new BuddyServiceError('VALIDATION_FAILED')
+  const path = posix.resolve(root, input.path)
+  if (!posix.isAbsolute(root) || isPrivateLinuxPath(workspace, path))
+    throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+  return { path, root, workspace }
 }
 
 function requirePublicRoot({ workspace, root }: FileRoute) {

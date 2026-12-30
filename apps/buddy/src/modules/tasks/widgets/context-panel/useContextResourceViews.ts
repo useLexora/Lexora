@@ -1,11 +1,34 @@
 import type { TaskChatWorkspace } from '@/modules/tasks/contracts'
 import type { TaskResourcePanel } from '@/modules/tasks/state/context-panel/useTaskResourcePanel'
 import type { DocumentReadingPosition } from '@/shared/ui/files/DesktopDocumentContent.vue'
-import { computed, effectScope, onScopeDispose, shallowReactive, watchEffect } from 'vue'
+import { computed, effectScope, onScopeDispose, shallowReactive, watch, watchEffect } from 'vue'
+import { useWorkspaceDirectories } from '@/modules/files'
 import { useContextChanges } from './useContextChanges'
 import { useWorkspaceFilePreview } from './useWorkspaceFilePreview'
 
-export function useContextResourceViews(panel: TaskResourcePanel, context: TaskChatWorkspace['context']) {
+export function useContextResourceViews(panel: TaskResourcePanel, context: TaskChatWorkspace['context'], hosts: () => Window[]) {
+  const directories = useWorkspaceDirectories(context.files, panel.runtimeGate.runtimeReady)
+  const browsing = computed(() => directories.visible.value > 0)
+  watch(() => browsing.value ? hosts() : [], (windows, _, cleanup) => {
+    let leftAt: number | undefined
+    function blur() {
+      leftAt = Date.now()
+    }
+    function focus() {
+      directories.check(leftAt ?? Date.now())
+      leftAt = undefined
+    }
+    for (const host of windows) {
+      host.addEventListener('blur', blur)
+      host.addEventListener('focus', focus)
+    }
+    cleanup(() => {
+      for (const host of windows) {
+        host.removeEventListener('blur', blur)
+        host.removeEventListener('focus', focus)
+      }
+    })
+  })
   function cache<T>(create: (id: string) => T) {
     const entries = new Map<string, { state: T, dispose: () => void }>()
     watchEffect(() => {
@@ -51,7 +74,7 @@ export function useContextResourceViews(panel: TaskResourcePanel, context: TaskC
         const active = visible(id)
         return active?.kind === 'files' && panel.runtimeGate.canLoadFiles(active) ? active : null
       })
-      return useWorkspaceFilePreview(tab, context.files, panel.hasTab)
+      return useWorkspaceFilePreview(tab, directories, panel.hasTab, panel.updateTreeView)
     }),
     changes: cache((id) => {
       const tab = computed(() => {

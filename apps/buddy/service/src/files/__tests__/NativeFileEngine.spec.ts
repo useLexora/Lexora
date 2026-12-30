@@ -100,6 +100,38 @@ describe('real native helper recovery', () => {
     expect((await engine.read('workspace', 'note.txt')).text).toBe('external change')
   })
 
+  it('expires directory versions and pending pages when the helper restarts', async () => {
+    const { engine, child, workspace } = await nativeEngine()
+    expect(engine.hasRegisteredRoot('workspace', workspace)).toBe(false)
+    expect(engine.hasRegisteredRoot('workspace', workspace, false)).toBe(true)
+    expect(engine.resourceSession.directoryVersions).toBe(true)
+    await Promise.all(Array.from({ length: 250 }, (_, i) => writeFile(join(workspace, String(i)), '')))
+    const page = await engine.list('workspace', '')
+    expect(page.entries).toHaveLength(250)
+    expect(page.nextCursor).toBeTruthy()
+    expect(page.version).toBeTruthy()
+    const legacy = await engine.list('workspace', '', undefined, false)
+    expect(legacy.version).toBeUndefined()
+    expect(legacy.nextCursor).toBe(legacy.entries.at(-1)!.name)
+    const partial = await engine.list('workspace', '', legacy.entries[15]!.name, false)
+    expect(partial.entries[0]).toEqual(legacy.entries[16])
+    const directories = [{ path: '', version: page.version! }]
+    expect(await engine.checkDirectories('workspace', directories)).toEqual([true])
+    await killHelper(child)
+    expect(engine.hasRegisteredRoot('workspace', workspace, false)).toBe(false)
+    expect(await engine.checkDirectories('workspace', directories)).toEqual([false])
+    await expect(engine.list('workspace', '', page.nextCursor!)).rejects.toMatchObject({ code: 'CURSOR_EXPIRED' })
+    const fresh = await engine.list('workspace', '')
+    expect(fresh.version).not.toBe(page.version)
+    const final = await engine.list('workspace', '', fresh.nextCursor!)
+    expect(final.version).toBe(fresh.version)
+    expect(final.entries.map(entry => entry.name)).toEqual(['note.txt'])
+    expect(final.nextCursor).toBeNull()
+    expect(await engine.list('workspace', '', fresh.nextCursor!)).toEqual(final)
+    await engine.revoke('workspace')
+    await expect(engine.checkDirectories('workspace', directories)).rejects.toMatchObject({ code: 'FILE_PERMISSION_REVOKED' })
+  })
+
   it('preserves an applied write whose response was lost, without replaying it on a later read', async () => {
     const { engine, child, workspace } = await nativeEngine()
     const operationId = randomUUID()
@@ -348,6 +380,61 @@ describe('file protocol negotiation', () => {
     await expect(engine.readResources('root', [{ path: 'note' }], 1024)).rejects.toThrow('FILE_UNSUPPORTED')
     expect(() => engine.bindWorkspaceProgram('root', '/root')).toThrow('FILE_UNSUPPORTED')
     expect((await engine.read('root', 'file')).text).toBe('transport-result')
+  })
+
+  it('does not send versioned requests, trust detail hints or reuse a new cursor on a legacy helper', async () => {
+    const { engine, transport } = transportEngine()
+    await engine.register('root', '/root', true)
+    expect(engine.resourceSession.directoryVersions).toBe(false)
+    const pending = engine.list('root', 'src', 'old-name')
+    await vi.waitFor(() => expect(transport.commands).toHaveLength(2))
+    expect(transport.commands[1]!.command).toEqual({ type: 'list', root: 'root', path: 'src', cursor: 'old-name' })
+    transport.reply(transport.commands[1]!.id, { entries: [], nextCursor: null })
+    expect(await pending).toStrictEqual({ entries: [], nextCursor: null })
+    expect(await engine.checkDirectories('root', [{ path: '', version: 'v' }, { path: 'src', version: 'old' }])).toEqual([false, false])
+    await expect(engine.list('root', 'src', 'd/previous')).rejects.toMatchObject({ code: 'CURSOR_EXPIRED' })
+    expect(transport.commands).toHaveLength(2)
+    const events: unknown[] = []
+    engine.onDidChange(event => events.push(event))
+    transport.stdout.write('{"event":"changed","roots":["root"],"details":[{"root":"root","changes":[{"kind":"content","path":"src/a"}]}]}\n')
+    expect(events).toEqual([{ event: 'changed', roots: ['root'] }])
+  })
+
+  it('keeps root invalidations when details are missing, malformed or not scoped to those roots', async () => {
+    const { engine, transport } = transportEngine(false)
+    transport.stdout.write('{"event":"ready","version":2,"extensions":["directoryVersions"]}\n')
+    await engine.register('root', '/root', true)
+    const events: unknown[] = []
+    engine.onDidChange(event => events.push(event))
+    const detail = { root: 'root', changes: [{ kind: 'structure', path: 'src/renamed' }] }
+    const message = { event: 'changed', roots: ['root'] }
+    for (const details of [undefined, [detail, detail], [{ ...detail, root: 'other' }], ...['../private', '/outside', 'C:/private', 'x\\dir', ''].map(path => [{ root: 'root', changes: [{ kind: 'content', path }] }])]) {
+      transport.stdout.write(`${JSON.stringify({ ...message, details })}\n`)
+      expect(events.pop()).toEqual(message)
+    }
+    transport.stdout.write(`${JSON.stringify({ ...message, details: [detail] })}\n`)
+    expect(events).toEqual([{ ...message, details: [detail] }])
+  })
+
+  it('rejects an invalid, interrupted or incomplete directory check rather than treating it as unchanged', async () => {
+    const { engine, transport } = transportEngine(false)
+    transport.stdout.write('{"event":"ready","version":2,"extensions":["directoryVersions"]}\n')
+    await engine.register('root', '/root')
+    const directories = [{ path: '', version: 'first' }, { path: 'nested', version: 'second' }]
+    for (const invalid of [[], Array.from({ length: 129 }, () => directories[0]!), [{ path: '../outside', version: 'v' }]])
+      await expect(engine.checkDirectories('root', invalid)).rejects.toMatchObject({ code: 'FILE_INVALID_REQUEST' })
+    expect(transport.commands).toHaveLength(1)
+    const pending = engine.checkDirectories('root', directories)
+    const failed = expect(pending).rejects.toMatchObject({ code: 'FILE_ENGINE_INTERRUPTED' })
+    await vi.waitFor(() => expect(transport.commands).toHaveLength(2))
+    expect(transport.commands[1]!.command).toEqual({ type: 'checkDirectories', root: 'root', directories })
+    transport.kill.mockImplementationOnce(() => {
+      transport.close()
+      return true
+    })
+    transport.reply(transport.commands[1]!.id, [true])
+    await failed
+    expect(engine.hasRegisteredRoot('root', '/root', false)).toBe(false)
   })
 
   it('cancels a program on its original connection and interrupts a stalled transport that never responds', async () => {

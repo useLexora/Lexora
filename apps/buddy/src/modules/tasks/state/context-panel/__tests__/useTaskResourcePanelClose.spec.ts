@@ -1083,6 +1083,20 @@ function multiDirSpace(): LocalSpace {
   }
 }
 
+it('closes a document without removing its still-existing row from the tree anchor', async () => {
+  const space = multiDirSpace()
+  const { panel } = fixture({ spaces: shallowRef([space]) })
+  panel.openFiles(space.id)
+  const tab = panel.activeTab.value!
+  if (tab.kind !== 'files')
+    throw new Error('Expected a file tab')
+  panel.selectFile(tab.id, 'src/doc.txt')
+  const treeView = { treeVisible: true, treeWidth: 286, sidebar: 'files', expandedKeys: ['src'], anchor: { key: 'src/doc.txt', offset: 5 } }
+  panel.updateTreeView(tab, treeView, true)
+  expect(await panel.closeDocuments(tab.id, ['src/doc.txt'])).toBe(true)
+  expect(panel.snapshot().tabs[0]).toMatchObject({ target: { path: '' }, documents: [], treeView })
+})
+
 describe('standalone context window resource creation', () => {
   function connectHost(panel: ReturnType<typeof useTaskResourcePanel>, canMove: (tab: ReturnType<typeof useTaskResourcePanel>['allTabs']['value'][number]) => boolean = tab => tab.kind !== 'view') {
     const windows = new Set<string>()

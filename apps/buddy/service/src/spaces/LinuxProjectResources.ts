@@ -17,6 +17,7 @@ interface Options {
   workspace: LinuxWorkspace
   slots: BoundedSemaphore
   validate: () => Promise<void>
+  recheckRoot: () => Promise<void>
   prepare: () => Promise<PreparedLinuxRuntime & { connectionSignal?: AbortSignal }>
 }
 
@@ -63,10 +64,8 @@ export class LinuxProjectResources {
         await this.#validate()
         const result = await load()
         // Legacy probes run outside the pinned file process. Reject directory swaps in flight.
-        if (!this.#session.native) {
-          const { engine, key, root } = this.#options
-          await engine.register(key, root)
-        }
+        if (!this.#session.native)
+          await this.#options.recheckRoot()
         await this.#validate()
         accept?.(result)
         return result

@@ -125,7 +125,7 @@ export function useWorkspaceRuntimeGate(spaces: UseTaskContextPanelOptions['spac
     viewBindings.clear()
   })
 
-  function canLoadFiles(tab: Extract<TaskContextTab, { kind: 'files' }>) {
+  function canLoadFiles(tab: Pick<TaskFilesContextTab, 'target'>) {
     const workspace = workspaceKey(tab.target)
     const gate = gates.get(key(tab.target))
     return workspace === undefined || (gate?.stage === 'ready' && workspace === gate.workspace)
@@ -356,5 +356,5 @@ export function useWorkspaceRuntimeGate(spaces: UseTaskContextPanelOptions['spac
     }
   }
 
-  return { gateFor, useBaseGate, useFeatureGate, canLoadFiles, setRuntimeReady, run }
+  return { gateFor, useBaseGate, useFeatureGate, canLoadFiles, runtimeReady: computed(() => runtimeReady.value), setRuntimeReady, run }
 }

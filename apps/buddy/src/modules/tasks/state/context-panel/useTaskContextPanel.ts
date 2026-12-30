@@ -1,15 +1,19 @@
 import type { LocalArtifact } from '@buddy-shared/artifacts/artifactApi'
 import type { LocalChangeSetSummary } from '@buddy-shared/changes/changeApi'
 import type { ContextPanelSource } from '@buddy-shared/context-panel/contextPanel'
+import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { SpaceFileTarget } from '@buddy-shared/spaces/spaceFileApi'
 import type { BrowserLocalRestore } from '../../model/context-panel/browserTabRestore'
+import type { FileTreeView } from '../../model/context-panel/fileTreeView'
 import type { ArtifactViewMode, ContextPanelScope, FileComparison, TaskBrowserContextTab, TaskContextTab, TaskFilesContextTab, TaskTerminalContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
 import { absolutePathBasename } from '@buddy-shared/files/fileName'
+import { linuxWorkspaceOf, sameLinuxWorkspace } from '@buddy-shared/spaces/linuxWorkspace'
 import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
-import { computed, readonly, watch } from 'vue'
+import { computed, onScopeDispose, readonly, watch } from 'vue'
 import { useContextPanelControl } from '@/platform/desktop/useContextPanelControl'
 import { closeComparisons, fitsComparisonBudget, mapDocuments, openComparison, openDocument } from '../../model/context-panel/fileDocuments'
+import { fileTreeViewSchema, mapFileTreePaths, sameTreePaths } from '../../model/context-panel/fileTreeView'
 import { readContextSelection, readContextTab } from '../../model/context-panel/readContextTab'
 import { agentBrowserTab, artifactTabId, browserTabId, contextTabSource, spaceTaskBrowserTab, taskContextPanelScope } from '../../model/context-panel/taskContextPanel'
 import { useContextPanelTabs } from './useContextPanelTabs'
@@ -60,7 +64,7 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     .map(set => `${set.changeSetId}:${set.updatedAt}`)
     .join('|'))
 
-  watch(options.spaces, () => store.retain(isAvailable))
+  watch(options.spaces, (_, previous) => store.retain(tab => isAvailable(tab, previous)))
   watch([changeRevision, options.activeBranchId, options.activeConversationId, options.mode], ([revision, branchId]) => {
     store.update((tab) => {
       if (tab.kind !== 'changes' || tab.changeSet || tab.conversationId !== options.activeConversationId.value)
@@ -262,20 +266,72 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     store.update(tab => tab.id === tabId && tab.kind === 'files' ? closeComparisons(tab, removed) : tab)
   }
 
-  function updateFilePaths(tabId: string, map: (path: string) => string) {
-    store.update(tab => tab.id === tabId && tab.kind === 'files' ? mapDocuments(tab, map) : tab)
+  const pendingTrees = new Map<string, { target: SpaceFileTarget, view: FileTreeView }>()
+  let treeTimer: ReturnType<typeof setTimeout> | undefined
+  onScopeDispose(() => {
+    clearTimeout(treeTimer)
+    pendingTrees.clear()
+  })
+
+  function flushTreeViews() {
+    clearTimeout(treeTimer)
+    treeTimer = undefined
+    if (!pendingTrees.size)
+      return
+    const changes = new Map<string, FileTreeView>()
+    for (const tab of store.resources.value) {
+      const pending = pendingTrees.get(tab.id)
+      if (!pending || tab.kind !== 'files' || !isAvailable(tab))
+        continue
+      const { spaceId, directoryId, revision } = pending.target
+      if (spaceId !== tab.target.spaceId || directoryId !== tab.target.directoryId || revision !== tab.target.revision)
+        continue
+      const next = fileTreeViewSchema.parse(pending.view)
+      const current = tab.treeView
+      if (!current || current.treeWidth !== next.treeWidth || current.treeVisible !== next.treeVisible || current.sidebar !== next.sidebar || !sameTreePaths(current, next))
+        changes.set(tab.id, next)
+    }
+    pendingTrees.clear()
+    if (changes.size)
+      store.update(tab => tab.kind === 'files' && changes.has(tab.id) ? { ...tab, treeView: changes.get(tab.id) } : tab)
+  }
+
+  function updateTreeView(tab: TaskFilesContextTab, view: FileTreeView, defer = false) {
+    pendingTrees.set(tab.id, { target: tab.target, view })
+    // Only resize and scroll need coalescing before the workbench snapshots all tabs.
+    if (defer)
+      treeTimer ??= setTimeout(flushTreeViews, 250)
+    else
+      flushTreeViews()
+  }
+
+  function updateFilePaths(tabId: string, map: (path: string) => string, scope: 'all' | 'documents' = 'all') {
+    flushTreeViews()
+    store.update((tab) => {
+      if (tab.id !== tabId || tab.kind !== 'files')
+        return tab
+      const next = mapDocuments(tab, map)
+      return scope === 'documents' ? next : mapFileTreePaths(next, map)
+    })
   }
 
   function revealInTree(tabId: string, path: string, kind: 'file' | 'directory') {
     store.update(tab => tab.id === tabId && tab.kind === 'files' ? { ...tab, treeTarget: { path, kind } } : tab)
   }
 
-  function isAvailable(tab: TaskContextTab): boolean {
+  function isAvailable(tab: TaskContextTab, previous?: readonly LocalSpace[]): boolean {
     if (tab.kind !== 'files')
       return true
     const space = fileSpaces.value.find(space => space.id === tab.target.spaceId)
     const directory = getActiveSpaceDirectories(space).find(directory => directory.id === tab.target.directoryId)
-    return Boolean(directory && tab.target.directoryId === directory.id && tab.target.revision === directory.revision)
+    if (!directory || directory.spaceId !== tab.target.spaceId || directory.revision !== tab.target.revision)
+      return false
+    const old = previous?.find(item => item.id === tab.target.spaceId)
+    if (!old)
+      return true
+    const prior = getActiveSpaceDirectories(old).find(item => item.id === directory.id && item.revision === directory.revision)
+    return !prior || (prior.canonicalRoot === directory.canonicalRoot && prior.accessGrantedAt === directory.accessGrantedAt
+      && sameLinuxWorkspace(linuxWorkspaceOf(old), linuxWorkspaceOf(space)))
   }
 
   function hasTab(id: string) {
@@ -366,6 +422,8 @@ export function useTaskContextPanel(options: TaskContextPanelOptions) {
     selectComparison,
     removeComparisons,
     updateFilePaths,
+    updateTreeView,
+    flushTreeViews,
     revealInTree,
     consumeFileSelection(tabId: string) {
       store.update(tab => tab.id === tabId && tab.kind === 'files' ? { ...tab, selection: undefined } : tab)

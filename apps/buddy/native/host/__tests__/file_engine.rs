@@ -69,10 +69,10 @@ impl Engine {
         #[cfg(target_os = "linux")]
         assert_eq!(
             ready["extensions"],
-            json!(["search", "programs", "resourceFiles"])
+            json!(["search", "programs", "resourceFiles", "directoryVersions"])
         );
         #[cfg(not(target_os = "linux"))]
-        assert_eq!(ready["extensions"], json!(["search"]));
+        assert_eq!(ready["extensions"], json!(["search", "directoryVersions"]));
         engine
     }
     fn send(&mut self, command: Value) -> u64 {
@@ -286,6 +286,7 @@ fn directory_pages_do_not_cross_roots_or_reuse_a_stale_first_page() {
     }
     let first = engine.call(json!({"type":"list","root":"first","path":""}));
     let cursor = &first["result"]["nextCursor"];
+    assert!(first["result"].get("version").is_none());
     assert_eq!(cursor, "249");
     let other = engine.call(json!({"type":"list","root":"other","path":"","cursor":cursor}));
     assert_eq!(other["result"]["entries"][0]["name"], "other");
@@ -294,6 +295,9 @@ fn directory_pages_do_not_cross_roots_or_reuse_a_stale_first_page() {
     let refreshed = engine.call(json!({"type":"list","root":"first","path":""}));
     assert_eq!(refreshed["result"]["entries"][0]["name"], "!new");
 }
+
+#[path = "file_engine_directories.rs"]
+mod directories;
 
 #[test]
 fn read_distinguishes_missing_targets_from_revoked_roots_and_recovers() {
@@ -769,6 +773,13 @@ fn browsed_directories_notify_shared_roots_after_revocation() {
     let roots = change["roots"].as_array().unwrap();
     assert_eq!(roots.len(), 2);
     assert!(roots.contains(&json!("first")) && roots.contains(&json!("second")));
+    #[cfg(target_os = "linux")]
+    for detail in change["details"].as_array().unwrap() {
+        assert_eq!(
+            detail["changes"],
+            json!([{"path":"src/deep/note.txt","kind":"content"}])
+        );
+    }
 
     engine.call(json!({"type":"revoke", "key":"first"}));
     while engine
@@ -793,6 +804,11 @@ fn browsed_directories_notify_shared_roots_after_revocation() {
     std::fs::write(root.join("unopened/new.txt"), "now browsed").unwrap();
     let change = engine.output.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(change["roots"], json!(["second"]));
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        change["details"],
+        json!([{"root":"second","changes":[{"path":"unopened/new.txt","kind":"structure"}]}])
+    );
 }
 
 #[cfg(unix)]

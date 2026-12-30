@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -34,7 +34,7 @@ async function fixture() {
     await engine.dispose()
   })
   const target = { spaceId: space.id, directoryId: space.primaryDirectory!.id, revision: space.primaryDirectory!.revision, path: '' }
-  return { database, root, workspace, files, spaces, target }
+  return { database, root, workspace, files, spaces, target, engine }
 }
 
 describe('space file browsing', () => {
@@ -109,7 +109,17 @@ describe('space file browsing', () => {
     const document = await f.files.readDocument(target)
     const saved = await f.files.saveDocument({ ...target, operationId: randomUUID(), etag: document.etag, text: 'edited' })
     expect(saved.status).toBe('saved')
-    await f.files.mutate({ ...target, operationId: randomUUID(), action: { kind: 'copy', destination: { ...f.target, path: 'copied.txt' } } })
+    const operationId = randomUUID()
+    const events: unknown[] = []
+    f.files.onDidChange((event) => {
+      if (event.operationId === operationId)
+        events.push(event)
+    })
+    await f.files.mutate({ ...target, operationId, action: { kind: 'copy', destination: { ...f.target, path: 'copied.txt' } } })
+    expect(events).toMatchObject([
+      { directoryId: f.target.directoryId, paths: ['copied.txt'], directories: [''] },
+      { directoryId: target.directoryId, paths: ['note.txt'] },
+    ])
     expect(await readFile(join(f.workspace, 'copied.txt'), 'utf8')).toBe('edited')
     await f.spaces.update({ ...configuration, additionalDirectoryChanges: { add: [], remove: [binding.id] } })
     await expect(f.files.list({ ...target, path: '' })).rejects.toThrow()
@@ -117,6 +127,29 @@ describe('space file browsing', () => {
     await expect(f.files.saveDocument({ ...target, operationId: randomUUID(), etag: saved.document.etag, text: 'revoked' })).rejects.toThrow()
     expect(await readFile(join(extra, 'note.txt'), 'utf8')).toBe('edited')
     expect(await f.files.read({ ...f.target, path: 'copied.txt' })).toMatchObject({ text: 'edited' })
+  })
+
+  it('revokes a local root replaced between realpath and the first native registration before listing or observing it', async () => {
+    const { root, workspace, files, target, engine } = await fixture()
+    const replacement = join(root, 'replacement')
+    await mkdir(replacement)
+    await writeFile(join(replacement, 'private-name'), 'private')
+    const register = engine.register.bind(engine)
+    const revoke = vi.spyOn(engine, 'revoke')
+    const list = vi.spyOn(engine, 'list')
+    const events = vi.fn()
+    files.onDidChange(events)
+    vi.spyOn(engine, 'register').mockImplementationOnce(async (...args) => {
+      await rename(workspace, join(root, 'previous'))
+      await symlink(replacement, workspace, 'junction')
+      return register(...args)
+    })
+    await expect(files.list(target)).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    const key = JSON.stringify([target.directoryId, target.revision])
+    expect(revoke).toHaveBeenCalledWith(key)
+    expect(engine.hasRegisteredRoot(key, replacement, false)).toBe(false)
+    expect(list).not.toHaveBeenCalled()
+    expect(events).not.toHaveBeenCalled()
   })
 
   it('does not follow a replaced binding or expose sensitive descendants through an additional directory', async () => {
@@ -143,6 +176,21 @@ describe('space file browsing', () => {
     await expect(f.files.list(target)).rejects.toThrow()
     await expect(f.files.locate(target)).rejects.toThrow()
     expect(await readFile(join(secret, 'credentials'), 'utf8')).toBe('private')
+  })
+
+  it('publishes both sides of an authorized rename and keeps temporary and absolute paths private', async () => {
+    const f = await fixture()
+    await mkdir(join(f.workspace, 'src'))
+    await mkdir(join(f.workspace, 'old'))
+    const operationId = randomUUID()
+    const events: unknown[] = []
+    f.files.onDidChange((event) => {
+      if (event.operationId === operationId)
+        events.push(event)
+    })
+    await f.files.mutate({ ...f.target, path: 'old', operationId, action: { kind: 'rename', destination: 'src/new' } })
+    expect(events).toMatchObject([{ kind: 'changed', paths: ['old', 'src/new'], directories: ['', 'src'] }])
+    expect(JSON.stringify(events)).not.toContain(f.workspace)
   })
 
   it('reports a committed write before denying its response after authorization is revoked', async () => {
