@@ -108,7 +108,8 @@ describe('workspace runtime feature ownership', () => {
     onTestFinished(() => {
       vi.unstubAllGlobals()
     })
-    const f = fixture({ spaces: shallowRef([space]), scopeSpaceIds: shallowRef(new Map([['task:task-a', space.id]])) })
+    const spaces = shallowRef<LocalSpace[]>([space])
+    const f = fixture({ spaces, scopeSpaceIds: shallowRef(new Map([['task:task-a', space.id]])) })
     f.panel.openFiles(space.id)
     const tab = f.panel.activeTab.value
     if (tab?.kind !== 'files')
@@ -117,8 +118,235 @@ describe('workspace runtime feature ownership', () => {
     const base = gate.gateFor(tab)!
     const mode = shallowRef<'optional' | 'search' | 'programs'>()
     const feature = f.scope.run(() => gate.useFeatureGate(() => tab.target, () => mode.value))!
-    return { f, gate, base, tab, mode, feature, access, manage }
+    async function select(next?: typeof mode.value) {
+      mode.value = next
+      await nextTick()
+      return feature.value
+    }
+    return { f, gate, base, tab, mode, feature, access, manage, select, spaces, space }
   }
+
+  it.each(['wsl', 'ssh'] as const)('reuses ready programs across files and checks search independently (%s)', async (kind) => {
+    const { select, access, gate, tab } = setup(kind)
+    access.mockResolvedValue({ status: 'ready' })
+    await select('programs')
+    expect(await select()).toBeUndefined()
+    expect((await select('programs'))?.stage).toBe('ready')
+    await select('search')
+    expect((await select('programs'))?.stage).toBe('ready')
+    expect((await select('search'))?.stage).toBe('ready')
+    expect(access.mock.calls.map(([request]) => request.feature)).toEqual([undefined, 'programs', 'search'])
+    expect(gate.canLoadFiles(tab)).toBe(true)
+  })
+
+  it('keeps the current update prompt when a launcher refresh leaves the same sidebar active', async () => {
+    const { f, gate, tab, access } = setup('ssh')
+    const launcher = shallowRef({ enabled: true })
+    const sidebar = f.scope.run(() => gate.useFeatureGate(() => tab.target, () => launcher.value.enabled ? 'programs' : undefined))!
+    await nextTick()
+    await nextTick()
+    const prompt = sidebar.value
+    expect(prompt).toMatchObject({ stage: 'blocked', action: 'update' })
+    launcher.value = { enabled: true }
+    await nextTick()
+    expect(sidebar.value).toBe(prompt)
+    expect(access.mock.calls.map(([request]) => request.feature)).toEqual([undefined, 'programs'])
+  })
+
+  it('shares an in-flight inspection across sidebar and standalone views until the last owning tab closes', async () => {
+    const { f, select, access, gate, tab } = setup('ssh')
+    const pending = deferred<RuntimeAccessResult>()
+    access.mockReturnValueOnce(pending.promise).mockResolvedValue({ status: 'ready' })
+    const abandoned = await select('programs')
+    await select()
+    const visible = shallowRef<string>()
+    const view = f.scope.run(() => gate.useFeatureGate(() => visible.value ? tab.target : undefined, () => 'programs', () => visible.value))!
+    f.panel.openView('repository', 'Repository')
+    visible.value = 'repository'
+    const sidebar = await select('programs')
+    expect(view.value?.stage).toBe('check')
+    expect(sidebar?.stage).toBe('check')
+    expect(access).toHaveBeenCalledTimes(2)
+    pending.resolve({ status: 'ready' })
+    await pending.promise
+    await nextTick()
+    expect(abandoned?.stage).toBe('check')
+    expect(view.value?.stage).toBe('ready')
+    expect(sidebar?.stage).toBe('ready')
+    await select()
+    await f.panel.closeTab(tab.id)
+    visible.value = undefined
+    await nextTick()
+    visible.value = 'repository'
+    await nextTick()
+    expect(view.value?.stage).toBe('ready')
+    expect(access).toHaveBeenCalledTimes(2)
+    visible.value = undefined
+    await f.panel.closeTab('repository')
+    await nextTick()
+    f.panel.openView('next', 'Next')
+    visible.value = 'next'
+    await nextTick()
+    expect(access).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not retain failed checks or update prompts and retries without blocking files', async () => {
+    const { access, select, gate, tab } = setup()
+    access.mockResolvedValueOnce({ status: 'failed', reason: 'connection' })
+      .mockRejectedValueOnce(new Error('disconnected'))
+      .mockResolvedValueOnce({ status: 'update', feature: 'programs', target: 'linux-x64' })
+      .mockResolvedValueOnce({ status: 'ready' })
+    expect(await select('programs')).toMatchObject({ stage: 'blocked', error: 'connection' })
+    await select()
+    const failed = (await select('programs'))!
+    expect(failed.error).toBe('connection')
+    await gate.run(failed)
+    expect(failed).toMatchObject({ stage: 'blocked', action: 'update' })
+    await select()
+    expect((await select('programs'))?.stage).toBe('ready')
+    expect(access).toHaveBeenCalledTimes(5)
+    expect(gate.canLoadFiles(tab)).toBe(true)
+  })
+
+  it('invalidates other capabilities after a connection failure and after installing a runtime update', async () => {
+    const { access, select, manage, gate, base } = setup()
+    access.mockResolvedValueOnce({ status: 'ready' }).mockResolvedValueOnce({ status: 'failed', reason: 'connection' }).mockResolvedValue({ status: 'ready' })
+    await select('programs')
+    expect((await select('search'))?.error).toBe('connection')
+    await select('programs')
+    const update = (await select('optional'))!
+    manage.mockResolvedValueOnce({ status: 'done' })
+    await gate.run(update)
+    expect(base.stage).toBe('ready')
+    expect(base.optionalUpdate).toBeUndefined()
+    await select('programs')
+    expect(access.mock.calls.map(([request]) => request.feature)).toEqual([undefined, 'programs', 'search', 'programs', undefined, 'programs'])
+  })
+
+  it('does not turn a blocked base prompt into implicit installation on re-entry', async () => {
+    const { access, gate, tab, manage } = setup()
+    gate.setRuntimeReady(false)
+    gate.setRuntimeReady(true)
+    access.mockResolvedValueOnce({ status: 'install', target: 'linux-x64', cached: true }).mockResolvedValueOnce({ status: 'ready' })
+    const blocked = gate.gateFor(tab)
+    await nextTick()
+    expect(blocked).toMatchObject({ stage: 'blocked', action: 'install' })
+    gate.gateFor(tab)
+    await nextTick()
+    expect(gate.canLoadFiles(tab)).toBe(true)
+    expect(manage).not.toHaveBeenCalled()
+    expect(access.mock.calls.every(([input]) => !input.install)).toBe(true)
+  })
+
+  it('drops old capabilities if an authorized installation finishes after leaving the prompt', async () => {
+    const { access, gate, select, manage } = setup()
+    const started = deferred<void>()
+    const install = deferred<RuntimeAccessResult>()
+    access.mockResolvedValueOnce({ status: 'ready' }).mockImplementationOnce(() => {
+      started.resolve()
+      return install.promise
+    }).mockResolvedValue({ status: 'ready' })
+    manage.mockResolvedValueOnce({ status: 'done' })
+    await select('programs')
+    const updating = gate.run((await select('optional'))!)
+    await started.promise
+    await select()
+    install.resolve({ status: 'ready' })
+    await updating
+    expect((await select('programs'))?.stage).toBe('ready')
+    expect(access.mock.calls.map(([input]) => input.feature ?? input.install)).toEqual([undefined, 'programs', 'linux-x64', 'programs'])
+  })
+
+  it('discards a late check across Core restart, target replacement and grant revocation', async () => {
+    const { f, access, select, gate, feature, spaces, space, tab } = setup('ssh')
+    const base = f.scope.run(() => gate.useBaseGate(() => f.panel.activeTab.value))!
+    const pending = deferred<RuntimeAccessResult>()
+    access.mockReturnValueOnce(pending.promise).mockResolvedValue({ status: 'ready' })
+    await select('programs')
+    gate.setRuntimeReady(false)
+    await nextTick()
+    expect(feature.value).toMatchObject({ stage: 'blocked', error: 'connection' })
+    expect(gate.canLoadFiles(tab)).toBe(false)
+    gate.setRuntimeReady(true)
+    await nextTick()
+    await nextTick()
+    pending.resolve({ status: 'failed', reason: 'connection' })
+    await select()
+    expect(base.value?.stage).toBe('ready')
+    expect((await select('programs'))?.stage).toBe('ready')
+    expect(access).toHaveBeenCalledTimes(4)
+    spaces.value = [{ ...space, ssh: { ...space.ssh!, identity: 'b'.repeat(64) } }]
+    await nextTick()
+    await nextTick()
+    expect(access).toHaveBeenCalledTimes(6)
+    spaces.value = [{ ...space, primaryDirectory: { ...space.primaryDirectory!, revokedAt: space.updatedAt } }]
+    await nextTick()
+    expect(feature.value).toMatchObject({ stage: 'blocked', error: 'directory' })
+    expect(gate.canLoadFiles(tab)).toBe(false)
+    expect(access).toHaveBeenCalledTimes(6)
+  })
+
+  it('does not share ready across directories or a replacement directory revision', async () => {
+    const { f, gate, tab, access, space, spaces } = setup()
+    access.mockResolvedValue({ status: 'ready' })
+    const feature = f.scope.run(() => gate.useFeatureGate(() => {
+      const active = f.panel.activeTab.value
+      return active?.kind === 'files' ? active.target : undefined
+    }, () => 'search'))!
+    await nextTick()
+    f.panel.openFiles(space.id, 'dir-2')
+    await nextTick()
+    f.panel.selectTab(tab.id)
+    await nextTick()
+    expect(feature.value?.stage).toBe('ready')
+    spaces.value = [{ ...space, primaryDirectory: { ...space.primaryDirectory!, revision: 2 } }]
+    await nextTick()
+    f.panel.openFiles(space.id, 'dir-1')
+    await nextTick()
+    expect(access.mock.calls.filter(([item]) => item.feature).map(([item]) => [item.directoryId, item.revision])).toEqual([['dir-1', 1], ['dir-2', 1], ['dir-1', 2]])
+  })
+
+  it('ignores an in-flight inspection superseded by installation and never completes after disposal', async () => {
+    const { f, gate, tab, access, select, manage } = setup()
+    const pending = deferred<RuntimeAccessResult>()
+    const recheck = deferred<RuntimeAccessResult>()
+    access.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ status: 'ready' }).mockReturnValueOnce(recheck.promise)
+    const other = f.scope.run(() => gate.useFeatureGate(() => tab.target, () => 'programs'))!
+    await nextTick()
+    manage.mockResolvedValueOnce({ status: 'done' })
+    await gate.run((await select('optional'))!)
+    pending.resolve({ status: 'update', target: 'linux-x64', feature: 'programs' })
+    await nextTick()
+    await nextTick()
+    expect(other.value?.stage).toBe('check')
+    expect(access.mock.calls.map(([request]) => request.feature)).toEqual([undefined, 'programs', undefined, 'programs'])
+    f.scope.stop()
+    recheck.resolve({ status: 'ready' })
+    await nextTick()
+    await nextTick()
+    expect(other.value?.stage).toBe('check')
+    expect(gate.canLoadFiles(tab)).toBe(false)
+  })
+
+  it('keeps ready content during on-demand revalidation but surfaces a missing capability', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const { access, select, feature } = setup()
+    const refresh = deferred<RuntimeAccessResult>()
+    access.mockResolvedValueOnce({ status: 'ready' }).mockReturnValueOnce(refresh.promise)
+    await select('programs')
+    await select()
+    vi.advanceTimersByTime(31_000)
+    expect(access).toHaveBeenCalledTimes(2)
+    expect((await select('programs'))?.stage).toBe('ready')
+    expect(access).toHaveBeenCalledTimes(3)
+    refresh.resolve({ status: 'update', feature: 'programs', target: 'linux-x64' })
+    await refresh.promise
+    await nextTick()
+    expect(feature.value).toMatchObject({ stage: 'blocked', action: 'update', requiredFeature: 'programs' })
+  })
 
   it('checks the live grant and matching directory launcher for sidebar and resource views, not persisted permissions', async () => {
     const { f, tab, gate } = setup()

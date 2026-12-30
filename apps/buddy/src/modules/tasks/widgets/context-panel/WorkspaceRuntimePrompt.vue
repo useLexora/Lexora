@@ -8,11 +8,13 @@ import { useRouter } from 'vue-router'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { useDelayedLoading } from '@/shared/ui/loading/useDelayedLoading'
 
 const props = defineProps<{ gate: RuntimeGate, terminal?: boolean, returnToTerminal?: boolean, compact?: boolean, language: BuddyLocale }>()
 defineEmits<{ run: [local: boolean], dismiss: [] }>()
 const { t } = useBuddyI18n(() => props.language)
 const router = useRouter()
+const showCheck = useDelayedLoading(() => props.gate.stage === 'check', 300)
 const action = computed(() => props.gate.action ?? 'install')
 const surface = computed(() => props.gate.feature ? 'feature' : props.terminal ? 'terminal' : 'files')
 const description = computed(() => {
@@ -28,7 +30,7 @@ function manage() {
 </script>
 
 <template>
-  <section class="flex flex-1 min-h-0 min-w-0 overflow-auto bg-surface text-fg" :class="{ 'runtime-compact': compact }" data-testid="workspace-runtime-prompt">
+  <section v-if="gate.stage !== 'check' || showCheck" class="flex flex-1 min-h-0 min-w-0 overflow-auto bg-surface text-fg" :class="{ 'runtime-compact': compact }" data-testid="workspace-runtime-prompt">
     <div class="m-auto min-w-0 flex flex-col items-center gap-3 py-6 text-center text-[13px] leading-relaxed [overflow-wrap:anywhere] max-w-90" :class="compact ? 'px-2' : 'px-5'">
       <span class="text-muted">{{ gate.name }}</span>
       <template v-if="gate.stage === 'blocked'">

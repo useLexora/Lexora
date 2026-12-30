@@ -8,7 +8,7 @@ import type { BrowserGuestCatalog } from '@/platform/browser/BrowserGuestCatalog
 import { executionTargetSchema } from '@buddy-shared/executions/executionPresentationApi'
 import { terminalLaunchFailureSchema } from '@buddy-shared/terminal/desktopTerminal'
 import { useMessage } from 'naive-ui'
-import { computed, nextTick, onScopeDispose } from 'vue'
+import { computed, nextTick, onScopeDispose, watch } from 'vue'
 import { translateBuddy } from '@/i18n/buddyI18n'
 import { provideExecutionEnvironment, useTaskResourcePanel } from '@/modules/tasks'
 import { resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
@@ -152,6 +152,7 @@ export function useDesktopContextPanel(options: {
     onError: error => message.error(error ? resolveLocalChatErrorMessage(error, language.value) : translateBuddy(language.value, 'desktop.context.controlFailed')),
     onInvalidFileLink: () => message.error(translateBuddy(language.value, 'desktop.fileLink.unavailable')),
   })
+  watch(runtimeReady, resources.runtimeGate.setRuntimeReady, { immediate: true, flush: 'sync' })
   onScopeDispose(registerResourceContributions(controller.registry, () => resources, () => language.value))
   provideExecutionEnvironment({
     api: api.localChat.executions,

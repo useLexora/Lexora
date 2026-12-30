@@ -33,9 +33,7 @@ import type { ExtensionDocumentPorts } from './ExtensionWorkingCopyStore'
 import type { InferenceInvocation } from './NativeInferenceProcess'
 import { Buffer } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
-import { access, constants, stat } from 'node:fs/promises'
-import { basename, isAbsolute } from 'node:path'
-import process from 'node:process'
+import { basename } from 'node:path'
 import { z } from 'zod'
 import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from '../../shared/conversation/attachmentPolicy'
 import { buddyViewQuoteSchema } from '../../shared/conversation/buddyUserContent'
@@ -80,6 +78,7 @@ import { ExtensionInferenceRequests } from './ExtensionInferenceRequests'
 import { ExtensionInstallations } from './ExtensionInstallations'
 import { ExtensionInvocationScope } from './ExtensionInvocationScope'
 import { extensionActivationOrder } from './ExtensionPackageStore'
+import { detectProgramExecutable, localProgramFile } from './extensionProgram'
 import { ExtensionScheduler } from './ExtensionScheduler'
 import { ExtensionSelectedResources } from './ExtensionSelectedResources'
 import { ExtensionTaskCleanupController } from './ExtensionTaskCleanupController'
@@ -530,12 +529,13 @@ export class ExtensionService {
       this.#ports.shellsChanged?.()
   }
 
-  #shellAccess(id: string) {
+  #executableAccess<T>(id: string, resolve: (pkg: ExtensionPackage) => T | undefined) {
     if (this.#disposed || this.#maintenance)
       throw new Error('EXTENSION_HOST_STOPPED')
     const dependencies = this.#order(id)
     const pkg = this.store.installed[id]!.current
-    if (!pkg.manifest.permissions.shells || !pkg.manifest.contributes.shells)
+    const setting = resolve(pkg)
+    if (!setting)
       throw new Error('EXTENSION_PERMISSION_DENIED')
     const epoch = this.#epoch
     let invalidated: string | undefined
@@ -553,10 +553,20 @@ export class ExtensionService {
       if (this.#disposed || this.#maintenance || epoch !== this.#epoch || this.store.installed[id]?.current.revision !== pkg.revision)
         throw new Error('EXTENSION_HOST_STOPPED')
       this.#order(id)
-      if (!this.store.installed[id]!.current.manifest.permissions.shells)
+      if (!resolve(this.store.installed[id]!.current))
         throw new Error('EXTENSION_PERMISSION_DENIED')
     }
-    return { pkg, assertCurrent, dispose: () => dispose.dispose() }
+    return { pkg, setting, assertCurrent, dispose: () => dispose.dispose() }
+  }
+
+  #shellAccess(id: string) {
+    return this.#executableAccess(id, ({ manifest }) => manifest.permissions.shells ? manifest.contributes.shells : undefined)
+  }
+
+  #programAccess(id: string, program: string) {
+    return this.#executableAccess(id, ({ manifest }) => manifest.permissions.programs?.includes(program)
+      ? manifest.contributes.settings.items.find(item => item.type === 'string' && item.program === program)
+      : undefined)
   }
 
   async detectShells(id: string): Promise<ShellCandidate[]> {
@@ -565,23 +575,42 @@ export class ExtensionService {
     return (await this.#detectShells(id, true)).candidates
   }
 
+  async detectProgramExecutable(id: string, program: string) {
+    await this.initialize()
+    await this.#mutating
+    const access = this.#programAccess(id, program)
+    try {
+      const configured = (await this.store.configurationSnapshot(id)).values[access.setting.key]
+      access.assertCurrent()
+      if (typeof configured !== 'string')
+        throw new Error('EXTENSION_CONFIGURATION_INVALID')
+      const result = await detectProgramExecutable(program, configured)
+      await this.#mutating
+      access.assertCurrent()
+      return result
+    }
+    finally { access.dispose() }
+  }
+
   async selectProgramExecutable(id: string, program: string): Promise<string | null> {
     await this.initialize()
     await this.#mutating
-    const pkg = this.store.installed[id]?.current
-    if (!pkg?.manifest.permissions.programs?.includes(program) || !this.#ports.selectShellExecutable)
-      throw new Error('EXTENSION_PERMISSION_DENIED')
-    const selected = await this.#ports.selectShellExecutable(pkg.manifest.name)
-    if (!selected)
-      return null
-    const matches = process.platform === 'win32' ? basename(selected).toLowerCase() === `${program}.exe` : basename(selected) === program
-    if (!isAbsolute(selected) || !matches || !(await stat(selected)).isFile())
-      throw new Error('EXTENSION_INVALID_ARGUMENT')
-    await access(selected, constants.X_OK)
-    await this.#mutating
-    if (this.#disposed || this.store.installed[id]?.current.revision !== pkg.revision)
-      throw new Error('EXTENSION_HOST_STOPPED')
-    return selected
+    const access = this.#programAccess(id, program)
+    try {
+      if (!this.#ports.selectShellExecutable)
+        throw new Error('EXTENSION_RESOURCE_PICKER_UNAVAILABLE')
+      const selected = await this.#ports.selectShellExecutable(access.pkg.manifest.name)
+      if (!selected)
+        return null
+      access.assertCurrent()
+      const file = await localProgramFile(program, selected)
+      await this.#mutating
+      access.assertCurrent()
+      if (!file)
+        throw new Error('EXTENSION_INVALID_ARGUMENT')
+      return selected
+    }
+    finally { access.dispose() }
   }
 
   async selectShellExecutable(id: string, candidate: ShellCandidateId): Promise<string | null> {
@@ -589,7 +618,7 @@ export class ExtensionService {
     await this.#mutating
     const access = this.#shellAccess(id)
     try {
-      if (!access.pkg.manifest.contributes.shells!.candidates.some(item => item.id === candidate))
+      if (!access.setting.candidates.some(item => item.id === candidate))
         throw new Error('EXTENSION_INVALID_ARGUMENT')
       if (!this.#ports.selectShellExecutable)
         throw new Error('EXTENSION_RESOURCE_PICKER_UNAVAILABLE')

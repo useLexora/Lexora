@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { BoundedFileReadError } from '../../../platform/filesystem/boundedFileError'
 import { containsCanonicalPath, filePaths } from '../../../platform/filesystem/filePaths'
 import { readStrictNativeBoundedFile } from '../../../platform/filesystem/nativeBoundedFile'
-import { WORKSPACE_PROGRAM_MAX_BYTES } from '../../../shared/spaces/workspaceProgram'
+import { WORKSPACE_PROGRAM_MAX_BYTES, workspaceRelativePathSchema } from '../../../shared/spaces/workspaceProgram'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { resolveWorkspaceProgram, runWorkspaceProgram } from './workspaceProgramProcess'
 
@@ -94,6 +94,15 @@ async function readText({ cwd, signal }: ProgramContext, path: string) {
 export async function executeWorkspaceProgram({ operation, executable }: WorkspaceProgramRequest, context: ProgramContext): Promise<WorkspaceProgramResult> {
   const { engine, root, signal } = context
   const dispatch = context.remote ? engine.bindWorkspaceProgram(root, context.cwd) : undefined
+  if (operation.kind !== 'run' && executable !== undefined)
+    throw new BuddyServiceError('VALIDATION_FAILED')
+  if (operation.kind === 'listDirectories') {
+    await context.authorize()
+    const { entries, nextCursor } = await engine.list(root, operation.path, operation.cursor)
+    signal.throwIfAborted()
+    const paths = entries.filter(entry => entry.kind === 'directory' && !entry.unavailable && workspaceRelativePathSchema.safeParse(entry.path).success).map(entry => entry.path)
+    return { paths, nextCursor }
+  }
   const write = operation.kind === 'run' ? [...new Set(operation.write)] : []
   const lease = write.length ? randomUUID() : undefined
   if (lease) {
@@ -105,8 +114,6 @@ export async function executeWorkspaceProgram({ operation, executable }: Workspa
       await context.authorize()
       return await dispatch(operation, signal, lease)
     }
-    if (operation.kind !== 'run' && executable !== undefined)
-      throw new BuddyServiceError('VALIDATION_FAILED')
     if (operation.kind === 'stat')
       return await inspectPaths(context, operation.paths)
     if (operation.kind === 'readText')

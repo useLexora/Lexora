@@ -238,7 +238,7 @@ function shortcut(event: KeyboardEvent) {
           />
         </template>
         <WorkspaceRuntimePrompt
-          v-else-if="sidebarGate && sidebarGate.stage !== 'ready'" :gate="sidebarGate" :language="language" compact
+          v-else-if="sidebarGate && sidebarGate.stage !== 'ready'" :key="sidebarGate.feature" :gate="sidebarGate" :language="language" compact
           @run="panel.runtimeGate.run(sidebarGate, $event)" @dismiss="show('files')"
         />
         <DesktopDirectorySearch

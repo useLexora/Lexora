@@ -10,6 +10,7 @@ import DesktopPluginModelSetting from './DesktopPluginModelSetting.vue'
 
 const props = defineProps<{
   item: ExtensionSettingItem
+  programStatus?: { title: string, path: string, origin?: string }
   compact?: boolean
   error?: string | null
   value: ExtensionSettingValue
@@ -39,8 +40,12 @@ function commit(value: ExtensionSettingValue) {
 </script>
 
 <template>
-  <component :is="compact ? DesktopSettingCell : DesktopSettingRow" class="plugin-setting-field" :label="item.title" :description="item.description" :error="error" :toggle="item.type === 'boolean'" :data-setting-id="item.id">
+  <component :is="compact ? DesktopSettingCell : DesktopSettingRow" class="plugin-setting-field" :label="programStatus?.title ?? item.title" :description="item.description" :error="error" :toggle="item.type === 'boolean'" :data-setting-id="item.id" :aria-live="programStatus ? 'polite' : undefined">
+    <template #labelExtra>
+      <span v-if="programStatus?.origin" class="text-[12px] text-muted">{{ programStatus.origin }}</span>
+    </template>
     <template #hint>
+      <code v-if="programStatus?.path" class="break-all text-[12px] text-muted">{{ programStatus.path }}</code>
       <small v-if="invalid" class="text-[0.7rem] text-warning leading-[1.5]" role="status">
         {{ language === 'zh-CN' ? '原值已保留，但不符合当前版本的要求。请修改此项或恢复默认值。' : 'The saved value is preserved but is incompatible with this version. Change this field or restore its default.' }}
         <NButton text size="tiny" :disabled="repairDisabled ?? disabled" @click="emit('change', item.default)">

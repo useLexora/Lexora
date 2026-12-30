@@ -141,6 +141,7 @@ async function initialize() {
             throw new Error('unsaved')
           return result
         },
+        listDirectories: (path = '', cursor) => request('workspace.execute', { kind: 'listDirectories', path, ...(cursor !== undefined && { cursor }) }),
         stat: paths => request('workspace.execute', { kind: 'stat', paths }),
         readText: path => request('workspace.execute', { kind: 'readText', path }),
         onDidChange: listener => events.on('workspace:changed', () => listener()),

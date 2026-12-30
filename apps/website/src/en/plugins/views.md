@@ -56,7 +56,7 @@ if (result.code === 0)
 
 Pass arguments as an array and the program name without a path or extension. For example, use the same `run` method to read Git history or stage changes, and parse the results in your plugin. Review the [runtime boundaries](./permissions#runtime-boundaries) first.
 
-Use `stat` and `readText` with relative paths and `onDidChange` for folder changes. When confirmation is appropriate, wait for `confirm` to return `true` and recheck the state before acting. For writes, list affected relative paths in the `write` option of `run` to coordinate file locks and unsaved edits.
+Use `listDirectories(path?, cursor?)` to page through immediate subdirectories. Omit the path for the bound root. Returned `paths` are relative to that root; stop when `nextCursor` is `null`. Use `stat` and `readText` with relative paths and `onDidChange` for folder changes. When confirmation is appropriate, wait for `confirm` to return `true` and recheck the state before acting. For writes, list affected relative paths in the `write` option of `run` to coordinate file locks and unsaved edits.
 
 In a file sidebar, call `openFile` for the original file. Fetch both texts in the plugin and call `await context.workspace.openDiff({ key, path, label, result: { before, after } })` to show a read-only snapshot. The host reuses the tab and updates its snapshot when `viewId`, `key` and `path` match. Each panel can hold up to 64 file comparisons, with a total of 16 Mi UTF-16 code units across both sides of all comparisons.
 

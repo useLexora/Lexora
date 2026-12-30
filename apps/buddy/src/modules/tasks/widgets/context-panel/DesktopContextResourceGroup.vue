@@ -5,7 +5,6 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { TaskChatWorkspace } from '@/modules/tasks/contracts'
 import type { ContextPanelGroupTarget, ContextPanelTab, TaskContextTab } from '@/modules/tasks/model/context-panel/taskContextPanel'
 import type { TaskResourcePanel } from '@/modules/tasks/state/context-panel/useTaskResourcePanel'
-import type { RuntimeGate } from '@/modules/tasks/state/context-panel/useWorkspaceRuntimeGate'
 import type { LiveDetachHandle } from '@/platform/desktop/chromeTabDrag'
 import { useMessage } from 'naive-ui'
 import { computed, defineAsyncComponent, onScopeDispose, shallowRef, watch } from 'vue'
@@ -65,17 +64,13 @@ function detachGroup() {
     void props.panel.transferGroup('main', 'new')
 }
 const activeTab = computed(() => props.panel.groupActiveTab(props.groupId))
-const programTarget = computed(() => props.visible && activeTab.value?.kind === 'view' ? remoteProgramTarget(layout.value.views[activeTab.value.viewId]) : undefined)
-const viewGate = props.panel.runtimeGate.useFeatureGate(() => programTarget.value, () => 'programs')
-const gate = shallowRef<RuntimeGate>()
-watch([activeTab, () => props.visible], ([tab, visible]) => {
-  if (!tab || (tab.kind !== 'files' && tab.kind !== 'terminal')) {
-    gate.value = undefined
-    return
-  }
-  if (visible)
-    gate.value = props.panel.runtimeGate.gateFor(tab)
-}, { immediate: true, flush: 'sync' })
+const programView = computed(() => props.visible && activeTab.value?.kind === 'view' ? activeTab.value.viewId : undefined)
+const viewGate = props.panel.runtimeGate.useFeatureGate(
+  () => programView.value ? remoteProgramTarget(layout.value.views[programView.value]) : undefined,
+  () => 'programs',
+  () => programView.value,
+)
+const gate = props.panel.runtimeGate.useBaseGate(() => props.visible ? activeTab.value : null)
 watch([activeTab, () => gate.value?.stage, () => props.visible], ([tab, stage, visible]) => {
   if (visible && tab?.kind === 'terminal' && tab.runtimeTarget && (!gate.value || stage === 'ready'))
     void props.panel.resumeTerminal(tab)
@@ -142,7 +137,7 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
     </div>
     <WorkspaceRuntimePrompt
       v-if="!unsupported && gate && activeTab && (gate.stage !== 'ready' || activeTab.kind === 'terminal')"
-      :gate="gate" :terminal="activeTab.kind === 'terminal'" :return-to-terminal="activeTab.kind === 'terminal' && !!activeTab.sessionId" :language="language"
+      :key="activeTab.id" :gate="gate" :terminal="activeTab.kind === 'terminal'" :return-to-terminal="activeTab.kind === 'terminal' && !!activeTab.sessionId" :language="language"
       @run="panel.runtimeGate.run(gate, $event)" @dismiss="panel.setTerminalRuntimeTarget(activeTab.id)"
     />
     <DesktopFilesContextSurface v-else-if="!unsupported && activeTab?.kind === 'files' && visible" :key="activeTab.id" :tab="activeTab" :runtime="gate" :file-preview="views.files(activeTab.id)" :files="context.files" :language="language" :panel="panel" :group-id="groupId">
@@ -161,7 +156,7 @@ async function detachTabLive(tabId: string, placement: ContentWindowPlacement): 
     />
     <DesktopArtifactContextSurface v-if="!unsupported && activeTab?.kind === 'artifact'" :key="activeTab.id" :position="views.artifact(activeTab.id, activeTab.artifact.updatedAt)" :artifact="activeTab.artifact" :provider-id="activeTab.providerId" :tab-id="activeTab.id" :visible="visible" :language="language" :view-mode="activeTab.viewMode" :read-artifact-text="context.readArtifactText" :resolve-task-file="context.resolveTaskFile" :write-clipboard-text="clipboard.writeText" @position="views.saveArtifactPosition" @open-link="panel.openDocumentLink(activeTab.id, activeTab.artifact, $event)" @update:view-mode="panel.setArtifactViewMode(activeTab.id, $event)" />
     <template v-if="!unsupported && activeTab?.kind === 'view'">
-      <WorkspaceRuntimePrompt v-if="viewGate && viewGate.stage !== 'ready'" :gate="viewGate" :language="language" @run="panel.runtimeGate.run(viewGate, $event)" />
+      <WorkspaceRuntimePrompt v-if="viewGate && viewGate.stage !== 'ready'" :key="activeTab.id" :gate="viewGate" :language="language" @run="panel.runtimeGate.run(viewGate, $event)" />
       <slot v-else name="view" :view-id="activeTab.viewId" :visible="visible" />
     </template>
   </DesktopTaskContextPanel>

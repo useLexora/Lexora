@@ -496,6 +496,8 @@ export interface WorkspaceEntry {
 }
 export interface WorkspaceApi {
   run: (program: string, args: string[], options?: WorkspaceProgramOptions) => Promise<WorkspaceProgramResult>
+  /** Immediate directories, relative to the bound root. Continue until nextCursor is null. */
+  listDirectories: (path?: string, cursor?: string) => Promise<{ paths: string[], nextCursor: string | null }>
   stat: (paths: string[]) => Promise<WorkspaceEntry[]>
   readText: (path: string) => Promise<{ text: string } | 'binary' | 'large'>
   onDidChange: (listener: () => void) => Disposable
