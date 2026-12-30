@@ -69,6 +69,7 @@ describe('workspace program contract', () => {
     for (const name of ['', 'a'.repeat(65), 'A', '-a', '../bin', 'foo.exe', 'x\\y', 'a\0']) expect(workspaceProgramNameSchema.safeParse(name).success).toBe(false)
     const target = { spaceId: randomUUID(), directoryId: randomUUID(), revision: 1, path: '' }
     for (const path of ['../secret', 'dir/../x', 'a//b', '.', '/abs', 'C:/tmp', 'a\\b', 'x\0']) {
+      expect(workspaceProgramOperationSchema.safeParse({ kind: 'listDirectories', path }).success).toBe(false)
       expect(workspaceProgramOperationSchema.safeParse({ kind: 'stat', paths: [path] }).success).toBe(false)
       expect(workspaceProgramOperationSchema.safeParse({ ...node, write: [path] }).success).toBe(false)
     }
@@ -134,6 +135,29 @@ describe('workspace program contract', () => {
 })
 
 describe('workspace file authority', () => {
+  it('lists only direct, usable directories relative to the bound root across pages', async () => {
+    const f = await fixture()
+    const dirs = Array.from({ length: 252 }, (_, i) => `repo-${i}`)
+    await Promise.all(dirs.map(name => mkdir(join(f.workspace, name))))
+    await mkdir(join(f.workspace, 'repo-0', 'nested'))
+    await writeFile(join(f.workspace, 'ignored.txt'), '')
+    await symlink(f.root, join(f.workspace, 'link'), 'junction')
+    const list = async (path = '', cursor?: string) => {
+      const page = await f.invoke({ kind: 'listDirectories', path, cursor })
+      if (typeof page !== 'object' || !('paths' in page))
+        throw new Error('Expected a directory page')
+      return page
+    }
+    const first = await list()
+    expect(first.nextCursor).toBeTruthy()
+    const second = await list('', first.nextCursor!)
+    expect(second.nextCursor).toBeNull()
+    expect([...first.paths, ...second.paths].sort()).toEqual(dirs.sort())
+    expect(await list('repo-0')).toEqual({ paths: ['repo-0/nested'], nextCursor: null })
+    await expect(list('link')).rejects.toThrow()
+    await expect(f.files.workspaceProgram({ target: { ...f.target, revision: 2 }, operation: { kind: 'listDirectories', path: '' } })).rejects.toThrow()
+  })
+
   it('keeps ordered metadata including missing paths, and reads bounded regular files only', async () => {
     const f = await fixture()
     await mkdir(join(f.workspace, '.git'))

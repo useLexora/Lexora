@@ -15,6 +15,7 @@ export function createExtensionApi(): ExtensionApi {
     prepareReferenceOpening: input => request({ action: 'prepareReferenceOpening', input }),
     unavailable: () => request({ action: 'unavailable' }),
     detectShells: id => request({ action: 'detectShells', id }),
+    detectProgramExecutable: (id, program) => request({ action: 'detectProgramExecutable', id, program }),
     selectProgramExecutable: (id, program) => request({ action: 'selectProgramExecutable', id, program }),
     selectShellExecutable: (id, candidate) => request({ action: 'selectShellExecutable', id, candidate }),
     configuration: id => request({ action: 'configuration', id }),

@@ -34,6 +34,7 @@ export async function render(context: ViewContext, root: HTMLElement) {
 ```
 
 - `run(name, args, { stdin?, env?, write? })` 直接传递参数数组，不拼接 shell 命令。环境只继承基础变量，可追加至多 64 项，不能重设 PATH。最多 2048 个参数，标准输入最多 2 Mi 个 UTF-16 代码单元。每次调用最多 25 秒。返回 `code, stdout, stderr, binary, truncated`；找不到程序返回 `-1`，非零退出码由插件处理。两个输出各保留至多 2 MiB，超出置 `truncated`；无效 UTF-8 标记 `binary`，NUL 原样保留。
+- `listDirectories(path?, cursor?)` 分页列出直属子目录。省略 `path` 表示绑定根，返回 `{ paths, nextCursor }`；`paths` 为相对绑定根的路径，排除符号链接和不可用项。每页最多 250 项，可能为空，直到 `nextCursor` 为 `null`。按需限制扫描深度和页数。
 - `stat(paths)` 按顺序返回类型、大小、修改标记及可执行标记；`readText(path)` 返回 `{text}`、`'binary'` 或 `'large'`（超过 2 MiB）。路径相对绑定根，使用 `/`，不使用 `.`、`..` 或符号链接。`stat` 和 `write` 分别最多 550 项。`onDidChange(listener)` 通知目录变化；重新可见时主动刷新，丢弃过期结果。
 - 写操作列出 `write` 影响的相对路径，供宿主协调未保存编辑及文件锁。若命中未保存的文件，调用以 `Error('unsaved')` 失败。路径声明不限制程序实际可访问的文件。需要用户决定的操作先在聚焦视图中 `await workspace.confirm({title,content,accept,destructive})`，仅在返回 `true` 后复核状态并执行。不要为普通读取重复确认。
 - 聚焦的文件侧栏通过 `openFile(path)` 在新页签打开原件。插件先获取两侧内容，再调用 `await workspace.openDiff({key,path,label,result:{before,after}})`。页签展示只读快照，不会在文件变化时自行读盘。按 `viewId`、`key` 和 `path` 复用页签，再次打开会更新快照；同一路径的不同 `key` 独立打开。同一面板最多 64 项，所有文件对比的两侧正文合计最多 16 Mi 个 UTF-16 代码单元。未能打开时返回 `false`。

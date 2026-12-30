@@ -56,7 +56,7 @@ if (result.code === 0)
 
 程序名不含路径或扩展名，参数按数组传递。例如，插件可用同一 `run` 接口查询 Git 历史或暂存变更，自行解析结果。调用前请了解[程序权限](./permissions#运行环境)。
 
-用 `stat` 和 `readText` 读取相对路径，用 `onDidChange` 监听目录变化。需要确认时，先等待 `confirm` 返回 `true`，再复核状态并执行。写入时通过 `run` 的 `write` 选项列出受影响的相对路径，以协调文件锁和未保存编辑。
+用 `listDirectories(path?, cursor?)` 分页列出直属子目录，省略路径表示绑定根；结果中的 `paths` 相对绑定根，`nextCursor` 为 `null` 时结束。用 `stat` 和 `readText` 读取相对路径，用 `onDidChange` 监听目录变化。需要确认时，先等待 `confirm` 返回 `true`，再复核状态并执行。写入时通过 `run` 的 `write` 选项列出受影响的相对路径，以协调文件锁和未保存编辑。
 
 文件侧栏可用 `openFile` 打开原件。由插件取出两侧文本，再用 `await context.workspace.openDiff({ key, path, label, result: { before, after } })` 打开只读快照。宿主按 `viewId`、`key` 和 `path` 复用页签，再次打开会更新快照。同一面板最多 64 项，所有文件对比的两侧正文合计最多 16 Mi 个 UTF-16 代码单元。
 

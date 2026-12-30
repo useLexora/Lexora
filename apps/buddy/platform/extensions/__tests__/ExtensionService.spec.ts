@@ -325,6 +325,7 @@ it('routes only declared programs from a bound launcher and aborts them when its
   const input = { extensionId, viewType, resource: null, state: {}, stateVersion: 1 }
   const unbound = await service.openView({ ...input, viewId: randomUUID() })
   await expect(service.viewRequest(unbound.id, unbound.generation, unbound.token, 'workspace.execute', operation)).rejects.toThrow('EXTENSION_METHOD_DENIED')
+  await expect(service.viewRequest(unbound.id, unbound.generation, unbound.token, 'workspace.execute', { kind: 'listDirectories', path: '' })).rejects.toThrow('EXTENSION_METHOD_DENIED')
   const view = await service.openView({ ...input, directory, viewId: randomUUID() })
   const run = (params: unknown) => service.viewRequest(view.id, view.generation, view.token, 'workspace.execute', params)
   await expect(run({ ...operation, program: 'git' })).rejects.toThrow('EXTENSION_METHOD_DENIED')
@@ -340,6 +341,8 @@ it('derives remote access for workspace reads and only explicitly authorized com
   const viewType = 'tests.reader.tools'
   const { service } = await fixture({
     workspaceProgram: async ({ operation, remoteAllowed }) => {
+      if (operation.kind === 'listDirectories')
+        return { paths: remoteAllowed ? ['remote'] : ['local'], nextCursor: null }
       if (operation.kind !== 'run')
         return { text: remoteAllowed ? 'remote' : 'local' }
       return { code: 0, stdout: remoteAllowed ? 'remote' : 'local', stderr: '', binary: false, truncated: false }
@@ -354,6 +357,8 @@ it('derives remote access for workspace reads and only explicitly authorized com
   }))
   const view = await service.openView({ extensionId: 'tests.reader', viewType, viewId: randomUUID(), directory: { ...target, path: '' }, resource: null, state: {}, stateVersion: 1 })
   const run = (params: JsonValue) => service.viewRequest(view.id, view.generation, view.token, 'workspace.execute', params)
+  await expect(run({ kind: 'listDirectories', path: '' })).resolves.toEqual({ paths: ['remote'], nextCursor: null })
+  await expect(run({ kind: 'listDirectories', path: '', remoteAllowed: true })).rejects.toThrow('EXTENSION_INVALID_ARGUMENT')
   await expect(run({ kind: 'readText', path: 'file.txt' })).resolves.toEqual({ text: 'remote' })
   await expect(run({ kind: 'run', program: 'git', args: [] })).resolves.toMatchObject({ stdout: 'remote' })
   await expect(run({ kind: 'run', program: 'rg', args: [] })).resolves.toMatchObject({ stdout: 'local' })

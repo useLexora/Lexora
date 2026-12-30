@@ -131,6 +131,9 @@ describe.skipIf(process.platform !== 'linux')('workspace programs on Linux', () 
     await writeFile(join(directory, 'note'), 'test')
     expect(await git(['add', '--', 'note'], ['.git/index'])).toMatchObject({ code: 0 })
     expect(await git(['diff', '--cached', '--name-only'])).toMatchObject({ code: 0, stdout: 'note\n' })
+    await mkdir(join(directory, 'projects', 'child'), { recursive: true })
+    await symlink(home, join(directory, 'projects', 'outside'))
+    expect(await files.workspaceProgram({ ...request, operation: { kind: 'listDirectories', path: 'projects' } })).toEqual({ paths: ['projects/child'], nextCursor: null })
     expect(await files.workspaceProgram({ ...request, operation: { kind: 'readText', path: 'note' } })).toEqual({ text: 'test' })
     expect(await files.workspaceProgram({ ...request, operation: { kind: 'stat', paths: ['.git', 'note', 'absent'] } })).toMatchObject([{ kind: 'directory' }, { kind: 'file', size: 4 }, { kind: 'missing' }])
     expect(directoryProbe).toHaveBeenCalledTimes(1)
@@ -140,8 +143,10 @@ describe.skipIf(process.platform !== 'linux')('workspace programs on Linux', () 
   it('denies missing consent, stale grants, private roots and their ancestors before opening a remote directory', async () => {
     const { files, target, primary, home } = await fixture()
     const operation = { kind: 'stat' as const, paths: ['note'] }
-    for (const remoteAllowed of [undefined, false])
+    for (const remoteAllowed of [undefined, false]) {
       await expect(files.workspaceProgram({ target, operation, remoteAllowed })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+      await expect(files.workspaceProgram({ target, operation: { kind: 'listDirectories', path: '' }, remoteAllowed })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    }
     await expect(files.workspaceProgram({ target: { ...target, revision: 2 }, operation, remoteAllowed: true })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
     for (const root of [home, join(home, '.ssh'), '/proc/self']) {
       Object.assign(primary, { root, canonicalRoot: root })

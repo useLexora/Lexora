@@ -21,6 +21,7 @@ export const workspaceProgramOperationSchema = z.discriminatedUnion('kind', [
     env: environment.optional(),
     write: paths.optional(),
   }).strict().refine(({ args, env }) => [...args, ...Object.values(env ?? {})].reduce((n, value) => n + value.length, 0) <= WORKSPACE_PROGRAM_MAX_BYTES),
+  z.object({ kind: z.literal('listDirectories'), path: z.union([z.literal(''), workspaceRelativePathSchema]), cursor: z.string().max(512).optional() }).strict(),
   z.object({ kind: z.literal('stat'), paths }).strict(),
   z.object({ kind: z.literal('readText'), path: workspaceRelativePathSchema }).strict(),
 ])
@@ -40,6 +41,7 @@ export const workspaceProgramResultSchema = z.union([
     modified: z.string(),
     executable: z.boolean(),
   }).strict()).max(550),
+  z.object({ paths: z.array(workspaceRelativePathSchema).max(250), nextCursor: z.string().max(512).nullable() }).strict(),
   z.object({ text }).strict(),
   z.enum(['binary', 'large']),
 ])

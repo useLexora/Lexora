@@ -14,6 +14,10 @@ defineSlots<{ default?: () => unknown, status?: () => unknown }>()
 const { applicationSettings: { language } } = useSettingsContext()
 const route = useRoute()
 const sections = useTemplateRef<HTMLElement[]>('sections')
+function standaloneProgram(group: SettingsGroupNode) {
+  const item = group.items[0]
+  return !group.shells && group.items.length === 1 && item?.kind === 'plugin' && item.field.item.type === 'string' && !!item.field.item.program
+}
 function remainingItems(group: SettingsGroupNode) {
   const keys = new Set(group.shells?.candidates.flatMap(candidate => [candidate.enabled, candidate.executable, candidate.priority]))
   return group.items.filter(item => item.kind !== 'plugin' || !keys.has(item.field.item.key))
@@ -40,7 +44,7 @@ watchPostEffect(() => {
           : 'grid',
       ]" :data-settings-group="group.id"
     >
-      <h2 v-if="group.title" :id="`${group.id}-heading`" class="m-0 text-[0.92rem]">
+      <h2 v-if="group.title" :id="`${group.id}-heading`" class="m-0 text-[0.92rem]" :class="{ 'sr-only': groups.length === 1 && standaloneProgram(group) }">
         {{ settingsText(group.title, language) }}
       </h2>
       <DesktopSettingsGroup class="settings-group__items" :unframed="group.unframed" :fill="fill">

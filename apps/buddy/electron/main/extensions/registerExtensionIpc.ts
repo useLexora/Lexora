@@ -310,6 +310,7 @@ export function registerExtensionIpc(options: {
         case 'prepareReferenceOpening': return await service.prepareReferenceOpening(input.input)
         case 'unavailable': return store.unavailable
         case 'detectShells': return await service.detectShells(input.id)
+        case 'detectProgramExecutable': return await service.detectProgramExecutable(input.id, input.program)
         case 'selectProgramExecutable': return await service.selectProgramExecutable(input.id, input.program)
         case 'selectShellExecutable': return await service.selectShellExecutable(input.id, input.candidate)
         case 'configuration': return await service.configuration(input.id)

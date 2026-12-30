@@ -48,6 +48,7 @@ function fixture() {
   const store = scope.run(() => usePluginSettings(installed, {
     detectShells: async () => [],
     selectShellExecutable: async () => null,
+    detectProgramExecutable: async () => null,
     selectProgramExecutable: async () => null,
     settingConditions: async () => ({}),
     onConditionsChanged: () => () => {},

@@ -171,6 +171,7 @@ export const extensionManagementSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('prepareReferenceOpening'), input: extensionReferenceOpeningSchema }).strict(),
   z.object({ action: z.literal('unavailable') }).strict(),
   z.object({ action: z.literal('detectShells'), id: extensionIdSchema }).strict(),
+  z.object({ action: z.literal('detectProgramExecutable'), id: extensionIdSchema, program: workspaceProgramNameSchema }).strict(),
   z.object({ action: z.literal('selectProgramExecutable'), id: extensionIdSchema, program: workspaceProgramNameSchema }).strict(),
   z.object({ action: z.literal('selectShellExecutable'), id: extensionIdSchema, candidate: shellCandidateIdSchema }).strict(),
   z.object({ action: z.literal('configuration'), id: extensionIdSchema }).strict(),
@@ -203,12 +204,17 @@ export const extensionManagementSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('viewRequest'), viewId: z.string().uuid(), generation: z.string().uuid(), token: z.string().uuid(), method: z.string().max(80), params: z.unknown() }).strict(),
 ])
 export type ExtensionManagementRequest = z.infer<typeof extensionManagementSchema>
+export interface ExtensionProgramDetection {
+  path: string
+  version?: string
+}
 export interface ExtensionApi {
   fileOpeners: () => Promise<FileOpeningSnapshot>
   setFileOpener: (choice: FileOpeningChoice) => Promise<FileOpeningSnapshot>
   prepareFileOpening: (input: ExtensionFileOpeningInput) => Promise<ExtensionPreparedFileOpening>
   prepareReferenceOpening: (input: ExtensionReferenceOpening) => Promise<ExtensionPreparedFileOpening>
   detectShells: (id: string) => Promise<ShellCandidate[]>
+  detectProgramExecutable: (id: string, program: string) => Promise<ExtensionProgramDetection | null>
   selectProgramExecutable: (id: string, program: string) => Promise<string | null>
   selectShellExecutable: (id: string, candidate: ShellCandidateId) => Promise<string | null>
   settingConditions: (id: string, items: string[], form?: ExtensionConfiguration) => Promise<Record<string, ExtensionConditionState>>

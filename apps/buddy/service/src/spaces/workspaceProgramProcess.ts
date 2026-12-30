@@ -2,14 +2,11 @@ import type { Readable } from 'node:stream'
 import type { WorkspaceProgramOperation } from '../../../shared/spaces/workspaceProgram'
 import { Buffer } from 'node:buffer'
 import { spawn } from 'node:child_process'
-import { constants } from 'node:fs'
-import { access, realpath, stat } from 'node:fs/promises'
-import { basename, delimiter, isAbsolute, join } from 'node:path'
 import process from 'node:process'
-import { containsCanonicalPath, filePaths } from '../../../platform/filesystem/filePaths'
+import { resolveLocalProgram } from '../../../platform/process/localProgram'
 import { ServiceChildProcess } from '../../../platform/service/ServiceChildProcess'
 import { isWindows } from '../../../shared/platform/identifiers'
-import { WORKSPACE_PROGRAM_MAX_BYTES as maxOutput, workspaceProgramNameSchema } from '../../../shared/spaces/workspaceProgram'
+import { WORKSPACE_PROGRAM_MAX_BYTES as maxOutput } from '../../../shared/spaces/workspaceProgram'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import windowsLauncher from './workspaceProgramLauncher.mjs?raw'
 
@@ -25,42 +22,18 @@ interface Launch {
 const windows = isWindows(process.platform)
 const inherited = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 'XDG_CONFIG_HOME', 'SystemRoot', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP']
 
-async function programDirectories(allowed: (path: string) => boolean, signal: AbortSignal) {
-  const directories = new Set<string>()
-  for (const path of (process.env.PATH ?? '').split(delimiter)) {
-    signal.throwIfAborted()
-    if (!allowed(path))
-      continue
-    const directory = await realpath(path).catch(() => undefined)
-    if (directory && !directory.includes(delimiter) && allowed(directory))
-      directories.add(directory)
-  }
-  return [...directories]
-}
-
 export async function resolveWorkspaceProgram(location: { cwd: string, requestedRoot: string, signal: AbortSignal }, operation: Run, executable?: string): Promise<Launch | undefined> {
   const { cwd, requestedRoot, signal } = location
   const { program, args, stdin, env } = operation
-  const roots = [...new Set([cwd, requestedRoot].map(filePaths.sensitiveKey))]
-  const allowed = (path: string) => (windows ? /^[a-z]:[\\/]/i.test(path) : isAbsolute(path))
-    && !roots.some(root => containsCanonicalPath(root, filePaths.sensitiveKey(path)))
-  if (!workspaceProgramNameSchema.safeParse(program).success || Object.keys(env ?? {}).some(key => key.toUpperCase() === 'PATH'))
+  if (Object.keys(env ?? {}).some(key => key.toUpperCase() === 'PATH'))
     throw new BuddyServiceError('VALIDATION_FAILED')
-  const name = windows ? `${program}.exe` : program
-  if (executable !== undefined && (!allowed(executable) || filePaths.sensitiveKey(basename(executable)) !== name || executable.includes('\0')))
+  const resolved = await resolveLocalProgram(program, { executable, excludedRoots: [cwd, requestedRoot], includePath: true, signal })
+  if (resolved === 'invalid')
     throw new BuddyServiceError('VALIDATION_FAILED')
-
-  const directories = await programDirectories(allowed, signal)
-  for (const candidate of executable ? [executable] : directories.map(directory => join(directory, name))) {
-    signal.throwIfAborted()
-    const file = await realpath(candidate).catch(() => undefined)
-    if (!file || !allowed(file))
-      continue
-    if (!(await stat(file).catch(() => undefined))?.isFile() || !await access(file, constants.X_OK).then(() => true, () => false))
-      continue
-    const source = Object.fromEntries(inherited.map(key => [key, process.env[key]]))
-    return { file, cwd, args, stdin, env: { ...source, ...env, PATH: directories.join(delimiter) || undefined } }
-  }
+  if (!resolved)
+    return
+  const source = Object.fromEntries(inherited.map(key => [key, process.env[key]]))
+  return { file: resolved.file, cwd, args, stdin, env: { ...source, ...env, PATH: resolved.searchPath } }
 }
 
 function capture(stream: Readable) {

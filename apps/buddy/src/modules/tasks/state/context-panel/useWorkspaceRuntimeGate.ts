@@ -5,18 +5,29 @@ import type { Ref } from 'vue'
 import type { TaskContextTab, TaskFilesContextTab } from '../../model/context-panel/taskContextPanel'
 import type { UseTaskContextPanelOptions } from './typing'
 import type { WorkbenchView } from '@/workbench/common/workbench'
-import { linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
+import { linuxWorkspaceKey, linuxWorkspaceOf } from '@buddy-shared/spaces/linuxWorkspace'
+import { getActiveSpaceDirectories } from '@buddy-shared/spaces/spaceApi'
 import { spaceFileTargetSchema } from '@buddy-shared/spaces/spaceFileApi'
-import { onScopeDispose, shallowReactive, shallowRef, watch, watchEffect } from 'vue'
+import { computed, onScopeDispose, ref, shallowReactive, shallowRef, watch, watchEffect } from 'vue'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 
 type Binding = Omit<RuntimeAccessRequest, 'install' | 'feature'>
 type Feature = NonNullable<RuntimeAccessRequest['feature']>
 type OptionalUpdate = Extract<RuntimeAccessResult, { status: 'ready' }>['optionalUpdate']
 type Failure = Extract<WorkspaceRuntimeCacheResult | RuntimeAccessResult, { status: 'failed' }>['reason']
+// A remote engine may restart without a Core event. Recheck on next use, not on a timer.
+const FEATURE_RECHECK_MS = 30_000
+interface FeatureCheck {
+  binding: Binding
+  workspace: string
+  readyAt?: number
+  pending?: Promise<RuntimeAccessResult>
+  invalidated?: boolean
+}
 export interface RuntimeGate {
   name: string
   binding: Binding
+  workspace: string
   feature?: Feature
   requiredFeature?: Feature
   optionalUpdate?: OptionalUpdate
@@ -28,12 +39,12 @@ export interface RuntimeGate {
   stage: 'check' | 'download' | 'import' | 'prepare' | 'blocked' | 'ready'
 }
 
-function bindingFor(tab: TaskContextTab) {
-  return tab.kind === 'files' ? tab.target : tab.kind === 'terminal' ? tab.runtimeTarget : undefined
+function bindingFor(tab: TaskContextTab | null) {
+  return tab?.kind === 'files' ? tab.target : tab?.kind === 'terminal' ? tab.runtimeTarget : undefined
 }
 
-function key({ spaceId, directoryId, revision }: Binding) {
-  return JSON.stringify([spaceId, directoryId, revision])
+function key({ spaceId, directoryId, revision }: Binding, feature?: Feature) {
+  return JSON.stringify([spaceId, directoryId, revision, feature])
 }
 
 export function remoteProgramTarget(installed: readonly ExtensionStatus[], view?: WorkbenchView, owner?: TaskFilesContextTab) {
@@ -59,25 +70,65 @@ export function remoteProgramTarget(installed: readonly ExtensionStatus[], view?
 export function useWorkspaceRuntimeGate(spaces: UseTaskContextPanelOptions['spaces'], tabs: Readonly<Ref<readonly TaskContextTab[]>>) {
   const gates = shallowReactive(new Map<string, RuntimeGate>())
   const features = new Set<RuntimeGate>()
+  const checks = shallowReactive(new Map<string, FeatureCheck>())
+  const viewBindings = shallowReactive(new Map<string, string>())
+  const runtimeReady = ref(true)
   const downloads = new Map<WorkspaceRuntimeTarget, Promise<WorkspaceRuntimeCacheResult>>()
+
+  function workspaceKey(binding?: Binding) {
+    if (!binding)
+      return
+    const space = spaces.value.find(item => item.id === binding.spaceId)
+    if (!getActiveSpaceDirectories(space).some(dir => dir.id === binding.directoryId && dir.revision === binding.revision))
+      return null
+    const workspace = linuxWorkspaceOf(space)
+    return workspace && linuxWorkspaceKey(workspace)
+  }
+
+  function setRuntimeReady(ready: boolean) {
+    if (!ready) {
+      gates.clear()
+      checks.clear()
+    }
+    runtimeReady.value = ready
+  }
+
   watchEffect(() => {
-    const live = new Set(tabs.value.flatMap((tab) => {
+    const live = new Set<string>()
+    const views = new Set<string>()
+    for (const tab of tabs.value) {
       const binding = bindingFor(tab)
-      return binding ? [key(binding)] : []
-    }))
-    for (const id of gates.keys()) {
-      if (!live.has(id))
+      if (binding)
+        live.add(key(binding))
+      if (tab.kind === 'view')
+        views.add(tab.viewId)
+    }
+    for (const [id, gate] of gates) {
+      if (!live.has(id) || workspaceKey(gate.binding) !== gate.workspace)
         gates.delete(id)
+    }
+    for (const [id, binding] of viewBindings) {
+      if (views.has(id))
+        live.add(binding)
+      else
+        viewBindings.delete(id)
+    }
+    for (const [id, check] of checks) {
+      if (!live.has(key(check.binding)) || workspaceKey(check.binding) !== check.workspace)
+        checks.delete(id)
     }
   })
   onScopeDispose(() => {
     gates.clear()
     features.clear()
+    checks.clear()
+    viewBindings.clear()
   })
 
   function canLoadFiles(tab: Extract<TaskContextTab, { kind: 'files' }>) {
-    const space = spaces.value.find(item => item.id === tab.target.spaceId)
-    return !linuxWorkspaceOf(space) || gates.get(key(tab.target))?.stage === 'ready'
+    const workspace = workspaceKey(tab.target)
+    const gate = gates.get(key(tab.target))
+    return workspace === undefined || (gate?.stage === 'ready' && workspace === gate.workspace)
   }
 
   function createGate({ spaceId, directoryId, revision }: Binding) {
@@ -85,7 +136,7 @@ export function useWorkspaceRuntimeGate(spaces: UseTaskContextPanelOptions['spac
     if (!workspace)
       return
     const name = 'alias' in workspace ? `SSH · ${workspace.name ?? workspace.alias}` : `WSL · ${workspace.distributionName}`
-    return shallowReactive<RuntimeGate>({ binding: { spaceId, directoryId, revision }, name, stage: 'blocked' })
+    return shallowReactive<RuntimeGate>({ binding: { spaceId, directoryId, revision }, name, workspace: linuxWorkspaceKey(workspace), stage: 'blocked' })
   }
 
   function gateFor(tab: TaskContextTab) {
@@ -94,8 +145,15 @@ export function useWorkspaceRuntimeGate(spaces: UseTaskContextPanelOptions['spac
       return
     const id = key(target)
     const existing = gates.get(id)
-    if (existing)
+    if (existing && workspaceKey(target) === existing.workspace) {
+      if (existing.stage === 'blocked') {
+        // Re-entering a tab is not consent to a previous installation prompt.
+        existing.action = undefined
+        existing.target = undefined
+        void run(existing)
+      }
       return existing
+    }
     const gate = createGate(target)
     if (gate) {
       gates.set(id, gate)
@@ -104,13 +162,31 @@ export function useWorkspaceRuntimeGate(spaces: UseTaskContextPanelOptions['spac
     return gate
   }
 
-  function useFeatureGate(target: () => Binding | undefined, mode: () => Feature | 'optional' | undefined) {
+  function useBaseGate(active: () => TaskContextTab | null) {
     const current = shallowRef<RuntimeGate>()
-    watch([() => target()?.spaceId, () => target()?.directoryId, () => target()?.revision, mode], ([spaceId, directoryId, revision, feature], _, cleanup) => {
+    const binding = computed(() => bindingFor(active()))
+    watch([() => active()?.id, () => binding.value && key(binding.value), () => workspaceKey(binding.value), runtimeReady], () => {
+      const tab = active()
+      current.value = tab ? gateFor(tab) : undefined
+    }, { immediate: true, flush: 'sync' })
+    return current
+  }
+
+  function useFeatureGate(target: () => Binding | undefined, mode: () => Feature | 'optional' | undefined, viewId?: () => string | undefined) {
+    const current = shallowRef<RuntimeGate>()
+    const binding = computed(target)
+    const id = computed(() => binding.value && key(binding.value))
+    watch([id, mode, () => viewId?.(), () => workspaceKey(binding.value), runtimeReady], ([bindingId, feature, view], _, cleanup) => {
       current.value = undefined
-      if (!feature || !spaceId || !directoryId || !revision)
+      if (view) {
+        if (bindingId)
+          viewBindings.set(view, bindingId)
+        else
+          viewBindings.delete(view)
+      }
+      if (!feature || !binding.value)
         return
-      const gate = createGate({ spaceId, directoryId, revision })
+      const gate = createGate(binding.value)
       if (!gate)
         return
       if (feature === 'optional') {
@@ -133,10 +209,41 @@ export function useWorkspaceRuntimeGate(spaces: UseTaskContextPanelOptions['spac
     return current
   }
 
-  async function run(gate: RuntimeGate, local = false) {
-    const live = () => gates.get(key(gate.binding)) === gate || features.has(gate)
-    if (!live() || gate.stage !== 'blocked')
+  function invalidate(workspace: string, directory?: Binding) {
+    for (const [id, check] of checks) {
+      if (check.workspace === workspace && (!directory || key(check.binding) === key(directory))) {
+        check.invalidated = true
+        checks.delete(id)
+      }
+    }
+  }
+
+  function inspect(gate: RuntimeGate, access: () => Promise<RuntimeAccessResult>) {
+    // Only share inspection. Each surface owns its prompts, retries and installation intent.
+    const id = key(gate.binding, gate.feature)
+    let check = checks.get(id)
+    if (check?.workspace !== gate.workspace) {
+      check = { binding: gate.binding, workspace: gate.workspace }
+      checks.set(id, check)
+    }
+    if (check.readyAt !== undefined) {
+      gate.stage = 'ready'
+      if (performance.now() - check.readyAt < FEATURE_RECHECK_MS)
+        return null
+    }
+    check.pending ??= access().catch((): RuntimeAccessResult => ({ status: 'failed', reason: 'connection' }))
+    return check
+  }
+
+  async function run(gate: RuntimeGate, local = false): Promise<void> {
+    const owned = () => gates.get(key(gate.binding)) === gate || features.has(gate)
+    const live = () => owned() && runtimeReady.value && workspaceKey(gate.binding) === gate.workspace
+    if (!owned() || gate.stage !== 'blocked')
       return
+    if (!live()) {
+      gate.error = runtimeReady.value ? 'directory' : 'connection'
+      return
+    }
     const install = gate.action ? gate.target : undefined
     const archive = local ? gate.target : gate.action === 'install' && gate.cached ? undefined : install
     const previous = gate.error
@@ -175,11 +282,45 @@ export function useWorkspaceRuntimeGate(spaces: UseTaskContextPanelOptions['spac
         }
         gate.progress = undefined
       }
+      const access = () => api.access({ ...gate.binding, ...(gate.feature && { feature: gate.feature }), ...(install && { install }) })
       if (install)
         gate.stage = 'prepare'
-      const result = await api.access({ ...gate.binding, ...(gate.feature && { feature: gate.feature }), ...(install && { install }) })
+      const check = gate.feature && !install ? inspect(gate, access) : undefined
+      if (check === null)
+        return
+      const result = await (check?.pending ?? access())
+      const id = key(gate.binding, gate.feature)
+      if (check?.invalidated) {
+        if (live()) {
+          gate.stage = 'blocked'
+          await run(gate)
+        }
+        return
+      }
+      const current = check ? checks.get(id) === check : live()
+      if (check?.pending && !current)
+        return
+      if (check && current) {
+        check.pending = undefined
+        if (result.status === 'ready')
+          check.readyAt = performance.now()
+        else
+          checks.delete(id)
+      }
+      // Installation can finish after its prompt closes. Its effect belongs to the target.
+      if ((install && result.status === 'ready') || (current && (result.status === 'install' || result.status === 'repair'))) {
+        invalidate(gate.workspace)
+      }
+      else if (current && result.status === 'failed') {
+        if (result.reason === 'directory')
+          invalidate(gate.workspace, gate.binding)
+        else if (['connection', 'disabled', 'identity', 'runtime'].includes(result.reason))
+          invalidate(gate.workspace)
+      }
       if (!live())
         return
+      if (install && gate.feature && result.status === 'ready')
+        checks.set(id, { binding: gate.binding, workspace: gate.workspace, readyAt: performance.now() })
       gate.stage = result.status === 'ready' ? 'ready' : 'blocked'
       if (result.status === 'ready') {
         const base = gates.get(key(gate.binding))
@@ -208,11 +349,12 @@ export function useWorkspaceRuntimeGate(spaces: UseTaskContextPanelOptions['spac
     }
     catch {
       if (live()) {
+        invalidate(gate.workspace)
         gate.stage = 'blocked'
         gate.error = 'connection'
       }
     }
   }
 
-  return { gateFor, useFeatureGate, canLoadFiles, run }
+  return { gateFor, useBaseGate, useFeatureGate, canLoadFiles, setRuntimeReady, run }
 }
