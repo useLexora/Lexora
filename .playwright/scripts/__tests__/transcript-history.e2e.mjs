@@ -431,6 +431,43 @@ async function latest(owner) {
   expect(state.height - state.viewport - state.top).toBeLessThan(5)
 }
 
+test('keeps the tail and nearby reading position stable from the first frame back from settings', async ({ history }) => {
+  const { page } = history
+  const owner = await select(history)
+  const nav = page.locator('.desktop-app-sidebar')
+  if (!await page.getByTestId('task-context-panel').isVisible())
+    await page.getByTestId('context-panel-toggle').click()
+  await expect(page.getByTestId('task-context-panel')).toBeVisible()
+  await latest(owner)
+
+  for (const detached of [false, true]) {
+    if (detached) {
+      await scrollport(owner).hover({ position: { x: 120, y: 150 } })
+      await page.mouse.wheel(0, -12)
+      await expect(owner.getByRole('button', { name: '回到最新', exact: true })).toBeVisible()
+      await settle(owner)
+    }
+    const name = detached ? 'settings-reading' : 'settings-tail'
+    const before = await snapshot(owner)
+    const anchor = requireAnchor(history, name, before)
+    await nav.getByRole('button', { name: '设置', exact: true }).click()
+    await expect(scrollport(owner)).toBeHidden()
+    await beginObservation(owner, anchor)
+    await nav.getByRole('button', { name: '任务', exact: true }).click()
+    await expect(scrollport(owner)).toBeVisible()
+    await settle(owner)
+    const { samples } = await endObservation(history, name)
+    const visible = samples.filter(frame => frame.scrollbar.viewport)
+    expect(visible.length).toBeGreaterThan(1)
+    for (const frame of visible) {
+      expect(frame.scrollbar.viewport, name).toBe(before.viewport)
+      expect(frame.anchor?.visible, name).toBe(true)
+      expect(Math.abs(frame.drift), name).toBeLessThan(contentTolerance)
+    }
+    expect((await snapshot(owner)).detached).toBe(detached)
+  }
+})
+
 test.describe('opening long history', () => {
   test.use({ historyShape: 'long', historyMessageCount: 1200 })
 
