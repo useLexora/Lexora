@@ -6,9 +6,9 @@ pub const MAX_TEXT: usize = 16 * 1024 * 1024;
 
 pub fn ready() -> serde_json::Value {
     #[cfg(target_os = "linux")]
-    let extensions = ["search", "programs", "resourceFiles"];
+    let extensions = ["search", "programs", "resourceFiles", "directoryVersions"];
     #[cfg(not(target_os = "linux"))]
-    let extensions = ["search"];
+    let extensions = ["search", "directoryVersions"];
     serde_json::json!({
         "event": "ready",
         "version": VERSION,
@@ -44,6 +44,12 @@ pub enum Command {
         root: String,
         path: String,
         cursor: Option<String>,
+        #[serde(default)]
+        versioned: bool,
+    },
+    CheckDirectories {
+        root: String,
+        directories: Vec<DirectoryVersion>,
     },
     Search {
         root: String,
@@ -245,8 +251,17 @@ pub struct ResourcePath {
     pub version: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryVersion {
+    pub path: String,
+    pub version: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("CURSOR_EXPIRED")]
+    CursorExpired,
     #[error("FILE_INVALID_REQUEST")]
     Invalid,
     #[error("FILE_PERMISSION_REVOKED")]

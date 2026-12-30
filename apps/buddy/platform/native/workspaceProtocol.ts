@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 const extensions = z.array(z.string().min(1)).optional()
 
-export type FileEngineExtension = 'search' | 'programs' | 'resourceFiles'
+export type FileEngineExtension = 'search' | 'programs' | 'resourceFiles' | 'directoryVersions'
 
 export const fileEngineReady = z.object({
   event: z.literal('ready'),
@@ -17,6 +17,8 @@ export const fileEngineReady = z.object({
     supported.add('programs')
   if (frame.extensions?.includes('resourceFiles'))
     supported.add('resourceFiles')
+  if (frame.extensions?.includes('directoryVersions'))
+    supported.add('directoryVersions')
   return supported
 })
 

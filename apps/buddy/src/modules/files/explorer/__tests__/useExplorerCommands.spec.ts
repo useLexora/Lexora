@@ -32,18 +32,21 @@ function fixture() {
   getOperations.mockReturnValue(operations)
   const scope = effectScope()
   cleanup.push(() => scope.stop())
+  const mutation = vi.fn()
+  const refresh = vi.fn().mockResolvedValue(undefined)
   const commands = scope.run(() => useExplorerCommands({
     target: () => target,
     language: () => 'zh-CN',
     api: { revealFile: vi.fn(), copyFilePath, cancelFileOperation: vi.fn() },
-    refresh: vi.fn().mockResolvedValue(undefined),
+    refresh,
+    mutation,
   }))!
-  return { operations, commands, copyFilePath, systemClipboard }
+  return { operations, commands, copyFilePath, systemClipboard, refresh, mutation }
 }
 
 describe('explorer clipboard commands', () => {
   it.each(['copy', 'cut'])('preserves system text while using %s for file paste', async (command) => {
-    const { operations, commands, systemClipboard } = fixture()
+    const { operations, commands, systemClipboard, refresh, mutation } = fixture()
     await commands.command(command, node)
     expect(systemClipboard.value).toBe('previous text')
     expect(operations.clipboard.value).toEqual({ target: { ...target, path: node.key }, move: command === 'cut' })
@@ -53,6 +56,8 @@ describe('explorer clipboard commands', () => {
       action: { kind: command === 'cut' ? 'move' : 'copy', destination: { ...target, path: 'destination/合同 草稿.docx' } },
     }))
     expect(systemClipboard.value).toBe('previous text')
+    expect(mutation).toHaveBeenCalledWith(operations.execute.mock.calls[0]![0])
+    expect(refresh).not.toHaveBeenCalled()
     if (command === 'cut')
       expect(operations.clipboard.value).toBeNull()
   })

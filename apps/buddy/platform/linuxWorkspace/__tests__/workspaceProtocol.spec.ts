@@ -17,6 +17,8 @@ describe('workspace runtime activation', () => {
     ['{"extensions":["programs"],"search":true,"version":2,"event":"ready"}', ['programs']],
     ['{"programs":true,"version":2,"event":"ready"}', []],
     ['{"extensions":["resourceFiles"],"version":2,"event":"ready"}', ['resourceFiles']],
+    ['{"extensions":["directoryVersions","future","resourceFiles"],"version":2,"event":"ready"}', ['resourceFiles', 'directoryVersions']],
+    ['{"directoryVersions":true,"version":2,"event":"ready"}', []],
     ['{"extensions":["repository"],"search":true,"version":2,"event":"ready"}', []],
   ] as const)('prefers extensions over legacy fields and keeps only supported features: %s', (hello, expected) => {
     expect(verifyRuntimeProbe(probe(hello), identity)).toEqual(new Set(expected))

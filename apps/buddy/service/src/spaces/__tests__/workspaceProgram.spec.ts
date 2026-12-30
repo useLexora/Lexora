@@ -149,10 +149,11 @@ describe('workspace file authority', () => {
       return page
     }
     const first = await list()
-    expect(first.nextCursor).toBeTruthy()
+    expect(first.nextCursor).toBe(first.paths.at(-1))
+    await mkdir(join(f.workspace, 'zz-added'))
     const second = await list('', first.nextCursor!)
     expect(second.nextCursor).toBeNull()
-    expect([...first.paths, ...second.paths].sort()).toEqual(dirs.sort())
+    expect([...first.paths, ...second.paths].sort()).toEqual([...dirs, 'zz-added'].sort())
     expect(await list('repo-0')).toEqual({ paths: ['repo-0/nested'], nextCursor: null })
     await expect(list('link')).rejects.toThrow()
     await expect(f.files.workspaceProgram({ target: { ...f.target, revision: 2 }, operation: { kind: 'listDirectories', path: '' } })).rejects.toThrow()

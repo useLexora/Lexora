@@ -33,6 +33,15 @@ impl Root {
         Ok(())
     }
 
+    pub fn check_canonical(&self) -> Result<()> {
+        self.check()?;
+        // The same directory may have been moved and replaced by a link to its new location.
+        if public_path(std::fs::canonicalize(&self.path)?) != self.path {
+            return Err(Error::Revoked);
+        }
+        Ok(())
+    }
+
     pub fn resolve(&self, path: &str) -> Result<PathBuf> {
         self.check()?;
         let relative = relative(path)?;

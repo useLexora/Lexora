@@ -6,6 +6,7 @@ import type { WorkspaceFilesApi } from '../useWorkspaceFilePreview'
 import type { TaskChangesContextTab, TaskFilesContextTab } from '@/modules/tasks/model/context-panel/taskContextPanel'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { computed, effectScope, nextTick, shallowRef } from 'vue'
+import { useWorkspaceDirectories } from '@/modules/files'
 import { deferred } from '../../../../../../__tests__/deferred'
 import { useArtifactPreview } from '../useArtifactPreview'
 import { useContextChanges } from '../useContextChanges'
@@ -37,6 +38,8 @@ describe('resource previews', () => {
     view.treeWidth = 310
     tab.value = { ...tab.value!, target: { ...tab.value!.target, path: 'src/nested/report.md' } }
     await vi.waitFor(() => expect(view.expandedKeys).toEqual(['src', 'src/nested']))
+    expect(view.nodes[0]?.children).toBeUndefined()
+    view.treeVisible = true
     await vi.waitFor(() => expect(view.nodes[0]?.children?.[0]?.children?.[0]?.key).toBe('src/nested/report.md'))
     view.expandedKeys = []
     tab.value = { ...tab.value, target: { ...tab.value.target, path: '' }, treeTarget: { path: 'src/nested', kind: 'directory' } }
@@ -65,6 +68,7 @@ describe('resource previews', () => {
     const page = deferred<{ entries: [], nextCursor: string | null }>()
     const listDirectory = vi.fn().mockReturnValueOnce(page.promise).mockResolvedValue({ entries: [], nextCursor: null })
     const { state } = openFiles(tab, listDirectory, () => retained.value)
+    await nextTick()
     tab.value = null
     retained.value = false
     await nextTick()
@@ -77,8 +81,9 @@ describe('resource previews', () => {
     expect(state.current.value?.nodes).toEqual([])
   })
 
-  it('refreshes root and expanded directories on focus while preserving valid expanded keys', async () => {
+  it('declares only reachable expanded paths when restoring a saved tree', async () => {
     const value = filesTab()
+    value.treeView = { expandedKeys: ['src', 'deleted-folder'], treeWidth: 240, treeVisible: true, sidebar: 'files', anchor: null }
     const tab = shallowRef<TaskFilesContextTab | null>(value)
     const listDirectory = vi.fn().mockImplementation(async ({ path }: { path: string }) => {
       if (path === '') {
@@ -101,14 +106,10 @@ describe('resource previews', () => {
       throw new Error('Not found')
     })
     const { state } = openFiles(tab, listDirectory)
-    await Promise.resolve()
-    await nextTick()
-    expect(state.current.value?.nodes).toHaveLength(2)
-
-    state.current.value!.expandedKeys = ['src', 'deleted-folder']
-    window.dispatchEvent(new Event('focus'))
+    await vi.waitFor(() => expect(state.current.value?.nodes).toHaveLength(2))
 
     await vi.waitFor(() => expect(state.current.value?.expandedKeys).toEqual(['src']))
+    expect(listDirectory.mock.calls.map(([input]) => input.path)).toEqual(['', 'src'])
     const srcNode = state.current.value?.nodes.find(node => node.key === 'src')
     expect(srcNode?.children).toHaveLength(1)
     expect(srcNode?.children?.[0].key).toBe('src/index.ts')
@@ -125,7 +126,7 @@ describe('resource previews', () => {
       return { entries: [{ name: 'file.txt', path: 'file.txt', kind: 'file', unavailable: false }], nextCursor: null }
     })
     const { state } = openFiles(tab, listDirectory)
-    await nextTick()
+    await vi.waitFor(() => expect(state.current.value?.anchorReady).toBe(true))
     expect(state.current.value?.treeFailed).toBe(false)
 
     shouldFail = true
@@ -153,8 +154,7 @@ describe('resource previews', () => {
     await vi.waitFor(() => expect(state.current.value?.nodes[0]?.key).toBe('src'))
     expect(state.current.value?.loadingKeys.has('')).toBe(true)
     state.current.value!.expandedKeys = ['src']
-    await state.load(state.current.value!.nodes[0]!)
-    expect(state.current.value?.nodes[0]?.children?.[0]?.key).toBe('src/nested.ts')
+    await vi.waitFor(() => expect(state.current.value?.nodes[0]?.children?.[0]?.key).toBe('src/nested.ts'))
     nextPage.resolve({ entries: [{ name: 'last.txt', path: 'last.txt', kind: 'file', unavailable: false }], nextCursor: null })
     await vi.waitFor(() => expect(state.current.value?.loadingKeys.size).toBe(0))
     expect(state.current.value?.nodes.map(node => node.key)).toEqual(['src', 'last.txt'])
@@ -173,9 +173,9 @@ describe('resource previews', () => {
           nextCursor: null,
         })
     const { state } = openFiles(tab, listDirectory)
-    await vi.waitFor(() => expect(state.current.value?.loadingKeys.size).toBe(0))
+    await vi.waitFor(() => expect(state.current.value?.anchorReady).toBe(true))
     state.current.value!.expandedKeys = ['src']
-    const oldLoad = state.load(state.current.value!.nodes[0]!)
+    await nextTick()
     version = 'after.txt'
     const refresh = state.refresh()
     await vi.waitFor(() => expect(state.current.value?.nodes[1]?.key).toBe('after.txt'))
@@ -183,7 +183,7 @@ describe('resource previews', () => {
     tab.value = { ...value, target: { ...value.target, revision: 2 } }
     await vi.waitFor(() => expect(state.current.value?.loadingKeys.size).toBe(0))
     child.resolve({ entries: [], nextCursor: 'old-page' })
-    await Promise.all([oldLoad, refresh])
+    await refresh
     expect(state.current.value?.nodes[0]?.children).toBeUndefined()
     expect(listDirectory.mock.calls.some(([input]) => input.cursor === 'old-page')).toBe(false)
   })
@@ -199,17 +199,16 @@ describe('resource previews', () => {
           : { name: 'note.txt', path: 'src/deep/note.txt', kind: 'file', unavailable: false },
     ], nextCursor: null }))
     const { state } = openFiles(tab, listDirectory)
-    await vi.waitFor(() => expect(state.current.value?.loadingKeys.size).toBe(0))
+    await vi.waitFor(() => expect(state.current.value?.anchorReady).toBe(true))
     state.current.value!.expandedKeys = ['src', 'src/deep']
-    await state.load(state.current.value!.nodes[0]!)
+    await vi.waitFor(() => expect(state.current.value?.nodes[0]?.children?.[0]?.children).toHaveLength(1))
     state.current.value!.expandedKeys = ['src/deep']
     listDirectory.mockClear()
     await state.refresh()
     expect(listDirectory.mock.calls.map(([input]) => input.path)).toEqual([''])
     expect(state.current.value?.expandedKeys).toEqual(['src/deep'])
     state.current.value!.expandedKeys = ['src', 'src/deep']
-    await state.load(state.current.value!.nodes[0]!)
-    expect(state.current.value?.nodes[0]?.children?.[0]?.children?.[0]?.key).toBe('src/deep/note.txt')
+    await vi.waitFor(() => expect(state.current.value?.nodes[0]?.children?.[0]?.children?.[0]?.key).toBe('src/deep/note.txt'))
   })
 
   it('reads legacy Markdown artifacts without requiring their stored MIME type to change', async () => {
@@ -320,7 +319,12 @@ function filesTab(): TaskFilesContextTab {
 }
 
 function openFiles(tab: Ref<TaskFilesContextTab | null>, listDirectory: WorkspaceFilesApi['listDirectory'], hasTab = () => true) {
-  return own(() => useWorkspaceFilePreview(tab, { listDirectory, readFile: vi.fn(), revealFile: vi.fn(), copyFilePath: vi.fn(), onFilesChanged: () => () => {}, fileHistory: async () => [], acknowledgeFileOperation: vi.fn(), cancelFileOperation: async () => null }, hasTab))
+  return own(() => {
+    const source = useWorkspaceDirectories({ listDirectory, revalidateDirectories: vi.fn(), onFilesChanged: () => () => {}, fileHistory: async () => [] }, shallowRef(true))
+    const preview = useWorkspaceFilePreview(tab, source, hasTab)
+    preview.show()
+    return preview
+  })
 }
 
 function createArtifact(id: string): LocalArtifact {

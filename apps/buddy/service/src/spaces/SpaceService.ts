@@ -379,7 +379,7 @@ export class SpaceService {
       kind,
       facets,
       directories,
-      revokedDirectoryIds: before ? getSpaceDirectories(before).filter(directory => !directories.some(current => current.id === directory.id)).map(directory => directory.id) : [],
+      revokedDirectoryIds: before ? getSpaceDirectories(before).filter(directory => !directories.some(current => current.id === directory.id && current.revision === directory.revision)).map(directory => directory.id) : [],
     }))
   }
 

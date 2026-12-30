@@ -14,7 +14,7 @@ interface LinuxFileMutation {
   directoryExists: (path: string) => Promise<boolean>
   assertCurrent: () => void
   authorize: () => Promise<void>
-  changed: (operationId: string) => void
+  changed: (operationId: string, path: string, kind: 'content' | 'structure') => void
 }
 
 interface TextVersion { text: string, etag: string }
@@ -92,7 +92,7 @@ export async function mutateLinuxText(options: LinuxFileMutation) {
       const etag = action.kind === 'write' ? digest(action.text) : undefined
       if (!matches || result.status !== 'applied' || (etag && result.receipt?.etag !== etag))
         throw new Error('FILE_RECOVERY_REQUIRED: The operation outcome is unknown. Check the file before making another change.')
-      options.changed(operationId)
+      options.changed(operationId, path, action.kind === 'write' ? 'content' : 'structure')
       options.assertCurrent()
       return etag
     }

@@ -98,7 +98,8 @@ export async function executeWorkspaceProgram({ operation, executable }: Workspa
     throw new BuddyServiceError('VALIDATION_FAILED')
   if (operation.kind === 'listDirectories') {
     await context.authorize()
-    const { entries, nextCursor } = await engine.list(root, operation.path, operation.cursor)
+    // Program clients resume by filename and cannot restart an expired snapshot.
+    const { entries, nextCursor } = await engine.list(root, operation.path, operation.cursor, false)
     signal.throwIfAborted()
     const paths = entries.filter(entry => entry.kind === 'directory' && !entry.unavailable && workspaceRelativePathSchema.safeParse(entry.path).success).map(entry => entry.path)
     return { paths, nextCursor }

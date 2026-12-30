@@ -1,260 +1,191 @@
 import type { Ref } from 'vue'
+import type { WorkspaceDirectories } from '@/modules/files'
 import type { TaskChatWorkspace } from '@/modules/tasks/contracts'
+import type { FileTreeView } from '@/modules/tasks/model/context-panel/fileTreeView'
 import type { TaskFilesContextTab } from '@/modules/tasks/model/context-panel/taskContextPanel'
 import type { ExplorerNode } from '@/shared/ui/explorer/treeCollection'
-import { computed, onScopeDispose, shallowReactive, watch, watchEffect } from 'vue'
-import { replaceChildren } from '@/shared/ui/explorer/treeCollection'
+import { computed, nextTick, onScopeDispose, shallowReactive, shallowRef, watch, watchEffect } from 'vue'
+import { createFileTreeView } from '@/modules/tasks/model/context-panel/fileTreeView'
 import { createDirectorySearch } from './useDirectorySearch'
+import { useFileTreeViewPersistence } from './useFileTreeViewPersistence'
 
 export type WorkspaceFilesApi = TaskChatWorkspace['context']['files']
-interface FileView {
-  generation: number
+type Source = ReturnType<WorkspaceDirectories['acquire']>
+interface FileView extends FileTreeView {
+  id: string
   target: TaskFilesContextTab['target']
-  nodes: ExplorerNode[]
-  expandedKeys: string[]
-  treeVisible: boolean
+  location?: TaskFilesContextTab['treeTarget']
+  pendingReveal?: TaskFilesContextTab['treeTarget']
+  source: Source
   manualTree: boolean
-  sidebar: string
   search: ReturnType<typeof createDirectorySearch>
-  treeWidth: number
   wrap: boolean
-  stale: boolean
-  treeFailed: boolean
-  loadingKeys: Set<string>
-  requests: Map<string, Promise<void>>
+  readonly nodes: ExplorerNode[]
+  readonly treeFailed: boolean
+  readonly anchorReady: boolean
+  readonly loadingKeys: Set<string>
 }
 
-export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | null>>, api: Omit<WorkspaceFilesApi, 'searchDirectory' | 'readDocument' | 'saveDocument'>, hasTab: (id: string) => boolean) {
-  const views = shallowReactive(new Map<string, FileView>())
-  let disposed = false
-  watchEffect(() => {
-    for (const id of views.keys()) {
-      if (!hasTab(id))
-        views.delete(id)
+function project(source: Source, keys: string[]) {
+  const expanded = new Set(keys)
+  const paths = new Set<string>()
+  function visit(path: string): ExplorerNode[] | undefined {
+    paths.add(path)
+    const nodes = source.entry(path)?.nodes
+    if (!nodes || !expanded.size)
+      return nodes
+    return nodes.map(node => node.kind === 'directory' && !node.disabled && expanded.has(node.key)
+      ? { ...node, children: visit(node.key) }
+      : node)
+  }
+  const nodes = visit('') ?? []
+  return { nodes, paths }
+}
+
+function createView(tab: TaskFilesContextTab, source: Source) {
+  const tree = computed(visibleTree)
+  const status = computed(treeStatus)
+  const view: FileView = shallowReactive<FileView>({
+    ...createFileTreeView(tab),
+    id: tab.id,
+    target: tab.target,
+    source,
+    manualTree: false,
+    search: createDirectorySearch(),
+    wrap: false,
+    get nodes() { return tree.value.nodes },
+    get treeFailed() { return status.value.failed },
+    get anchorReady() { return status.value.ready },
+    get loadingKeys() { return status.value.loading },
+  })
+  function visibleTree() {
+    return project(source, view.expandedKeys)
+  }
+  function treeStatus() {
+    let ready = true
+    let failed = false
+    const loading = new Set<string>()
+    for (const path of tree.value.paths) {
+      const entry = source.entry(path)
+      if (!entry?.complete || entry.checking)
+        ready = false
+      if (entry?.failed)
+        failed = true
+      if (entry?.pending && (!entry.complete || source.feedback.has(path)))
+        loading.add(path)
     }
-  })
-  onScopeDispose(() => {
-    disposed = true
-    views.clear()
-  })
-  const current = computed(() => tab.value ? views.get(tab.value.id) ?? null : null)
+    if (ready && view.pendingReveal?.path) {
+      const { path, kind } = view.pendingReveal
+      const parent = path.slice(0, Math.max(0, path.lastIndexOf('/')))
+      if (!source.entry(parent)?.nodes?.some(node => node.key === path && node.kind === kind && !node.disabled))
+        failed = true
+    }
+    return { ready, failed, loading }
+  }
+  return { view, tree }
+}
+
+function expandAncestors(view: FileView) {
+  const location = view.pendingReveal
+  const segments = (location?.path ?? view.target.path).split('/').filter(Boolean)
+  if (location?.kind !== 'directory')
+    segments.pop()
+  const expanded = new Set(view.expandedKeys)
+  let path = ''
+  for (const segment of segments) {
+    path = path ? `${path}/${segment}` : segment
+    expanded.add(path)
+  }
+  if (expanded.size !== view.expandedKeys.length)
+    view.expandedKeys = [...expanded]
+}
+
+function reveal(view: FileView, tab: TaskFilesContextTab) {
+  view.target = tab.target
+  if (tab.treeTarget && tab.treeTarget === view.location)
+    return
+  view.location = tab.treeTarget
+  view.pendingReveal = tab.treeTarget
+  if (tab.treeTarget) {
+    view.sidebar = 'files'
+    view.treeVisible = true
+    view.anchor = null
+  }
+  expandAncestors(view)
+}
+
+export function useWorkspaceFilePreview(tab: Readonly<Ref<TaskFilesContextTab | null>>, directories: WorkspaceDirectories, hasTab: (id: string) => boolean, save?: (tab: TaskFilesContextTab, view: FileTreeView, defer?: boolean) => void) {
+  const retained = shallowRef<ReturnType<typeof createView>>()
+  const current = computed(() => tab.value ? retained.value?.view ?? null : null)
+  const surfaces = shallowRef(0)
+  function show() {
+    surfaces.value++
+    return () => surfaces.value--
+  }
+  function dispose() {
+    retained.value?.view.source.dispose()
+    retained.value = undefined
+  }
   watch(tab, (value) => {
     if (!value)
       return
-    const target = views.get(value.id)?.target
-    if (!target || target.directoryId !== value.target.directoryId || target.revision !== value.target.revision || target.spaceId !== value.target.spaceId) {
-      const view = shallowReactive<FileView>({ generation: 0, target: value.target, nodes: [], expandedKeys: [], treeVisible: true, manualTree: false, treeWidth: 234, sidebar: 'files', search: createDirectorySearch(), wrap: false, stale: false, treeFailed: false, loadingKeys: shallowReactive(new Set<string>()), requests: new Map() })
-      views.set(value.id, view)
-      void refresh()
+    const view = retained.value?.view
+    const { spaceId, directoryId, revision } = value.target
+    if (!view || view.id !== value.id || view.target.directoryId !== directoryId || view.target.revision !== revision || view.target.spaceId !== spaceId) {
+      dispose()
+      retained.value = createView(value, directories.acquire(value.target))
+      if (value.treeTarget || !value.treeView)
+        reveal(retained.value.view, value)
+    }
+    else if (value.treeTarget !== view.location || value.target.path !== view.target.path) {
+      reveal(view, value)
     }
   }, { immediate: true, flush: 'sync' })
-
-  const browsing = computed(() => current.value?.treeVisible && current.value.sidebar === 'files')
-  watch(browsing, (visible) => {
-    if (visible && current.value?.stale)
-      void refresh()
+  watchEffect(() => {
+    if (retained.value && !hasTab(retained.value.view.id))
+      dispose()
   })
-  watch([() => tab.value?.id, () => tab.value?.target.path, () => tab.value?.treeTarget], async (_, __, onCleanup) => {
-    const value = tab.value
-    const view = current.value
-    if (!value || !view)
-      return
-    const location = value.treeTarget
-    if (!location && !value.target.path)
-      return
-    let active = true
-    onCleanup(() => active = false)
-    if (location) {
-      view.sidebar = 'files'
-      view.treeVisible = true
-      if (view.treeFailed || !view.nodes.length) {
-        view.treeFailed = false
-        await readNodes(value, '', view)
-      }
-      else {
-        await view.requests.get('')
-      }
-    }
-    else {
-      await view.requests.get('')
-    }
-    const targetPath = location?.path ?? value.target.path
-    const segments = targetPath.split('/').filter(Boolean)
-    let path = ''
-    for (const segment of location?.kind === 'directory' ? segments : segments.slice(0, -1)) {
-      if (!active || !retained(value.id, view))
-        return
-      path = path ? `${path}/${segment}` : segment
-      const node = findNode(view.nodes, path)
-      if (!node || node.kind !== 'directory' || node.disabled) {
-        if (location)
-          view.treeFailed = true
-        return
-      }
-      if (!view.expandedKeys.includes(path))
-        view.expandedKeys = [...view.expandedKeys, path]
-      if (!node.children || view.loadingKeys.has(path))
-        await readNodes(value, path, view)
-    }
-    if (location && targetPath && active && retained(value.id, view)) {
-      const node = findNode(view.nodes, targetPath)
-      if (!node || node.disabled || node.kind !== location.kind)
-        view.treeFailed = true
-    }
+  onScopeDispose(dispose)
+  useFileTreeViewPersistence(tab, current, save)
+
+  const browsing = computed(() => surfaces.value > 0 && current.value?.treeVisible && current.value.sidebar === 'files')
+  watch([retained, browsing, () => browsing.value && retained.value?.tree.value.paths], ([state, visible]) => {
+    if (state)
+      state.view.source.request(visible ? [...state.tree.value.paths] : [])
   }, { immediate: true })
 
-  function retained(id: string, view: FileView): boolean {
-    return !disposed && hasTab(id) && views.get(id) === view
-  }
-
-  function findNode(nodes: readonly ExplorerNode[], path: string): ExplorerNode | undefined {
-    let key = ''
-    let node: ExplorerNode | undefined
-    for (const segment of path.split('/')) {
-      key = key ? `${key}/${segment}` : segment
-      node = nodes.find(node => node.key === key)
-      nodes = node?.children ?? []
-    }
-    return node
-  }
-
-  function readNodes(value: TaskFilesContextTab, path: string, view: FileView): Promise<void> {
-    const pending = view.requests.get(path)
-    if (pending)
-      return pending
-    const generation = view.generation
-    const active = () => retained(value.id, view) && generation === view.generation
-    view.loadingKeys.add(path)
-    const request = (async () => {
-      const previous = path ? findNode(view.nodes, path)?.children ?? [] : view.nodes
-      const previousByKey = new Map(previous.map(node => [node.key, node]))
-      const nodes: ExplorerNode[] = []
-      const cursors = new Set<string>()
-      let cursor: string | undefined
-      do {
-        const page = await api.listDirectory({ ...value.target, path, cursor })
-        if (!active())
-          return
-        nodes.push(...page.entries.map((entry) => {
-          const old = previousByKey.get(entry.path)
-          return {
-            key: entry.path,
-            label: entry.name,
-            kind: entry.kind,
-            disabled: entry.unavailable,
-            children: entry.kind === 'directory' && !entry.unavailable && view.expandedKeys.includes(entry.path) ? old?.children : undefined,
-          }
-        }))
-        const publish = !page.nextCursor || (!cursor && !previous.length)
-        cursor = page.nextCursor ?? undefined
-        if (cursor && cursors.has(cursor))
-          throw new Error('FILE_LIST_CHANGED')
-        if (cursor)
-          cursors.add(cursor)
-        if (!publish)
-          continue
-        const currentNodes = new Map((path ? findNode(view.nodes, path)?.children ?? [] : view.nodes).map(node => [node.key, node]))
-        const visibleNodes = nodes.map(node => node.kind === 'directory' && !node.disabled && view.expandedKeys.includes(node.key)
-          ? { ...node, children: currentNodes.get(node.key)?.children ?? node.children }
-          : node)
-        view.nodes = path ? replaceChildren(view.nodes, path, visibleNodes) : visibleNodes
-      } while (cursor)
-    })().catch(() => {
-      if (active())
-        view.treeFailed = true
-    }).finally(() => {
-      if (active()) {
-        view.loadingKeys.delete(path)
-        view.requests.delete(path)
+  // A rename can remap expansion before its parent listing changes. Only prune on a confirmed parent snapshot.
+  watch(() => {
+    const confirmed = new Map<string, ExplorerNode[]>()
+    const state = retained.value
+    if (state && browsing.value) {
+      for (const path of state.tree.value.paths) {
+        const entry = state.view.source.entry(path)
+        if (entry?.complete && !entry.dirty && !entry.pending && !entry.checking && !entry.failed)
+          confirmed.set(path, entry.nodes!)
       }
+    }
+    return confirmed
+  }, (confirmed, previous) => {
+    const state = retained.value
+    if (!state || !confirmed.size)
+      return
+    const { view, tree } = state
+    const missing = view.expandedKeys.filter((path) => {
+      const parent = path.slice(0, Math.max(0, path.lastIndexOf('/')))
+      return !tree.value.paths.has(path) && confirmed.has(parent) && confirmed.get(parent) !== previous.get(parent)
     })
-    view.requests.set(path, request)
-    return request
-  }
-
-  async function load(node: ExplorerNode): Promise<void> {
-    const value = tab.value
-    const view = current.value
-    if (value && view) {
-      const generation = view.generation
-      await readNodes(value, node.key, view)
-      await loadExpanded(value, view, generation, node.key)
-    }
-  }
-
-  async function refresh(): Promise<void> {
-    const value = tab.value
-    if (!value)
-      return
-    const view = views.get(value.id)
-    if (!view)
-      return
-    view.stale = false
-    const generation = ++view.generation
-    view.requests.clear()
-    view.loadingKeys.clear()
-    view.treeFailed = false
-    await readNodes(value, '', view)
-    await loadExpanded(value, view, generation)
-  }
-
-  async function loadExpanded(value: TaskFilesContextTab, view: FileView, generation: number, parent = ''): Promise<void> {
-    const sortedKeys = view.expandedKeys.filter(key => !parent || key.startsWith(`${parent}/`)).sort((a, b) => a.split('/').length - b.split('/').length)
-    for (const key of sortedKeys) {
-      if (!retained(value.id, view) || generation !== view.generation)
-        return
-      const segments = key.split('/')
-      const visible = segments.slice(0, -1).every((_, index) => view.expandedKeys.includes(segments.slice(0, index + 1).join('/')))
-      if (!view.expandedKeys.includes(key) || !visible)
-        continue
-      const node = findNode(view.nodes, key)
-      if (node?.kind === 'directory' && !node.disabled) {
-        await readNodes(value, key, view)
-      }
-      else if (!view.treeFailed) {
-        view.expandedKeys = view.expandedKeys.filter(path => path !== key && !path.startsWith(`${key}/`))
-      }
-    }
-  }
-
-  const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  onScopeDispose(api.onFilesChanged((event) => {
-    for (const [id, view] of views) {
-      if (view.target.directoryId !== event.directoryId || view.target.revision !== event.directoryRevision)
-        continue
-      clearTimeout(refreshTimers.get(id))
-      refreshTimers.set(id, setTimeout(() => {
-        refreshTimers.delete(id)
-        if (!retained(id, view))
-          return
-        if (view === current.value && browsing.value)
-          void refresh()
-        else
-          view.stale = true
-      }, 200))
-    }
-  }))
-  onScopeDispose(() => {
-    for (const timer of refreshTimers.values()) clearTimeout(timer)
+    if (missing.length)
+      view.expandedKeys = view.expandedKeys.filter(path => !missing.some(key => path === key || path.startsWith(`${key}/`)))
   })
 
-  let lastFocusSync = 0
-  function handleFocus() {
-    if (disposed || !tab.value || !browsing.value)
-      return
-    const now = Date.now()
-    if (now - lastFocusSync < 2000)
-      return
-    lastFocusSync = now
-    void refresh()
+  async function refresh() {
+    const view = current.value
+    if (view?.pendingReveal)
+      expandAncestors(view)
+    await nextTick()
+    if (view && current.value === view && browsing.value)
+      await view.source.refresh()
   }
-
-  if (typeof window !== 'undefined') {
-    window.addEventListener('focus', handleFocus)
-    onScopeDispose(() => {
-      window.removeEventListener('focus', handleFocus)
-    })
-  }
-
-  return { current, load, refresh }
+  return { current, show, refresh, mutation: directories.mutation }
 }

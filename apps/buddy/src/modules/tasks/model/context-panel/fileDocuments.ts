@@ -80,7 +80,7 @@ export function mapDocuments(tab: TaskFilesContextTab, map: (path: string) => st
       : tab.comparisons,
     documents: [...new Set(mapped.filter(Boolean))],
     target: { ...tab.target, path },
-    treeTarget: treeTarget && location ? { ...treeTarget, path: location } : undefined,
+    treeTarget: treeTarget && location ? location === treeTarget.path ? treeTarget : { ...treeTarget, path: location } : undefined,
     selection: undefined,
   }
 }

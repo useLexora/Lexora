@@ -212,7 +212,7 @@ export function useTaskResourcePanel(options: TaskResourcePanelOptions) {
     if (options.closeFileViews && !await options.closeFileViews(tabId, paths, taskContext.groupOf(tabId)))
       return false
     const removed = new Set(paths)
-    taskContext.updateFilePaths(tabId, path => removed.has(path) ? '' : path)
+    taskContext.updateFilePaths(tabId, path => removed.has(path) ? '' : path, 'documents')
     return true
   }
 

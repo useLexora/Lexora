@@ -1,10 +1,10 @@
 import type { RuntimeRequestContract } from '../runtime/apiContract'
 import type { DeepReadonly } from '../runtime/apiValidation'
 import { z } from 'zod'
-import { directoryPageSchema, fileEntrySchema, filePreviewSchema } from '../files/filePreview'
+import { directoryPageSchema, directoryVersionSchema, fileEntrySchema, filePreviewSchema } from '../files/filePreview'
 import { mediaPreviewLocationSchema } from '../files/mediaPreview'
 import { idSchema } from '../runtime/apiValidation'
-import { workspaceProgramOperationSchema, workspaceProgramResultSchema } from './workspaceProgram'
+import { workspaceProgramOperationSchema, workspaceProgramResultSchema, workspaceRelativePathSchema } from './workspaceProgram'
 
 export const spaceFileTargetSchema = z.object({
   spaceId: idSchema,
@@ -48,6 +48,12 @@ export type SpaceDirectoryRequest = z.infer<typeof spaceDirectoryRequestSchema>
 
 export const spaceDirectoryRequestSchema = spaceFileTargetSchema.extend({ cursor: z.string().max(512).optional() }).strict()
 
+const directoryPath = z.union([z.literal(''), workspaceRelativePathSchema])
+export const spaceDirectoryValidationSchema = spaceFileTargetSchema.omit({ path: true }).extend({
+  directories: z.array(z.object({ path: directoryPath, version: directoryVersionSchema }).strict()).min(1).max(128),
+}).strict()
+export type SpaceDirectoryValidation = z.infer<typeof spaceDirectoryValidationSchema>
+
 export const spaceFileActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('createFile') }).strict(),
   z.object({ kind: z.literal('createDirectory') }).strict(),
@@ -78,7 +84,17 @@ export type SpaceFileOperation = z.infer<typeof spaceFileOperationSchema>
 export const spaceFileOperationRequestSchema = spaceFileTargetSchema.extend({ operationId: z.string().uuid() }).strict()
 export const spaceFilesChanged = {
   method: 'spaceFiles.changed',
-  params: z.object({ spaceId: idSchema, directoryId: idSchema, directoryRevision: z.number().int().positive(), revision: z.number().int().positive(), operationId: z.string(), kind: z.enum(['saved', 'conflict', 'response-denied', 'changed']) }).strict(),
+  params: z.object({
+    spaceId: idSchema,
+    directoryId: idSchema,
+    directoryRevision: z.number().int().positive(),
+    revision: z.number().int().positive(),
+    operationId: z.string(),
+    kind: z.enum(['saved', 'conflict', 'response-denied', 'changed']),
+    // Both absent means the scope is unknown. A structural change also names the affected entry in paths.
+    paths: z.array(workspaceRelativePathSchema).min(1).max(256).optional(),
+    directories: z.array(directoryPath).min(1).max(256).optional(),
+  }).strict(),
 }
 export type SpaceFilesChange = z.infer<typeof spaceFilesChanged.params>
 
@@ -141,6 +157,7 @@ export const spaceFilesRpc = {
   readDocument: { method: 'spaceFiles.readDocument', input: spaceFileTargetSchema, response: spaceTextDocumentSchema },
   saveDocument: { method: 'spaceFiles.saveDocument', input: spaceSaveDocumentSchema, response: spaceSaveResultSchema },
   list: { method: 'spaceFiles.list', input: spaceDirectoryRequestSchema, response: spaceDirectoryPageSchema },
+  revalidateDirectories: { method: 'spaceFiles.revalidateDirectories', input: spaceDirectoryValidationSchema, response: z.object({ changed: z.array(directoryPath).max(128) }).strict() },
   read: { method: 'spaceFiles.read', input: spaceFileTargetSchema, response: spaceFilePreviewSchema },
   locate: { method: 'spaceFiles.locate', input: spaceFileTargetSchema, response: spaceFileLocationSchema },
 } as const satisfies Record<string, RuntimeRequestContract>

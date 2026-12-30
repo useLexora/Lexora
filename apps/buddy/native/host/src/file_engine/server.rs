@@ -1,10 +1,11 @@
-use super::watch::DirectoryWatches;
 use super::{
     io,
     journal::Journal,
+    listing::ListingCache,
     operations,
     protocol::{Command, Error, MAX_FRAME, Request, Result, Status, ready},
     resources::{Claim, Roots, contains, identity, overlap, path_key},
+    watch::{DirectoryWatches, Pending},
 };
 use serde_json::{Value, json};
 use std::{
@@ -151,14 +152,14 @@ pub fn serve(directory: &Path) -> Result<()> {
         reader_closed.store(true, Ordering::Release);
         let _ = reader_sender.send(Input::Closed);
     });
-    let changed = Arc::new(Mutex::new(Vec::new()));
+    let changed = Arc::new(Mutex::new(Pending::default()));
     let watcher = DirectoryWatches::new(changed.clone());
     let (tasks, jobs) = mpsc::sync_channel(16);
     let mut engine = Engine {
         tasks,
         workers: Workers::start(jobs, closed),
         sessions: HashMap::new(),
-        listings: io::ListingCache::default(),
+        listings: ListingCache::default(),
         roots: Roots::default(),
         journal,
         controls,
@@ -171,7 +172,14 @@ pub fn serve(directory: &Path) -> Result<()> {
     };
     send(&engine.output, ready())?;
     loop {
-        match receiver.recv_timeout(Duration::from_millis(250)) {
+        let input = receiver.recv_timeout(Duration::from_millis(250));
+        // Drain notifications before checking a version, including changes received while idle.
+        engine.listings.expire();
+        let changes = std::mem::take(&mut *changed.lock().map_err(|_| Error::Recovery)?);
+        if !changes.is_empty() {
+            engine.publish_changes(changes)?;
+        }
+        match input {
             Ok(Input::Request(request)) => {
                 let request = *request;
                 if matches!(request.command, Command::Shutdown) {
@@ -192,25 +200,6 @@ pub fn serve(directory: &Path) -> Result<()> {
             Ok(Input::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => (),
         }
-        let paths = std::mem::take(&mut *changed.lock().map_err(|_| Error::Recovery)?);
-        if !paths.is_empty() {
-            let keys: Vec<_> = engine
-                .roots
-                .0
-                .iter()
-                .filter(|(key, root)| {
-                    engine.subscriptions.contains(*key)
-                        && !root.revoked.load(Ordering::SeqCst)
-                        && paths
-                            .iter()
-                            .any(|path| path.as_os_str().is_empty() || path.starts_with(&root.path))
-                })
-                .map(|(key, _)| key.clone())
-                .collect();
-            if !keys.is_empty() {
-                send(&engine.output, json!({"event":"changed","roots":keys}))?;
-            }
-        }
     }
     Ok(())
 }
@@ -220,7 +209,7 @@ struct Engine {
     tasks: mpsc::SyncSender<Job>,
     workers: Workers,
     sessions: HashMap<String, std::sync::Weak<AtomicBool>>,
-    listings: io::ListingCache,
+    listings: ListingCache,
     roots: Roots,
     journal: Journal,
     controls: Arc<Mutex<Controls>>,
@@ -242,11 +231,48 @@ impl Drop for Engine {
 }
 
 impl Engine {
+    fn publish_changes(&mut self, pending: Pending) -> Result<()> {
+        if pending.rescan() {
+            self.listings = ListingCache::default();
+        }
+        let mut keys = Vec::new();
+        let mut details = Vec::new();
+        let mut budget = 1024;
+        for key in &self.subscriptions {
+            let Some(root) = self.roots.0.get(key) else {
+                continue;
+            };
+            if root.revoked.load(Ordering::SeqCst) {
+                continue;
+            }
+            let changes = pending.relative_to(root, &self.watched);
+            if changes.as_ref().is_some_and(Vec::is_empty) {
+                continue;
+            }
+            let changes = changes.filter(|items| items.len() <= budget && details.len() < 256);
+            self.listings.invalidate(root, changes.as_deref());
+            keys.push(key);
+            if let Some(changes) = changes {
+                budget -= changes.len();
+                details.push(json!({"root":key,"changes":changes}));
+            }
+        }
+        if !keys.is_empty() {
+            let mut frame = json!({"event":"changed","roots":keys});
+            if !details.is_empty() {
+                frame["details"] = Value::Array(details);
+            }
+            send(&self.output, frame)?;
+        }
+        Ok(())
+    }
+
     fn watch_directory(&mut self, key: &str, path: &str) -> Result<()> {
         if !self.subscriptions.contains(key) {
             return Ok(());
         }
         let root = self.roots.get(key)?;
+        root.check_canonical()?;
         let directory = root.resolve(path)?;
         for directory in directory
             .ancestors()
@@ -267,7 +293,7 @@ impl Engine {
             if self.watched.remove(directory).is_some() {
                 self.watcher.unwatch(directory);
             }
-            if self.watcher.watch(directory) {
+            if self.watcher.watch(directory, &current) {
                 self.watched.insert(directory.to_owned(), current);
             }
         }
@@ -452,14 +478,25 @@ impl Engine {
             Command::Revoke { key } => {
                 if let Some(root) = self.roots.0.get(key) {
                     root.revoked.store(true, Ordering::SeqCst);
+                    self.listings.invalidate(root, None);
                 }
                 self.revoke_watch(key);
                 Value::Null
             }
-            Command::List { root, path, cursor } => {
-                self.watch_directory(root, path)?;
+            Command::List {
+                root,
+                path,
+                cursor,
+                versioned,
+            } => {
+                if !versioned || cursor.is_none() {
+                    self.watch_directory(root, path)?;
+                }
                 self.listings
-                    .list(self.roots.get(root)?, path, cursor.as_deref())?
+                    .list(self.roots.get(root)?, path, cursor.as_deref(), *versioned)?
+            }
+            Command::CheckDirectories { root, directories } => {
+                self.listings.check(&self.roots.get(root)?, directories)?
             }
             Command::Read { root, path } => {
                 let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);

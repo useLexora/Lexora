@@ -11,9 +11,12 @@ export const fileEntrySchema = z.object({
   identity: z.string().nullable().optional(),
 }).strict()
 
+export const directoryVersionSchema = z.string().min(1).max(256)
+
 export const directoryPageSchema = z.object({
   entries: z.array(fileEntrySchema).max(250),
   nextCursor: z.string().nullable(),
+  version: directoryVersionSchema.optional(),
 }).strict()
 
 export const filePreviewSchema = z.object({
