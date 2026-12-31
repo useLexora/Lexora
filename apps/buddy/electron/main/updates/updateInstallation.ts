@@ -25,7 +25,9 @@ export function installationResult(receipt: DesktopUpdateInstallation | null, cu
       return { ...receipt, outcome: 'failed', reason: 'version-mismatch' }
     return receipt.reopenFailed ? receipt : null
   }
-  if (receipt.version === currentVersion && (windows || receipt.reason === 'application-running' || receipt.reason === 'exit-timeout' || receipt.reason === 'preparation'))
+  // A Linux package transaction can fail after replacing the executable.
+  // Only an explicit package-manager failure warrants same-version repair.
+  if (receipt.version === currentVersion && (windows || receipt.reason !== 'package-manager'))
     return null
   return receipt
 }

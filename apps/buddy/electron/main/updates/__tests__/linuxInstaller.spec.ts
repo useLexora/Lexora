@@ -29,15 +29,17 @@ describe('installation results', () => {
     expect(installationResult(seen, version, true)).toBeNull()
   })
 
-  it('reads existing receipts and acknowledges a failure without removing the manual fallback', async () => {
+  it.each([undefined, 'unknown'])('keeps an unspecified failure (%s) only until the target version runs', async (reason) => {
     const root = await createTemporaryDirectory('linux-update-receipt-')
-    await writeFile(join(root, 'installation.json'), JSON.stringify({ version, outcome: 'failed' }))
+    await writeFile(join(root, 'installation.json'), JSON.stringify({ version, outcome: 'failed', reason }))
     const failure = readLinuxInstallation(root, '1.2.2')!
-    expect(failure).toEqual({ version, outcome: 'failed', unread: true })
+    expect(failure).toEqual({ version, outcome: 'failed', reason, unread: true })
+    expect(readLinuxInstallation(root, version)).toBeNull()
     await acknowledgeInstallation(root, failure)
     const restored = readLinuxInstallation(root, '1.2.2')
     expect(restored).toEqual({ ...failure, unread: false })
     expect(manualRecoveryVersion(restored)).toBe(version)
+    expect(readLinuxInstallation(root, version)).toBeNull()
     expect(readLinuxInstallation(root, '1.2.4')).toBeNull()
   })
 
