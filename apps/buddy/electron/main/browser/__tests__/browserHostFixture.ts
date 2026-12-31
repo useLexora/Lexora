@@ -161,7 +161,11 @@ class FakeWebContents extends EventEmitter {
 }
 
 export function configureSemanticObservation(webContents: FakeWebContents): void {
-  webContents.debugger.sendCommand.mockImplementation(async (method) => {
+  webContents.debugger.sendCommand.mockImplementation(async (method, params) => {
+    if (method === 'Runtime.callFunctionOn' && params?.objectId === 'input-watcher')
+      return { result: { value: true } }
+    if (method === 'Runtime.callFunctionOn' && String(params?.functionDeclaration).includes('event.isTrusted'))
+      return { result: { objectId: 'input-watcher' } }
     if (method === 'Page.createIsolatedWorld')
       return { executionContextId: 1 }
     if (method === 'Runtime.evaluate')

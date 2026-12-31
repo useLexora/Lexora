@@ -34,7 +34,7 @@ export function browserFailureResult(
   if (code === 'BROWSER_TARGET_REQUIRED' || code === 'BROWSER_DIALOG_PENDING' || (code === 'BROWSER_TARGET_STALE' && operation === 'act'))
     recovery = 'read_again'
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify({ code, reason, recovery, receipt, hint: browserRecoveryHint(code, reason) }) }],
+    content: [{ type: 'text' as const, text: JSON.stringify({ code, reason, recovery, receipt, hint: browserRecoveryHint(code, reason, operation) }) }],
     details: { code, operation, reason, recovery },
     isError: true,
   }

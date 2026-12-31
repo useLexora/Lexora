@@ -19,6 +19,7 @@ import type {
   BrowserCapabilityActionClassificationResult,
 } from './BrowserCapabilityService'
 import { isAbsolute } from 'node:path'
+import process from 'node:process'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import {
@@ -38,9 +39,11 @@ import {
   BROWSER_WAIT_TEXT_MAX_LENGTH,
   browserCapabilityActToolInputSchema,
   browserReadOptionsSchema,
+  browserSelectorSchema,
   browserSnapshotOptionsSchema,
 } from '../../../shared/browser'
 import { browserReadModeSchema } from '../../../shared/browser/reading'
+import { isLinux } from '../../../shared/platform/identifiers'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { createToolClassificationFailure } from '../approvals/toolClassification'
 import { browserToolGroup } from './browserGuidance'
@@ -48,13 +51,32 @@ import { browserToolGroup } from './browserGuidance'
 export const BROWSER_TOOLS = toPiToolGroup(browserToolGroup)
 
 export const BROWSER_TASK_TABS_TOOL_NAME = BROWSER_TOOLS.task_tabs.name
-const browserTabId = Type.String({ pattern: '^t[0-9a-f]{12}$', description: 'Use the tabId returned by open or task_tabs.list. Required when multiple tabs are open.' })
+const browserTabId = Type.String({ pattern: '^t[0-9a-f]{12}$', description: 'Opaque task tabId from a user reference or browser result. Never use a native ID or a URL.' })
+const browserSelector = Type.Object({
+  source: Type.Union([Type.Literal('builtin'), Type.Literal('chromium'), Type.Literal('firefox')]),
+  instanceId: Type.Optional(Type.String({ pattern: '^[\\w-]{1,128}$' })),
+  generation: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+}, { additionalProperties: false, description: 'Specify only the browser requested by the user. For a known instance copy instanceId and generation exactly. Chromium denotes a family, not a verified Chrome or Edge brand.' })
 export const browserTabsToolParameters = Type.Union([
-  Type.Object({ action: Type.Literal('list') }, { additionalProperties: false }),
-  Type.Object({ action: Type.Union([Type.Literal('claim'), Type.Literal('show'), Type.Literal('close')]), tabId: browserTabId }, { additionalProperties: false }),
+  Type.Object({ action: Type.Literal('list'), browser: Type.Optional(browserSelector) }, { additionalProperties: false }),
+  Type.Object({
+    action: Type.Literal('use'),
+    intent: Type.Union([Type.Literal('auto'), Type.Literal('resume'), Type.Literal('original')], { description: 'auto: one existing task tab or a supplied reference. resume: a task tab only. original: the user’s actual tab; never substitute another page.' }),
+    browser: Type.Optional(browserSelector),
+    tabId: Type.Optional(browserTabId),
+    referenceId: Type.Optional(Type.String({ pattern: '^[\\w-]{1,128}$', description: 'For a user-supplied browser reference, copy this opaque ID with the exact tabId and browser in intent:"original". Never invent, omit or replace it.' })),
+    match: Type.Optional(Type.String({ minLength: 1, maxLength: 256, description: 'Optional literal text from the requested title or displayed URL. Not a navigation target or proof of identity.' })),
+  }, { additionalProperties: false }),
+  Type.Object({ action: Type.Literal('claim'), tabId: browserTabId }, { additionalProperties: false }),
+  Type.Object({ action: Type.Union([Type.Literal('show'), Type.Literal('release'), Type.Literal('close')]), tabId: browserTabId }, { additionalProperties: false }),
 ], { type: 'object' })
-export function isBrowserTabsToolInput(input: unknown): input is Static<typeof browserTabsToolParameters> {
+export type BrowserTabsToolInput = Static<typeof browserTabsToolParameters>
+export type BrowserUseInput = Extract<BrowserTabsToolInput, { action: 'use' | 'claim' }>
+export function isBrowserTabsToolInput(input: unknown): input is BrowserTabsToolInput {
   return Check(browserTabsToolParameters, input)
+    && (!('browser' in input) || !input.browser || browserSelectorSchema.safeParse(input.browser).success)
+    && (input.action !== 'use' || input.match === undefined || !!input.match.trim())
+    && (input.action !== 'use' || !input.referenceId || (input.intent === 'original' && !!input.tabId && !!input.browser?.instanceId && input.browser.generation !== undefined && !input.match))
 }
 export const BROWSER_ACT_TOOL_NAME = BROWSER_TOOLS.act.name
 export const BROWSER_OPEN_TOOL_NAME = BROWSER_TOOLS.open.name
@@ -106,12 +128,13 @@ const browserOpenWaitSpec = Type.Union([
 ])
 
 const browserOpenOptions = {
-  background: Type.Optional(Type.Boolean({ description: 'Defaults to true. Set false to show this page in the context panel; Lexora opens the panel automatically.' })),
+  background: Type.Optional(Type.Boolean({ description: 'Defaults to true. Only a new built-in page can be shown with false. Temporary Chromium has no window and cannot be handed off.' })),
   until: Type.Optional(browserOpenWaitSpec),
 }
 
 export const browserOpenUrlToolParameters = Type.Object({
   kind: Type.Literal('url'),
+  browser: Type.Optional(Type.Object(browserSelector.properties, { additionalProperties: false, description: 'Default: built-in. Only on explicit request, source:"chromium" alone creates a temporary Linux browser. No instance, until, foreground, personal login or retained drafts. Firefox does not support open.' })),
   ...browserOpenOptions,
   url: browserUrl,
 }, { additionalProperties: false })
@@ -283,7 +306,14 @@ export function isBrowserOpenToolInput(input: unknown): input is BrowserOpenTool
     return false
   if (input.kind === 'local-file')
     return input.entryPath.trim().length > 0 && isAbsolute(input.entryPath)
-  return explicitHttpScheme.test(input.url) && URL.canParse(input.url)
+  return (!input.browser || browserSelectorSchema.safeParse(input.browser).success) && explicitHttpScheme.test(input.url) && URL.canParse(input.url)
+}
+
+export function supportsBrowserOpen(input: BrowserOpenToolInput, hostPlatform: NodeJS.Platform = process.platform) {
+  if (input.kind !== 'url' || !input.browser || input.browser.source === 'builtin')
+    return true
+  return input.browser.source === 'chromium' && isLinux(hostPlatform)
+    && !input.browser.instanceId && !input.until && input.background !== false
 }
 
 export function isBrowserSnapshotToolInput(input: unknown): input is BrowserSnapshotToolInput {
@@ -322,11 +352,14 @@ export interface BrowserActionPolicyClassifier {
 export function classifyBrowserTool(
   event: Pick<ToolCallEvent, 'input' | 'toolName'>,
   actionClassifier?: BrowserActionPolicyClassifier,
+  hostPlatform?: NodeJS.Platform,
 ): BuddyToolClassificationResult | null {
   if (event.toolName === BROWSER_TASK_TABS_TOOL_NAME) {
     if (!isBrowserTabsToolInput(event.input))
       return createToolClassificationFailure('VALIDATION_FAILED')
-    return event.input.action === 'close' || event.input.action === 'claim' ? { access: 'interaction' } : { access: 'read' }
+    if (event.input.action === 'claim' || event.input.action === 'use')
+      return createToolClassificationFailure('BROWSER_TARGET_STALE')
+    return event.input.action === 'close' || event.input.action === 'release' ? { access: 'interaction' } : { access: 'read' }
   }
   if (event.toolName === BROWSER_ACT_TOOL_NAME) {
     if (!isBrowserActToolInput(event.input))
@@ -356,6 +389,8 @@ export function classifyBrowserTool(
     return null
   if (!isBrowserOpenToolInput(event.input))
     return createToolClassificationFailure('VALIDATION_FAILED')
+  if (!supportsBrowserOpen(event.input, hostPlatform))
+    return createToolClassificationFailure('BROWSER_CAPABILITY_UNAVAILABLE')
   return event.input.kind === 'url'
     ? { access: 'network', networkManaged: true }
     : {

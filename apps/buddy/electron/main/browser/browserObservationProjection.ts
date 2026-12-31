@@ -18,6 +18,7 @@ export interface SemanticBrowserTarget {
   readonly backendDOMNodeId: number
   readonly description?: string
   readonly frameId: string
+  readonly sessionId?: string
   readonly inputMode?: BrowserObservedElement['inputMode']
   readonly name: string
   readonly role: string
@@ -127,7 +128,9 @@ interface ProjectionOptions extends SemanticSnapshotOptions {
   screenshotOnly?: boolean
   query?: string
   region?: { frameId: string, nodes: ReadonlySet<number> }
-  passwordFields?: ReadonlySet<number>
+  passwordFields?: ReadonlySet<string>
+  frameFields?: ReadonlyMap<string, ReadonlyMap<number, DomFieldMetadataEntry>>
+  allowPrivateActions?: boolean
   frameTree?: unknown
   domSnapshot?: z.infer<typeof cdpDomSnapshotSchema>
   fieldEntries?: ReadonlyMap<number, DomFieldMetadataEntry>
@@ -305,6 +308,10 @@ export function normalizeElementLimit(maxElements: number | undefined): number {
   return Math.min(maxElements, BROWSER_MAX_OBSERVATION_ELEMENT_LIMIT)
 }
 
+export function browserNodeKey(frameId: string, backendNodeId: number) {
+  return `${frameId}\0${backendNodeId}`
+}
+
 export function projectElements(
   nodes: CdpAxNode[],
   mainFrameId: string,
@@ -314,10 +321,16 @@ export function projectElements(
   fieldMetadata: ReadonlyMap<number, DomFieldMetadata>,
   filter: ProjectionOptions = {},
 ) {
-  const trusted = collectTrustedFrameIds(filter.frameTree, mainFrameId, observationHeader.url)
+  const trusted = filter.allowPrivateActions === false ? new Set<string>() : collectTrustedFrameIds(filter.frameTree, mainFrameId, observationHeader.url)
   const fieldEntries = filter.fieldEntries ?? (filter.domSnapshot && collectDomFieldEntries(filter.domSnapshot))
+  const entryFor = (node: CdpAxNode) => {
+    const entries = filter.frameFields ? filter.frameFields.get(node.frameId ?? mainFrameId) : fieldEntries
+    return entries?.get(node.backendDOMNodeId ?? 0)
+  }
+  const attributesFor = (node: CdpAxNode) => filter.frameFields ? entryFor(node)?.attributes : fieldMetadata.get(node.backendDOMNodeId ?? 0)
   const otpCounts = new Map<string, number>()
-  for (const entry of fieldEntries?.values() ?? []) {
+  const allEntries = filter.frameFields ? [...filter.frameFields.values()].flatMap(entries => [...entries.values()]) : fieldEntries?.values()
+  for (const entry of allEntries ?? []) {
     if (entry.tagName === 'INPUT' && /(?:^|\s)one-time-code(?:\s|$)/i.test(entry.attributes.get('autocomplete') ?? ''))
       otpCounts.set(entry.frameId, (otpCounts.get(entry.frameId) ?? 0) + 1)
   }
@@ -325,20 +338,18 @@ export function projectElements(
     ? collectViewportRects(filter.domSnapshot, mainFrameId, filter.viewport)
     : undefined
   const targets = new Map<string, SemanticBrowserTarget>()
-  const valueControlDescendants = collectValueControlDescendants(
-    nodes,
-    fieldMetadata,
-  )
+  const valueControlDescendants = collectValueControlDescendants(nodes, attributesFor)
+  const noViewport = new Set<number>()
   const projectedNodes = nodes
     .filter(node => !valueControlDescendants.has(getAxNodeKey(node)))
     .map(node => projectElement(
       node,
       mainFrameId,
-      viewportNodeIds,
-      fieldMetadata.get(node.backendDOMNodeId ?? 0),
-      filter.passwordFields?.has(node.backendDOMNodeId ?? 0),
+      (node.frameId ?? mainFrameId) === mainFrameId ? viewportNodeIds : noViewport,
+      attributesFor(node),
+      filter.passwordFields?.has(browserNodeKey(node.frameId ?? mainFrameId, node.backendDOMNodeId ?? 0)),
       {
-        entry: fieldEntries?.get(node.backendDOMNodeId ?? 0),
+        entry: entryFor(node),
         trusted: trusted.has(node.frameId ?? mainFrameId),
         singleCode: otpCounts.get(node.frameId ?? mainFrameId) === 1,
         rect: (node.frameId ?? mainFrameId) === mainFrameId ? geometry?.get(node.backendDOMNodeId ?? 0) : undefined,
@@ -351,9 +362,11 @@ export function projectElements(
   const containsVisibleSensitiveValues = projectedNodes.some((node) => {
     if (node.element.valueState !== 'redacted' && !node.element.actions.includes('upload'))
       return false
-    if (filter.region && (node.element.frameId !== filter.region.frameId || !filter.region.nodes.has(node.backendDOMNodeId)))
+    if (node.element.frameId !== mainFrameId)
+      return true
+    if (filter.region && !filter.region.nodes.has(node.backendDOMNodeId))
       return false
-    return node.element.frameId !== mainFrameId || viewportNodeIds.size === 0 || node.inViewport
+    return viewportNodeIds.size === 0 || node.inViewport
   })
   if (filter.screenshotOnly) {
     return {
@@ -454,7 +467,7 @@ export function projectElement(
       name = file ? 'Choose file' : ''
     description = ''
   }
-  if (file && eligible) {
+  if (file && eligible && frameId === mainFrameId) {
     actions = ['upload']
     delete observedValue.inputMode
     delete observedValue.valueState
@@ -508,12 +521,12 @@ export function projectElement(
 
 export function collectValueControlDescendants(
   nodes: CdpAxNode[],
-  fieldMetadata: ReadonlyMap<number, DomFieldMetadata>,
+  attributesFor: (node: CdpAxNode) => DomFieldMetadata | undefined,
 ): Set<string> {
   const nodesById = new Map(nodes.map(node => [getAxNodeKey(node), node] as const))
   const valueControlIds = new Set(nodes.flatMap((node) => {
     const role = normalizeRole(readAxString(node.role))
-    const attributes = fieldMetadata.get(node.backendDOMNodeId ?? 0)
+    const attributes = attributesFor(node)
     if (!isBrowserValueRole(role) && !attributes && !node.properties?.some(property => property.name === 'protected'))
       return []
     if (INTERNAL_VALUE_DESCENDANT_ROLES.has(role))

@@ -38,6 +38,7 @@ import type { BrowserPage } from './BrowserPageSession'
 import type { BrowserPasswords } from './BrowserPasswords'
 import type { BrowserLocalFileGrant } from './BrowserSecurityPolicy'
 import type { BrowserSessionTeardownReason } from './BrowserSessionRegistry'
+import type { BrowserRuntimeOptions } from './runtime/BrowserRuntime'
 import type { SemanticBrowserDriver, SemanticBrowserScreenshot, SemanticBrowserScreenshotReference } from './SemanticBrowserDriver'
 import { randomUUID } from 'node:crypto'
 import { BROWSER_WAIT_DEFAULT_QUIET_MS, browserAgentTabId, getBrowserActionRef } from '../../../shared/browser'
@@ -58,6 +59,8 @@ import {
   BrowserSessionRegistry,
   BrowserSessionRegistryError,
 } from './BrowserSessionRegistry'
+import { BrowserRuntime } from './runtime/BrowserRuntime'
+import { assertSourceAllowed, BrowserTaskBindings, workspaceKey } from './runtime/BrowserTaskBindings'
 import {
   SemanticBrowserDriverError,
 } from './SemanticBrowserDriver'
@@ -70,8 +73,7 @@ const BROWSER_ACTION_NAVIGATION_DETECTION_MS = 50
 const BROWSER_WAIT_STATE_INTERVAL_MS = 50
 const BROWSER_WAIT_PROBE_INTERVAL_MS = 150
 
-interface BrowserHostOptions {
-  maxSessions?: number
+interface BrowserHostOptions extends BrowserRuntimeOptions {
   passwords?: BrowserPasswords
   isContextSurface?: (sessionId: string) => boolean
   onHumanInput?: (sessionId: string) => void
@@ -138,7 +140,8 @@ export class BrowserHost {
   readonly #onChildTabClosed: BrowserHostOptions['onChildTabClosed']
   readonly #openExternal: BrowserHostOptions['openExternal']
   readonly #childSources = new WeakMap<BrowserPageSession, DesktopBrowserPageIdentity>()
-  readonly #turns = new Map<string, BrowserPageOwner & { conversationId: string, authorize?: NetworkAuthorizer, allowUserTabs?: boolean }>()
+  readonly #turns = new BrowserTaskBindings()
+  readonly runtime: BrowserRuntime
   readonly #evictedConversationIds = new Set<string>()
   readonly #navigation: BrowserNavigation
   readonly #requestGuestAttachment: () => void
@@ -176,9 +179,11 @@ export class BrowserHost {
     this.#requestGuestAttachment = options.requestGuestAttachment ?? (() => {})
     this.#revokeSession = options.revokeSession ?? (() => {})
     this.#sessions = new BrowserSessionRegistry({
+      externalUsage: () => this.runtime.externalUsage,
       createId: this.#createId,
       maxSessions: options.maxSessions ?? 16,
     })
+    this.runtime = new BrowserRuntime(this, this.#turns, this.#operations, options)
     this.#navigation = new BrowserNavigation({
       sessions: this.#sessions,
       operations: this.#operations,
@@ -203,6 +208,10 @@ export class BrowserHost {
     }
     this.#window?.once('closed', this.#windowClosedListener)
     this.#window?.webContents.on('will-attach-webview', this.#willAttachWebviewListener)
+  }
+
+  get hasSessionCapacity() {
+    return this.#sessions.hasCapacity
   }
 
   get isDisposed(): boolean {
@@ -321,8 +330,10 @@ export class BrowserHost {
     const session = this.#sessions.get(sessionId)
     if (!session)
       return
-    if (session.state.owner || session.state.conversationId !== null || (session.manualTaskId && session.manualTaskId !== conversationId))
+    if (session.state.owner || session.state.conversationId !== null || (session.manualTaskId && session.manualTaskId !== conversationId)
+      || (session.manualClaim && session.manualClaim.conversationId !== conversationId)) {
       throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser tab already belongs to another task')
+    }
     session.manualTaskId = conversationId
   }
 
@@ -336,10 +347,28 @@ export class BrowserHost {
       && !this.#isDetachedSurface(state.sessionId) && !this.#isContextSurface(state.sessionId)
   }
 
-  #claim({ conversationId, owner, tabId, target }: Extract<BrowserWorkspaceParams, { action: 'claim' }>): BrowserTabSummary {
+  listUserTabs(conversationId: string) {
+    this.#assertActive()
+    return this.#sessions.values().filter(session => this.#canClaim(session, conversationId)).map(projectUserTab)
+  }
+
+  releaseUserTabs() {
+    for (const session of this.#sessions.values()) {
+      if (session.manualClaim) {
+        this.#endWork(session)
+      }
+      else if (session.creator === 'user' && !session.state.workState && session.state.controller === 'human' && session.state.profileMode === 'default') {
+        // Invalidate even a candidate still waiting at Core approval, without taking control.
+        session.advanceControlEpoch()
+        this.#publish(session)
+      }
+    }
+  }
+
+  #claim({ conversationId, owner, tabId, target }: Extract<BrowserWorkspaceParams, { action: 'claim' }>, originalTabId?: string): BrowserTabSummary {
     this.#operations.assertCanMutate()
     const session = this.#sessions.get(target.sessionId)
-    if (!session || session.tabId !== tabId || session.state.pageId !== target.pageId)
+    if (!session || session.tabId !== (originalTabId ?? tabId) || session.state.pageId !== target.pageId)
       throw new BrowserHostError('BROWSER_TAB_GONE', 'User tab unavailable')
     if (session.state.workState === 'user_controlled')
       throw new BrowserHostError('BROWSER_USER_CONTROLLED', 'Return control before continuing')
@@ -357,14 +386,12 @@ export class BrowserHost {
     return projectBrowserTab(session.state, tabId)
   }
 
-  workspace(input: BrowserWorkspaceParams, authorize?: NetworkAuthorizer): BrowserTabSummary[] {
+  workspace(input: BrowserWorkspaceParams, authorize?: NetworkAuthorizer, originalTabId?: string): BrowserTabSummary[] {
     this.#assertActive()
     const { conversationId, owner, action } = input
     const key = workspaceKey(conversationId, owner)
-    const active = this.#turns.get(key)
     if (action === 'finish') {
-      if (sameBrowserExecution(active, owner)) {
-        this.#turns.delete(key)
+      if (this.#turns.finish(conversationId, owner)) {
         for (const session of this.#sessions.values()) {
           if (session.conversationId === conversationId && sameBrowserExecution(session.owner, owner))
             this.#finishWork(session)
@@ -372,21 +399,41 @@ export class BrowserHost {
       }
       return []
     }
-    if (active && !sameBrowserExecution(active, owner))
-      throw new BrowserHostError('BROWSER_IN_USE', 'Browser workspace is busy')
     if (action === 'begin') {
       this.#operations.assertCanMutate()
-      this.#turns.set(key, { ...owner, conversationId, authorize, allowUserTabs: input.allowUserTabs })
+      this.#turns.begin(input, authorize)
     }
-    this.#assertTurn(conversationId, owner)
-    const allowUserTabs = this.#turns.get(key)?.allowUserTabs
+    const turn = this.#turns.require(conversationId, owner)
+    const { allowUserTabs } = turn
+    if (action === 'discover' || action === 'claim')
+      assertSourceAllowed(turn, 'builtin')
+    if (action === 'show' || action === 'release') {
+      const binding = { ...owner, tabId: input.tabId }
+      const session = this.#findTab(conversationId, binding)
+      if (!session)
+        throw new BrowserHostError('BROWSER_TAB_GONE', 'Browser tab unavailable')
+      this.assertOwner(session.state.sessionId, binding)
+      if (action === 'release') {
+        if (!session.manualClaim)
+          throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Only attached user tabs can be returned')
+        this.#endWork(session)
+      }
+      else {
+        this.revealAgentPage(session.state)
+      }
+      return []
+    }
     if (action === 'claim') {
       if (!allowUserTabs)
         throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'User tabs require an interactive task')
-      return [this.#claim(input)]
+      if (input.referenceId && !originalTabId)
+        throw new BrowserHostError('BROWSER_TARGET_STALE', 'Missing browser page reference')
+      return [this.#claim(input, originalTabId)]
     }
     const tabs: BrowserTabSummary[] = []
     for (const session of this.#sessions.values()) {
+      if (session.creator === 'user' && turn.blockedSources.has('builtin'))
+        continue
       const { state, tabId, owner: previous } = session
       if (!previous) {
         if (allowUserTabs && this.#canClaim(session, conversationId))
@@ -406,7 +453,9 @@ export class BrowserHost {
       else
         tabs.push(projectBrowserTab(state, tabId))
     }
-    return tabs
+    return action === 'discover'
+      ? tabs.filter(tab => 'target' in tab && (!input.tabId || input.tabId === tab.tabId))
+      : tabs
   }
 
   #canUse(session: BrowserPageSession, owner: BrowserPageOwner) {
@@ -420,8 +469,8 @@ export class BrowserHost {
   }
 
   #assertTurn(conversationId: string, owner: BrowserPageOwner): void {
-    if (owner.turn && !sameBrowserExecution(this.#turns.get(workspaceKey(conversationId, owner)), owner))
-      throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser execution is no longer active')
+    if (owner.turn)
+      this.#turns.require(conversationId, owner)
   }
 
   #finishWork(session: BrowserPageSession) {
@@ -434,7 +483,21 @@ export class BrowserHost {
     this.#endWork(session)
   }
 
+  invalidatePage(sessionId: string, pageId: string, controlEpoch?: number) {
+    const session = this.#sessions.get(sessionId)
+    if (session?.state.pageId === pageId && (controlEpoch === undefined || session.state.controlEpoch === controlEpoch))
+      session.semanticDriver?.invalidateDocument()
+  }
+
+  releasePageBinding(sessionId: string, pageId: string, owner?: BrowserPageOwner) {
+    this.assertOwner(sessionId, owner)
+    const session = this.#requireSession(sessionId)
+    this.#assertCurrentPage(session, pageId, 'before releasing the page')
+    this.#endWork(session)
+  }
+
   #endWork(session: BrowserPageSession) {
+    this.runtime.revokeControl(session.state.sessionId)
     session.passwordGrant.revoke()
     session.dialogs?.clear()
     session.certificates.cancel()
@@ -501,13 +564,11 @@ export class BrowserHost {
 
   assertOwner(sessionId: string, owner?: BrowserPageOwner): void {
     const session = this.#requireSession(sessionId)
-    const expected = session.owner
     if (owner && session.conversationId)
       this.#assertTurn(session.conversationId, owner)
-    if (this.#cancelledSessions.has(session) || !sameBrowserExecution(expected, owner) || expected?.tabId !== owner?.tabId)
+    if (this.#cancelledSessions.has(session))
       throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser page belongs to another execution or was cancelled')
-    if (session.state.workState === 'user_controlled')
-      throw new BrowserHostError('BROWSER_USER_CONTROLLED', 'Return control before continuing')
+    session.assertOwner(owner)
     if (owner?.turn && session.state.profileMode !== 'default')
       throw new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Private tabs are not available to this task')
   }
@@ -589,7 +650,7 @@ export class BrowserHost {
       }
       if (wasCreated) {
         if (previous) {
-          if (!previous.state.background)
+          if (previous.retention === 'retained')
             this.#promote(session)
           session.manualTaskId = previous.manualTaskId
           if (previous.state.workState === 'user_controlled') {
@@ -695,7 +756,7 @@ export class BrowserHost {
 
   #openAgentTab(source: BrowserPageSession, url: string): WindowOpenHandlerResponse {
     const { owner, conversationId } = source
-    if (!owner?.turn || !conversationId || !this.#turns.get(workspaceKey(conversationId, owner))?.authorize)
+    if (!owner?.turn || !conversationId || !this.#turns.get(conversationId, owner)?.authorize)
       return source.interactions.blocked('popup-blocked')
     const tabId = `t${randomUUID().replaceAll('-', '').slice(0, 12)}`
     const childOwner = { ...owner, tabId }
@@ -761,6 +822,7 @@ export class BrowserHost {
   }
 
   #promote(session: BrowserPageSession) {
+    session.retain()
     if (!session.state.background)
       return
     delete session.state.background
@@ -821,7 +883,7 @@ export class BrowserHost {
 
   #authorizeTurn(session: BrowserPageSession) {
     if (session.owner?.turn && session.conversationId) {
-      const turn = this.#turns.get(workspaceKey(session.conversationId, session.owner))
+      const turn = this.#turns.get(session.conversationId, session.owner)
       if (turn?.authorize && sameBrowserExecution(turn, session.owner))
         session.networkAuthorization.continueDuringTurn(turn.authorize)
     }
@@ -914,6 +976,7 @@ export class BrowserHost {
   takeControl(sessionId: string): DesktopBrowserState {
     const session = this.#requireSession(sessionId)
     this.#promote(session)
+    this.runtime.revokeControl(sessionId)
     session.networkAuthorization.useHumanControl()
     void session.feedback?.clear('cursor')
     if (session.owner?.turn && session.state.profileMode === 'default') {
@@ -1057,7 +1120,7 @@ export class BrowserHost {
     const { conversationId, documentVersion, locationRevision, certificateException } = session
     const page = session.requirePage()
     const source = URL.parse(page.getURL())
-    const turn = conversationId && owner?.turn ? this.#turns.get(workspaceKey(conversationId, owner)) : undefined
+    const turn = conversationId && owner?.turn ? this.#turns.get(conversationId, owner) : undefined
     if (!source || !['https:', 'http:'].includes(source.protocol) || !turn?.allowUserTabs) {
       throw new BrowserHostError('BROWSER_PASSWORD_UNAVAILABLE', 'Password entry requires an interactive browser tab')
     }
@@ -1118,17 +1181,12 @@ export class BrowserHost {
     }
   }
 
-  async act(input: BrowserActParams, signal?: AbortSignal): Promise<BrowserHostActionResult> {
+  async act(input: BrowserActParams, signal?: AbortSignal, dispatchedInput?: () => void): Promise<BrowserHostActionResult> {
     this.#operations.assertCanMutate()
     this.assertOwner(input.sessionId, input.owner)
     const queuedSession = this.#requireSession(input.sessionId)
     this.assertControl(input)
-    const predecessor = queuedSession.actionTail
-    let releaseQueue!: () => void
-    queuedSession.actionTail = new Promise((resolve) => {
-      releaseQueue = resolve
-    })
-    await predecessor
+    const releaseQueue = await queuedSession.enqueueAction()
     const identity = { operationId: randomUUID(), sessionId: input.sessionId, pageId: input.pageId, action: input.action.kind }
     let receipt: BrowserActionReceipt = { effect: 'not-dispatched' }
     let dispatched = false
@@ -1166,9 +1224,10 @@ export class BrowserHost {
         assertControl()
         if (dispatched)
           return
+        dispatchedInput?.()
         dispatched = true
         if (session.state.background && session.owner && session.conversationId
-          && this.#turns.get(workspaceKey(session.conversationId, session.owner))?.allowUserTabs
+          && this.#turns.get(session.conversationId, session.owner)?.allowUserTabs
           && ['fill', 'type', 'select', 'setChecked', 'batch', 'upload'].includes(action.kind)) {
           session.hasFormDraft = true
         }
@@ -1274,6 +1333,8 @@ export class BrowserHost {
       }
     }
     catch (error) {
+      if (dispatched && queuedSession.state.pageId === input.pageId && queuedSession.state.controlEpoch === input.controlEpoch)
+        queuedSession.semanticDriver?.invalidateDocument()
       const errorCode = error instanceof BrowserHostError || error instanceof SemanticBrowserDriverError ? error.code : 'BROWSER_PAGE_FAILED'
       if (error instanceof BrowserHostError && error.reason === 'WAIT_TIMEOUT')
         receipt = { effect: input.action.kind === 'wait' ? 'no-effect' : receipt.effect, evidence: ['wait-timeout'] }
@@ -1491,7 +1552,6 @@ export class BrowserHost {
           this.#hide(other)
       }
     }
-    this.#promote(session)
     this.#sessions.setProtected(session.state.sessionId, 'surface', true)
     if (!session.state.visible) {
       session.state.visible = true
@@ -1668,8 +1728,9 @@ export class BrowserHost {
     if (this.#disposed)
       return
     this.#turns.clear()
+    this.runtime.disconnect()
     for (const session of this.#sessions.values()) {
-      if (session.state.background || session.manualClaim || session.state.controller === 'agent' || session.state.workState === 'working')
+      if (session.temporary || session.retention === 'draft' || session.manualClaim || session.state.controller === 'agent' || session.state.workState === 'working')
         this.#finishWork(session)
     }
   }
@@ -1680,7 +1741,8 @@ export class BrowserHost {
     this.#disposed = true
     this.#window?.off('closed', this.#windowClosedListener)
     this.#window?.webContents.off('will-attach-webview', this.#willAttachWebviewListener)
-    const pending = this.#sessions.values().map(session => session.actionTail)
+    this.#turns.clear()
+    const pending = [...this.#sessions.values().map(session => session.actionTail), this.runtime.dispose()]
     this.downloads.dispose()
     this.#sessions.dispose()
     this.#evictedConversationIds.clear()
@@ -1733,7 +1795,7 @@ export class BrowserHost {
         this.#emit({ kind: 'guest', status, sessionId, pageId: session.state.pageId })
         if (status === 'attached' || this.#sessions.get(sessionId) !== session)
           return
-        if (session.state.background)
+        if (session.temporary)
           this.#sessions.remove(sessionId)
         else if (status === 'detached')
           this.#endWork(session)
@@ -1785,6 +1847,7 @@ export class BrowserHost {
     session.state.visible = false
     this.downloads.release(session.state.sessionId)
     this.#navigation.release(session)
+    this.runtime.revokeControl(session.state.sessionId)
     this.#revokeSession(session.state.sessionId)
     session.releasePage(this.#cancelledSessions.has(session)
       ? new BrowserHostError('BROWSER_CONTROL_REQUIRED', 'Browser execution was cancelled')
@@ -1831,28 +1894,13 @@ export class BrowserHost {
   }
 
   #assertAgentControl(session: BrowserPageSession, controlEpoch: number): void {
-    if (
-      session.state.controller === 'agent'
-      && session.state.controlEpoch === controlEpoch
-    ) {
-      return
-    }
-    throw new BrowserHostError(
-      'BROWSER_CONTROL_REQUIRED',
-      'Browser agent control is required',
-    )
+    session.assertControl({ controlEpoch, pageId: session.state.pageId })
   }
 
   #advanceControlEpoch(session: BrowserPageSession): void {
-    if (session.state.controlEpoch >= Number.MAX_SAFE_INTEGER) {
-      throw new BrowserHostError(
-        'BROWSER_PAGE_FAILED',
-        'Browser control epoch is exhausted',
-      )
-    }
+    session.advanceControlEpoch()
     session.cancelPasswordRequest()
     session.certificates.cancel()
-    session.state.controlEpoch += 1
   }
 
   #acceptHumanPageInput(session: BrowserPageSession): void {
@@ -1986,7 +2034,3 @@ function wait(durationMs: number): Promise<void> {
 }
 
 export type { BrowserLocalFileGrant } from './BrowserSecurityPolicy'
-
-function workspaceKey(conversationId: string, owner: BrowserPageOwner) {
-  return JSON.stringify([conversationId, owner.turn?.branchId, owner.buddyId])
-}

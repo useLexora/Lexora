@@ -14,6 +14,7 @@ import { workspaceReferenceOf } from '../../model/composer/composerFileInput'
 import { canSelectMention, selectMentionRange, suggestionOptionKey, toggleMention } from '../../model/composer/composerMentionMultiSelect'
 import { isFileTab, matchesMentionTab, mentionCategories } from '../../model/composer/mentionTypeFilter'
 import { inputMaterialLabel } from '../../model/materials/inputMaterialView'
+import { useBrowserMentions } from './useBrowserMentions'
 import { useComposerMentionPicker } from './useComposerMentionPicker'
 
 function directoryPrefix(query: string) {
@@ -21,7 +22,7 @@ function directoryPrefix(query: string) {
 }
 
 export function useChatComposerSuggestions(
-  options: Pick<UseChatComposerOptions, 'composerContent' | 'deepSearch' | 'draftId' | 'editorKey' | 'isLinuxWorkspace' | 'language' | 'loadContextOptions' | 'mentionMultiSelectShortcut' | 'mentionPlatform' | 'resources'>,
+  options: Pick<UseChatComposerOptions, 'browserMentions' | 'composerContent' | 'deepSearch' | 'draftId' | 'editorKey' | 'isLinuxWorkspace' | 'isSending' | 'language' | 'loadContextOptions' | 'mentionMultiSelectShortcut' | 'mentionPlatform' | 'resources'>,
   onSelect: (option: ChatPromptContextOption | undefined, action?: 'complete' | 'select') => void,
   getImageLabel: (resourceId: string) => string | undefined,
   onSelectMany: (options: ChatPromptContextOption[]) => void,
@@ -75,6 +76,13 @@ export function useChatComposerSuggestions(
       return filterQuery
     const term = filterQuery.slice(directoryPrefix(filterQuery).length)
     return sessionScope.value?.title.toLocaleLowerCase().includes(term.toLocaleLowerCase()) ? '' : term
+  })
+  const browser = useBrowserMentions({
+    context: options.browserMentions,
+    active: () => picker.mentionTab.value === 'pages' && activeTrigger.value?.kind === 'mention' && !selectedMentions.value.size && !options.isSending.value,
+    query: () => picker.query.value.filterQuery,
+    resetNavigation,
+    t,
   })
   const fileQuery = shallowRef('')
   const currentOptions = computed<ChatPromptContextOption[]>(() => {
@@ -133,6 +141,8 @@ export function useChatComposerSuggestions(
   const suggestions = computed(() => {
     const trigger = activeTrigger.value
     const mention = trigger?.kind === 'mention'
+    if (mention && picker.mentionTab.value === 'pages')
+      return browser.rows.value
     const results: { option: ChatPromptContextOption }[] = createChatComposerSuggestions(mention ? { ...trigger, query: mentionQuery.value } : trigger, {
       ...contextOptions.value,
       files: [...sourceOptions.value, ...(sessionScope.value ? [] : quoteOptions.value)],
@@ -190,6 +200,11 @@ export function useChatComposerSuggestions(
 
   async function loadContextOptions(query: string | null): Promise<void> {
     invalidateQuery()
+    if (picker.mentionTab.value === 'pages' && activeTrigger.value?.kind === 'mention') {
+      contextLoadFailed.value = false
+      contextOptions.value = { files: [], skills: [] }
+      return
+    }
     searchController = new AbortController()
     const { signal } = searchController
     const mention = activeTrigger.value?.kind === 'mention'
@@ -373,7 +388,8 @@ export function useChatComposerSuggestions(
     sessionScope,
     contextLoadFailed,
     handleKeydown,
-    isLoadingContext,
+    browser,
+    isLoadingContext: computed(() => isLoadingContext.value || browser.pending.value),
     loadContextOptions,
     selectedMentions,
     toggleMentionSelection,

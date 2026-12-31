@@ -38,13 +38,13 @@ import { redactBrowserRuntimeUrl } from './browserPrivacy'
 import { projectBrowserState } from './browserRuntimeProjection'
 
 interface BrowserAdapterHostPort {
-  acquireControl: (input: BrowserAcquireControlParams) => BrowserControlLease
-  act: (input: BrowserActParams) => Promise<BrowserHostActionResult>
+  acquireControl: (input: BrowserAcquireControlParams) => BrowserControlLease | Promise<BrowserControlLease>
+  act: (input: BrowserActParams) => Promise<Omit<BrowserHostActionResult, 'state'>>
   getState: (sessionId: string) => DesktopBrowserState
   getStateForConversation: (conversationId: string) => DesktopBrowserState
   observe: (input: BrowserObserveParams) => Promise<BrowserObservation>
-  releaseControl: (input: BrowserControlLease) => DesktopBrowserState
-  validateAction: (input: BrowserValidateActionParams) => void
+  releaseControl: (input: BrowserControlLease) => DesktopBrowserState | Promise<void>
+  validateAction: (input: BrowserValidateActionParams) => void | Promise<void>
 }
 
 interface BrowserAdapterServerOptions {
@@ -55,6 +55,7 @@ interface BrowserAdapterServerOptions {
 }
 
 interface AdapterLeaseRecord {
+  digest: string
   activeConnection: AdapterConnection | null
   activeControl: BrowserControlLease | null
   busy: boolean
@@ -131,7 +132,9 @@ export class BrowserAdapterServer {
     const token = this.#issueToken()
     const expiresAt = this.#now()
       + (input.ttlMs ?? BROWSER_ADAPTER_DEFAULT_LEASE_TTL_MS)
-    this.#leases.set(hashToken(token), {
+    const digest = hashToken(token)
+    this.#leases.set(digest, {
+      digest,
       activeConnection: null,
       activeControl: null,
       busy: false,
@@ -319,14 +322,19 @@ export class BrowserAdapterServer {
   ): Promise<BrowserAdapterSuccessResult> {
     if (record.busy)
       throw new BrowserAdapterServerError('BROWSER_CONTROL_REQUIRED')
-    host.validateAction({ ...input, sessionId: record.sessionId })
-    if (requiresBuddyApproval(input.action)) {
-      throw new BrowserAdapterServerError('BROWSER_ADAPTER_APPROVAL_REQUIRED')
-    }
-
     record.busy = true
+    const assertActive = () => {
+      if (connection.closed || connection.socket.destroyed || this.#leases.get(record.digest) !== record)
+        throw new BrowserAdapterServerError('BROWSER_ADAPTER_AUTH_FAILED')
+      if (record.expiresAt <= this.#now())
+        throw new BrowserAdapterServerError('BROWSER_ADAPTER_LEASE_EXPIRED')
+    }
     try {
-      const lease = host.acquireControl({
+      await host.validateAction({ ...input, sessionId: record.sessionId })
+      if (requiresBuddyApproval(input.action))
+        throw new BrowserAdapterServerError('BROWSER_ADAPTER_APPROVAL_REQUIRED')
+      assertActive()
+      const lease = await host.acquireControl({
         pageId: input.pageId,
         sessionId: record.sessionId,
       })
@@ -337,12 +345,14 @@ export class BrowserAdapterServer {
       record.activeControl = lease
       record.activeConnection = connection
       connection.record = record
+      assertActive()
       const result = await host.act({
         ...input,
         controlEpoch: lease.controlEpoch,
         sessionId: lease.sessionId,
       })
       await this.#releaseControl(record)
+      assertActive()
       const state = requireBoundState(host, record)
       const observation = projectBrowserObservation(result.observation)
       if (
@@ -531,7 +541,7 @@ async function safelyRelease(
   lease: BrowserControlLease,
 ): Promise<void> {
   try {
-    host?.releaseControl(lease)
+    await host?.releaseControl(lease)
   }
   catch {}
 }

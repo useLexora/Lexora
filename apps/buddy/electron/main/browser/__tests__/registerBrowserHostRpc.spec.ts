@@ -1,7 +1,10 @@
 import type { RuntimeRequestHandler, RuntimeRpcPeerContract } from '../../../../shared/runtime/rpcPeer'
 import type { BrowserHost } from '../BrowserHost'
 import { describe, expect, it, vi } from 'vitest'
+import { BrowserOperationGuard } from '../BrowserOperationGuard'
 import { registerBrowserHostRpc as registerHostRpc } from '../registerBrowserHostRpc'
+import { BrowserRuntime } from '../runtime/BrowserRuntime'
+import { BrowserTaskBindings } from '../runtime/BrowserTaskBindings'
 import { createFixture } from './browserHostFixture'
 
 const registerBrowserHostRpc: typeof registerHostRpc = (peer, options) => {
@@ -11,6 +14,9 @@ const registerBrowserHostRpc: typeof registerHostRpc = (peer, options) => {
     host.assertControl = vi.fn()
     host.acquireControl ??= vi.fn(input => ({ ...input, controller: 'agent', controlEpoch: 1 }))
     host.releaseControl ??= vi.fn()
+    host.validateAction ??= vi.fn()
+    host.invalidatePage ??= vi.fn()
+    Object.assign(host, { runtime: new BrowserRuntime(host, new BrowserTaskBindings(), new BrowserOperationGuard(), {}) })
     host.withNetworkAuthorization = async (_session, _authorize, _signal, operation) => operation()
   }
   return registerHostRpc(peer, options)
@@ -140,6 +146,7 @@ describe('registerBrowserHostRpc', () => {
       sessionId: SESSION_ID,
     }
 
+    expect(await fixture.invoke('host.browser.acquireControl', { pageId: PAGE_ID, sessionId: SESSION_ID })).toMatchObject({ ok: true })
     for (const [method, params, code, recovery] of [
       ['host.browser.act', { ...input, controlEpoch: 1 }, 'BROWSER_TARGET_STALE', 'read_again'],
       ['host.browser.validateAction', input, 'BROWSER_TARGET_STALE', 'read_again'],
@@ -159,8 +166,8 @@ describe('registerBrowserHostRpc', () => {
       ...input,
       controlEpoch: 1,
     })).rejects.toThrow()
-    expect(host.act).toHaveBeenCalledOnce()
-    expect(host.validateAction).toHaveBeenCalledOnce()
+    expect(host.act).not.toHaveBeenCalled()
+    expect(host.validateAction).toHaveBeenCalledTimes(2)
   })
 
   it('returns a field-specific recovery without exposing diagnostics', async () => {
@@ -173,9 +180,10 @@ describe('registerBrowserHostRpc', () => {
     } as unknown as BrowserHost
     registerBrowserHostRpc(fixture.peer, { getHost: () => host })
 
+    expect(await fixture.invoke('host.browser.acquireControl', { pageId: PAGE_ID, sessionId: SESSION_ID })).toMatchObject({ ok: true })
     const result = await fixture.invoke('host.browser.act', {
       action: { kind: 'fill', ref: 'e1', text: 'must-not-cross-rpc' },
-      controlEpoch: 3,
+      controlEpoch: 1,
       documentRevision: 2,
       frameId: 'main-frame',
       observationId: OBSERVATION_ID,

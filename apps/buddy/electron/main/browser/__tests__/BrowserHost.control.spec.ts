@@ -49,24 +49,100 @@ describe('browserHost control and semantic actions', () => {
     fixture.host.dispose()
     await fixture.host.whenIdle()
   })
-  it('invalidates an approved target when page zoom changes', async () => {
+
+  function workingPage() {
     const fixture = createFixture()
-    const state = fixture.host.ensureSession('conversation')
+    const { host } = fixture
+    const scope = { conversationId: 'task', owner: { runId: 'run', buddyId: 'actor', turn: { branchId: 'main', generation: 1 } } }
+    host.workspace({ ...scope, action: 'begin' })
+    const owner = { ...scope.owner, tabId: 't0123456789ab' }
+    const { pageId, sessionId } = host.revealAgentPage(host.ensureAgentSession(scope.conversationId, owner))
+    host.setSurface({ sessionId, visible: true })
     configureSemanticObservation(fixture.webContents)
-    await fixture.host.navigate(state.sessionId, 'https://example.com/')
-    const observation = await fixture.host.observe({ sessionId: state.sessionId, pageId: state.pageId })
-    const reference = {
-      action: { kind: 'click', ref: 'e1' } as const,
-      sessionId: state.sessionId,
-      pageId: state.pageId,
+    return { host, guest: fixture.webContents, page: { owner, pageId, sessionId } }
+  }
+
+  it('invalidates approved references and coordinates on zoom but keeps the page and lease for a fresh observation', async () => {
+    const { host, guest, page } = workingPage()
+    await host.navigate(page.sessionId, 'https://example.com/')
+    const observation = await host.observe(page)
+    const lease = host.acquireControl(page)
+    const target = { ...lease, documentRevision: observation.documentRevision, observationId: observation.observationId }
+    const reference = { ...target, action: { kind: 'click', ref: observation.elements[0]!.ref } as const, frameId: 'main-frame' }
+    const point = { ...target, action: { kind: 'clickAt', x: 80, y: 36 } as const }
+    host.validateAction(reference)
+    host.validateAction(point)
+    await expect(host.setZoomFactor(page.sessionId, 1.5)).resolves.toMatchObject({ ...lease, workState: 'working', zoomFactor: 1.5 })
+    for (const old of [reference, point]) {
+      expect(() => host.validateAction(old)).toThrowError(expect.objectContaining({ code: 'BROWSER_TARGET_STALE' }))
+      await expect(host.act(old)).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE', receipt: { effect: 'not-dispatched' } })
+    }
+    expect(guest.debugger.sendCommand).not.toHaveBeenCalledWith('Input.dispatchMouseEvent', expect.anything())
+    const fresh = await host.observe(page)
+    expect(fresh.documentRevision).toBeGreaterThan(observation.documentRevision)
+    await expect(host.act({
+      ...lease,
+      action: { kind: 'click', ref: fresh.elements[0]!.ref },
+      frameId: 'main-frame',
+      documentRevision: fresh.documentRevision,
+      observationId: fresh.observationId,
+    })).resolves.toMatchObject({ state: { ...lease, workState: 'working' } })
+    expect(guest.debugger.sendCommand.mock.calls.filter(([method, params]) => method === 'Input.dispatchMouseEvent' && params?.type === 'mousePressed')).toHaveLength(1)
+    host.dispose()
+    await host.whenIdle()
+  })
+
+  it.each([
+    ['mouseMoved', 'not-dispatched', ['mouseMoved']],
+    ['mousePressed', 'unknown', ['mouseMoved', 'mousePressed']],
+  ] as const)('stops an in-flight click on a native zoom during %s without replaying it', async (stage, effect, expected) => {
+    const { host, guest, page } = workingPage()
+    await host.navigate(page.sessionId, 'https://example.com/')
+    const observation = await host.observe(page)
+    const lease = host.acquireControl(page)
+    const send = guest.debugger.sendCommand.getMockImplementation()!
+    const events: unknown[] = []
+    guest.debugger.sendCommand.mockImplementation(async (method, params) => {
+      if (method === 'Input.dispatchMouseEvent') {
+        events.push(params?.type)
+        if (params?.type === stage)
+          guest.emit('zoom-changed', {}, 'in')
+      }
+      return send(method, params)
+    })
+    await expect(host.act({
+      ...lease,
+      action: { kind: 'click', ref: observation.elements[0]!.ref },
       frameId: 'main-frame',
       documentRevision: observation.documentRevision,
       observationId: observation.observationId,
-    }
-    expect(() => fixture.host.validateAction(reference)).not.toThrow()
-    await fixture.host.setZoomFactor(state.sessionId, 1.5)
-    expect(() => fixture.host.validateAction(reference)).toThrowError(expect.objectContaining({ code: 'BROWSER_TARGET_STALE' }))
-    fixture.host.dispose()
+    })).rejects.toMatchObject({ code: 'BROWSER_TARGET_STALE', receipt: { effect } })
+    expect(events).toEqual(expected)
+    expect(host.getState(page.sessionId)).toMatchObject({ ...lease, workState: 'working', zoomFactor: 1.1 })
+    host.dispose()
+    await host.whenIdle()
+  })
+
+  it.each(['paste', 'click'])('keeps work between actions on zoom but pauses on a real %s and never auto-returns', async (input) => {
+    const { host, guest, page } = workingPage()
+    const lease = host.acquireControl(page)
+    const { controlEpoch } = host.releaseControl(lease)
+    const event = { preventDefault: vi.fn() }
+    guest.emit('before-input-event', event, { type: 'keyDown', key: 'Control', control: true })
+    guest.emit('before-input-event', event, { type: 'keyDown', key: '=', control: true })
+    guest.emit('before-input-event', event, { type: 'keyUp', key: '=', control: true })
+    expect(host.getState(page.sessionId)).toMatchObject({ ...page, controller: 'human', controlEpoch, workState: 'working', zoomFactor: 1.1 })
+    if (input === 'paste')
+      guest.emit('before-input-event', event, { type: 'keyDown', key: 'v', control: true })
+    else
+      guest.emit('before-mouse-event', event, { type: 'mouseDown', button: 'left', modifiers: ['control'] })
+    const paused = host.getState(page.sessionId)
+    expect(paused).toMatchObject({ controller: 'human', workState: 'user_controlled', controlEpoch: controlEpoch + 1 })
+    guest.emit('zoom-changed', {}, 'out')
+    expect(host.getState(page.sessionId)).toMatchObject({ workState: 'user_controlled', controlEpoch: paused.controlEpoch, zoomFactor: 1 })
+    await expect(host.observe(page)).rejects.toMatchObject({ code: 'BROWSER_USER_CONTROLLED' })
+    host.dispose()
+    await host.whenIdle()
   })
 
   it('keeps lifecycle reads available during maintenance and rejects page mutations', async () => {
@@ -507,10 +583,12 @@ describe('browserHost control and semantic actions', () => {
     const session = fixture.host.ensureSession('conversation-1')
     configureSensitiveSemanticObservation(fixture.webContents)
     await fixture.host.navigate(session.sessionId, 'https://example.com/sign-in')
+    await fixture.host.setZoomFactor(session.sessionId, 1.25)
     const observation = await fixture.host.observe({
       pageId: session.pageId,
       sessionId: session.sessionId,
     })
+    expect(JSON.stringify(observation)).not.toContain('private-value')
     const password = observation.elements.find(element => element.name === 'Password')!
     const lease = fixture.host.acquireControl({
       pageId: session.pageId,

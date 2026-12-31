@@ -4,6 +4,7 @@ import type { DesktopBrowserMovePresentationInput, DesktopBrowserPageIdentity, D
 import type { BrowserPageCommand } from '../../../shared/browser/browserPageTools'
 import type { BrowserPreferences } from '../../../shared/browser/browserPreferences'
 import type { ApplicationDiagnosticReporter } from '../../../shared/diagnostics/applicationDiagnostic'
+import type { DesktopNetwork } from '../network/DesktopNetwork'
 import type { createCredentialVault } from '../secrets/CredentialVault'
 import type { BrowserDownloadCompletion } from './BrowserDownloads'
 import type { BrowserMenuAction } from './browserPageMenu'
@@ -23,12 +24,15 @@ import { browserPageMenu } from './browserPageMenu'
 import { BrowserPasswords } from './BrowserPasswords'
 import { BrowserPresentationHost } from './BrowserPresentationHost'
 import { BrowserScreenshotService } from './BrowserScreenshotService'
+import { createChromiumBackend } from './chromium/createChromiumBackend'
+import { createIndependentBackend } from './independent/createIndependentBackend'
 
 interface BrowserIntegrationOptions {
   vault?: ReturnType<typeof createCredentialVault>
   isTaskLinked?: () => boolean
   onActivityError?: () => void
   endpoint: LocalEndpoint
+  networkGet?: DesktopNetwork['get']
   getPreferences: () => BrowserPreferences
   notificationsEnabled?: () => boolean
   getLanguage?: () => 'en-US' | 'zh-CN'
@@ -77,7 +81,7 @@ export class BrowserIntegration {
 
   constructor(options: BrowserIntegrationOptions) {
     this.#options = options
-    this.adapter = new BrowserAdapterServer({ getHost: () => this.host, endpoint: options.endpoint })
+    this.adapter = new BrowserAdapterServer({ getHost: () => this.host?.runtime.adapter ?? null, endpoint: options.endpoint })
     if (options.vault)
       this.passwords = new BrowserPasswords(options.vault, () => this.#send(DESKTOP_IPC_CHANNELS.browserAutofillChanged))
     this.data = new BrowserDataService(() => this.host, this.#operations)
@@ -238,6 +242,7 @@ export class BrowserIntegration {
     if (this.host)
       return
     this.#host = new BrowserHost({
+      backends: { chromium: () => createChromiumBackend(this.#options.networkGet), firefox: createIndependentBackend },
       passwords: this.passwords,
       onChildTabOpened: child => this.#send(DESKTOP_IPC_CHANNELS.browserChildTabOpened, child),
       onChildTabClosed: page => this.#send(DESKTOP_IPC_CHANNELS.browserDetachedPageClosed, page),

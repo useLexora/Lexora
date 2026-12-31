@@ -50,6 +50,7 @@ export const cdpFrameTreeNodeSchema = z.object({
   frame: z.object({
     id: z.string().min(1),
     parentId: z.string().optional(),
+    loaderId: z.string().optional(),
     securityOrigin: z.string().optional(),
     url: z.string().optional(),
   }).passthrough(),
@@ -107,7 +108,24 @@ export const cdpIsolatedWorldSchema = z.object({ executionContextId: z.number().
 
 export const cdpQuerySelectorSchema = z.object({ nodeId: z.number().int().nonnegative() })
 
-export const cdpDescribeNodeSchema = z.object({ node: z.object({ backendNodeId: z.number().int().positive() }) })
+export const cdpDescribeNodeSchema = z.object({
+  node: z.object({
+    backendNodeId: z.number().int().positive(),
+    frameId: z.string().min(1).optional(),
+    nodeName: z.string().optional(),
+  }),
+})
+
+export const cdpAttachedFrameSchema = z.object({
+  sessionId: z.string().min(1),
+  targetInfo: z.object({
+    type: z.literal('iframe'),
+    targetId: z.string().min(1),
+    parentFrameId: z.string().min(1).optional(),
+  }),
+})
+
+export const cdpFrameOwnerSchema = z.object({ backendNodeId: z.number().int().positive() })
 
 export const cdpResolveNodeSchema = z.object({
   object: z.object({

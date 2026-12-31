@@ -51,7 +51,7 @@ function fixture(node) {
     }
     if (method === 'Runtime.callFunctionOn') {
       const operation = runInNewContext(`(${params?.functionDeclaration})`, globals)
-      const args = params.arguments.map(arg => arg.value)
+      const args = (params.arguments ?? []).map(arg => arg.value)
       const value = await operation.apply(objects.get(String(params?.objectId)), args)
       if (!params?.returnByValue && value && typeof value === 'object') {
         objects.set('expectation', value)
@@ -82,6 +82,7 @@ function fixture(node) {
   }
   const context = {
     connection: new BrowserDebugger({ attach() {}, detach() {}, isAttached: () => true, sendCommand }),
+    session: { sendCommand },
     mainFrameId: 'main',
     dispatch: vi.fn(),
     assertCurrent: () => {},
@@ -164,7 +165,10 @@ describe('browser form actions in a fixed document', () => {
     node.focus()
     const action = { kind: 'press', ref: 'e1', key: 'z', modifiers: ['Control', 'Shift'] }
     validateBrowserPress(action)
-    await expect(keyboard(action)).resolves.toMatchObject({ effect: 'dispatched' })
+    // JSDOM can only synthesize untrusted DOM events; the transport send
+    // alone must not be reported as verified input at the target.
+    page.sendInputEvent.mockImplementationOnce(() => node.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true })))
+    await expect(keyboard(action)).resolves.toEqual({ effect: 'unknown' })
     expect(page.sendInputEvent.mock.calls.map(([event]) => event)).toEqual([
       { keyCode: 'z', modifiers: ['control', 'shift'], type: 'keyDown' },
       { keyCode: 'z', modifiers: ['control', 'shift'], type: 'keyUp' },

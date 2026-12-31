@@ -1,4 +1,5 @@
 import type { BrowserScreenshotRef } from '../../../shared/browser'
+import type { BrowserFrameMap } from './BrowserFrameRegistry'
 import type { SemanticBrowserTarget } from './browserObservationProjection'
 import type { BrowserSemanticSnapshot } from './browserSemanticSnapshot'
 import { BrowserHostError } from './BrowserHostError'
@@ -6,6 +7,8 @@ import { BrowserHostError } from './BrowserHostError'
 interface BrowserObservationEntry {
   documentRevision: number
   mainFrameId?: string
+  frames: BrowserFrameMap
+  complete: boolean
   containsSensitiveInputs: boolean
   screenshot?: { bytes: Uint8Array, ref: BrowserScreenshotRef }
   targets: ReadonlyMap<string, SemanticBrowserTarget>
@@ -76,19 +79,19 @@ export class BrowserObservationStore {
       if (!entry.mainFrameId)
         continue
       const retained = new Map<string, SemanticBrowserTarget>()
-      let removed = false
       for (const [ref, target] of entry.targets) {
         if (target.frameId === entry.mainFrameId)
           retained.set(ref, target)
-        else
-          removed = true
       }
-      if (removed) {
-        this.#observations.set(id, {
-          ...entry,
-          targets: retained,
-        })
-      }
+      const main = entry.frames.get(entry.mainFrameId)
+      this.#observations.set(id, {
+        ...entry,
+        complete: false,
+        containsSensitiveInputs: true,
+        frames: main ? new Map([[main.id, main]]) : new Map(),
+        screenshot: undefined,
+        targets: retained,
+      })
     }
   }
 

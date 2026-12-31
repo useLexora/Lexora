@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
+import type { DesktopBrowserPageReference } from '@buddy-shared/browser/browserDesktopApi'
 import type { BuddyComposerSource } from '@buddy-shared/conversation/composerResource'
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 import type { ShallowRef } from 'vue'
 import type { RestoreHistoryInput } from '../../../state/composer/restoreHistoryInput'
 import type { ComposerResourcesState, ComposerResourceView } from '../../../state/composer/typing'
+import type { BrowserMentionContext } from '../typing'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerSubmitPayload, ChatPromptContextOption } from '@/modules/prompt-input'
 import type { WorkbenchCommandPort } from '@/shared/ui/contributions/workbenchCommands'
 import { BUDDY_ATTACHMENT_COUNT_LIMIT } from '@buddy-shared/conversation/attachmentPolicy'
 import { resourceQuoteText } from '@buddy-shared/conversation/buddyResourceQuoteText'
+import { projectBuddyUserContent } from '@buddy-shared/conversation/buddyUserContentProjection'
 import { deferred } from '@buddy-tests/deferred'
 import { undoDepth } from '@tiptap/pm/history'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
@@ -125,6 +128,7 @@ function skillOption(name: string, description: string): ChatPromptContextOption
 }
 
 async function mountComposer(options: {
+  browserMentions?: BrowserMentionContext
   restoreHistoryInput?: RestoreHistoryInput
   loadContextOptions?: (query: string | null, deepSearch?: boolean, scope?: ChatComposerSessionScope) => Promise<ChatComposerContextOptions>
   selectSource?: ComposerResourcesState['selectSource']
@@ -156,6 +160,7 @@ async function mountComposer(options: {
   const component = defineComponent({
     setup() {
       composer = useChatComposer({
+        browserMentions: shallowRef(options.browserMentions),
         isLinuxWorkspace: shallowRef(Boolean(options.isLinuxWorkspace)),
         restoreHistoryInput: options.restoreHistoryInput,
         pasteTextAsAttachment: shallowRef(true),
@@ -226,6 +231,141 @@ async function mountComposer(options: {
   }
   return { root, deepSearch, chineseInputTriggers, mentionMultiSelectShortcut, canSend, composer, content, draft, draftId, editorKey, isSending, editor, keydown, paste, resources, selectedEffort, selectedServiceTier, sent, sentPayloads }
 }
+
+describe('browser mentions', () => {
+  const page: DesktopBrowserPageReference = {
+    browser: { source: 'chromium', instanceId: 'instance', generation: 2, capabilities: ['read'] },
+    title: 'Example account',
+    origin: 'https://private.example',
+    referenceId: 'document-id',
+    tabId: 't111122223333',
+  }
+
+  it('discovers only on explicit choice, inserts and undoes one quote, then sends only the frozen target', async () => {
+    const other = { ...page, referenceId: 'not-selected', tabId: 't444455556666', title: 'Other tab' }
+    const api = { discoverForUser: vi.fn(async () => [page, other]), areReferencesCurrent: vi.fn(async () => true), discardReferences: vi.fn(async () => {}) }
+    const flow = await mountComposer({ browserMentions: { conversationId: 'task', preferredSource: 'chromium', api } })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('Summarize @')
+    flow.composer.setMentionTab('pages')
+    expect(flow.composer.suggestions.value.map(row => row.option.value)).toEqual(['chromium', 'builtin', 'firefox'])
+    flow.keydown('Tab')
+    expect(api.discoverForUser).not.toHaveBeenCalled()
+    flow.keydown('Enter')
+    await nextTick()
+    expect(api.discoverForUser).toHaveBeenCalledWith('chromium', 'task')
+    expect(flow.composer.suggestions.value[0]?.option.label).toBe(page.title)
+    flow.editor.commands.insertContent('account')
+    expect(flow.composer.suggestions.value[0]?.option.label).toBe(page.title)
+    flow.keydown('Enter')
+    expect(flow.composer.resourceQuotes.value).toHaveLength(1)
+    expect(flow.draft.value).toBe('Summarize')
+    expect(flow.editor.commands.undo()).toBe(true)
+    expect(flow.editor.getText()).toBe('Summarize @account')
+    expect(flow.composer.resourceQuotes.value).toHaveLength(0)
+    expect(flow.editor.commands.redo()).toBe(true)
+    flow.composer.submit()
+    await nextTick()
+    expect(api.areReferencesCurrent).toHaveBeenCalledWith('task', ['document-id'])
+    expect(api.discardReferences.mock.calls).toEqual([['task', ['not-selected']]])
+    expect(api.discoverForUser).toHaveBeenCalledTimes(1)
+    expect(flow.sent).toEqual(['Summarize'])
+    const { prompt } = projectBuddyUserContent(flow.sentPayloads[0]!.userContent!, () => {
+      throw new Error('No attachment')
+    }, () => '')
+    expect(prompt).toContain('"referenceId":"document-id"')
+    expect(prompt).toContain('"tabId":"t111122223333"')
+    expect(prompt).not.toMatch(/Example account|private\.example/)
+  })
+
+  it('never guesses among indistinguishable labels or retries after a declined prompt', async () => {
+    const other = { ...page, referenceId: 'same-label', tabId: 't444455556666' }
+    const discoverForUser = vi.fn<BrowserMentionContext['api']['discoverForUser']>().mockResolvedValueOnce('denied').mockResolvedValueOnce([page, other])
+    const api = { discoverForUser, areReferencesCurrent: async () => true, discardReferences: vi.fn(async () => {}) }
+    const flow = await mountComposer({ browserMentions: { conversationId: 'task', preferredSource: 'chromium', api } })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('Read @')
+    flow.composer.setMentionTab('pages')
+    flow.keydown('Enter')
+    await nextTick()
+    expect(flow.composer.browserNotice.value).toContain('未授权')
+    expect(discoverForUser).toHaveBeenCalledTimes(1)
+    flow.keydown('Enter')
+    await nextTick()
+    flow.keydown('Enter')
+    expect(flow.composer.browserNotice.value).toContain('无法区分')
+    expect(flow.composer.resourceQuotes.value).toHaveLength(0)
+    expect(api.discardReferences.mock.calls).toEqual([['task', ['document-id', 'same-label']]])
+    expect(flow.sent).toEqual([])
+  })
+
+  it('keeps the draft on browser failure or expiry and never searches for a substitute', async () => {
+    const api = { discoverForUser: vi.fn(async () => [page]).mockRejectedValueOnce(new Error('private details')), areReferencesCurrent: vi.fn(async () => false), discardReferences: vi.fn(async () => {}) }
+    const flow = await mountComposer({ browserMentions: { conversationId: 'task', preferredSource: 'chromium', api } })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('Read @')
+    flow.composer.setMentionTab('pages')
+    flow.keydown('Enter')
+    await nextTick()
+    expect(flow.composer.browserNotice.value).toContain('重新选择')
+    expect(flow.composer.resourceQuotes.value).toHaveLength(0)
+    flow.keydown('Enter')
+    await nextTick()
+    flow.keydown('Enter')
+    flow.composer.submit()
+    await nextTick()
+    expect(flow.composer.pasteIssueMessage.value).toContain('重新选择')
+    expect(flow.sent).toEqual([])
+    expect(flow.composer.resourceQuotes.value).toHaveLength(1)
+    expect(api.discoverForUser).toHaveBeenCalledTimes(2)
+    flow.composer.removeResourceQuote(flow.composer.resourceQuotes.value[0]!.id)
+    expect(api.discardReferences.mock.calls).toEqual([['task', ['document-id']]])
+    flow.composer.submit()
+    expect(flow.sent).toEqual(['Read'])
+  })
+
+  it('discards a late native selection on draft changes without exposing any of its pages', async () => {
+    const result = deferred<DesktopBrowserPageReference[]>()
+    const api = { discoverForUser: () => result.promise, areReferencesCurrent: async () => true, discardReferences: vi.fn(async () => {}) }
+    const flow = await mountComposer({ browserMentions: { conversationId: 'task', preferredSource: 'chromium', api } })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('Read @')
+    flow.composer.setMentionTab('pages')
+    flow.keydown('Enter')
+    expect(flow.composer.isLoadingContext.value).toBe(true)
+    flow.draftId.value = 'another-draft'
+    await nextTick()
+    result.resolve([page])
+    await nextTick()
+    expect(api.discardReferences.mock.calls).toEqual([['task', ['document-id']]])
+    expect(flow.composer.resourceQuotes.value).toHaveLength(0)
+    expect(flow.composer.suggestions.value).toEqual([])
+    expect(flow.sent).toEqual([])
+  })
+
+  it('does not use the previous draft’s page after a native dialog or a late validation', async () => {
+    const result = deferred<DesktopBrowserPageReference[]>()
+    const check = deferred<boolean>()
+    const api = { discoverForUser: () => result.promise, areReferencesCurrent: () => check.promise, discardReferences: async () => {} }
+    const flow = await mountComposer({ browserMentions: { conversationId: 'task', preferredSource: 'chromium', api } })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('Read @')
+    flow.composer.setMentionTab('pages')
+    flow.keydown('Enter')
+    flow.editor.view.dom.blur()
+    flow.editor.view.dom.focus()
+    expect(flow.composer.mentionTab.value).toBe('pages')
+    result.resolve([page])
+    await nextTick()
+    flow.keydown('Enter')
+    flow.composer.submit()
+    flow.draftId.value = 'draft-2'
+    check.resolve(true)
+    await nextTick()
+    expect(flow.sent).toEqual([])
+    expect(flow.composer.suggestions.value).toEqual([])
+  })
+})
 
 describe('chat composer editing', () => {
   it('reattaches the document-bound editor and submits the same draft from a second document', async () => {

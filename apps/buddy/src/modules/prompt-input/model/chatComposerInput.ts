@@ -15,7 +15,7 @@ export interface ChatComposerSessionScope {
 }
 
 export interface ChatPromptContextOption extends Omit<LocalPromptContextItem, 'kind'> {
-  kind: LocalPromptContextItem['kind'] | 'sessionGroup' | 'sessionReference' | 'actorReference' | 'quoteReference'
+  kind: LocalPromptContextItem['kind'] | 'sessionGroup' | 'sessionReference' | 'actorReference' | 'quoteReference' | 'browser'
   quoteReference?: BuddyQuoteReference
   actorReference?: BuddyActorReference
   avatar?: string | null

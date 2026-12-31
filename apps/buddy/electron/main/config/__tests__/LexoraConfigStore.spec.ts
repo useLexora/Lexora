@@ -8,6 +8,7 @@ import { parse } from 'smol-toml'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_TYPOGRAPHY } from '../../../../shared/typography/typographyPreferences'
 import { DESKTOP_CHAT_READING_WIDTHS } from '../../../shared/desktopApi'
+import { lexoraConfigPatchSchema } from '../../../shared/desktopApiSchemas'
 import { LexoraConfigStore } from '../LexoraConfigStore'
 
 const welcomePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO/aU1cAAAAASUVORK5CYII='
@@ -30,6 +31,22 @@ describe('lexoraConfigStore', () => {
     expect(await store.readLegacyGitExecutable()).toBe('/opt/Git Tools/bin/git')
     expect((await store.read()).desktop).not.toHaveProperty('gitExecutable')
     expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ desktop: { future: true, language: 'en-US', git_executable: '/opt/Git Tools/bin/git' } })
+  })
+
+  it('stores only the preferred browser source and preserves it across unrelated patches', async () => {
+    const content = '[browser]\nlink_opening="system"\nfuture=true\n'
+    const { store, configPath } = await createConfigStore(content)
+    expect((await store.read()).browser.preferredSource).toBe('builtin')
+    expect(await readFile(configPath, 'utf8')).toBe(content)
+    for (const preferredSource of ['chromium', 'firefox', 'builtin']) {
+      await store.update(lexoraConfigPatchSchema.parse({ browser: { preferredSource } }))
+      await store.update(lexoraConfigPatchSchema.parse({ browser: { defaultZoomFactor: 1.25 } }))
+      const reopened = await new LexoraConfigStore({ configPath }).read()
+      expect(reopened.browser).toMatchObject({ preferredSource, defaultZoomFactor: 1.25, linkOpening: 'system' })
+      expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ browser: { preferred_source: preferredSource, future: true } })
+    }
+    expect(lexoraConfigPatchSchema.safeParse({ browser: { preferredSource: { source: 'firefox', instanceId: 'private' } } }).success).toBe(false)
+    expect(lexoraConfigPatchSchema.safeParse({ browser: { preferredSource: 'chromium', referenceId: 'private' } }).success).toBe(false)
   })
 
   it('keeps composer preferences opt-in and persists the choice across unrelated updates and restarts', async () => {
@@ -332,6 +349,7 @@ text = "保留我的内容"
       ...[0, -1, 1.5].map(codemodeWorkerLimit => ({ runtime: { codemodeWorkerLimit } })),
       { runtime: { cacheWarming: 'idle' } },
       { browser: { linkOpening: 'external' } },
+      { browser: { preferredSource: 'system' } },
       { browser: { defaultZoomFactor: 0 } },
       { browser: { freezeDelaySeconds: 1.5 } },
       { desktop: { chat: { permissionMode: 'invalid' } } },

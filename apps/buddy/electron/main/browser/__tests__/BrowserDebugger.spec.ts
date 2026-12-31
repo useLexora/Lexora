@@ -25,6 +25,40 @@ describe('browser debugger lifecycle', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
 
+  it('shares an asynchronous attach and holds pending input until external detachment is confirmed', async () => {
+    const attaching = deferred<void>()
+    const detaching = deferred<void>()
+    let attached = false
+    const port = {
+      attach: vi.fn(async () => {
+        await attaching.promise
+        attached = true
+      }),
+      detach: async () => {
+        await detaching.promise
+        attached = false
+      },
+      isAttached: () => attached,
+      sendCommand: vi.fn(async () => new Promise<never>(() => {})),
+    }
+    const connection = new BrowserDebugger(port)
+    const ready = Promise.all([connection.ensureAttached(), connection.ensureAttached()])
+    expect(port.attach).toHaveBeenCalledTimes(1)
+    attaching.resolve()
+    await ready
+    const pending = connection.session('child').sendCommand('Input.insertText', { text: 'fixture' })
+    const rejected = expect(pending).rejects.toThrow('cancel')
+    expect(connection.sendingKeyInput).toBe(true)
+    expect(port.sendCommand).toHaveBeenCalledWith('Input.insertText', { text: 'fixture' }, 'child')
+    const cleanup = connection.abort(new Error('cancel'))
+    expect(connection.hasPendingOperations).toBe(true)
+    detaching.resolve()
+    await cleanup
+    await rejected
+    expect(attached).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('settles concurrent commands independently until the first deadline aborts the guest', async () => {
     const destroyed = deferred<void>()
     const { commands, debuggerConnection, port } = fixture(() => destroyed.promise)

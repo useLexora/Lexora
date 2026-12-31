@@ -22,6 +22,7 @@ interface BrowserSessionEntry<Session> extends BrowserSessionFactoryContext {
 }
 
 interface BrowserSessionRegistryOptions {
+  externalUsage?: () => { count: number, retiring: boolean }
   createId?: () => string
   maxSessions?: number
 }
@@ -41,18 +42,20 @@ export class BrowserSessionRegistry<Session> {
   readonly #retiring = new Set<Promise<void>>()
   readonly #createId: () => string
   readonly #maxSessions: number
+  readonly #externalUsage?: BrowserSessionRegistryOptions['externalUsage']
   #clock = 0
   #disposed = false
 
   constructor(options: BrowserSessionRegistryOptions = {}) {
     this.#createId = options.createId ?? randomUUID
+    this.#externalUsage = options.externalUsage
     this.#maxSessions = options.maxSessions ?? 16
     if (!Number.isInteger(this.#maxSessions) || this.#maxSessions < 1)
       throw new RangeError('Browser session limit must be a positive integer')
   }
 
   get hasCapacity(): boolean {
-    return !this.#disposed && this.#bySessionId.size + this.#retiring.size < this.#maxSessions
+    return !this.#disposed && this.#bySessionId.size + this.#retiring.size + (this.#externalUsage?.().count ?? 0) < this.#maxSessions
   }
 
   ensure(
@@ -72,13 +75,13 @@ export class BrowserSessionRegistry<Session> {
       return existing.session
     }
 
-    const evictionCandidate = this.#findEvictionCandidate()
-    if (this.#bySessionId.size + this.#retiring.size >= this.#maxSessions) {
-      if (this.#retiring.size > 0)
+    if (!this.hasCapacity) {
+      if (this.#retiring.size > 0 || this.#externalUsage?.().retiring)
         throw new BrowserSessionRegistryError()
+      const evictionCandidate = this.#findEvictionCandidate()
       if (evictionCandidate)
         this.#removeEntry(evictionCandidate, 'evicted')
-      if (this.#bySessionId.size + this.#retiring.size >= this.#maxSessions)
+      if (!this.hasCapacity)
         throw new BrowserSessionRegistryError()
     }
 
@@ -165,8 +168,6 @@ export class BrowserSessionRegistry<Session> {
   }
 
   #findEvictionCandidate(): BrowserSessionEntry<Session> | undefined {
-    if (this.#bySessionId.size + this.#retiring.size < this.#maxSessions)
-      return undefined
     return [...this.#bySessionId.values()]
       .filter(entry => entry.protections.size === 0)
       .sort((left, right) => left.lastUsed - right.lastUsed)

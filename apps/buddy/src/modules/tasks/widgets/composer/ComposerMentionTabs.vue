@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { MentionEntryKindFilter, MentionTab } from '../../model/composer/mentionTypeFilter'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
-import { Chat20Regular, Filter16Regular, Folder20Regular, Grid20Regular, People20Regular, TextQuote20Regular } from '@vicons/fluent'
+import { Chat20Regular, Filter16Regular, Folder20Regular, Globe20Regular, Grid20Regular, People20Regular, TextQuote20Regular } from '@vicons/fluent'
 import { useEventListener } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -20,7 +20,7 @@ const emit = defineEmits<{
   changeFilter: [kind?: MentionEntryKindFilter]
 }>()
 const { t } = useBuddyI18n(() => props.language)
-const icons = { all: Grid20Regular, files: Folder20Regular, actors: People20Regular, sessions: Chat20Regular, quotes: TextQuote20Regular }
+const icons = { all: Grid20Regular, files: Folder20Regular, actors: People20Regular, sessions: Chat20Regular, pages: Globe20Regular, quotes: TextQuote20Regular }
 const list = useTemplateRef<HTMLElement>('list')
 const menuOpen = shallowRef(false)
 const highlightedFilter = shallowRef(0)

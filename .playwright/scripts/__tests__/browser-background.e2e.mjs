@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { withBrowserAgent } from '../fixtures/browser-agent.mjs'
+import { checkHiddenFrame } from '../fixtures/browser-frames.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 
 const url = 'http://browser.example.test/background'
@@ -32,6 +33,10 @@ async function sample(app, png, name) {
     return { width, height, pixel: [...center.toBitmap()] }
   }, png)
 }
+
+test('a page opened with the main window hidden delivers trusted child clicks and captures each new paint', async ({ buddy }) => {
+  await checkHiddenFrame(buddy)
+})
 
 test('a parked agent page paints, clips and receives trusted scrolling without showing a tab or taking focus', async ({ buddy }) => {
   const instance = await buddy.createInstance('browser-background')

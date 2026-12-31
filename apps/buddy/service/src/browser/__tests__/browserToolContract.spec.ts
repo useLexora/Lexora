@@ -7,13 +7,18 @@ import { describe, expect, it } from 'vitest'
 import { PermissionEngine } from '../../permissions/PermissionEngine'
 import {
   BROWSER_ACT_TOOL_NAME,
+  BROWSER_OPEN_TOOL_NAME,
+  BROWSER_TASK_TABS_TOOL_NAME,
   browserActToolParameters,
   browserActWebToolParameters,
+  browserOpenToolParameters,
   browserSnapshotToolParameters,
+  browserTabsToolParameters,
   classifyBrowserTool,
   isBrowserActToolInput,
   isBrowserOpenToolInput,
   isBrowserSnapshotToolInput,
+  isBrowserTabsToolInput,
 } from '../browserToolContract'
 
 const dialogId = '00000000-0000-4000-8000-000000000001'
@@ -27,6 +32,49 @@ const formEdits: JsonObject[] = [
 ]
 
 describe('browser tool input contract', () => {
+  it('preserves use intentions through Pi normalization and cannot classify a claim without a frozen target', () => {
+    const browser = { source: 'chromium', instanceId: 'chosen-1', generation: 2 }
+    const tabId = 't123456789abc'
+    const tool = { name: BROWSER_TASK_TABS_TOOL_NAME, parameters: browserTabsToolParameters, description: '' }
+    const inputs: JsonObject[] = [
+      { action: 'list' },
+      { action: 'list', browser },
+      { action: 'release', tabId },
+      { action: 'use', intent: 'auto' },
+      { action: 'use', intent: 'resume', tabId },
+      { action: 'use', intent: 'original', browser, tabId, match: 'Reports' },
+      { action: 'use', intent: 'original', browser, tabId, referenceId: 'selected-page' },
+    ]
+    for (const input of inputs) {
+      const normalized = validateToolArguments(tool, { type: 'toolCall', name: tool.name, id: 'test', arguments: input })
+      expect(normalized).toEqual(input)
+      expect(isBrowserTabsToolInput(normalized)).toBe(true)
+    }
+    for (const input of [{ action: 'use', intent: 'original', tabId }, { action: 'claim', tabId }])
+      expect(classifyBrowserTool({ toolName: tool.name, input })).toEqual({ blocked: true, reason: 'BROWSER_TARGET_STALE' })
+    for (const bad of [{ ...browser, endpoint: 'http://localhost:9222' }, { source: 'chromium', generation: 7 }, { source: 'other' }])
+      expect(isBrowserTabsToolInput({ action: 'use', intent: 'original', browser: bad })).toBe(false)
+    expect(isBrowserTabsToolInput({ action: 'use', intent: 'original', match: '  ' })).toBe(false)
+    expect(isBrowserTabsToolInput({ action: 'use', intent: 'resume', browser, tabId, referenceId: 'selected-page' })).toBe(false)
+    expect(isBrowserTabsToolInput({ action: 'use', intent: 'original', browser, referenceId: 'selected-page' })).toBe(false)
+    expect(isBrowserTabsToolInput({ action: 'use', intent: 'original', url: 'https://example.test/' })).toBe(false)
+    const open = { name: BROWSER_OPEN_TOOL_NAME, parameters: browserOpenToolParameters, description: '' }
+    const args = { kind: 'url', url: 'https://example.test/', browser }
+    expect(validateToolArguments(open, { type: 'toolCall', name: open.name, id: 'open', arguments: args })).toEqual(args)
+    expect(isBrowserOpenToolInput(args)).toBe(true)
+    expect(isBrowserOpenToolInput({ ...args, browser: { ...browser, profile: '/tmp' } })).toBe(false)
+  })
+
+  it('only admits new temporary Chromium pages on a Linux host, independently of the workspace kind', () => {
+    const event = { toolName: BROWSER_OPEN_TOOL_NAME, input: { kind: 'url', url: 'https://example.test/', browser: { source: 'chromium' } } }
+    expect(classifyBrowserTool(event, undefined, 'linux')).toEqual({ access: 'network', networkManaged: true })
+    for (const host of ['darwin', 'win32'] as const) {
+      expect(classifyBrowserTool(event, undefined, host)).toEqual({ blocked: true, reason: 'BROWSER_CAPABILITY_UNAVAILABLE' })
+      expect(classifyBrowserTool({ ...event, input: { ...event.input, browser: { source: 'builtin' }, background: false } }, undefined, host)).toEqual({ access: 'network', networkManaged: true })
+    }
+    expect(isBrowserOpenToolInput({ ...event.input, browser: { ...event.input.browser, ephemeral: true } })).toBe(false)
+  })
+
   it('preserves supported actions through Pi schema normalization and strict validation', () => {
     const tool = { name: BROWSER_ACT_TOOL_NAME, parameters: browserActToolParameters, description: '' }
     const actions: JsonObject[] = [

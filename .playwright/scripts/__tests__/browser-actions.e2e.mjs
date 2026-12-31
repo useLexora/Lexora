@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { withBrowserAgent } from '../fixtures/browser-agent.mjs'
+import { pointerEvents, withFramePage } from '../fixtures/browser-frames.mjs'
 import { expect, test } from '../fixtures/electron.mjs'
 
 const origin = 'http://browser.example.test'
@@ -209,6 +210,71 @@ test('a drag reaches its destination with the button held and a covered click re
     expect(await guest('window.clicks')).toBe(0)
   })
 })
+
+test('clickAt reaches the requested canvas pixel inside a same-origin iframe', async ({ buddy }) => {
+  await withFramePage(buddy, {}, async ({ snapshot, act, events }) => {
+    control(await snapshot(), 'Paint')
+    // Frame content starts at (40, 36) in the top viewport; canvas starts at (120, 16) in the frame.
+    const result = await act({ kind: 'clickAt', x: 40 + 120 + 19, y: 36 + 16 + 13 })
+    expect(await events(), JSON.stringify({ code: result.code, reason: result.reason, receipt: result.receipt }))
+      .toEqual(pointerEvents('/same', 'canvas', { x: 19, y: 13 }))
+    expect(result.receipt.effect).toBe('dispatched')
+  })
+})
+
+test('cross-site OOPIFs expose distinct controls and deliver trusted clicks, nested canvas input and typing', async ({ buddy }) => {
+  await withFramePage(buddy, { crossSite: true }, async ({ snapshot, act, events, evaluate }) => {
+    const initial = await snapshot()
+    const outer = control(initial, 'Outer')
+    const nested = control(initial, 'Nested')
+    expect(outer.ref).not.toBe(nested.ref)
+    const first = await act({ kind: 'click', ref: outer.ref })
+    const expected = pointerEvents('/outer', 'outer')
+    expect(await events()).toEqual(expected)
+    expect(first.receipt.effect).toBe('dispatched')
+    const second = await act({ kind: 'click', ref: control(await snapshot(), 'Nested').ref })
+    expected.push(...pointerEvents('/nested', 'nested'))
+    expect(await events()).toEqual(expected)
+    expect(second.receipt.effect).toBe('dispatched')
+
+    // The second frame adds (28, 72), including its border, before the canvas offset.
+    const canvas = await act({ kind: 'clickAt', x: 40 + 28 + 120 + 19, y: 36 + 72 + 16 + 13 })
+    expected.push(...pointerEvents('/nested', 'canvas', { x: 19, y: 13 }))
+    expect(await events()).toEqual(expected)
+    expect(canvas.receipt.effect).toBe('dispatched')
+    const typed = await act({ kind: 'type', ref: control(await snapshot(), 'City').ref, text: 'ab', slowly: true })
+    expect(await evaluate('/nested', 'document.querySelector("input").value')).toBe('ab')
+    expect((await events()).filter(event => event.type === 'input')).toEqual(['a', 'b'].map(data => ({ frame: '/nested', target: 'input', type: 'input', trusted: true, data })))
+    expect(typed.receipt.effect).toBe('confirmed')
+  })
+})
+
+for (const { crossSite, name, frame } of [{ crossSite: false, name: 'Paint', frame: '/same' }, { crossSite: true, name: 'Nested', frame: '/nested' }]) {
+  test(`${crossSite ? 'nested OOPIF' : 'same-origin iframe'} refs cannot click through a top-level cover or survive a frame reload`, async ({ buddy }) => {
+    await withFramePage(buddy, { crossSite }, async ({ snapshot, act, events, evaluate }) => {
+      const click = ref => act({ kind: 'click', ref })
+      const beforeCover = control(await snapshot(), name).ref
+      await evaluate('/main', 'document.querySelector("#cover").hidden = false')
+      const covered = await click(beforeCover)
+      expect(await events()).toEqual([])
+      expect(covered).toMatchObject({ code: 'BROWSER_TARGET_STALE', reason: 'TARGET_COVERED', receipt: { effect: 'not-dispatched' } })
+      await evaluate('/main', 'document.querySelector("#cover").hidden = true')
+
+      const beforeReload = control(await snapshot(), name).ref
+      await evaluate(crossSite ? '/outer' : '/main', `new Promise(resolve => {
+        const child = document.querySelector('iframe')
+        child.onload = () => resolve(true)
+        child.src = child.src
+      })`)
+      const stale = await click(beforeReload)
+      expect(await events()).toEqual([])
+      expect(stale).toMatchObject({ code: 'BROWSER_TARGET_STALE', receipt: { effect: 'not-dispatched' } })
+      const fresh = await click(control(await snapshot(), name).ref)
+      expect(await events()).toEqual(pointerEvents(frame, name.toLowerCase()))
+      expect(fresh.receipt.effect).toBe('dispatched')
+    })
+  })
+}
 
 test('fullPage delivers the offscreen footer to the model without scrolling the page', async ({ buddy }) => {
   await withActionPage(buddy, 'full-page', `

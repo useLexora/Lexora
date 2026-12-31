@@ -104,6 +104,8 @@ export function createBuddyCapabilityFactory(
       createMcpCapability(getSessionMcpTools(context, services), context.isCodemodeEnabled ?? (() => false)),
       ...context.toolResults ? [createToolResultCapability(context, context.toolResults)] : [],
       createBrowserCapability({
+        hostPlatform: platform.id,
+        assertExecutionPermit: context.assertExecutionPermit,
         linuxWorkspace: context.linuxWorkspace,
         getExecutionProfile: () => context.executionProfile,
         authorizeNetwork,

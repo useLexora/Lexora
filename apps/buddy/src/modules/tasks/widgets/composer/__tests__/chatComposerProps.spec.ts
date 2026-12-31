@@ -101,6 +101,43 @@ async function mountComposer() {
 }
 
 describe('chat composer prop updates', () => {
+  it('offers web pages from @, requires a task first and attaches only the chosen tab', async () => {
+    const flow = await mountComposer()
+    flow.props.composerContent = createChatComposerContentFromText('Read @')
+    flow.props.draft = 'Read @'
+    await nextTick()
+    const input = flow.root.querySelector<HTMLElement>('[data-lexora-composer]')!
+    input.focus()
+    await nextTick()
+    const tab = flow.root.querySelector<HTMLButtonElement>('[role="tab"][aria-label="网页"]')!
+    tab.click()
+    await nextTick()
+    expect(flow.root.textContent).toContain('先发送一条消息建立任务')
+    const discoverForUser = vi.fn<NonNullable<DesktopChatComposerProps['browserMentions']>['api']['discoverForUser']>().mockResolvedValue([{
+      browser: { source: 'builtin', instanceId: 'builtin', generation: 0, capabilities: ['read'] },
+      tabId: 'tabcdef012345',
+      referenceId: 'document',
+      title: 'Visible tab',
+      origin: 'https://example.test',
+    }])
+    flow.props.browserMentions = { conversationId: 'task', preferredSource: 'builtin', api: { discoverForUser, areReferencesCurrent: async () => true, discardReferences: async () => {} } }
+    await nextTick()
+    expect(discoverForUser).not.toHaveBeenCalled()
+    const option = () => flow.root.querySelector<HTMLButtonElement>('[role="option"]')!
+    expect(option().textContent).toContain('内置浏览器')
+    option().click()
+    await nextTick()
+    await nextTick()
+    expect(option().textContent).toContain('Visible tab')
+    expect(option().textContent).toContain('https://example.test')
+    expect(flow.props.composerContent.attrs?.resourceQuotes).toBeFalsy()
+    option().click()
+    await nextTick()
+    expect(input.textContent).toContain('@Visible tab')
+    expect(flow.props.composerContent.attrs?.resourceQuotes).toHaveLength(1)
+    expect(flow.root.querySelector('[role="tab"][aria-label="网页"]')).toBeNull()
+  })
+
   it('prunes rejected resources without discarding a later valid import', async () => {
     const flow = await mountComposer()
     flow.dropFile()

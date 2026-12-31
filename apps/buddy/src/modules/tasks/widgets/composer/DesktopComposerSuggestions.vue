@@ -19,6 +19,7 @@ const props = defineProps<{
   suggestionOptions: readonly ChatPromptContextOption[]
   loading: boolean
   contextLoadFailed: boolean
+  browserNotice?: string
   deepSearch: boolean
   sessionScope?: ChatComposerSessionScope
   canManageSkills: boolean
@@ -88,6 +89,8 @@ const suggestionEmptyLabel = computed(() => {
   if (props.contextLoadFailed)
     return t('desktop.chat.sourcePickerLoadFailed')
   if (props.trigger?.kind === 'mention') {
+    if (props.mentionTab === 'pages')
+      return t(props.selectedMentions.size ? 'desktop.chat.browserFinishSelection' : 'desktop.chat.mentionEmpty.pages')
     if (props.trigger.query || props.mentionFilter)
       return t('desktop.chat.sourcePickerNoMatches')
     if (props.mentionTab !== 'all')
@@ -152,9 +155,9 @@ const suggestionEmptyLabel = computed(() => {
         @change-tab="emit('changeTab', $event)" @change-filter="emit('changeFilter', $event)"
       />
     </template>
-    <template v-if="sessionLimitReached" #notice>
-      <div role="status" class="flex-none px-3 py-1 text-xs text-danger" @mousedown.prevent>
-        {{ t('desktop.chat.mentionSessionLimit') }}
+    <template v-if="sessionLimitReached || browserNotice" #notice>
+      <div role="status" class="flex-none px-3 py-1 text-xs" :class="sessionLimitReached ? 'text-danger' : 'text-muted'" @mousedown.prevent>
+        {{ browserNotice || t('desktop.chat.mentionSessionLimit') }}
       </div>
     </template>
     <template v-if="trigger?.kind === 'skill' && canManageSkills" #extra>

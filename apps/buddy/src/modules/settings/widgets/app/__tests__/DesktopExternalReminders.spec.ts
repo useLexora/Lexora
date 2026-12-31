@@ -4,10 +4,10 @@ import type { DeliveryRule } from '@buddy-shared/delivery/deliveryApi'
 import type { MessageChannelSnapshot } from '@buddy-shared/messageChannels/messageChannelApi'
 import { NMessageProvider } from 'naive-ui'
 import { expect, it, vi } from 'vitest'
-import { createApp, h } from 'vue'
+import { createApp, h, nextTick } from 'vue'
 import DesktopNotificationsSettings from '../DesktopNotificationsSettings.vue'
 
-it.each(['rules', 'history'])('opens external %s only on demand even with system notifications off', async (dialog) => {
+it.each(['rules', 'history'])('opens external %s only on demand even with system notifications off', { timeout: 15_000 }, async (dialog) => {
   const target = { targetId: 'team', bindingId: 'binding' }
   const rule: DeliveryRule = { ruleId: 'rule', revision: 2, enabled: true, trigger: 'failed', scope: 'global', targets: [target], content: 'status' }
   const snapshot: MessageChannelSnapshot = {
@@ -47,6 +47,9 @@ it.each(['rules', 'history'])('opens external %s only on demand even with system
     const label = dialog === 'rules' ? 'Configure external reminders' : 'Delivery history'
     const button = [...root.querySelectorAll('button')].find(item => item.textContent?.includes(label))!
     button.click()
+    // Let v-if start the lazy import before polling the dialog content.
+    await nextTick()
+    await vi.dynamicImportSettled()
     if (dialog === 'rules') {
       await vi.waitFor(() => expect(document.body.textContent).toContain('Failure · On'), { timeout: 4000 })
       expect(document.body.textContent).toContain('Pending approval · Off')
