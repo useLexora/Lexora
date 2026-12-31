@@ -31,9 +31,13 @@ export function acquireStorageRootLease(root: string, directory = join(homedir()
   try {
     database.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;')
   }
-  catch {
+  catch (error) {
     database.close()
-    throw storageError('STORAGE_ROOT_IN_USE')
+    // Only SQLITE_BUSY / SQLITE_LOCKED (including extended codes) indicate contention.
+    const code = error instanceof Error && 'errcode' in error && typeof error.errcode === 'number' ? error.errcode & 0xFF : undefined
+    if (code === 5 || code === 6)
+      throw storageError('STORAGE_ROOT_IN_USE')
+    throw error
   }
   const release = () => {
     if (!activeLeases.delete(release))

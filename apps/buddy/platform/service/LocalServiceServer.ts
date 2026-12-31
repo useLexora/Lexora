@@ -86,6 +86,10 @@ export class LocalServiceServer {
     }
   }
 
+  unref(): void {
+    this.#server?.unref()
+  }
+
   async dispose(): Promise<void> {
     if (this.#stopping)
       return

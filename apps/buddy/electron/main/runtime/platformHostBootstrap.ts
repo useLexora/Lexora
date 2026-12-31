@@ -3,7 +3,7 @@ import { connectLocalService } from '../../../platform/service/connectLocalServi
 import { ServiceRpcChannel } from '../../../platform/service/ServiceRpcChannel'
 import { serviceHostBootstrapSchema } from '../../../shared/service/localServiceProtocol'
 
-export async function connectPlatformHost() {
+export async function readInheritedBootstrap(): Promise<unknown> {
   const input = createReadStream('', { fd: 3, autoClose: true, encoding: 'utf8' })
   const timeout = setTimeout(() => input.destroy(new Error('PLATFORM_HOST_BOOTSTRAP_TIMEOUT')), 10000)
   let data = ''
@@ -19,7 +19,11 @@ export async function connectPlatformHost() {
 
     input.destroy()
   }
-  const bootstrap = serviceHostBootstrapSchema.parse(JSON.parse(data))
+  return JSON.parse(data)
+}
+
+export async function connectPlatformHost() {
+  const bootstrap = serviceHostBootstrapSchema.parse(await readInheritedBootstrap())
   const connected = await connectLocalService(bootstrap.endpoint, { ...bootstrap.identity, type: 'hello', role: 'host', secret: bootstrap.secret })
   return { bootstrap, peer: new ServiceRpcChannel(connected.frames) }
 }

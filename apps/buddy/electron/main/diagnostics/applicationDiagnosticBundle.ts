@@ -1,5 +1,7 @@
+import type { StartupDiagnostic } from '../../../platform/service/privateStartupRecord'
 import type { ApplicationLogAnchor, ApplicationLogApi, ApplicationLogRecord } from '../../../shared/diagnostics/applicationLog'
 import { strToU8, zip } from 'fflate/node'
+import { startupDiagnosticSchema } from '../../../platform/service/privateStartupRecord'
 import { applicationLogKey, applicationLogRecordSchema } from '../../../shared/diagnostics/applicationLog'
 import { isRoutineRpcRecord } from '../../../shared/diagnostics/rpcDiagnosticPolicy'
 
@@ -66,8 +68,28 @@ const bundleRecordSchema = applicationLogRecordSchema.pick({
 }).strip()
 const limits = { scannedRecords: 5000, scannedBytes: 8 * 1024 * 1024, contextRecords: 2000, contextBytes: 4 * 1024 * 1024, errors: 100, incidents: 10 }
 
-export async function createApplicationDiagnosticBundle(reader: Pick<ApplicationLogApi, 'query'>, launch: string, selected?: ApplicationLogAnchor) {
+export async function createApplicationDiagnosticBundle(reader: Pick<ApplicationLogApi, 'query'> | undefined, launch: string, selected?: ApplicationLogAnchor, startup?: StartupDiagnostic) {
   const capturedAt = new Date().toISOString()
+  const evidence = startup && startupDiagnosticSchema.parse(startup)
+  if (reader && (!evidence || evidence.hostLaunchId === launch)) {
+    const bundle = await collectDiagnostics(reader, launch, selected, capturedAt, evidence).catch((error) => {
+      if (!evidence)
+        throw error
+      return null
+    })
+    if (bundle)
+      return bundle
+  }
+  if (!evidence)
+    return null
+  return packDiagnostics(capturedAt, {
+    schemaVersion: 2,
+    capturedAt,
+    coverage: { limited: true, reasons: ['host_logs_unavailable'] },
+  }, 'Lexora diagnostic bundle\nNo matching application logs were available. See startup.json.', [], [], evidence)
+}
+
+async function collectDiagnostics(reader: Pick<ApplicationLogApi, 'query'>, launch: string, selected: ApplicationLogAnchor | undefined, capturedAt: string, evidence?: StartupDiagnostic) {
   const first = await reader.query({ launch, pageSize: 100 })
   if (!first.records.length)
     return null
@@ -196,8 +218,15 @@ export async function createApplicationDiagnosticBundle(reader: Pick<Application
     'Performance incidents include runs with retained activity in the observation window. Temporal proximity is context, not proof of causation.',
     'No conversation bodies, raw requests/responses, credentials or user files. Nothing was uploaded.',
   ].join('\n')
+  return packDiagnostics(capturedAt, manifest, summary, errors, context, evidence)
+}
+
+async function packDiagnostics(capturedAt: string, manifest: object, summary: string, errors: ApplicationLogRecord[], context: ApplicationLogRecord[], startup?: StartupDiagnostic) {
+  if (startup)
+    summary = `Startup failure: ${startup.stage} / ${startup.failure.code} (see startup.json)\n${summary}`
   return {
     bytes: await new Promise<Uint8Array>((resolve, reject) => zip({
+      ...(startup ? { 'startup.json': strToU8(JSON.stringify(startup, null, 2)) } : {}),
       'manifest.json': strToU8(JSON.stringify(manifest, null, 2)),
       'summary.txt': strToU8(summary),
       'errors.jsonl': encodeRecords(errors),

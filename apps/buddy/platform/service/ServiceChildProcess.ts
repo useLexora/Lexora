@@ -66,12 +66,18 @@ export class ServiceChildProcess {
     const receipt = this.#receipt
     if (!receipt)
       throw new Error('SERVICE_CHILD_IDENTITY_UNAVAILABLE')
+    if (!this.#exit) {
+      const current = await readServiceProcessIdentity(receipt.identity.pid, this.#helper).catch(async (error: NodeJS.ErrnoException) => {
+        // A disappearing PID is not proof of exit. Use the original child handle,
+        // even when the OS lookup completes before Node delivers its exit event.
+        if (error.code !== 'ENOENT' && error.code !== 'ESRCH' && error.message !== 'SERVICE_PROCESS_CHANGED')
+          throw error
+        await this.exited
+      })
+      if (current && (current.startIdentity !== receipt.identity.startIdentity || current.executable !== receipt.identity.executable))
+        throw new Error('SERVICE_CHILD_IDENTITY_CHANGED')
+    }
     if (receipt.processGroup !== null) {
-      if (!this.#exit) {
-        const current = await readServiceProcessIdentity(receipt.identity.pid, this.#helper)
-        if (current.startIdentity !== receipt.identity.startIdentity || current.executable !== receipt.identity.executable)
-          throw new Error('SERVICE_CHILD_IDENTITY_CHANGED')
-      }
       for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
         if (!(await this.#groupAlive(receipt.processGroup)))
           return
@@ -91,18 +97,13 @@ export class ServiceChildProcess {
       }
       throw new Error('SERVICE_CHILD_CLEANUP_UNCONFIRMED')
     }
-    if (!this.#exit) {
-      const current = await readServiceProcessIdentity(receipt.identity.pid, this.#helper)
-      if (current.startIdentity !== receipt.identity.startIdentity || current.executable !== receipt.identity.executable)
-        throw new Error('SERVICE_CHILD_IDENTITY_CHANGED')
+    if (!this.#exit)
       this.child.kill()
-    }
-    await Promise.race([this.exited, delay(5000, undefined, { ref: false }).then(() => {
-      throw new Error('SERVICE_CHILD_CLEANUP_UNCONFIRMED')
-    })])
     if (!this.#guardClean)
       throw new Error('SERVICE_CHILD_CLEANUP_UNCONFIRMED')
-    await this.#guardClean
+    // This cached promise is the cleanup proof, not a caller's waiting budget.
+    // A slow exit cannot invalidate a subsequent, verified Job receipt.
+    await Promise.all([this.exited, this.#guardClean])
   }
 
   async #guard(pid: number): Promise<void> {

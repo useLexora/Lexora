@@ -1,152 +1,135 @@
 import type { LexoraConfig } from '../../shared/desktopApi'
+import { isAbsolute, win32 } from 'node:path'
 import { translateDesktopNative } from '../desktopNativeI18n'
 
-export type ServiceStartupStage = 'connect' | 'storage' | 'service_start' | 'open_desktop'
+export type ServiceStartupStage = 'installation' | 'connect' | 'storage' | 'service_start' | 'open_desktop'
 
 export interface ServiceStartupFailure {
   code: string
   stage: ServiceStartupStage
   causeCode?: string
-  pid?: number
-  process?: string
+  sqliteCode?: number
+  corePid?: number
   path?: string
 }
 
-type MessageKey = Parameters<typeof translateDesktopNative>[1]
-interface ReasonText { reason: MessageKey, hint: MessageKey }
 const codePattern = /^[A-Z][A-Z0-9_]{0,95}$/
-const permissionCodes = new Set(['EACCES', 'EPERM'])
-const missingCodes = new Set(['ENOENT', 'ENOTDIR'])
+const codeMessage = /^(?:SERVICE_|STORAGE_|PRIVATE_DIRECTORIES_|PLATFORM_HOST_|INSTALLATION_|NATIVE_COMMAND_|RUNTIME_|DESKTOP_OPEN_)/
+const pathFailures = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOENT', 'ENOTDIR', 'ENOSPC', 'STORAGE_ROOT_UNAVAILABLE'])
 
-/**
- * Extracts a stable failure code, optional cause code and a few actionable fields.
- * Raw error messages can contain local paths and are never shown in the dialog.
- */
+// Keep raw errors, secrets and local paths out of the record and clipboard.
 export function readServiceStartupFailure(error: unknown, stage: ServiceStartupStage): ServiceStartupFailure {
-  const chain = errorChain(error)
-  const codes = chain.map(codeOf).filter((code): code is string => !!code)
-  const code = codes[0] ?? 'SERVICE_START_FAILED'
-  const causeCode = codes.slice(1).find(candidate => candidate !== code)
-  const pid = firstField(chain, 'pid')
-  const process = firstField(chain, 'process')
-  const path = firstField(chain, 'path') ?? firstField(chain, 'root')
-  return {
-    code,
-    stage,
-    ...(causeCode ? { causeCode } : {}),
-    ...(typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? { pid } : {}),
-    ...(typeof process === 'string' && process.length > 0 && process.length <= 128 ? { process } : {}),
-    ...(typeof path === 'string' && path.length > 0 && path.length <= 2048 ? { path } : {}),
+  let current = error
+  const codes = new Set<string>()
+  const failure: ServiceStartupFailure = { code: 'SERVICE_START_FAILED', stage }
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
+    const value = current as Record<string, unknown>
+    const code = typeof value.code === 'string' && codePattern.test(value.code)
+      ? value.code
+      : current instanceof Error && codeMessage.test(current.message) && codePattern.test(current.message) ? current.message : undefined
+    if (code) {
+      codes.add(code)
+      if (code === 'ERR_SQLITE_ERROR' && typeof value.errcode === 'number' && Number.isInteger(value.errcode) && value.errcode > 0 && value.errcode <= 0x7FFFFFFF)
+        failure.sqliteCode = value.errcode
+      const details = value.details
+      if (details && typeof details === 'object' && 'pid' in details && 'phase' in details && typeof details.pid === 'number' && Number.isInteger(details.pid) && details.pid > 0 && details.pid <= 0xFFFFFFFF)
+        failure.corePid ??= details.pid
+      const path = value.path ?? value.root ?? value.dest
+      if (pathFailures.has(code) && typeof path === 'string' && path.length <= 2048 && (isAbsolute(path) || win32.isAbsolute(path)) && !/[\p{Cc}\p{Cf}]/u.test(path))
+        failure.path ??= path
+    }
+    current = value.cause
   }
+  const [code, cause] = codes
+  failure.code = code ?? 'SERVICE_START_FAILED'
+  if (cause)
+    failure.causeCode = cause
+  return failure
 }
 
-export function serviceStartupFailureText(failure: ServiceStartupFailure, language: LexoraConfig['desktop']['language'], recordPath?: string) {
-  const t = (key: MessageKey) => translateDesktopNative(language, key)
-  const { reason, hint } = serviceStartupReason(failure)
-  const stage = t(serviceStartupStageKey(failure.stage))
-  const code = failure.causeCode ? `${failure.code} / ${failure.causeCode}` : failure.code
-  const process = failure.process
-    ? `${failure.process}${failure.pid ? ` (PID ${failure.pid})` : ''}`
-    : failure.pid ? `PID ${failure.pid}` : undefined
+export function serviceStartupFailureText(failure: ServiceStartupFailure, language: LexoraConfig['desktop']['language']) {
+  const t = (key: Parameters<typeof translateDesktopNative>[1]) => translateDesktopNative(language, key)
+  const { code, causeCode, stage, sqliteCode, path } = failure
+  const effective = code === 'SERVICE_START_FAILED' && causeCode ? causeCode : code
+  const reason = t(serviceStartupMessage(effective, stage, sqliteCode))
+  const localPath = path && pathFailures.has(effective) ? path : undefined
   return {
-    message: t('serviceStartupFailed'),
+    message: t('startupFailed'),
+    reason,
+    effective,
+    localPath,
     detail: [
-      `${t('serviceStartupFailureReason')}: ${t(reason)}`,
-      `${t('startupErrorCode')}: ${code}`,
-      `${t('startupFailureStage')}: ${stage} (${failure.stage})`,
-      ...(process ? [`${t('serviceStartupProcess')}: ${process}`] : []),
-      ...(failure.path ? [`${t('serviceStartupPath')}: ${failure.path}`] : []),
-      `${t('serviceStartupSuggestion')}: ${t(hint)}`,
-      ...(recordPath ? [`${t('serviceStartupDiagnosticRecord')}: ${recordPath}`] : []),
-      t('serviceStartupRetryHint'),
+      reason,
+      ...(localPath ? [`${t('serviceStartupPath')}: ${localPath}`] : []),
+      `${t('startupErrorCode')}: ${effective}`,
+    ].join('\n\n'),
+    copyDetails: [
+      'Lexora Buddy',
+      `stage: ${stage}`,
+      `code: ${code}`,
+      ...(causeCode ? [`cause: ${causeCode}`] : []),
+      ...(sqliteCode ? [`sqlite: ${sqliteCode}`] : []),
     ].join('\n'),
   }
 }
 
-function serviceStartupReason(failure: ServiceStartupFailure): ReasonText {
-  const { code, causeCode } = failure
-  const effective = code === 'SERVICE_START_FAILED' && causeCode ? causeCode : code
-  if (effective === 'SERVICE_REQUIRES_RECOVERY')
-    return { reason: 'serviceStartupReasonRecovery', hint: 'serviceStartupHintRecovery' }
-  if (effective === 'SERVICE_RUNNING_DIFFERENT_RELEASE_OR_SESSION')
-    return { reason: 'serviceStartupReasonDifferentRelease', hint: 'serviceStartupHintDifferentRelease' }
-  if (effective === 'SERVICE_LAUNCHER_UNAVAILABLE')
-    return { reason: 'serviceStartupReasonLauncher', hint: 'serviceStartupHintLauncher' }
-  if (effective === 'SERVICE_STOP_UNCONFIRMED')
-    return { reason: 'serviceStartupReasonStopUnconfirmed', hint: 'serviceStartupHintStopUnconfirmed' }
-  if (effective.endsWith('_TIMEOUT'))
-    return { reason: 'serviceStartupReasonTimeout', hint: 'serviceStartupHintTimeout' }
-  if (/^SERVICE_(?:RELEASE|ACTIVATION|RESOURCE)_/.test(effective))
-    return { reason: 'serviceStartupReasonRelease', hint: 'serviceStartupHintRelease' }
-  if (/^SERVICE_(?:PRIVATE|PATH)_/.test(effective) || effective === 'SERVICE_LISTENER_STATE_INVALID')
-    return { reason: 'serviceStartupReasonPrivateState', hint: 'serviceStartupHintPrivateState' }
-  if (/^SERVICE_(?:PROCESS|SESSION)_/.test(effective))
-    return { reason: 'serviceStartupReasonIdentity', hint: 'serviceStartupHintIdentity' }
-  if (effective.includes('RUNTIME_GUARD'))
-    return { reason: 'serviceStartupReasonGuard', hint: 'serviceStartupHintGuard' }
-  if (effective.startsWith('NATIVE_COMMAND_'))
-    return { reason: 'serviceStartupReasonNativeHelper', hint: 'serviceStartupHintNativeHelper' }
-  if (effective.includes('CLEANUP_UNCONFIRMED'))
-    return { reason: 'serviceStartupReasonCleanup', hint: 'serviceStartupHintCleanup' }
-  if (/^(?:SERVICE_)?STORAGE_/.test(effective))
-    return { reason: 'serviceStartupReasonStorage', hint: 'serviceStartupHintStorage' }
-  if (effective === 'SERVICE_CONNECTION_UNAVAILABLE' || /^SERVICE_(?:CONNECTION|HANDSHAKE|RPC|LISTENER)_/.test(effective))
-    return { reason: 'serviceStartupReasonConnection', hint: 'serviceStartupHintConnection' }
-  if (permissionCodes.has(effective))
-    return { reason: 'serviceStartupReasonPermission', hint: 'serviceStartupHintPermission' }
-  if (missingCodes.has(effective))
-    return { reason: 'serviceStartupReasonFilesMissing', hint: 'serviceStartupHintFilesMissing' }
-  if (effective === 'ENOSPC')
-    return { reason: 'serviceStartupReasonDiskFull', hint: 'serviceStartupHintDiskFull' }
-  return { reason: 'serviceStartupReasonGeneric', hint: 'serviceStartupHintGeneric' }
-}
-
-function serviceStartupStageKey(stage: ServiceStartupStage): MessageKey {
-  switch (stage) {
-    case 'connect': return 'serviceStartupStageConnect'
-    case 'storage': return 'serviceStartupStageStorage'
-    case 'service_start': return 'serviceStartupStageService'
-    case 'open_desktop': return 'serviceStartupStageDesktop'
-  }
-}
-
-function errorChain(error: unknown): object[] {
-  const chain: object[] = []
-  let current: unknown = error
-  for (let depth = 0; current && typeof current === 'object' && depth < 5; depth++) {
-    chain.push(current)
-    current = 'cause' in current ? current.cause : undefined
-  }
-  return chain
-}
-
-function codeOf(value: object): string | undefined {
-  const code = 'code' in value ? value.code : undefined
-  if (typeof code === 'string' && codePattern.test(code))
-    return code
-  if (value instanceof Error && codePattern.test(value.message))
-    return value.message
-  return undefined
-}
-
-function firstField(chain: object[], key: 'pid' | 'process' | 'path' | 'root') {
-  for (const value of chain) {
-    const details = 'details' in value ? value.details : undefined
-    if (details && typeof details === 'object' && key in details) {
-      const field = (details as Record<string, unknown>)[key]
-      if (field !== undefined)
-        return field
+function serviceStartupMessage(code: string, stage: ServiceStartupStage, sqliteCode?: number) {
+  switch (code) {
+    case 'SERVICE_STOPPING': return 'serviceStartupStopping'
+    case 'SERVICE_RECOVERING': return 'serviceStartupRecovering'
+    case 'SERVICE_MAINTENANCE':
+    case 'SERVICE_STORAGE_MAINTENANCE_PENDING': return 'serviceStartupMaintenance'
+    case 'SERVICE_REQUIRES_RECOVERY': return 'serviceStartupFailedOwner'
+    case 'SERVICE_STOP_UNCONFIRMED':
+    case 'SERVICE_CHILD_CLEANUP_UNCONFIRMED': return 'serviceStartupUnconfirmed'
+    case 'SERVICE_RUNNING_DIFFERENT_RELEASE_OR_SESSION': return 'serviceStartupOtherSession'
+    case 'SERVICE_SESSION_ENTRY_DISABLED': return 'serviceStartupDisabled'
+    case 'SERVICE_USER_SESSION_REQUIRED': return 'serviceStartupUserSession'
+    case 'SERVICE_START_TIMEOUT': return 'serviceStartupTimeout'
+    case 'INSTALLATION_ACTIVE': return 'serviceStartupInstalling'
+    case 'STORAGE_ROOT_IN_USE': return 'serviceStartupInUse'
+    case 'STORAGE_ROOT_UNAVAILABLE':
+    case 'STORAGE_IDENTITY_MISMATCH': return 'serviceStartupStorage'
+    case 'EACCES':
+    case 'EPERM':
+    case 'EROFS': return 'serviceStartupPermission'
+    case 'ENOENT':
+    case 'ENOTDIR': return 'serviceStartupMissing'
+    case 'ENOSPC': return 'serviceStartupDiskFull'
+    case 'ERR_SQLITE_ERROR': {
+      const primary = (sqliteCode ?? 0) & 0xFF
+      if (primary === 5 || primary === 6)
+        return 'serviceStartupDatabaseBusy'
+      if (primary === 13)
+        return 'serviceStartupDiskFull'
+      if (sqliteCode === 776)
+        return 'serviceStartupRollback'
+      return 'serviceStartupDatabase'
     }
-    if (key !== 'process' && key in value) {
-      const field = (value as Record<string, unknown>)[key]
-      if (field !== undefined)
-        return field
-    }
-    if (key === 'path' && 'dest' in value) {
-      const field = (value as Record<string, unknown>).dest
-      if (typeof field === 'string')
-        return field
-    }
+    case 'STORAGE_DATABASE_NEWER': return 'serviceDatabaseNewer'
+    case 'STORAGE_DATABASE_INCOMPATIBLE': return 'serviceDatabaseIncompatible'
+    case 'STORAGE_DATABASE_INVALID': return 'serviceStartupDatabase'
+    case 'SERVICE_RESTART_FAILED': return 'serviceRestartFailed'
+    case 'POWERSHELL_UNAVAILABLE': return 'powerShellUnavailable'
+    case 'NETWORK_START_FAILED': return 'networkStartupFailed'
+    case 'SERVICE_LAUNCHER_UNAVAILABLE': return 'serviceStartupLauncher'
+    case 'ECONNREFUSED':
+    case 'ECONNRESET':
+    case 'EPIPE': return 'serviceStartupConnection'
   }
-  return undefined
+  if (code.startsWith('DESKTOP_OPEN_'))
+    return 'serviceStartupDesktop'
+  if (/^SERVICE_(?:RELEASE|RESOURCE)_/.test(code))
+    return 'serviceStartupRelease'
+  if (/^SERVICE_(?:PRIVATE|PATH|ACTIVATION)_/.test(code) || code === 'SERVICE_LISTENER_STATE_INVALID')
+    return 'serviceStartupPrivateState'
+  if (/^SERVICE_(?:SESSION|PROCESS)_/.test(code))
+    return 'serviceStartupIdentity'
+  if (code.startsWith('SERVICE_RUNTIME_GUARD_') || code.startsWith('NATIVE_COMMAND_'))
+    return 'serviceStartupHelper'
+  if (/^SERVICE_(?:CONNECTION|LISTENER|HANDSHAKE|RPC)_/.test(code))
+    return 'serviceStartupConnection'
+  if (stage === 'storage' || code.startsWith('STORAGE_'))
+    return 'serviceStartupStorageCheck'
+  return 'serviceStartupGeneric'
 }

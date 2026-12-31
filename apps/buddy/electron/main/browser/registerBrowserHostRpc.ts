@@ -52,7 +52,7 @@ interface BrowserResultSchema {
 }
 
 export interface RegisterBrowserHostRpcOptions {
-  createAdapterLease?: (input: BrowserAdapterIssueLeaseParams) => BrowserAdapterLease
+  createAdapterLease?: (input: BrowserAdapterIssueLeaseParams, signal?: AbortSignal) => Promise<BrowserAdapterLease>
   getHost: () => BrowserHost | null
 }
 
@@ -204,14 +204,14 @@ export function registerBrowserHostRpc(
         null,
       )
     }),
-    peer.onRequest('host.browser.createAdapterLease', (params) => {
+    peer.onRequest('host.browser.createAdapterLease', async (params, signal) => {
       const input = browserAdapterIssueLeaseParamsSchema.parse(params)
       if (!options.createAdapterLease) {
         throw Object.assign(new Error('Browser adapter is unavailable'), {
           code: 'BROWSER_SESSION_NOT_FOUND',
         })
       }
-      return browserAdapterLeaseSchema.parse(options.createAdapterLease(input))
+      return browserAdapterLeaseSchema.parse(await options.createAdapterLease(input, signal))
     }),
   ]
   return () => {

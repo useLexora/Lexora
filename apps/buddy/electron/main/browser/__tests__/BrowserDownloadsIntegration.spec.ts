@@ -191,7 +191,7 @@ describe.skipIf(process.platform !== 'linux')('browser download notifications an
       webContentsOnce: () => {},
     } as never)
     try {
-      await integration.startAdapter()
+      await integration.start()
       const host = integration.host!
       const regularState = host.ensureSession('conv-1')
       const incognitoState = host.ensureSession(null, 'incognito:tab-1')
@@ -241,7 +241,7 @@ describe.skipIf(process.platform !== 'linux')('browser download notifications an
       expect(host.actDownload(regularState.sessionId, failedEntry.id, 'retry', url => url === 'https://example.com/retryable.zip')).toBe(true)
     }
     finally {
-      await integration.stopAdapter()
+      await integration.stop()
       await rm(dir, { recursive: true, force: true })
     }
   })

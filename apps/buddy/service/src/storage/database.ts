@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { DatabaseSync as NodeDatabaseSync } from 'node:sqlite'
+import { RuntimeRollbackError } from '../RuntimeRollbackError'
 import { completeCommittedDraftSlots } from './migrations/committedDraftSlots'
 import { CONTENT_REFERENCE_OWNERSHIP_TRIGGER_NAMES } from './migrations/contentReferenceOwnershipSchema'
 import { completeDeviceProfileSchema } from './migrations/deviceProfileSchema'
@@ -151,20 +152,14 @@ function validateDatabaseOptions(options: OpenBuddyDatabaseOptions): string {
   return databasePath
 }
 
+export function readBuddyDatabaseVersion(databasePath: string): number {
+  return preflightDatabase(databasePath, readSchemaVersion)
+}
+
 function openDatabase(options: OpenBuddyDatabaseOptions, targetVersion: number, synchronous: 'NORMAL' | 'FULL', sqliteAuthority = false, verifyExistingForeignKeys = true): DatabaseSync {
   const databasePath = validateDatabaseOptions(options)
-  if (databasePath !== ':memory:' && existsSync(databasePath)) {
-    const existing = new NodeDatabaseSync(databasePath, { readOnly: true })
-    try {
-      validateDatabaseVersion(existing, targetVersion, sqliteAuthority)
-    }
-    catch (error) {
-      if (!(error instanceof Error) || !('errcode' in error) || error.errcode !== 776)
-        throw error
-      validateRecoverableDatabase(databasePath, targetVersion, sqliteAuthority)
-    }
-    finally { existing.close() }
-  }
+  if (databasePath !== ':memory:' && existsSync(databasePath))
+    preflightDatabase(databasePath, database => validateDatabaseVersion(database, targetVersion, sqliteAuthority))
   if (databasePath !== ':memory:')
     mkdirSync(dirname(databasePath), { mode: 0o700, recursive: true })
 
@@ -201,13 +196,31 @@ function openDatabase(options: OpenBuddyDatabaseOptions, targetVersion: number, 
     return database
   }
   catch (error) {
-    if (database.isOpen)
-      database.close()
+    try {
+      if (database.isOpen)
+        database.close()
+    }
+    catch (cleanupError) {
+      throw new RuntimeRollbackError(error, cleanupError)
+    }
     throw error
   }
 }
 
-function validateRecoverableDatabase(databasePath: string, targetVersion: number, sqliteAuthority: boolean): void {
+function preflightDatabase(databasePath: string, inspect: (database: DatabaseSync) => number): number {
+  try {
+    const existing = new NodeDatabaseSync(databasePath, { readOnly: true })
+    try {
+      return inspect(existing)
+    }
+    finally { existing.close() }
+  }
+  catch (error) {
+    // SQLITE_READONLY_ROLLBACK: even PRAGMA user_version needs recovery.
+    // Only replay on a private copy. The launcher must not write to the original.
+    if (!(error instanceof Error) || !('errcode' in error) || error.errcode !== 776)
+      throw error
+  }
   const directory = mkdtempSync(join(tmpdir(), 'lexora-sqlite-preflight-'))
   try {
     const copy = join(directory, BUDDY_DATABASE_FILE_NAME)
@@ -217,9 +230,10 @@ function validateRecoverableDatabase(databasePath: string, targetVersion: number
       copyFileSync(`${databasePath}-wal`, `${copy}-wal`)
     const recovered = new NodeDatabaseSync(copy)
     try {
-      const version = validateDatabaseVersion(recovered, targetVersion, sqliteAuthority)
+      const version = inspect(recovered)
       if (version >= 43)
         assertForeignKeysIntact(recovered)
+      return version
     }
     finally { recovered.close() }
   }
@@ -509,11 +523,13 @@ function hasApplicationTables(database: DatabaseSync): boolean {
 }
 
 export class BuddyDatabaseVersionError extends Error {
+  readonly code: 'STORAGE_DATABASE_NEWER' | 'STORAGE_DATABASE_INCOMPATIBLE'
   readonly reason: string
 
   constructor(reason: string) {
     super(`Lexora Buddy database uses an ${reason}`)
     this.name = 'BuddyDatabaseVersionError'
+    this.code = reason === 'newer schema version' ? 'STORAGE_DATABASE_NEWER' : 'STORAGE_DATABASE_INCOMPATIBLE'
     this.reason = reason
   }
 }

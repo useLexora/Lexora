@@ -58,18 +58,19 @@ export class SessionServiceRegistration {
     this.name = `lexora-core-${createHash('sha256').update(`${launch.defaultRoot ?? launch.profileRoot}\0${launch.sessionId}`).digest('hex').slice(0, 24)}`
   }
 
-  async start(): Promise<void> {
+  // Existing session entries can coalesce an activation with an exiting Core.
+  async start(): Promise<'started' | 'pending'> {
     const session = await readServiceSession()
     if (session.userId !== this.#launch.userId || session.sessionId !== this.#launch.sessionId)
       throw new Error('SERVICE_SESSION_CHANGED')
     if (process.platform === 'linux') {
       const unit = `${this.name}.service`
       const state = await run('/usr/bin/systemctl', ['--user', 'show', unit, '--property=ActiveState', '--value'])
-      if (state === 'active' || state === 'activating')
-        return
+      if (state === 'active' || state === 'activating' || state === 'deactivating')
+        return 'pending'
       const environment = linuxSessionEnvironmentNames.flatMap(key => process.env[key] !== undefined ? [`--setenv=${key}=${process.env[key]}`] : [])
       await run('/usr/bin/systemd-run', ['--user', '--collect', `--unit=${unit}`, '--property=Type=exec', '--property=PartOf=graphical-session.target', '--property=After=graphical-session.target', '--property=Restart=on-failure', '--property=RestartSec=2s', '--property=StartLimitBurst=3', '--property=StartLimitIntervalSec=60s', '--property=KillMode=mixed', '--property=TimeoutStopSec=30s', `--property=UnsetEnvironment=${unsafeEnvironment.join(' ')}`, ...environment, '--', this.#launcher, '--launch-service', this.#configPath])
-      return
+      return 'started'
     }
     if (process.platform === 'win32') {
       const task = `\\Lexora\\${this.name}`
@@ -82,7 +83,7 @@ export class SessionServiceRegistration {
         await run(windowsSystem('schtasks.exe'), ['/Create', '/TN', task, '/XML', xmlPath])
       }
       await run(windowsSystem('schtasks.exe'), ['/Run', '/TN', task])
-      return
+      return query ? 'pending' : 'started'
     }
     if (process.platform === 'darwin') {
       const domain = `gui/${this.#launch.userId}`
@@ -98,7 +99,7 @@ export class SessionServiceRegistration {
         await run('/bin/launchctl', ['bootstrap', domain, path])
       }
       await run('/bin/launchctl', ['kickstart', `${domain}/${label}`])
-      return
+      return loaded ? 'pending' : 'started'
     }
     throw new Error('SERVICE_PLATFORM_UNSUPPORTED')
   }

@@ -1,11 +1,12 @@
 import type { BrowserWindow } from 'electron'
+import type { StartupDiagnostic } from '../../../platform/service/privateStartupRecord'
 import type { ApplicationLogApi, ApplicationLogExport, ApplicationLogExportResult } from '../../../shared/diagnostics/applicationLog'
 import { writeFile } from 'node:fs/promises'
 import { dialog } from 'electron'
 import { createApplicationDiagnosticBundle } from './applicationDiagnosticBundle'
 
-export async function saveApplicationDiagnosticBundle(reader: Pick<ApplicationLogApi, 'query'>, input: ApplicationLogExport, window?: BrowserWindow): Promise<ApplicationLogExportResult> {
-  const bundle = await createApplicationDiagnosticBundle(reader, input.launch, input.anchor)
+export async function saveApplicationDiagnosticBundle(reader: Pick<ApplicationLogApi, 'query'> | undefined, input: ApplicationLogExport, window?: BrowserWindow, startup?: StartupDiagnostic): Promise<ApplicationLogExportResult> {
+  const bundle = await createApplicationDiagnosticBundle(reader, input.launch, input.anchor, startup)
   if (!bundle)
     return { status: 'empty' }
   if (window?.isDestroyed())

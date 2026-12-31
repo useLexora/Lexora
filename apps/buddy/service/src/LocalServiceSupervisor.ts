@@ -7,6 +7,7 @@ import process from 'node:process'
 import { createBuddyNativeEnvironment, resolveBuddyProcessControl } from '../../platform/native/nativeHost'
 import { ServiceChildProcess } from '../../platform/service/ServiceChildProcess'
 import { readServiceLaunch, writePrivateServiceJson } from '../../platform/service/serviceFiles'
+import { needsLauncherRecovery, readLauncherOpenResult, RESTART_RECOVERY_ARGUMENT, RESTART_RETRY_EXIT, startupFailure } from '../../platform/service/serviceStartupFailure'
 import { measureServiceStartupStep } from '../../platform/service/serviceStartupStep'
 import { assertStorageIdentity, storageBootstrapRoot, StorageLocationStore } from '../../platform/storage/StorageLocationStore'
 import { CancelledServiceStartup, startLocalServiceDaemon } from './LocalServiceDaemon'
@@ -18,9 +19,8 @@ export function startLocalServiceSupervisor(path: string, initial: { config: Ser
   let maintenance: ServiceChildProcess | undefined
   const shutdown = new AbortController()
   let stopping = false
-  async function boot(openDesktop: boolean, cold?: typeof initial) {
+  async function boot(openDesktop: boolean, parentOperationId: string, cold?: typeof initial) {
     const { launcherVerification, ...config } = cold?.config ?? await readServiceLaunch(path)
-    const parentOperationId = cold?.parent ?? randomUUID()
     const validation = cold?.validation ?? (await measureServiceStartupStep('runtime.process_installation_gate', parentOperationId, () => validateServiceRelease(config), releaseCheck => ({ releaseCheck }))).record
     if (stopping)
       return
@@ -52,42 +52,97 @@ export function startLocalServiceSupervisor(path: string, initial: { config: Ser
       await active.stop()
   }
   async function migrate(config: ServiceLaunch, defaultRoot: string) {
+    const code = await runUtility(config, defaultRoot, '--lexora-storage-maintenance', {})
+    if (!stopping && code !== 0)
+      throw new Error('SERVICE_STORAGE_MAINTENANCE_FAILED')
+  }
+  async function runUtility(config: ServiceLaunch, defaultRoot: string, argument: string, input: unknown) {
     const native = { serviceResourcesRoot: config.resourcesRoot }
     const environment = createBuddyNativeEnvironment(native)
-    const child = new ServiceChildProcess({ executable: config.hostExecutable, args: [...config.hostArguments, '--lexora-storage-maintenance'], env: { ...process.env, ...environment, LEXORA_HOME: defaultRoot, LEXORA_BUDDY_PROFILE: config.profile, LEXORA_BUDDY_SERVICE_MODE: 'utility' }, processControl: resolveBuddyProcessControl(native), runtimeGuard: environment.LEXORA_BUDDY_RUNTIME_GUARD, output: (_stream, value) => process.stderr.write(value) })
+    const child = new ServiceChildProcess({ executable: config.hostExecutable, args: [...config.hostArguments, argument], env: { ...process.env, ...environment, LEXORA_HOME: defaultRoot, LEXORA_BUDDY_PROFILE: config.profile, LEXORA_BUDDY_SERVICE_MODE: 'utility' }, processControl: resolveBuddyProcessControl(native), runtimeGuard: environment.LEXORA_BUDDY_RUNTIME_GUARD, output: (_stream, value) => process.stderr.write(value) })
     maintenance = child
     try {
-      await child.ready({})
-      const result = await child.exited
-      await child.stopAndVerify()
-      if (!stopping && result.code !== 0)
-        throw new Error('SERVICE_STORAGE_MAINTENANCE_FAILED')
+      await child.ready(input)
+      return (await child.exited).code
     }
-    finally { maintenance = undefined }
+    finally {
+      try {
+        await child.stopAndVerify()
+      }
+      finally {
+        maintenance = undefined
+      }
+    }
+  }
+  async function restart() {
+    let parentOperationId: string = initial.parent
+    let retrying = false
+    for (;;) {
+      if (stopping)
+        return
+      let failure
+      let hostLaunchId: string | undefined
+      try {
+        if (!retrying && active) {
+          if (!await active.stopForRestart() || stopping)
+            return
+          active = undefined
+        }
+        const reopen = !!active
+        if (!reopen) {
+          parentOperationId = randomUUID()
+          await boot(true, parentOperationId)
+        }
+        if (stopping || !active)
+          return
+        const { outcome, reply } = readLauncherOpenResult(await (reopen ? active.reopen() : active.foreground))
+        if (!needsLauncherRecovery(outcome))
+          return
+        hostLaunchId = reply?.hostLaunchId
+        failure = outcome === 'startup_failed' && reply?.failure ? reply.failure : { code: `DESKTOP_OPEN_${outcome.toUpperCase()}` }
+      }
+      catch (error) {
+        failure = startupFailure(error, 'SERVICE_RESTART_FAILED')
+      }
+      if (stopping)
+        return
+      // An in-app restart has no foreground launcher left. Only on failure,
+      // show the same isolated recovery page using the supervised utility path.
+      const config = initial.config
+      const retry = (!active || active.discovery.phase === 'ready') && failure.code !== 'SERVICE_STOP_UNCONFIRMED'
+      const code = await runUtility(config, config.defaultRoot ?? config.profileRoot, RESTART_RECOVERY_ARGUMENT, {
+        failure,
+        parentOperationId,
+        hostLaunchId,
+        retry,
+        buildId: config.buildId,
+        serviceInstanceId: active?.discovery.serviceInstanceId,
+      })
+      if (!retry || code !== RESTART_RETRY_EXIT)
+        return
+      retrying = true
+    }
   }
   function restartDesktop() {
     if (stopping || transition)
       return
-    transition = (async () => {
-      await active?.stop()
-      active = undefined
-      await boot(true)
-    })().catch((error: unknown) => {
+    transition = restart().catch((error: unknown) => {
       const code = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : 'SERVICE_RESTART_FAILED'
       process.stderr.write(`${code}\n`)
       if (!active && code !== 'SERVICE_STORAGE_MAINTENANCE_PENDING')
         process.exitCode = 1
     }).finally(() => { transition = undefined })
   }
-  const ready = boot(false, initial)
+  const ready = boot(false, initial.parent, initial)
   return {
     ready,
     async stop() {
       stopping = true
       shutdown.abort()
       await maintenance?.stopAndVerify()
-      await Promise.allSettled([ready, transition])
+      // Abort an outstanding foreground open before joining its transition.
       await active?.stop()
+      await Promise.allSettled([ready, transition])
     },
   }
 }

@@ -73,7 +73,7 @@ class DesktopApplication {
       testBrokerSocketPath: environment.paths.profile === 'test' ? process.env.LEXORA_BUDDY_BROWSER_ADAPTER_TEST_BROKER_SOCKET : undefined,
     })
     this.#runtime = new DesktopRuntimeHost(environment, this.#browser)
-    this.#runtime.openDesktop = (intent, signal) => this.#openDesktopTarget(intent, signal)
+    this.#runtime.openDesktop = (intent, signal, foregroundLaunch) => this.#openDesktopTarget(intent, signal, foregroundLaunch)
     const windowsSandbox = isWindows(currentPlatform.id) ? this.#runtime.sandbox : undefined
     const quitHost = {
       getWindow: () => this.#windows.window,
@@ -222,14 +222,14 @@ class DesktopApplication {
     const window = await host.start('desktop', async () => {
       await host.step('desktop.electron', () => app.whenReady())
       await host.step('desktop.environment', () => prepareDesktopReady(this.#environment), ['desktop.electron'])
-      await host.start('desktop.browser_adapter', ({ defer }) => {
-        defer(() => this.#browser.stopAdapter())
-        return this.#browser.startAdapter()
+      await host.start('desktop.browser', ({ defer }) => {
+        defer(() => this.#browser.stop())
+        return this.#browser.start()
       }, ['desktop.environment'])
       const config = await host.start('desktop.runtime', ({ defer }) => {
         defer(() => this.#runtime.stop())
         return this.#runtime.prepare()
-      }, ['desktop.browser_adapter'])
+      }, ['desktop.browser'])
       await host.step('desktop.features', () => this.#integrations.applyConfig(config), ['desktop.runtime'])
       this.#runtime.start()
       await host.start('desktop.integrations', async ({ defer }) => {
@@ -255,7 +255,7 @@ class DesktopApplication {
     }
   }
 
-  async #openDesktopTarget(intent: z.infer<typeof desktopOpenIntentSchema>, signal?: AbortSignal) {
+  async #openDesktopTarget(intent: z.infer<typeof desktopOpenIntentSchema>, signal?: AbortSignal, foregroundLaunch = false) {
     const locked = () => this.#locked || powerMonitor.getSystemIdleState(1) === 'locked'
     const available = () => !signal?.aborted && !locked() && !this.#quit.quitting && !this.#disposePromise && !this.#closingDesktop
     const unavailable = () => ({ accepted: false, uiReady: false, targetVisible: false, visible: false, focused: false, ...(locked() ? { reason: 'locked' as const } : {}) })
@@ -268,7 +268,10 @@ class DesktopApplication {
         return unavailable()
       return { accepted: true, uiReady: this.#environment.startup.state.status === 'ready', targetVisible, visible: window.isVisible(), focused: window.isFocused() }
     }
-    catch {
+    catch (error) {
+      // A failed renderer is not a user closing the window or locking the screen.
+      if (foregroundLaunch && available() && !(error instanceof Error && error.message === 'DESKTOP_CLOSED'))
+        return { ...unavailable(), reason: 'ui_not_ready' as const }
       return unavailable()
     }
   }

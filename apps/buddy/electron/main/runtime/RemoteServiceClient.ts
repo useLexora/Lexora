@@ -185,8 +185,9 @@ export class RemoteServiceClient {
     })
     void finished.catch(() => {})
     try {
-      await this.#host.request('service.exitDesktop', { expectedServiceInstanceId: this.#bootstrap.identity.serviceInstanceId, commandId: randomUUID(), reason: 'explicit' }, 30000)
-      await finished
+      const reply = await this.#host.request('service.exitDesktop', { expectedServiceInstanceId: this.#bootstrap.identity.serviceInstanceId, commandId: randomUUID(), reason: 'explicit' }, 30000)
+      if (!reply || typeof reply !== 'object' || !('executionStopped' in reply) || reply.executionStopped !== true)
+        await finished
     }
     finally {
       clearTimeout(timeout)
