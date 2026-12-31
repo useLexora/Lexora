@@ -2,17 +2,12 @@ import type { Editor } from '@tiptap/core'
 import type { Ref } from 'vue'
 import type { MentionEntryKindFilter, MentionTab } from '../../model/composer/mentionTypeFilter'
 import type { ChatComposerSessionScope, ChatComposerTrigger } from '@/modules/prompt-input'
-import { DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT, DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
-import { matchesKeybinding } from '@buddy-shared/shortcuts/keybinding'
 import { computed, shallowRef, watch } from 'vue'
 import { mentionTabs, parseMentionTypeFilter } from '../../model/composer/mentionTypeFilter'
 
 interface MentionPickerOptions {
   trigger: Readonly<Ref<ChatComposerTrigger | null>>
   sessionScope: Ref<ChatComposerSessionScope | undefined>
-  mentionPreviousTabShortcut?: Readonly<Ref<string>>
-  mentionNextTabShortcut?: Readonly<Ref<string>>
-  mentionPlatform?: Readonly<Ref<string>>
   getEditor: () => Editor | undefined
   resetNavigation: () => void
   reload: (query: string) => void
@@ -78,15 +73,7 @@ export function useComposerMentionPicker(options: MentionPickerOptions) {
       choose('files', kind)
   }
 
-  function switchTab(event: KeyboardEvent) {
-    if (options.trigger.value?.kind !== 'mention' || isReediting.value)
-      return false
-    const platform = options.mentionPlatform?.value ?? 'linux'
-    const previous = options.mentionPreviousTabShortcut?.value ?? DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT
-    const next = options.mentionNextTabShortcut?.value ?? DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT
-    const delta = matchesKeybinding(event, previous, platform) ? -1 : matchesKeybinding(event, next, platform) ? 1 : 0
-    if (!delta)
-      return false
+  function switchTab(delta: -1 | 1) {
     const index = mentionTabs.indexOf(mentionTab.value)
     setMentionTab(mentionTabs[(index + delta + mentionTabs.length) % mentionTabs.length]!)
     return true

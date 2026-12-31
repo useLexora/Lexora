@@ -1,4 +1,5 @@
 import type { DesktopChatPreferences } from '@buddy-electron/shared/desktopApi'
+import type { ComposerMentionShortcuts } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import type { Ref } from 'vue'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { createInjectionState } from '@vueuse/core'
@@ -8,10 +9,7 @@ export interface DesktopUiContext {
   language: Readonly<Ref<BuddyLocale>>
   isDark: Readonly<Ref<boolean>>
   chat: Readonly<Ref<Readonly<DesktopChatPreferences>>>
-  mentionMultiSelectShortcut?: Readonly<Ref<string>>
-  mentionPreviousTabShortcut?: Readonly<Ref<string>>
-  mentionNextTabShortcut?: Readonly<Ref<string>>
-  mentionBackShortcut?: Readonly<Ref<string>>
+  mentionShortcuts?: Readonly<Ref<ComposerMentionShortcuts>>
   platform?: Readonly<Ref<string>>
   appSidebarCollapsed: Readonly<Ref<boolean>>
   userName: Readonly<Ref<string>>

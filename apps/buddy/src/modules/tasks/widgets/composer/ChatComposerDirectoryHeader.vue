@@ -15,6 +15,7 @@ const props = defineProps<{
   language: BuddyLocale
   visitedDirectories?: ReadonlySet<string>
   deepSearch: boolean
+  backShortcut?: string
 }>()
 const emit = defineEmits<{
   navigate: [path?: string]
@@ -38,7 +39,9 @@ const backLabel = computed(() => t(external.value && !breadcrumbs.value.length ?
             <span class="parent-label">{{ backLabel }}</span>
           </button>
         </template>
-        {{ backLabel }} · Alt ←
+        {{ backLabel }}<template v-if="backShortcut">
+          · {{ backShortcut }}
+        </template>
       </ContentWindowTooltip>
       <span class="divider h-3.5 w-px bg-border flex-none mx-1.5" />
     </template>

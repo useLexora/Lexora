@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import type { ShortcutEntry } from '@buddy-shared/shortcuts/keybinding'
-import type { BuddyI18nKey } from '@/i18n/buddyI18n'
-import { composerMentionShortcutRule } from '@buddy-shared/shortcuts/composerMentionShortcut'
-import { conflictingShortcuts, formatKeybinding, keybindingFromInput } from '@buddy-shared/shortcuts/keybinding'
+import { COMPOSER_MENTION_SHORTCUTS, composerMentionShortcutNotices } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { formatKeybinding, keybindingFromInput } from '@buddy-shared/shortcuts/keybinding'
 import { ArrowCounterclockwise20Regular } from '@vicons/fluent'
 import { NButton, NInput, NModal, NTag, NTooltip, useMessage } from 'naive-ui'
 import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
@@ -30,11 +29,18 @@ const showRestore = computed({ get: () => !!restoring.value, set: (value) => {
   if (!value)
     restoring.value = null
 } })
-const conflicts = computed(() => editing.value ? conflictingShortcuts(shortcuts.entries.value, editing.value.id, candidate.value, shortcuts.platform.value) : [])
-const editingFixed = computed(() => editing.value ? composerMentionShortcutRule(editing.value.id) : undefined)
-const invalidCandidate = computed(() => Boolean(editingFixed.value) && !editingFixed.value!.isAllowed(candidate.value))
-const candidateNote = computed(() => editingFixed.value
-  ? editingFixed.value.notices(candidate.value, shortcuts.platform.value).map(code => t(`desktop.shortcuts.composerMentionNotice.${code}` as BuddyI18nKey)).join(' ')
+const conflicts = computed(() => {
+  if (editing.value)
+    return shortcuts.conflicts(editing.value.id, candidate.value)
+  if (restoring.value)
+    return shortcuts.conflicts(restoring.value.id, null)
+  return []
+})
+const conflictMessage = computed(() => conflicts.value.length
+  ? t('desktop.shortcuts.conflict', { names: conflicts.value.map(entry => entry.label).join('、') })
+  : '')
+const candidateNote = computed(() => editing.value && Object.hasOwn(COMPOSER_MENTION_SHORTCUTS, editing.value.id)
+  ? composerMentionShortcutNotices(candidate.value, shortcuts.platform.value).map(code => t(`desktop.shortcuts.composerMentionNotice.${code}`)).join(' ')
   : '')
 const entries = computed(() => {
   const term = query.value.trim().toLocaleLowerCase().replaceAll(' ', '')
@@ -75,12 +81,12 @@ async function save(id: string, binding: string | null) {
     saving.value = false
   }
 }
-function updateCandidate(value: string) {
-  candidate.value = value
+function clearCandidate() {
+  candidate.value = ''
   invalid.value = false
 }
 async function saveCandidate() {
-  if (!editing.value || invalid.value || invalidCandidate.value || conflicts.value.length)
+  if (!editing.value || invalid.value || conflicts.value.length)
     return
   await save(editing.value.id, candidate.value)
 }
@@ -88,7 +94,7 @@ function confirmRestore(entry: ShortcutEntry) {
   restoring.value = entry
 }
 async function restoreShortcut() {
-  if (!restoring.value)
+  if (!restoring.value || conflicts.value.length)
     return
   saving.value = true
   try {
@@ -206,12 +212,15 @@ function confirmReset() {
           <kbd v-if="restoring.defaultBinding">{{ format(restoring.defaultBinding) }}</kbd>
           <span v-else>{{ t('desktop.shortcuts.unassigned') }}</span>
         </div>
+        <p v-if="conflictMessage" class="text-danger text-[0.8rem]" role="alert">
+          <span>{{ conflictMessage }}</span> {{ t('desktop.shortcuts.resolveConflict') }}
+        </p>
       </div>
       <template #action>
         <NButton :disabled="saving" @click="restoring = null">
           {{ t('desktop.shortcuts.cancel') }}
         </NButton>
-        <NButton type="primary" :loading="saving" @click="restoreShortcut">
+        <NButton type="primary" :loading="saving" :disabled="!!conflictMessage" @click="restoreShortcut">
           {{ t('desktop.shortcuts.restore') }}
         </NButton>
       </template>
@@ -221,15 +230,12 @@ function confirmReset() {
         <p class="m-0 text-muted text-[0.82rem] leading-[1.6]">
           {{ t('desktop.shortcuts.recordHint') }}
         </p>
-        <NInput ref="recorder" :value="format(candidate)" readonly clearable :placeholder="t('desktop.shortcuts.pressKeys')" data-testid="shortcut-recorder" @keydown="capture" @update:value="updateCandidate" />
+        <NInput ref="recorder" :value="format(candidate)" clearable :allow-input="() => false" :placeholder="t('desktop.shortcuts.pressKeys')" data-testid="shortcut-recorder" @keydown="capture" @clear="clearCandidate" />
         <p v-if="invalid" class="text-danger text-[0.8rem]" role="alert">
           {{ t('desktop.shortcuts.invalid') }}
         </p>
-        <p v-if="invalidCandidate" class="text-danger text-[0.8rem]" role="alert">
-          {{ t('desktop.shortcuts.composerMentionInvalid') }}
-        </p>
-        <p v-if="conflicts.length" class="text-danger text-[0.8rem]" role="alert">
-          {{ t('desktop.shortcuts.conflict', { names: conflicts.map(entry => entry.label).join('、') }) }}
+        <p v-if="conflictMessage" class="text-danger text-[0.8rem]" role="alert">
+          <span>{{ conflictMessage }}</span> {{ t('desktop.shortcuts.resolveConflict') }}
         </p>
         <p v-if="candidateNote" class="m-0 text-muted text-[0.78rem] leading-[1.5]">
           {{ candidateNote }}
@@ -240,7 +246,7 @@ function confirmReset() {
           <NButton :disabled="saving" @click="editing = null">
             {{ t('desktop.shortcuts.cancel') }}
           </NButton>
-          <NButton type="primary" :loading="saving" :disabled="invalid || invalidCandidate || !!conflicts.length" @click="saveCandidate">
+          <NButton type="primary" :loading="saving" :disabled="invalid || !!conflictMessage" @click="saveCandidate">
             {{ t('desktop.shortcuts.save') }}
           </NButton>
         </div>

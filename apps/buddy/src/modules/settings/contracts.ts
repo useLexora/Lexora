@@ -14,6 +14,7 @@ export interface ShortcutSettings {
   entries: Readonly<Ref<readonly ShortcutEntry[]>>
   bindings: Readonly<Ref<Readonly<Record<string, readonly string[]>>>>
   platform: Readonly<Ref<string>>
+  conflicts: (id: string, binding: string | null) => readonly ShortcutEntry[]
   set: (id: string, binding: string | null) => Promise<boolean>
   reset: () => Promise<boolean>
 }

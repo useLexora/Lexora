@@ -12,6 +12,7 @@ import type { WorkbenchCommandPort } from '@/shared/ui/contributions/workbenchCo
 import { BUDDY_ATTACHMENT_COUNT_LIMIT } from '@buddy-shared/conversation/attachmentPolicy'
 import { resourceQuoteText } from '@buddy-shared/conversation/buddyResourceQuoteText'
 import { projectBuddyUserContent } from '@buddy-shared/conversation/buddyUserContentProjection'
+import { composerMentionShortcuts } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { deferred } from '@buddy-tests/deferred'
 import { undoDepth } from '@tiptap/pm/history'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
@@ -137,18 +138,12 @@ async function mountComposer(options: {
   rejectedResourceIds?: ReadonlySet<string>
   model?: LocalRuntimeModelOption
   commands?: WorkbenchCommandPort
-  mentionMultiSelectShortcut?: string
-  mentionPreviousTabShortcut?: string
-  mentionNextTabShortcut?: string
-  mentionBackShortcut?: string
+  keybindings?: Record<string, string[]>
   ownerDocument?: ShallowRef<Document>
 } = {}) {
   const deepSearch = shallowRef(false)
   const chineseInputTriggers = shallowRef(false)
-  const mentionMultiSelectShortcut = shallowRef(options.mentionMultiSelectShortcut ?? 'Mod+Enter')
-  const mentionPreviousTabShortcut = shallowRef(options.mentionPreviousTabShortcut ?? 'Alt+ArrowUp')
-  const mentionNextTabShortcut = shallowRef(options.mentionNextTabShortcut ?? 'Alt+ArrowDown')
-  const mentionBackShortcut = shallowRef(options.mentionBackShortcut ?? 'Alt+ArrowLeft')
+  const mentionShortcuts = shallowRef(composerMentionShortcuts(options.keybindings))
   const canSend = shallowRef(true)
   const content = shallowRef(createChatComposerContentFromText(''))
   const draft = shallowRef('')
@@ -171,10 +166,7 @@ async function mountComposer(options: {
         restoreHistoryInput: options.restoreHistoryInput,
         pasteTextAsAttachment: shallowRef(true),
         chineseInputTriggers,
-        mentionMultiSelectShortcut,
-        mentionPreviousTabShortcut,
-        mentionNextTabShortcut,
-        mentionBackShortcut,
+        mentionShortcuts,
         deepSearch,
         canSend,
         composerContent: content,
@@ -238,7 +230,7 @@ async function mountComposer(options: {
     editor.view.dom.dispatchEvent(event)
     return event
   }
-  return { root, deepSearch, chineseInputTriggers, mentionMultiSelectShortcut, canSend, composer, content, draft, draftId, editorKey, isSending, editor, keydown, paste, resources, selectedEffort, selectedServiceTier, sent, sentPayloads }
+  return { root, deepSearch, chineseInputTriggers, mentionShortcuts, canSend, composer, content, draft, draftId, editorKey, isSending, editor, keydown, paste, resources, selectedEffort, selectedServiceTier, sent, sentPayloads }
 }
 
 describe('browser mentions', () => {
@@ -1151,7 +1143,7 @@ describe('chat composer editing', () => {
 
   it('checks directories and files with Ctrl+Space and inserts the checked set on Enter', async () => {
     const folder = { ...fileOption('folder'), path: '/workspace/folder', entryKind: 'directory' as const }
-    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [fileOption('a.ts'), folder, fileOption('b.ts')], skills: [] }), selectSource: async source => testSourceId(source), mentionMultiSelectShortcut: 'Mod+Space' })
+    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [fileOption('a.ts'), folder, fileOption('b.ts')], skills: [] }), selectSource: async source => testSourceId(source), keybindings: { 'composer.mentionMultiSelect': ['Mod+Space'] } })
     flow.editor.view.dom.focus()
     flow.editor.commands.insertContent('@')
     await expect.poll(() => flow.composer.suggestions.value.map(({ option }) => option.label)).toEqual(['a.ts', 'folder', 'b.ts'])
@@ -1289,7 +1281,7 @@ describe('chat composer editing', () => {
   })
 
   it('switches tabs with custom previous and next shortcuts and ignores the defaults', async () => {
-    const flow = await mountComposer({ mentionPreviousTabShortcut: 'Mod+Alt+P', mentionNextTabShortcut: 'Mod+Alt+N' })
+    const flow = await mountComposer({ keybindings: { 'composer.mentionPreviousTab': ['Mod+Alt+P'], 'composer.mentionNextTab': ['Mod+Alt+N'] } })
     flow.editor.view.dom.focus()
     flow.editor.commands.insertContent('@')
     expect(flow.keydown('ArrowUp', { altKey: true }).defaultPrevented).toBe(false)
@@ -1302,19 +1294,52 @@ describe('chat composer editing', () => {
 
   it('uses the configured back shortcut instead of a fixed Alt+ArrowLeft binding', async () => {
     const folder = { ...fileOption('apps'), path: '/work/apps', entryKind: 'directory' as const }
-    const flow = await mountComposer({ mentionBackShortcut: 'Mod+Alt+B', loadContextOptions: async query => ({ files: [folder], skills: [], directory: { workingDirectory: '/work', path: query?.startsWith('apps/') ? '/work/apps' : '/work', status: 'ready', hasMore: false } }) })
+    const flow = await mountComposer({ keybindings: { 'composer.mentionBack': ['Mod+Alt+B'] }, loadContextOptions: async query => ({ files: [folder], skills: [], directory: { workingDirectory: '/work', path: query?.startsWith('apps/') ? '/work/apps' : '/work', status: 'ready', hasMore: false } }) })
     flow.editor.view.dom.focus()
     flow.editor.commands.insertContent('@ap')
     await nextTick()
     flow.keydown('Tab')
     await nextTick()
     expect(flow.editor.getText()).toBe('@apps/')
-    flow.keydown('ArrowLeft', { altKey: true })
+    expect(flow.keydown('ArrowLeft', { altKey: true }).defaultPrevented).toBe(false)
     await nextTick()
     expect(flow.editor.getText()).toBe('@apps/')
-    flow.keydown('B', { ctrlKey: true, altKey: true, code: 'KeyB' })
+    expect(flow.keydown('B', { ctrlKey: true, altKey: true, code: 'KeyB' }).defaultPrevented).toBe(true)
     await nextTick()
     expect(flow.editor.getText()).toBe('@')
+  })
+
+  it('releases cleared bindings immediately and lets another action use them while the picker stays open', async () => {
+    const flow = await mountComposer({ loadContextOptions: async () => ({
+      files: [fileOption('a.ts')],
+      skills: [],
+      directory: { workingDirectory: '/work', path: '/work/apps', status: 'ready', hasMore: false },
+    }) })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('@apps/')
+    await expect.poll(() => flow.composer.suggestions.value.length).toBe(1)
+    const cleared = {
+      'composer.mentionBack': [''],
+      'composer.mentionPreviousTab': [''],
+      'composer.mentionNextTab': [''],
+      'composer.mentionMultiSelect': [''],
+    }
+    flow.mentionShortcuts.value = composerMentionShortcuts(cleared)
+    for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft'])
+      expect(flow.keydown(key, { altKey: true }).defaultPrevented).toBe(false)
+    expect(flow.composer.mentionShortcutLabels.value.switchTab).toBe('')
+    expect(flow.editor.getText()).toBe('@apps/')
+
+    flow.mentionShortcuts.value = composerMentionShortcuts({ ...cleared, 'composer.mentionNextTab': ['Alt+ArrowLeft'] })
+    expect(flow.keydown('ArrowLeft', { altKey: true }).defaultPrevented).toBe(true)
+    expect(flow.composer.mentionTab.value).toBe('files')
+    expect(flow.composer.mentionShortcutLabels.value.switchTab).toBe('Alt ←')
+    expect(flow.editor.getText()).toBe('@apps/')
+
+    await expect.poll(() => flow.composer.suggestions.value.length).toBe(1)
+    flow.keydown('Enter', { ctrlKey: true })
+    expect(flow.composer.selectedMentions.value.size).toBe(0)
+    expect(flow.sent).toEqual([])
   })
 
   it('does not switch tabs when the mention caret is in the middle of a text node', async () => {
@@ -1328,7 +1353,7 @@ describe('chat composer editing', () => {
   })
 
   it('leaves composition shortcuts and keyCode 229 to the IME', async () => {
-    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [fileOption('a.ts'), fileOption('b.ts')], skills: [] }), selectSource: async source => testSourceId(source), mentionMultiSelectShortcut: 'Mod+Space' })
+    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [fileOption('a.ts'), fileOption('b.ts')], skills: [] }), selectSource: async source => testSourceId(source), keybindings: { 'composer.mentionMultiSelect': ['Mod+Space'] } })
     flow.editor.view.dom.focus()
     flow.editor.commands.insertContent('@')
     await expect.poll(() => flow.composer.suggestions.value.map(({ option }) => option.label)).toEqual(['a.ts', 'b.ts'])
@@ -1341,7 +1366,7 @@ describe('chat composer editing', () => {
 
   it('toggles with a custom shortcut and no longer reacts to Ctrl+Space', async () => {
     const folder = { ...fileOption('folder'), path: '/workspace/folder', entryKind: 'directory' as const }
-    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [fileOption('a.ts'), folder], skills: [] }), selectSource: async source => testSourceId(source), mentionMultiSelectShortcut: 'Mod+Enter' })
+    const flow = await mountComposer({ loadContextOptions: async () => ({ files: [fileOption('a.ts'), folder], skills: [] }), selectSource: async source => testSourceId(source), keybindings: { 'composer.mentionMultiSelect': ['Mod+Enter'] } })
     flow.editor.view.dom.focus()
     flow.editor.commands.insertContent('@')
     await expect.poll(() => flow.composer.suggestions.value.map(({ option }) => option.label)).toEqual(['a.ts', 'folder'])

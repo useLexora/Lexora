@@ -1,10 +1,10 @@
+import type { ComposerMentionShortcuts } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import type { Editor } from '@tiptap/core'
 import type { MentionSelection } from '../../model/composer/composerMentionMultiSelect'
 import type { UseChatComposerOptions } from './typing'
 import type { ChatComposerContextOptions, ChatComposerSessionScope, ChatComposerTrigger, ChatPromptContextOption } from '@/modules/prompt-input'
 import { BUDDY_CHAT_COMMANDS } from '@buddy-shared/conversation/buddyChatCommands'
 import { buddyInputMaterialKey, getBuddyInputMaterials } from '@buddy-shared/conversation/buddyInputMaterial'
-import { DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { matchesKeybinding } from '@buddy-shared/shortcuts/keybinding'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -22,7 +22,7 @@ function directoryPrefix(query: string) {
 }
 
 export function useChatComposerSuggestions(
-  options: Pick<UseChatComposerOptions, 'browserMentions' | 'composerContent' | 'deepSearch' | 'draftId' | 'editorKey' | 'isLinuxWorkspace' | 'isSending' | 'language' | 'loadContextOptions' | 'mentionMultiSelectShortcut' | 'mentionPreviousTabShortcut' | 'mentionNextTabShortcut' | 'mentionBackShortcut' | 'mentionPlatform' | 'resources'>,
+  options: Pick<UseChatComposerOptions, 'browserMentions' | 'composerContent' | 'deepSearch' | 'draftId' | 'editorKey' | 'isLinuxWorkspace' | 'isSending' | 'language' | 'loadContextOptions' | 'resources'>,
   onSelect: (option: ChatPromptContextOption | undefined, action?: 'complete' | 'select') => void,
   getImageLabel: (resourceId: string) => string | undefined,
   onSelectMany: (options: ChatPromptContextOption[]) => void,
@@ -66,9 +66,6 @@ export function useChatComposerSuggestions(
   const picker = useComposerMentionPicker({
     trigger: activeTrigger,
     sessionScope,
-    mentionPreviousTabShortcut: options.mentionPreviousTabShortcut,
-    mentionNextTabShortcut: options.mentionNextTabShortcut,
-    mentionPlatform: options.mentionPlatform,
     getEditor,
     resetNavigation,
     reload: loadContextOptions,
@@ -319,16 +316,16 @@ export function useChatComposerSuggestions(
       onSelectMany([...selectedMentions.value.values()])
   }
 
-  function handleKeydown(event: KeyboardEvent): boolean {
+  function handleKeydown(event: KeyboardEvent, shortcuts: ComposerMentionShortcuts): boolean {
     if (event.isComposing || event.keyCode === 229 || !activeTrigger.value)
       return false
-    const handled = handleSuggestionKey(event)
+    const handled = handleSuggestionKey(event, shortcuts)
     if (handled)
       event.preventDefault()
     return handled
   }
 
-  function handleSuggestionKey(event: KeyboardEvent): boolean {
+  function handleSuggestionKey(event: KeyboardEvent, shortcuts: ComposerMentionShortcuts): boolean {
     if (event.key === 'Escape') {
       if (selectedMentions.value.size)
         clearMultiSelect()
@@ -336,9 +333,13 @@ export function useChatComposerSuggestions(
         activeTrigger.value = null
       return true
     }
-    if (picker.switchTab(event))
-      return true
     const mention = activeTrigger.value?.kind === 'mention'
+    if (mention && !picker.isReediting.value) {
+      if (matchesKeybinding(event, shortcuts.previousTab, shortcuts.platform))
+        return picker.switchTab(-1)
+      if (matchesKeybinding(event, shortcuts.nextTab, shortcuts.platform))
+        return picker.switchTab(1)
+    }
     if (selectedMentions.value.size && shouldSubmitChatComposerKey(event)) {
       confirmMentionSelection()
       return true
@@ -349,7 +350,7 @@ export function useChatComposerSuggestions(
 
     const index = activeSuggestionIndex.value
     const option = rows[index]?.option
-    if (mention && option && canSelectMention(option) && matchesKeybinding(event, options.mentionMultiSelectShortcut?.value ?? DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT, options.mentionPlatform?.value ?? 'linux')) {
+    if (mention && option && canSelectMention(option) && matchesKeybinding(event, shortcuts.multiSelect, shortcuts.platform)) {
       if (!event.repeat)
         toggleMentionSelection(option)
       return true

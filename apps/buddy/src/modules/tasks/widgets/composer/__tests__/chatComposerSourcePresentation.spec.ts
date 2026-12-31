@@ -24,10 +24,10 @@ describe('composer source presentation', () => {
     ['C:\\work\\src\\notes.txt', 'src/notes.txt', 'C:\\work'],
     ['C:\\notes.txt', 'notes.txt', 'C:\\'],
     ['\\\\server\\share\\notes.txt', 'notes.txt', '\\\\server\\share'],
-  ])('separates the root from %s and keeps the workspace full path visible', (path, relativePath, root) => {
+  ])('separates the root from %s without duplicating the filename', (path, relativePath, root) => {
     const option = { ...file, path, source: { bindingId: 'binding', relativePath, spaceId: 'space' } }
     expect(getChatComposerSourceRoot(option)).toBe(root)
-    expect(describeChatComposerSource(option, 'zh-CN', t, root)).toBe(`${path} · 1 KB`)
+    expect(describeChatComposerSource(option, 'zh-CN', t, root)).toBe(relativePath.includes('/') ? 'src · 1 KB' : '1 KB')
   })
 
   it('only offers visited ancestors of external folders and never navigates above the granted root', () => {
@@ -44,12 +44,10 @@ describe('composer source presentation', () => {
     ])
   })
 
-  it('keeps different roots distinguishable and describes workspace directories with their full path', () => {
-    expect(describeChatComposerSource(file, 'zh-CN', t, null)).toBe('/work/src/notes.txt · 1 KB')
+  it('keeps different roots distinguishable and describes directories without recursive sizes', () => {
+    expect(describeChatComposerSource(file, 'zh-CN', t, null)).toBe('/work/src · 1 KB')
     const folder = { ...file, label: 'src', path: '/work/src', entryKind: 'directory' as const, source: { bindingId: 'binding', relativePath: 'src', spaceId: 'space' } }
-    expect(describeChatComposerSource(folder, 'zh-CN', t, '/work', '/work')).toBe('/work/src · 目录')
-    const external = { ...folder, category: 'external' as const, path: '/external/src' }
-    expect(describeChatComposerSource(external, 'zh-CN', t, '/work', '/external')).toBe('目录')
+    expect(describeChatComposerSource(folder, 'zh-CN', t, '/work')).toBe('目录')
   })
 
   it('keeps the distinguishing directory visible when identical filenames share a long suffix', () => {

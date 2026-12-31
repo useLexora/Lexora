@@ -4,7 +4,7 @@ import type { TaskSpaceInput } from '@/modules/tasks/contracts'
 import type { LinuxTarget } from '@/modules/tasks/ui'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { DEFAULT_DESKTOP_CHAT_PREFERENCES } from '@buddy-electron/shared/desktopApi'
-import { resolveComposerMentionBackShortcut, resolveComposerMentionShortcut, resolveComposerMentionTabShortcuts } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { composerMentionShortcuts } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { useMessage } from 'naive-ui'
 import { computed, h, nextTick, onScopeDispose, provide, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -345,16 +345,12 @@ useProvideConnections({
     renderSpaceIcon: space => h(DesktopSpaceIcon, { icon: space.icon, iconColor: space.iconColor, size: 16 }),
   },
 })
-const mentionTabShortcuts = computed(() => resolveComposerMentionTabShortcuts(stores.applicationSettings.config.value?.desktop.keybindings))
 const desktopUi = useProvideDesktopUi({
   appIconUrl: computed(() => shell.appInfo.value?.appIconUrl),
   isDark: desktopTheme.isDark,
   chat: computed(() => stores.applicationSettings.config.value?.desktop.chat ?? DEFAULT_DESKTOP_CHAT_PREFERENCES),
   platform: shortcuts.platform,
-  mentionMultiSelectShortcut: computed(() => resolveComposerMentionShortcut(stores.applicationSettings.config.value?.desktop.keybindings)),
-  mentionPreviousTabShortcut: computed(() => mentionTabShortcuts.value.previous),
-  mentionNextTabShortcut: computed(() => mentionTabShortcuts.value.next),
-  mentionBackShortcut: computed(() => resolveComposerMentionBackShortcut(stores.applicationSettings.config.value?.desktop.keybindings)),
+  mentionShortcuts: computed(() => composerMentionShortcuts(shortcuts.bindings.value, shortcuts.platform.value)),
   language: stores.applicationSettings.language,
   appSidebarCollapsed: shell.appSidebarCollapsed,
   userName: computed(() => userProfile.value.userName),
