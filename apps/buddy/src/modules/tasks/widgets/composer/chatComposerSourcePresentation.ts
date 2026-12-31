@@ -29,9 +29,10 @@ export function describeChatComposerSource(option: ChatPromptContextOption, lang
   }
   if (metadata?.nameSource === 'clipboard' && option.category === 'current')
     parts.push(t('desktop.chat.sourcePickerClipboard'))
-  const path = option.path ? composerReferencePath(option.path, root ?? undefined) : null
-  const parent = pathHint ?? (path ? parentPath(path) : null)
-  const sameDirectory = !pathHint && !deepSearch && browsingDirectory && option.path && parentPath(option.path) === browsingDirectory && ['space', 'external'].includes(option.category ?? '')
+  const workspacePath = option.category === 'space' && option.path ? option.path : null
+  const path = option.path && !workspacePath ? composerReferencePath(option.path, root ?? undefined) : null
+  const parent = workspacePath ?? pathHint ?? (path ? parentPath(path) : null)
+  const sameDirectory = !workspacePath && !pathHint && !deepSearch && browsingDirectory && option.path && parentPath(option.path) === browsingDirectory && ['space', 'external'].includes(option.category ?? '')
   if (parent && !sameDirectory && parent !== '.')
     parts.push(parent)
   if (option.entryKind === 'directory') {
