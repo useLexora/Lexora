@@ -352,6 +352,7 @@ useProvideTaskEnvironment({
   resources,
   remoteProgramTarget: (view, owner) => remoteProgramTarget(extensions.installed.value, view, owner),
   browser: api.browser,
+  preferredBrowserSource: computed(() => stores.applicationSettings.config.value?.browser.preferredSource ?? 'builtin'),
   browserGuests,
   clipboard: api.clipboard,
   notificationTarget,

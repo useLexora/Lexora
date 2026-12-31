@@ -1,5 +1,26 @@
 import { z } from 'zod'
-import { browserConversationIdSchema, browserErrorSchema, browserIdSchema, browserOriginSchema, browserRuntimeUrlSchema } from './primitives'
+import { BROWSER_ACTION_KINDS, browserConversationIdSchema, browserErrorSchema, browserIdSchema, browserOriginSchema, browserRuntimeUrlSchema } from './primitives'
+
+export const browserSourceSchema = z.enum(['builtin', 'chromium', 'firefox'])
+export const browserCapabilitySchema = z.enum(['observe', 'read', 'screenshot', 'show', 'release', 'close', 'open', ...BROWSER_ACTION_KINDS])
+export const browserInstanceIdSchema = z.string().regex(/^[\w-]{1,128}$/)
+export const browserReferenceIdSchema = z.string().regex(/^[\w-]{1,128}$/)
+const browserGeneration = z.number().int().nonnegative().safe()
+export const browserInstanceSchema = z.object({
+  source: browserSourceSchema,
+  instanceId: browserInstanceIdSchema,
+  generation: browserGeneration,
+}).strict()
+export const browserSelectorSchema = browserInstanceSchema.partial({ instanceId: true, generation: true })
+  .refine(selector => selector.generation === undefined || selector.instanceId !== undefined)
+export const browserDescriptorSchema = browserInstanceSchema.extend({
+  capabilities: z.array(browserCapabilitySchema).max(browserCapabilitySchema.options.length),
+  ephemeral: z.literal(true).optional(),
+}).refine(browser => !browser.ephemeral || browser.source === 'chromium')
+export type BrowserSource = z.infer<typeof browserSourceSchema>
+export type BrowserCapability = z.infer<typeof browserCapabilitySchema>
+export type BrowserSelector = z.infer<typeof browserSelectorSchema>
+export type BrowserDescriptor = z.infer<typeof browserDescriptorSchema>
 
 export const browserTabIdSchema = z.string().regex(/^t[0-9a-f]{12}$/)
 export const browserTurnSchema = z.object({
@@ -27,6 +48,7 @@ export function sameBrowserExecution(a: BrowserPageOwner | undefined, b: Browser
 }
 
 export const browserClaimTargetSchema = z.object({
+  browser: browserDescriptorSchema.refine(browser => !browser.ephemeral).optional(),
   sessionId: browserIdSchema,
   pageId: browserIdSchema,
   documentVersion: z.number().int().nonnegative(),
@@ -42,7 +64,14 @@ const browserWorkspace = z.object({
 export const browserWorkspaceParamsSchema = z.discriminatedUnion('action', [
   browserWorkspace.extend({ action: z.literal('begin'), allowUserTabs: z.literal(true).optional() }),
   browserWorkspace.extend({ action: z.enum(['list', 'finish']) }),
-  browserWorkspace.extend({ action: z.literal('claim'), tabId: browserTabIdSchema, target: browserClaimTargetSchema }),
+  browserWorkspace.extend({
+    action: z.literal('discover'),
+    browser: browserSelectorSchema.optional(),
+    tabId: browserTabIdSchema.optional(),
+    referenceId: browserReferenceIdSchema.optional(),
+  }).refine(input => !input.referenceId || !!(input.tabId && input.browser)),
+  browserWorkspace.extend({ action: z.enum(['show', 'release']), tabId: browserTabIdSchema }),
+  browserWorkspace.extend({ action: z.literal('claim'), tabId: browserTabIdSchema, target: browserClaimTargetSchema, referenceId: browserReferenceIdSchema.optional() }),
 ])
 export type BrowserWorkspaceParams = z.infer<typeof browserWorkspaceParamsSchema>
 
@@ -91,6 +120,7 @@ export const browserSecurityStateSchema = z.discriminatedUnion('kind', [
 ])
 
 export const browserStateSnapshotSchema = z.object({
+  browser: browserDescriptorSchema.optional(),
   owner: browserPageOwnerSchema.optional(),
   canGoBack: z.boolean(),
   canGoForward: z.boolean(),

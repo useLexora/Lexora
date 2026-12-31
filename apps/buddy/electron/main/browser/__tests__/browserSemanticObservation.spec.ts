@@ -134,7 +134,7 @@ describe('browser semantic observation', () => {
       const targeted = capture(rows, { query: 'subscribe', nextRef })
       const ref = targeted.elements[0].ref
       expect(targeted.elements[0]).toMatchObject({ states: ['unchecked'], actions: ['click'], inViewport: false })
-      store.store(header.observationId, { documentRevision: 0, containsSensitiveInputs: false, targets: targeted.targets, semantic: targeted.semantic })
+      store.store(header.observationId, { documentRevision: 0, frames: new Map(), complete: true, containsSensitiveInputs: false, targets: targeted.targets, semantic: targeted.semantic })
       store.clear(true)
       expect(store.get(header.observationId)).toBeUndefined()
       rows[380].checked = 'true'
@@ -167,7 +167,7 @@ describe('browser semantic observation', () => {
     expect(removed.diff).toEqual({ baseObservationId: header.observationId, added: [], changed: [], removed: 1 })
     expect(browserObservationSchema.safeParse({ ...removed.observation, diff: { ...removed.diff, added: ['e2'] } }).success).toBe(false)
     const store = new BrowserObservationStore({ now: Date.now, ttlMs: 1_000 })
-    store.store(header.observationId, { documentRevision: 0, containsSensitiveInputs: false, targets: original.targets, semantic: original.semantic })
+    store.store(header.observationId, { documentRevision: 0, frames: new Map(), complete: true, containsSensitiveInputs: false, targets: original.targets, semantic: original.semantic })
     store.clear()
     expect(store.latestSemantic()).toBeUndefined()
     store.dispose()

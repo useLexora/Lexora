@@ -4,6 +4,7 @@ import type { BrowserDownloadAction, BrowserDownloadDirectoryAction } from '../.
 import type { BrowserPasswordsApi, PasswordCommand } from '../../shared/browser/browserPasswords'
 import type { ScreenshotDestination } from '../../shared/browser/browserPreferences'
 import type { BrowserLocateElementInput } from '../../shared/browser/browserSelection'
+import type { BrowserSource } from '../../shared/browser/session'
 import type { TaskFileTarget } from '../../shared/files/taskFileApi'
 import type { DesktopBrowserGuestDescriptor, DesktopBrowserProfileMode, DesktopBrowserSetSurfaceInput, DesktopBrowserState, LexoraDesktopApi } from '../shared/desktopApi'
 import { ipcRenderer } from 'electron'
@@ -25,6 +26,10 @@ function createPasswordsApi(): BrowserPasswordsApi {
 export function createBrowserApi(): Pick<LexoraDesktopApi, 'browser'> {
   return {
     browser: Object.freeze({
+      discoverForUser: (source: BrowserSource, conversationId: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserDiscoverForUser, { source, conversationId }),
+      areReferencesCurrent: (conversationId: string, referenceIds: readonly string[]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserCheckReferences, { conversationId, referenceIds }),
+      discardReferences: (conversationId: string, referenceIds: readonly string[]) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserDiscardReferences, { conversationId, referenceIds }),
+      revokeSource: (source: BrowserSource) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserRevokeSource, source),
       passwords: createPasswordsApi(),
       onChildTabOpened: (listener: (child: DesktopBrowserChildTab) => void) => subscribe(DESKTOP_IPC_CHANNELS.browserChildTabOpened, listener),
       listDownloads: (sessionId?: string) => ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.browserListDownloads, sessionId ? { sessionId } : {}),

@@ -4,6 +4,7 @@ import type { BrowserActionReceipt } from '../../../shared/browser/results'
 import type { BrowserActionContext, BrowserLiveTarget } from './browserActionTarget'
 import { setTimeout as delay } from 'node:timers/promises'
 import { BROWSER_PRESS_KEYS } from '../../../shared/browser/primitives'
+import { withInputEvidence } from './browserActionEvidence'
 import { callTarget, inspectTarget, staleTarget } from './browserActionTarget'
 import { cdpLayoutMetricsSchema, cdpRuntimeResultSchema } from './browserCdpSchemas'
 
@@ -16,6 +17,26 @@ type PressAction = Extract<BrowserAction, { kind: 'press' }>
 type TextAction = Extract<BrowserAction, { kind: 'fill' | 'type' }>
 type ScrollAction = Extract<BrowserAction, { kind: 'scroll' }>
 const KEY_MODIFIERS = { Shift: 'shift', Control: 'control', Alt: 'alt', Meta: 'meta' } as const
+const MODIFIER_BITS = { Alt: 1, Control: 2, Meta: 4, Shift: 8 }
+const VIRTUAL_KEYS: Record<PressAction['key'], number> = {
+  Backspace: 8,
+  Tab: 9,
+  Enter: 13,
+  Escape: 27,
+  Space: 32,
+  PageUp: 33,
+  PageDown: 34,
+  End: 35,
+  Home: 36,
+  ArrowLeft: 37,
+  ArrowUp: 38,
+  ArrowRight: 39,
+  ArrowDown: 40,
+  Delete: 46,
+  a: 65,
+  y: 89,
+  z: 90,
+}
 
 const PREPARE_TEXT = `function (text, replace) {
   if (!this.isConnected || this.getRootNode().activeElement !== this) return null
@@ -144,7 +165,7 @@ export function validateBrowserPress(action: PressAction) {
 
 export async function executeKeyboardAction(
   context: BrowserActionContext,
-  page: BrowserInputPage,
+  page: BrowserInputPage | undefined,
   target: BrowserLiveTarget,
   action: PressAction | TextAction,
 ): Promise<BrowserActionReceipt> {
@@ -155,7 +176,7 @@ export async function executeKeyboardAction(
     if (action.kind === 'press' && !action.ref)
       throw staleTarget('TARGET_NOT_FOCUSABLE')
     context.dispatch()
-    await context.connection.sendCommand('DOM.focus', { backendNodeId: target.backendDOMNodeId })
+    await context.session.sendCommand('DOM.focus', { backendNodeId: target.backendDOMNodeId })
   }
   const focused = async () => {
     const live = await inspectTarget(context, target, action)
@@ -165,28 +186,41 @@ export async function executeKeyboardAction(
   const press = async (key: PressAction['key'], modifiers?: PressAction['modifiers']) => {
     const keyCode = key.startsWith('Arrow') ? key.slice(5) : key
     const flags = modifiers?.map(key => KEY_MODIFIERS[key])
-    const send = (type: KeyboardInputEvent['type'], code: string) => {
+    const send = async (type: KeyboardInputEvent['type'], code: string) => {
       context.dispatch()
-      context.connection.sendKeyInput(() => page.sendInputEvent({ type, keyCode: code, ...(flags ? { modifiers: flags } : {}) }))
+      if (page) {
+        context.connection.sendKeyInput(() => page.sendInputEvent({ type, keyCode: code, ...(flags ? { modifiers: flags } : {}) }))
+        return
+      }
+      await context.session.sendCommand('Input.dispatchKeyEvent', {
+        type: type === 'keyDown' ? 'rawKeyDown' : type,
+        key: key === 'Space' ? ' ' : key,
+        code: key.length === 1 ? `Key${key.toUpperCase()}` : key,
+        windowsVirtualKeyCode: VIRTUAL_KEYS[key],
+        modifiers: modifiers?.reduce((bits, flag) => bits | MODIFIER_BITS[flag], 0) ?? 0,
+        ...(type === 'char' ? { text: code } : {}),
+      })
     }
     await focused()
-    send('keyDown', keyCode)
+    await send('keyDown', keyCode)
     if ((key === 'Space' || key === 'Enter') && !flags?.some(flag => flag !== 'shift')) {
       await focused()
-      send('char', key === 'Space' ? ' ' : '\r')
+      await send('char', key === 'Space' ? ' ' : '\r')
     }
     if ((await inspectTarget(context, target, action)).focused)
-      send('keyUp', keyCode)
+      await send('keyUp', keyCode)
   }
   if (action.kind === 'press') {
-    await press(action.key, action.modifiers)
-    return { effect: 'dispatched', evidence: ['input-events'] }
+    return withInputEvidence(context, target, 'keydown', 1, async () => {
+      await press(action.key, action.modifiers)
+      return { effect: 'dispatched', evidence: ['input-events'] }
+    })
   }
 
   await focused()
   if (action.kind === 'fill')
     context.dispatch()
-  const prepared = cdpRuntimeResultSchema.parse(await context.connection.sendCommand('Runtime.callFunctionOn', {
+  const prepared = cdpRuntimeResultSchema.parse(await context.session.sendCommand('Runtime.callFunctionOn', {
     objectId: target.objectId,
     functionDeclaration: PREPARE_TEXT,
     arguments: [{ value: action.text }, { value: action.kind === 'fill' }],
@@ -224,13 +258,17 @@ export async function executeKeyboardAction(
         context.dispatch()
         const key = slowly && !/\p{Cc}/u.test(chunk) ? chunk : undefined
         if (key) {
-          await context.connection.sendCommand('Input.dispatchKeyEvent', { type: 'rawKeyDown', key })
+          await context.session.sendCommand('Input.dispatchKeyEvent', { type: 'rawKeyDown', key })
           await focused()
         }
-        await page.insertText(chunk)
+        context.assertCurrent()
+        if (page)
+          await page.insertText(chunk)
+        else
+          await context.session.sendCommand('Input.insertText', { text: chunk })
         if (key) {
           await focused()
-          await context.connection.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', key })
+          await context.session.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', key })
         }
         length += chunk.length
       }
@@ -239,7 +277,7 @@ export async function executeKeyboardAction(
     return await verify(action.text.length)
   }
   finally {
-    await context.connection.sendCommand('Runtime.releaseObject', { objectId: checkId }).catch(() => {})
+    await context.session.sendCommand('Runtime.releaseObject', { objectId: checkId }).catch(() => {})
   }
 }
 

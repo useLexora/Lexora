@@ -1,15 +1,18 @@
 import type { BrowserAction, BrowserFailureReason } from '../../../shared/browser'
 import type { BrowserActionReceipt } from '../../../shared/browser/results'
-import type { BrowserDebugger } from './BrowserDebugger'
+import type { BrowserCdpSession, BrowserDebugger } from './BrowserDebugger'
+import type { BrowserFrameCoordinates } from './BrowserFrameCoordinates'
 import type { SemanticBrowserTarget } from './browserObservationProjection'
 import type { BrowserCursorPoint } from './BrowserPageFeedback'
 import { z } from 'zod'
-import { browserTargetActionabilitySchema, cdpDescribeNodeSchema, cdpIsolatedWorldSchema, cdpLayoutMetricsSchema, cdpResolveNodeSchema, cdpRuntimeResultSchema } from './browserCdpSchemas'
+import { browserTargetActionabilitySchema, cdpDescribeNodeSchema, cdpIsolatedWorldSchema, cdpResolveNodeSchema, cdpRuntimeResultSchema } from './browserCdpSchemas'
 import { BrowserHostError } from './BrowserHostError'
 import { projectBrowserObservedValue } from './browserPrivacy'
 
 export interface BrowserActionContext {
   connection: BrowserDebugger
+  session: BrowserCdpSession
+  coordinates: BrowserFrameCoordinates
   mainFrameId?: string
   assertCurrent: () => void
   dispatch: () => void
@@ -27,6 +30,7 @@ const actionabilitySchema = browserTargetActionabilitySchema.extend({
   checked: z.union([z.boolean(), z.literal('mixed')]).optional(),
   radio: z.boolean().optional(),
   focused: z.boolean().optional(),
+  center: z.object({ x: z.number(), y: z.number() }).optional(),
   needsScroll: z.boolean().optional(),
   valueField: z.boolean().optional(),
   maxLength: z.number().int().nonnegative().optional(),
@@ -64,8 +68,8 @@ const ACTIONABILITY = `async function (pointer, waitForStability, point) {
     })
   }
   const after = bounds.getBoundingClientRect()
-  const x = point && window === top ? point.x : after.left + after.width / 2
-  const y = point && window === top ? point.y : after.top + after.height / 2
+  const x = point ? point.x : after.left + after.width / 2
+  const y = point ? point.y : after.top + after.height / 2
   const needsScroll = pointer && (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight)
   let hit = pointer ? document.elementFromPoint(x, y) : element
   while (hit?.shadowRoot) {
@@ -78,15 +82,9 @@ const ACTIONABILITY = `async function (pointer, waitForStability, point) {
   while (current) {
     const root = current.getRootNode()
     if (root.activeElement !== current) focused = false
-    if (root.host) current = root.host
-    else {
-      const view = current.ownerDocument.defaultView
-      if (view === top) break
-      current = view?.frameElement
-      if (!current) focused = false
-    }
+    current = root.host
   }
-  const covered = pointer && (!hit || (hit !== element && (!!text || !element.contains(hit))))
+  const covered = pointer && (!hit || hit.matches('iframe,frame,object,embed,fencedframe,portal') || (hit !== element && (!!text || !element.contains(hit))))
   const stable = Math.abs(before.left - after.left) <= 0.5 && Math.abs(before.top - after.top) <= 0.5
     && Math.abs(before.width - after.width) <= 0.5 && Math.abs(before.height - after.height) <= 0.5
   const control = hit?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="searchbox"],[role="combobox"]')
@@ -120,6 +118,7 @@ const ACTIONABILITY = `async function (pointer, waitForStability, point) {
   return {
     connected: element.isConnected && element.ownerDocument === document && (!text || text.parentElement === element),
     covered, disabled, editable, fieldMetadata, focused, needsScroll, readOnly, stable,
+    center: { x: after.left + after.width / 2, y: after.top + after.height / 2 },
     ...(element.maxLength >= 0 ? { maxLength: element.maxLength } : {}),
     ...(checked === undefined ? {} : { checked, radio: element.type === 'radio' || role === 'radio' || role === 'menuitemradio' }),
     valueField: Boolean(control.isContentEditable) || control.matches('input,textarea,select,[role="textbox"],[role="searchbox"],[role="combobox"]'),
@@ -139,7 +138,7 @@ export function protectedTarget() {
 
 export async function callTarget(context: BrowserActionContext, objectId: string, functionDeclaration: string, ...args: unknown[]) {
   context.assertCurrent()
-  const response = cdpRuntimeResultSchema.parse(await context.connection.sendCommand('Runtime.callFunctionOn', {
+  const response = cdpRuntimeResultSchema.parse(await context.session.sendCommand('Runtime.callFunctionOn', {
     objectId,
     arguments: args.map(value => ({ value })),
     functionDeclaration,
@@ -160,7 +159,7 @@ export async function withBrowserTarget(
   action: BrowserAction,
   operation: (target: BrowserLiveTarget) => Promise<BrowserActionReceipt>,
 ): Promise<BrowserActionReceipt> {
-  const { connection } = context
+  const { session: connection } = context
   context.assertCurrent()
   const { executionContextId } = cdpIsolatedWorldSchema.parse(await connection.sendCommand('Page.createIsolatedWorld', {
     frameId,
@@ -182,19 +181,7 @@ export async function withBrowserTarget(
       const { node } = cdpDescribeNodeSchema.parse(await connection.sendCommand('DOM.describeNode', { objectId, depth: 0 }))
       target = { backendDOMNodeId: node.backendNodeId, frameId, role: '', name: '', actions: [] }
     }
-    if (!target && action.kind === 'clickAt') {
-      const { cssVisualViewport } = cdpLayoutMetricsSchema.parse(await connection.sendCommand('Page.getLayoutMetrics'))
-      const { x, y } = action
-      if (!(x >= 0 && y >= 0 && x < cssVisualViewport.clientWidth && y < cssVisualViewport.clientHeight))
-        throw staleTarget()
-      const hit = z.object({ backendNodeId: z.number().int().positive(), frameId: z.string() }).parse(
-        await connection.sendCommand('DOM.getNodeForLocation', { x: Math.floor(x), y: Math.floor(y) }),
-      )
-      if (hit.frameId !== frameId)
-        throw staleTarget()
-      target = { backendDOMNodeId: hit.backendNodeId, frameId, role: '', name: '', actions: [] }
-    }
-    if (!target)
+    if (!target || target.frameId !== frameId)
       throw staleTarget()
     if (action.kind !== 'scroll' && context.isProtected(target.backendDOMNodeId))
       throw protectedTarget()
@@ -262,6 +249,8 @@ export async function inspectTarget(
     if (!parsed.success || !parsed.data.connected)
       throw staleTarget('TARGET_DETACHED')
     const state = parsed.data
+    if (state.focused && target.frameId !== context.mainFrameId && !pointer)
+      state.focused = await context.coordinates.focused(target.frameId)
     if (action.kind === 'scroll')
       return state
     assertSafeField(target, state)
@@ -271,7 +260,7 @@ export async function inspectTarget(
       throw staleTarget('TARGET_DISABLED')
     if (pointer && state.needsScroll && !point && !scrolled && prepare && action.kind !== 'drag') {
       scrolled = true
-      await context.connection.sendCommand('DOM.scrollIntoViewIfNeeded', { backendNodeId: target.backendDOMNodeId })
+      await context.session.sendCommand('DOM.scrollIntoViewIfNeeded', { backendNodeId: target.backendDOMNodeId })
       continue
     }
     if (pointer && !state.stable) {

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import type { BrowserDescriptor } from '..'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import {
   BROWSER_ACTION_TEXT_MAX_LENGTH,
   BROWSER_MAX_WAIT_TIMEOUT_MS,
@@ -6,9 +7,16 @@ import {
   browserActionSchema,
   browserActParamsSchema,
   browserCapabilityActParamsSchema,
+  browserClaimTargetSchema,
   browserControlLeaseSchema,
+  browserDescriptorSchema,
+  browserInstanceSchema,
   browserObservationSchema,
+  browserOpenParamsSchema,
   browserReleaseControlParamsSchema,
+  browserSelectorSchema,
+  browserTabsResultSchema,
+  browserWorkspaceParamsSchema,
 } from '..'
 
 const SESSION_ID = '6f828cc1-6549-4245-b26e-43b2917c9281'
@@ -47,6 +55,42 @@ const OBSERVATION = {
 } as const
 
 describe('browser host protocol', () => {
+  it('routes only opaque instances and tab references, not endpoints, scripts or local file targets', () => {
+    const browser = { source: 'chromium', instanceId: 'local-A', generation: 7 }
+    const workspace = { conversationId: 'task', owner: { buddyId: 'actor', runId: 'run', turn: { branchId: 'branch', generation: 1 } } }
+    const tabId = 't123456789abc'
+    const discover = { ...workspace, action: 'discover', browser, tabId, referenceId: 'approved-opaque-document' }
+    expect(browserWorkspaceParamsSchema.parse(discover)).toEqual(discover)
+    expect(browserWorkspaceParamsSchema.safeParse({ ...discover, tabId: undefined }).success).toBe(false)
+    expect(browserWorkspaceParamsSchema.safeParse({ ...discover, referenceId: 'file:///home/user' }).success).toBe(false)
+    for (const bad of [{ source: 'webkit' }, { ...browser, endpoint: 'http://localhost:9222' }, { ...browser, instanceId: '/profile' }, { ...browser, generation: -1 }, { source: 'firefox', generation: 1 }])
+      expect(browserSelectorSchema.safeParse(bad).success).toBe(false)
+    for (const input of [{ ...discover, allowUserTabs: true }, { ...discover, targetId: 'CDP-1' }, { ...discover, action: 'list' }, { ...discover, tabId: 'native-22' }, { ...discover, script: 'void 0' }])
+      expect(browserWorkspaceParamsSchema.safeParse(input).success).toBe(false)
+    const open = { ...workspace, owner: { ...workspace.owner, tabId }, browser, target: { kind: 'url', url: OBSERVATION.url } }
+    expect(browserOpenParamsSchema.parse(open)).toEqual(open)
+    expect(browserOpenParamsSchema.safeParse({ ...open, target: { kind: 'local-file', entryPath: '/tmp/page', rootPath: '/tmp' } }).success).toBe(false)
+    const tab = { tabId, browser: { ...browser, capabilities: ['observe', 'release'] }, canControl: true, userTab: true, visible: true, workState: 'working', title: 'Page', url: OBSERVATION.url, status: 'ready' }
+    expect(browserTabsResultSchema.safeParse({ ok: true, tabs: [tab] }).success).toBe(true)
+    expect(browserTabsResultSchema.safeParse({ ok: true, tabs: [{ ...tab, browser: { ...tab.browser, capabilities: ['evaluate'] } }] }).success).toBe(false)
+  })
+
+  it('keeps the temporary Chromium flag out of selectors, references and personal tab claims', () => {
+    expectTypeOf<BrowserDescriptor['ephemeral']>().toEqualTypeOf<true | undefined>()
+    const identity = { source: 'chromium', instanceId: 'temporary-instance', generation: 1 }
+    const descriptor = { ...identity, capabilities: ['observe', 'close'], ephemeral: true }
+    expect(browserDescriptorSchema.parse(descriptor)).toEqual(descriptor)
+    for (const invalid of [{ source: 'firefox' }, { source: 'builtin' }, { ephemeral: false }, { ephemeral: 'true' }])
+      expect(browserDescriptorSchema.safeParse({ ...descriptor, ...invalid }).success).toBe(false)
+    expect(browserSelectorSchema.safeParse({ ...identity, ephemeral: true }).success).toBe(false)
+    expect(browserInstanceSchema.safeParse({ ...identity, ephemeral: true }).success).toBe(false)
+    const claim = { browser: descriptor, sessionId: SESSION_ID, pageId: PAGE_ID, documentVersion: 1, locationRevision: 0, controlEpoch: 0 }
+    expect(browserClaimTargetSchema.safeParse(claim).success).toBe(false)
+    const tab = { tabId: 't123456789abc', browser: descriptor, canControl: true, visible: false, workState: 'working', title: 'Temporary', url: OBSERVATION.url, status: 'ready' }
+    expect(browserTabsResultSchema.safeParse({ ok: true, tabs: [tab] }).success).toBe(true)
+    expect(browserTabsResultSchema.safeParse({ ok: true, tabs: [{ ...tab, userTab: true }] }).success).toBe(false)
+  })
+
   it('bounds action payloads without arbitrary selectors, scripts, keys, or waits', () => {
     const rejectedActions = [
       { kind: 'navigate', url: 'javascript:alert(1)' },

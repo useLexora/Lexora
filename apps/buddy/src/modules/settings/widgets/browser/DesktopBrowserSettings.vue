@@ -11,6 +11,7 @@ import DesktopSettingsGroup from '../shared/DesktopSettingsGroup.vue'
 import DesktopBrowserDataSettings from './DesktopBrowserDataSettings.vue'
 import DesktopBrowserDownloadSettings from './DesktopBrowserDownloadSettings.vue'
 import DesktopBrowserPasswordSettings from './DesktopBrowserPasswordSettings.vue'
+import DesktopBrowserSourceSettings from './DesktopBrowserSourceSettings.vue'
 import DesktopNetworkPermissions from './DesktopNetworkPermissions.vue'
 
 const props = defineProps<ApplicationSettingsProps & { browser: DesktopBrowserApi }>()
@@ -45,6 +46,7 @@ function update(patch: LexoraConfigPatch) {
         <DesktopSettingRow v-slot="{ controlAttrs }" :label="t('desktop.browser.defaultZoom')">
           <NSelect v-bind="controlAttrs" :value="config.browser.defaultZoomFactor" :options="zoomOptions" :disabled="pending" @update:value="update({ browser: { defaultZoomFactor: $event } })" />
         </DesktopSettingRow>
+        <DesktopBrowserSourceSettings :language="language" :browser="browser" :value="config.browser.preferredSource" :pending="pending" :save="preferredSource => update({ browser: { preferredSource } })" />
       </DesktopSettingsGroup>
     </section>
     <DesktopBrowserDownloadSettings :language="language" :browser="browser" :value="config.browser" :pending="pending" :save="browser => update({ browser })" />

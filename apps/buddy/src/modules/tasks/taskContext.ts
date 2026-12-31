@@ -1,4 +1,5 @@
 import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
+import type { BrowserSource } from '@buddy-shared/browser/session'
 import type { Ref } from 'vue'
 import type { TaskCapability, TaskMessageTarget, TaskResourcePanel, TaskResultIntent } from './contracts'
 import type { TaskFilesContextTab } from './model/context-panel/taskContextPanel'
@@ -8,6 +9,7 @@ import { createInjectionState } from '@vueuse/core'
 
 export interface TaskEnvironment {
   browser: LexoraDesktopApi['browser']
+  preferredBrowserSource?: Readonly<Ref<BrowserSource>>
   browserGuests: DesktopBrowserGuestSurfaceHost
   clipboard: LexoraDesktopApi['clipboard']
   notificationTarget: Readonly<Ref<TaskMessageTarget | null>>

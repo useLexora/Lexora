@@ -4,6 +4,7 @@ import type { RegisterBrowserDesktopIpcOptions } from '../registerBrowserDesktop
 import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DESKTOP_IPC_CHANNELS } from '../../../shared/desktopApi'
+import { BrowserHostError } from '../BrowserHostError'
 import { BrowserPasswords } from '../BrowserPasswords'
 import { registerBrowserDesktopIpc } from '../registerBrowserDesktopIpc'
 
@@ -79,6 +80,55 @@ function fixture(
 }
 
 describe('registerBrowserDesktopIpc', () => {
+  it('limits original tab selection to a trusted task and keeps backend details out of the bridge', async () => {
+    const browser = { source: 'chromium', instanceId: 'local', generation: 1, capabilities: ['read'] }
+    const page = { browser, tabId: 'taabbcc001122', referenceId: 'page-1', title: 'Example', origin: 'https://example.test' }
+    const runtime = {
+      discoverForUser: vi.fn().mockResolvedValue([page]),
+      isReferenceCurrent: (id: string, task: string) => task === 'task' && id === page.referenceId,
+      discardReferences: vi.fn(),
+      revokeSource: vi.fn(),
+    }
+    const { event, webContents } = fixture({ runtime })
+    const discover = DESKTOP_IPC_CHANNELS.browserDiscoverForUser
+    const check = DESKTOP_IPC_CHANNELS.browserCheckReferences
+    const discard = DESKTOP_IPC_CHANNELS.browserDiscardReferences
+    const revoke = DESKTOP_IPC_CHANNELS.browserRevokeSource
+    const request = { conversationId: 'task', source: 'chromium' }
+    const untrusted = { sender: webContents, senderFrame: {} } as unknown as IpcMainInvokeEvent
+    for (const channel of [discover, check, discard, revoke])
+      await expect(invoke(channel, untrusted, request)).rejects.toThrow('Untrusted Desktop IPC sender')
+    for (const invalid of [{ source: 'chromium' }, { ...request, source: 'other' }, { ...request, url: 'https://example.test' }])
+      await expect(invoke(discover, event, invalid)).rejects.toThrow()
+    expect(runtime.discoverForUser).not.toHaveBeenCalled()
+    await expect(invoke(discover, event, request)).resolves.toEqual([page])
+    expect(runtime.discoverForUser).toHaveBeenCalledWith('chromium', 'task')
+    for (const [code, response] of [['BROWSER_TARGET_UNAUTHORIZED', 'denied'], ['BROWSER_TARGET_AMBIGUOUS', 'ambiguous'], ['BROWSER_IN_USE', 'busy'], ['BROWSER_TARGET_NOT_FOUND', []]] as const) {
+      runtime.discoverForUser.mockRejectedValueOnce(new BrowserHostError(code, 'private backend details'))
+      await expect(invoke(discover, event, request)).resolves.toEqual(response)
+    }
+    for (const invalid of [
+      { ...page, tabId: '1' },
+      { ...page, origin: 'https://example.test/?secret' },
+      { ...page, url: 'https://example.test' },
+      { ...page, browser: { ...browser, source: 'firefox' } },
+      { ...page, browser: { ...browser, ephemeral: true } },
+    ]) {
+      runtime.discoverForUser.mockResolvedValueOnce([invalid])
+      await expect(invoke(discover, event, request)).rejects.toThrow('BROWSER_REFERENCE_UNAVAILABLE')
+    }
+    await expect(invoke(check, event, { conversationId: 'task', referenceIds: [] })).rejects.toThrow()
+    await expect(invoke(check, event, { conversationId: 'task', referenceIds: ['page-1'] })).resolves.toBe(true)
+    await expect(invoke(check, event, { conversationId: 'task', referenceIds: ['page-1', 'expired'] })).resolves.toBe(false)
+    await expect(invoke(check, event, { conversationId: 'other', referenceIds: ['page-1'] })).resolves.toBe(false)
+    await expect(invoke(discard, event, { referenceIds: ['page-1'] })).rejects.toThrow()
+    await invoke(discard, event, { conversationId: 'task', referenceIds: ['page-1'] })
+    expect(runtime.discardReferences.mock.calls).toEqual([['task', ['page-1']]])
+    await expect(invoke(revoke, event, '*')).rejects.toThrow()
+    await invoke(revoke, event, 'chromium')
+    expect(runtime.revokeSource.mock.calls).toEqual([['chromium']])
+  })
+
   it('accepts only explicit browser site targets from the trusted frame', async () => {
     const { event, webContents } = fixture({})
     const clear = DESKTOP_IPC_CHANNELS.browserClearSiteData
@@ -172,6 +222,7 @@ describe('registerBrowserDesktopIpc', () => {
     await invoke(channel, event, input)
     expect(moves).toEqual([input])
     expect(await invoke(DESKTOP_IPC_CHANNELS.browserListDetachedSessions, event, undefined)).toEqual([sessionId])
+    await expect(invoke(DESKTOP_IPC_CHANNELS.browserSetZoomFactor, event, { sessionId, zoomFactor: 1.1 })).rejects.toThrow('BROWSER_PRESENTATION_DETACHED')
     await expect(invoke(DESKTOP_IPC_CHANNELS.browserNavigate, event, { sessionId, url: 'https://example.com/next' })).rejects.toThrow('BROWSER_PRESENTATION_DETACHED')
     await expect(invoke(DESKTOP_IPC_CHANNELS.browserSetProfileMode, event, { sessionId, profileMode: 'incognito' })).rejects.toThrow('BROWSER_PRESENTATION_DETACHED')
   })
@@ -205,6 +256,30 @@ describe('registerBrowserDesktopIpc', () => {
     electron.fromId.mockReturnValueOnce({ ...guest, session: {} })
     await expect(invoke(DESKTOP_IPC_CHANNELS.browserAttachGuest, event, { sessionId, webContentsId: 44 })).rejects.toThrow('Browser guest does not belong to the requested session')
     expect(attachGuest).toHaveBeenCalledOnce()
+  })
+
+  it('lets the trusted toolbar zoom and reset a working page without taking control', async () => {
+    const working = { ...state, controller: 'agent', workState: 'working', controlEpoch: 4, visible: true }
+    const takeControl = vi.fn(() => {
+      working.controller = 'human'
+    })
+    const setZoomFactor = vi.fn(async (_id: string, factor: number | null) => ({ ...working, zoomFactor: factor ?? 1 }))
+    const { event, webContents } = fixture({ setZoomFactor, takeControl })
+    const channel = DESKTOP_IPC_CHANNELS.browserSetZoomFactor
+    const subframe = { sender: webContents, senderFrame: {} } as unknown as IpcMainInvokeEvent
+    await expect(invoke(channel, subframe, { sessionId, zoomFactor: 1.25 })).rejects.toThrow('Untrusted Desktop IPC sender')
+    await expect(invoke(channel, event, { sessionId, zoomFactor: 4 })).rejects.toThrow()
+    expect(setZoomFactor).not.toHaveBeenCalled()
+    for (const zoomFactor of [1.25, null]) {
+      await expect(invoke(channel, event, { sessionId, zoomFactor })).resolves.toMatchObject({
+        sessionId,
+        controller: 'agent',
+        workState: 'working',
+        controlEpoch: 4,
+        zoomFactor: zoomFactor ?? 1,
+      })
+    }
+    expect(takeControl).not.toHaveBeenCalled()
   })
 
   it('takes human control before a renderer navigation command', async () => {

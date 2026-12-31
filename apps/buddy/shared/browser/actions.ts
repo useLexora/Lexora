@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { browserFileTransferShape } from './browserFileTransfer'
 import { BROWSER_ACTION_TEXT_MAX_LENGTH, BROWSER_BATCH_MAX_ACTIONS, BROWSER_MAX_VIEWPORT_COORDINATE, BROWSER_MAX_WAIT_TIMEOUT_MS, BROWSER_MODIFIERS, BROWSER_MOUSE_BUTTONS, BROWSER_PRESS_KEYS, BROWSER_UPLOAD_MAX_FILES, BROWSER_WAIT_CONDITIONS, BROWSER_WAIT_MAX_QUIET_MS, BROWSER_WAIT_TEXT_MAX_LENGTH, browserConversationIdSchema, browserElementRefSchema, browserFrameIdSchema, browserIdSchema, browserPathSchema, browserUrlSchema } from './primitives'
-import { browserPageOwnerSchema, browserTabIdSchema } from './session'
+import { browserPageOwnerSchema, browserSelectorSchema, browserTabIdSchema } from './session'
 
 export const browserOpenTargetSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -66,11 +66,12 @@ export const browserWaitOutcomeSchema = z.object({
 }).strict()
 
 export const browserOpenParamsSchema = z.object({
+  browser: browserSelectorSchema.optional(),
   owner: browserPageOwnerSchema,
   conversationId: browserConversationIdSchema,
   target: browserOpenTargetSchema,
   until: browserWaitSpecSchema.optional(),
-}).strict()
+}).strict().refine(input => !input.browser || input.target.kind === 'url')
 
 const modifiers = z.array(z.enum(BROWSER_MODIFIERS)).min(1).max(4).refine(keys => new Set(keys).size === keys.length).optional()
 const pointer = {

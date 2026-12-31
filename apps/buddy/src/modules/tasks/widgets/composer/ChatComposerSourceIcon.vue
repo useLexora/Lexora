@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ChatPromptContextOption } from '@/modules/prompt-input'
-import { Chat20Regular, ChatMultiple20Regular, TextQuote20Regular } from '@vicons/fluent'
+import { Chat20Regular, ChatMultiple20Regular, Globe20Regular, TextQuote20Regular } from '@vicons/fluent'
 import { BuddyAvatar } from '@/modules/buddies/ui'
 import { FileIcon, FolderIcon } from '@/shared/ui/file-icon'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
@@ -25,6 +25,7 @@ defineProps<{ option: ChatPromptContextOption }>()
     <FileIcon v-else-if="option.kind === 'file'" :name="option.fileName ?? option.label" />
     <DesktopIcon v-else-if="option.kind === 'skill'" :component="SkillIcon" :size="14" />
     <DesktopIcon v-else-if="option.kind === 'sessionReference'" :component="Chat20Regular" :size="18" />
+    <DesktopIcon v-else-if="option.kind === 'browser'" :component="Globe20Regular" :size="18" />
     <DesktopIcon v-else-if="option.kind === 'quoteReference'" :component="TextQuote20Regular" :size="18" />
     <template v-else>/</template>
   </span>

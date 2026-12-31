@@ -167,6 +167,42 @@ describe('core browser in a Linux workspace', () => {
     await expect(fixture.authorize(turnId)).resolves.toEqual({ ok: false })
   })
 
+  it('revalidates an explicit UI reference at discovery and claim, even when the same tab is already listed', async () => {
+    const f = createCoreBrowser(wsl)
+    const tabs = requireTool(f.tools, 'lexora_browser_task_tabs')
+    const tabId = 't123456789abc'
+    const referenceId = 'selected-document'
+    const ui = { action: 'use', intent: 'original', browser: { source: 'builtin', instanceId: 'builtin', generation: 0 }, tabId, referenceId }
+    const summary = { tabId, visible: true, workState: 'idle', status: 'ready', title: READY_STATE.title, url: READY_STATE.url }
+    const target = { pageId: PAGE_ID, sessionId: SESSION_ID, documentVersion: 1, locationRevision: 1, controlEpoch: 0 }
+    const candidate = { ...summary, canControl: false, reason: 'user_tab', target }
+    f.request.mockImplementation(async (method, params) => {
+      const { action, owner } = params as { action: string, owner: BrowserPageOwner }
+      if (method === 'host.browser.workspace') {
+        if (action === 'discover' && (params as { referenceId: string }).referenceId !== referenceId)
+          return { ok: false, error: { code: 'BROWSER_TARGET_STALE', reason: null, recovery: null } }
+        const tab = action === 'claim' ? { ...summary, canControl: true, userTab: true } : candidate
+        return { ok: true, tabs: [tab] }
+      }
+      if (method === 'host.browser.findSession')
+        return { ok: true, state: { ...READY_STATE, owner } }
+      if (method === 'host.browser.observe')
+        return { ok: true, observation: OBSERVATION }
+      throw new Error(`Unexpected request: ${method}`)
+    })
+    const review = await f.classify(tabs.name, ui)
+    if (!review || 'blocked' in review || !review.validateBeforeExecution)
+      throw new Error('Expected target-specific review')
+    expect(review).toMatchObject({ access: 'interaction', approval: { browser: { action: 'claim', pageId: PAGE_ID, sessionId: SESSION_ID } } })
+    await expect(review.validateBeforeExecution()).resolves.toBeNull()
+    expect(readContent(await execute(tabs, ui))).toMatchObject({ tabId, original: true, observation: OBSERVATION })
+    expect(f.request.mock.calls[1]?.[1]).toMatchObject({ action: 'discover', browser: { source: 'builtin' }, referenceId, tabId })
+    expect(f.request.mock.calls[2]?.[1]).toMatchObject({ action: 'claim', referenceId, tabId, target })
+    await expect(f.classify(tabs.name, { ...ui, referenceId: 'expired' })).resolves.toEqual({ blocked: true, reason: 'BROWSER_TARGET_STALE' })
+    expect(f.request.mock.calls.filter(([, params]) => (params as { action: string }).action === 'claim')).toHaveLength(1)
+    await f.capability.dispose?.()
+  })
+
   it('keeps denied network access blocked without a fallback to local files', async () => {
     const fixture = createCoreBrowser(wsl)
     const denied = Object.assign(new Error('NETWORK_POLICY_BLOCKED'), { toolCallBlockReason: 'NETWORK_POLICY_BLOCKED' })
@@ -189,12 +225,49 @@ describe('core browser in a Linux workspace', () => {
     const listed = await execute(requireTool(fixture.tools, 'lexora_browser_task_tabs'), { action: 'list' })
     expect(readContent(listed)).toEqual({ tabs: [{ tabId, visible: true, workState: 'idle', canControl: false, reason: 'unavailable' }] })
     expect(readContent(await execute(requireTool(fixture.tools, 'lexora_browser_read'), { tabId }))).toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED' })
-    expect(fixture.request.mock.calls.map(([method]) => method)).toEqual(['host.browser.workspace', 'host.browser.workspace'])
+    expect(fixture.request.mock.calls.map(([method]) => method)).toEqual(['host.browser.workspace'])
     await fixture.capability.dispose?.()
   })
 })
 
 describe('browserExtension', () => {
+  it('offers a conditional built-in capture hint without showing the window or replaying an action', async () => {
+    const onOpening = vi.fn(async () => {})
+    const fixture = createFixture(onOpening)
+    const observation = { ...OBSERVATION, screenshotIssue: 'capture-failed' }
+    fixture.service.observe.mockResolvedValue({ ok: true, observation })
+    const snapshot = await execute(requireTool(fixture.tools, 'lexora_browser_snapshot'), { mode: 'screenshot' })
+    expect(snapshot.isError).toBe(false)
+    expect(snapshot.content).toHaveLength(1)
+    expect(readContent(snapshot)).toMatchObject({
+      ...observation,
+      screenshotHint: expect.stringMatching(/could not be verified.*semantic snapshot or read.*If the Lexora main window is hidden, ask the user.*retrying only the screenshot/),
+    })
+
+    const receipt = { effect: 'confirmed', evidence: ['navigation'] }
+    fixture.service.act.mockResolvedValue({ ok: true, actionKind: 'reload', observation, receipt, state: READY_STATE })
+    const action = await execute(requireTool(fixture.tools, 'lexora_browser_act'), { action: { kind: 'reload' } })
+    expect(action.isError).toBe(false)
+    expect(readContent(action)).toMatchObject({ observation, receipt, screenshotHint: expect.stringContaining('Do not show the window yourself or replay any action') })
+    expect(fixture.service.act).toHaveBeenCalledOnce()
+    expect(fixture.service.observe).toHaveBeenCalledOnce()
+    expect(fixture.service.readScreenshot).not.toHaveBeenCalled()
+    expect(onOpening).not.toHaveBeenCalled()
+  })
+
+  it.each(['sensitive-input', 'privacy-unavailable', 'capture-failed'])('does not suggest a window retry for privacy denials or external capture issues: %s', async (screenshotIssue) => {
+    const browser: BrowserStateSnapshot['browser'] = screenshotIssue === 'capture-failed'
+      ? { source: 'chromium', instanceId: 'personal', generation: 1, capabilities: ['screenshot'] }
+      : undefined
+    const fixture = createFixture(undefined, browser)
+    const observation = { ...OBSERVATION, screenshotIssue }
+    fixture.service.observe.mockResolvedValue({ ok: true, observation })
+    const snapshot = await execute(requireTool(fixture.tools, 'lexora_browser_snapshot'), { mode: 'screenshot' })
+    expect(snapshot.content).toEqual([{ type: 'text', text: JSON.stringify(observation) }])
+    expect(fixture.service.observe).toHaveBeenCalledOnce()
+    expect(fixture.service.readScreenshot).not.toHaveBeenCalled()
+  })
+
   it('keeps screenshot results compact and preserves completed actions when delivery fails', async () => {
     const fixture = createFixture()
     const observation = { ...OBSERVATION, screenshot: { byteLength: 8, height: 600, mimeType: 'image/png', reasons: ['explicit-request'], screenshotId: 'da56fda3-f4de-4622-908b-39978c98194d', width: 800 } }
@@ -678,7 +751,7 @@ describe('browserExtension', () => {
   })
 })
 
-function createFixture(onOpening?: () => Promise<void>) {
+function createFixture(onOpening?: () => Promise<void>, browser?: BrowserStateSnapshot['browser']) {
   const service = {
     act: vi.fn(),
     observe: vi.fn(),
@@ -686,7 +759,7 @@ function createFixture(onOpening?: () => Promise<void>) {
     readScreenshot: vi.fn(),
     open: vi.fn(),
   }
-  const extension = createBrowserExtension({ workspace: { resolve: async () => ({ service }) as never, list: async () => [], claim: vi.fn() }, onOpening })
+  const extension = createBrowserExtension({ workspace: { resolve: async () => ({ service, browser }) as never, list: async () => [], use: vi.fn(), manage: vi.fn(), opened: vi.fn(), forget: vi.fn() }, onOpening })
   return { service, tools: registerTools(extension) }
 }
 

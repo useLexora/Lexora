@@ -141,11 +141,27 @@ export class BrowserPresentationHost {
       if (!event.defaultPrevented)
         this.detachWindow()
     }
+    const resumeParkedPages = () => {
+      if (window.isDestroyed() || !window.isVisible() || window.isMinimized())
+        return
+      // A Wayland guest created under an unmapped host can stay stalled after
+      // remapping. Reapply only its existing unthrottled policy, never show it.
+      for (const page of this.#pages.values()) {
+        if (page.needsMappedCompositor && page.parent === window && !page.clip.getVisible()
+          && !page.contents.isDestroyed() && !page.contents.getBackgroundThrottling()) {
+          page.contents.setBackgroundThrottling(false)
+        }
+      }
+    }
+    window.on('show', resumeParkedPages)
+    window.on('restore', resumeParkedPages)
     window.on('close', closing)
     window.once('closed', closed)
     contents.on('did-start-navigation', navigation)
     contents.on('render-process-gone', rendererGone)
     this.#unbind = () => {
+      window.off('show', resumeParkedPages)
+      window.off('restore', resumeParkedPages)
       window.off('close', closing)
       window.off('closed', closed)
       contents.off('did-start-navigation', navigation)

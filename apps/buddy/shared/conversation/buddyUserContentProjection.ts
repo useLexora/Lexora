@@ -40,7 +40,7 @@ export function projectBuddyUserContent(
   let hasLocalReferences = false
   const appendices: string[] = []
   const budget = quoteOptions?.budget ?? new InputMaterialProjectionBudget()
-  const quotes = projectBuddyQuoteText(content, { ...quoteOptions, budget })
+  const quotes = projectBuddyQuoteText(content, { ...quoteOptions, budget, includeBrowserTabs: true })
   const resources = getBuddyUserContentResourceIds(content).map((resourceId) => {
     const resource = resolveResource(resourceId)
     const marker = resource.kind === 'workspace'

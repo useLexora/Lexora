@@ -31,6 +31,9 @@ vi.mock('electron', async () => {
     }
 
     focus() {}
+    backgroundThrottling = false
+    getBackgroundThrottling() { return this.backgroundThrottling }
+    setBackgroundThrottling(allowed: boolean) { this.backgroundThrottling = allowed }
     setWindowOpenHandler() {}
     getZoomFactor() { return 1.25 }
     capturePage() { return Promise.resolve({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,c2NyZWVuc2hvdA==' }) }
@@ -152,6 +155,42 @@ describe('browser presentation ownership', () => {
     expectParked()
     host.dispose()
     expect(page.isDestroyed()).toBe(true)
+  })
+
+  it.runIf(process.platform === 'linux')('resumes only unthrottled Wayland guests parked on the remapped main window', async () => {
+    const { host, main, token, create } = fixture()
+    const owner = { runId: 'test', buddyId: 'fixture', tabId: 't000000000001', turn: { branchId: 'branch', generation: 1 } }
+    const page = host.createPage({ sessionId: 'session', partition: 'persist:isolated-fixture', owner })
+    const parked = main.contentView.children[0]!
+    const policy = vi.spyOn(page, 'setBackgroundThrottling')
+    const other = vi.spyOn(create('other'), 'setBackgroundThrottling')
+    main.restore()
+    expect(policy).not.toHaveBeenCalled()
+    main.show()
+    expect(policy.mock.calls).toEqual([[false]])
+    expect(parked.getVisible()).toBe(false)
+    expect(parked.getBounds()).toMatchObject({ width: 0, height: 0 })
+    main.minimize()
+    main.restore()
+    expect(policy.mock.calls).toEqual([[false], [false]])
+    page.setBackgroundThrottling(true)
+    policy.mockClear()
+    main.hide()
+    main.show()
+    expect(page.getBackgroundThrottling()).toBe(true)
+    expect(policy).not.toHaveBeenCalled()
+    page.setBackgroundThrottling(false)
+    policy.mockClear()
+    await host.present(main, input(token))
+    main.hide()
+    main.show()
+    expect(parked.getVisible()).toBe(true)
+    host.detachWindow()
+    main.hide()
+    main.show()
+    expect(policy).not.toHaveBeenCalled()
+    expect(other).not.toHaveBeenCalled()
+    host.dispose()
   })
 
   it('reparents to registered context windows only, uses their viewport, and rejects stale layouts', async () => {
