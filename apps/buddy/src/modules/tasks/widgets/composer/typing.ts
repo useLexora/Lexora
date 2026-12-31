@@ -20,6 +20,7 @@ export interface UseChatComposerOptions {
   mentionMultiSelectShortcut?: Readonly<Ref<string>>
   mentionPreviousTabShortcut?: Readonly<Ref<string>>
   mentionNextTabShortcut?: Readonly<Ref<string>>
+  mentionBackShortcut?: Readonly<Ref<string>>
   mentionPlatform?: Readonly<Ref<string>>
   canSend: Readonly<Ref<boolean>>
   composerContent: Readonly<Ref<JSONContent>>
@@ -88,6 +89,7 @@ export interface DesktopChatComposerProps {
   mentionMultiSelectShortcut?: string
   mentionPreviousTabShortcut?: string
   mentionNextTabShortcut?: string
+  mentionBackShortcut?: string
   mentionPlatform?: string
   manageSkills?: () => void
   hasQueuedMessages?: boolean

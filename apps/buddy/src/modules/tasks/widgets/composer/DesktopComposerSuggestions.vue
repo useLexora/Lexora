@@ -31,6 +31,7 @@ const props = defineProps<{
   nextTabShortcut?: string
   platform?: string
   tabSwitchLabel?: string
+  backShortcutLabel?: string
   reediting: boolean
   editingPending: boolean
   selectionSlow: boolean
@@ -122,6 +123,7 @@ const suggestionEmptyLabel = computed(() => {
     :selected-mentions="reediting || trigger?.kind === 'mention' ? selectedMentions : undefined"
     :shortcut-label="shortcutLabel" :tab="showTabs ? mentionTab : undefined" :filtered="Boolean(mentionFilter)"
     :tab-switch-label="tabSwitchLabel"
+    :back-shortcut-label="backShortcutLabel"
     @toggle-selection="(option, range) => emit('toggleSelection', option, range)"
     @confirm-selection="emit('confirmSelection')" @clear-selection="emit('clearSelection')"
     @leave-sessions="emit('leaveSessions')"

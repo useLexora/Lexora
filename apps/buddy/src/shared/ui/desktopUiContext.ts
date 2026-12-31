@@ -11,6 +11,7 @@ export interface DesktopUiContext {
   mentionMultiSelectShortcut?: Readonly<Ref<string>>
   mentionPreviousTabShortcut?: Readonly<Ref<string>>
   mentionNextTabShortcut?: Readonly<Ref<string>>
+  mentionBackShortcut?: Readonly<Ref<string>>
   platform?: Readonly<Ref<string>>
   appSidebarCollapsed: Readonly<Ref<boolean>>
   userName: Readonly<Ref<string>>

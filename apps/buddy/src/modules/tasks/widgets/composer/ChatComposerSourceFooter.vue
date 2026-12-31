@@ -25,6 +25,7 @@ const props = defineProps<{
   selectedMentions?: MentionSelection
   shortcutLabel?: string
   tabSwitchLabel?: string
+  backShortcutLabel?: string
 }>()
 const emit = defineEmits<{
   toggleSelection: [option: ChatPromptContextOption]
@@ -64,7 +65,7 @@ const shortcuts = computed(() => {
   if (enterDirectory.value || enterGroup.value || completeFile.value)
     hints.push(['Tab', t(completeFile.value ? 'desktop.chat.mentionComplete' : 'desktop.chat.sourcePickerEnterDirectory')])
   if (props.canGoBack)
-    hints.push(['Alt ←', t('desktop.chat.sourcePickerBack')])
+    hints.push([props.backShortcutLabel ?? 'Alt ←', t('desktop.chat.sourcePickerBack')])
   if (props.selectedMentions && props.active && canSelectMention(props.active)) {
     if (props.shortcutLabel)
       hints.push([props.shortcutLabel, t('desktop.chat.sourcePickerToggleSelect')])

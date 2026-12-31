@@ -1,7 +1,7 @@
 import type { LexoraConfig } from '@buddy-electron/shared/desktopApi'
 import type { ApplicationSettings } from '@/modules/settings/contracts'
 import type { ContributionRegistry } from '@/workbench/services/ContributionRegistry'
-import { COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, COMPOSER_MENTION_NEXT_TAB_SHORTCUT_ID, COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { COMPOSER_MENTION_BACK_SHORTCUT_ID, COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, COMPOSER_MENTION_NEXT_TAB_SHORTCUT_ID, COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { describe, expect, it, vi } from 'vitest'
 import { effectScope, ref } from 'vue'
 import { useDesktopKeybindings } from '../useDesktopKeybindings'
@@ -76,6 +76,23 @@ describe('useDesktopKeybindings composer multi-select shortcut', () => {
     expect(await bindings.set(COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID, 'Alt+ArrowLeft')).toBe(false)
     expect(await bindings.set(COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, 'Alt+ArrowDown')).toBe(false)
     expect(updateSettings).not.toHaveBeenCalled()
+    scope.stop()
+  })
+
+  it('lists the composer back shortcut as configurable and frees Alt+ArrowLeft after rebinding', async () => {
+    const { bindings, config, updateSettings, scope } = setup()
+    expect(bindings.entries.value.find(item => item.id === COMPOSER_MENTION_BACK_SHORTCUT_ID)).toMatchObject({ binding: 'Alt+ArrowLeft', defaultBinding: 'Alt+ArrowLeft', scope: 'main', modified: false })
+    expect(bindings.bindings.value[COMPOSER_MENTION_BACK_SHORTCUT_ID]).toEqual(['Alt+ArrowLeft'])
+
+    expect(await bindings.set(COMPOSER_MENTION_BACK_SHORTCUT_ID, 'Mod+Alt+B')).toBe(true)
+    expect(updateSettings).toHaveBeenCalledWith({ desktop: { keybindings: { [COMPOSER_MENTION_BACK_SHORTCUT_ID]: 'Mod+Alt+B' } } })
+    config.value = { desktop: { keybindings: { [COMPOSER_MENTION_BACK_SHORTCUT_ID]: 'Mod+Alt+B' } } } as unknown as LexoraConfig
+    expect(bindings.entries.value.find(item => item.id === COMPOSER_MENTION_BACK_SHORTCUT_ID)).toMatchObject({ binding: 'Mod+Alt+B', modified: true })
+    expect(await bindings.set(COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, 'Alt+ArrowLeft')).toBe(true)
+
+    updateSettings.mockClear()
+    expect(await bindings.set(COMPOSER_MENTION_BACK_SHORTCUT_ID, 'Mod+Alt+B')).toBe(true)
+    expect(await bindings.set(COMPOSER_MENTION_BACK_SHORTCUT_ID, 'Alt+ArrowDown')).toBe(false)
     scope.stop()
   })
 })

@@ -136,6 +136,7 @@ async function mountComposer(options: {
   mentionMultiSelectShortcut?: string
   mentionPreviousTabShortcut?: string
   mentionNextTabShortcut?: string
+  mentionBackShortcut?: string
   ownerDocument?: ShallowRef<Document>
 } = {}) {
   const deepSearch = shallowRef(false)
@@ -143,6 +144,7 @@ async function mountComposer(options: {
   const mentionMultiSelectShortcut = shallowRef(options.mentionMultiSelectShortcut ?? 'Mod+Enter')
   const mentionPreviousTabShortcut = shallowRef(options.mentionPreviousTabShortcut ?? 'Alt+ArrowUp')
   const mentionNextTabShortcut = shallowRef(options.mentionNextTabShortcut ?? 'Alt+ArrowDown')
+  const mentionBackShortcut = shallowRef(options.mentionBackShortcut ?? 'Alt+ArrowLeft')
   const canSend = shallowRef(true)
   const content = shallowRef(createChatComposerContentFromText(''))
   const draft = shallowRef('')
@@ -167,6 +169,7 @@ async function mountComposer(options: {
         mentionMultiSelectShortcut,
         mentionPreviousTabShortcut,
         mentionNextTabShortcut,
+        mentionBackShortcut,
         deepSearch,
         canSend,
         composerContent: content,
@@ -1155,6 +1158,23 @@ describe('chat composer editing', () => {
     expect(flow.composer.mentionTab.value).toBe('quotes')
     expect(flow.keydown('N', { ctrlKey: true, altKey: true, code: 'KeyN' }).defaultPrevented).toBe(true)
     expect(flow.composer.mentionTab.value).toBe('all')
+  })
+
+  it('uses the configured back shortcut instead of a fixed Alt+ArrowLeft binding', async () => {
+    const folder = { ...fileOption('apps'), path: '/work/apps', entryKind: 'directory' as const }
+    const flow = await mountComposer({ mentionBackShortcut: 'Mod+Alt+B', loadContextOptions: async query => ({ files: [folder], skills: [], directory: { workingDirectory: '/work', path: query?.startsWith('apps/') ? '/work/apps' : '/work', status: 'ready', hasMore: false } }) })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('@ap')
+    await nextTick()
+    flow.keydown('Tab')
+    await nextTick()
+    expect(flow.editor.getText()).toBe('@apps/')
+    flow.keydown('ArrowLeft', { altKey: true })
+    await nextTick()
+    expect(flow.editor.getText()).toBe('@apps/')
+    flow.keydown('B', { ctrlKey: true, altKey: true, code: 'KeyB' })
+    await nextTick()
+    expect(flow.editor.getText()).toBe('@')
   })
 
   it('does not switch tabs when the mention caret is in the middle of a text node', async () => {

@@ -4,7 +4,7 @@ import type { TaskSpaceInput } from '@/modules/tasks/contracts'
 import type { LinuxTarget } from '@/modules/tasks/ui'
 import type { DesktopBrowserGuestSurfaceHost } from '@/platform/browser/browserGuestSurface'
 import { DEFAULT_DESKTOP_CHAT_PREFERENCES } from '@buddy-electron/shared/desktopApi'
-import { resolveComposerMentionShortcut, resolveComposerMentionTabShortcuts } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { resolveComposerMentionBackShortcut, resolveComposerMentionShortcut, resolveComposerMentionTabShortcuts } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { useMessage } from 'naive-ui'
 import { computed, h, nextTick, onScopeDispose, provide, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -346,6 +346,7 @@ const desktopUi = useProvideDesktopUi({
   mentionMultiSelectShortcut: computed(() => resolveComposerMentionShortcut(stores.applicationSettings.config.value?.desktop.keybindings)),
   mentionPreviousTabShortcut: computed(() => mentionTabShortcuts.value.previous),
   mentionNextTabShortcut: computed(() => mentionTabShortcuts.value.next),
+  mentionBackShortcut: computed(() => resolveComposerMentionBackShortcut(stores.applicationSettings.config.value?.desktop.keybindings)),
   language: stores.applicationSettings.language,
   appSidebarCollapsed: shell.appSidebarCollapsed,
   userName: computed(() => userProfile.value.userName),

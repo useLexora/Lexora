@@ -1,7 +1,7 @@
 import type { BuddyI18nKey } from '@/i18n/buddyI18n'
 import type { ApplicationSettings, ShortcutSettings } from '@/modules/settings/contracts'
 import type { ContributionRegistry } from '@/workbench/services/ContributionRegistry'
-import { COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, COMPOSER_MENTION_NEXT_TAB_SHORTCUT_ID, COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID, composerMentionShortcutRule, DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT, DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT, DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { COMPOSER_MENTION_BACK_SHORTCUT_ID, COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, COMPOSER_MENTION_NEXT_TAB_SHORTCUT_ID, COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID, composerMentionShortcutRule, DEFAULT_COMPOSER_MENTION_BACK_SHORTCUT, DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT, DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT, DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { conflictingShortcuts, isKeybinding } from '@buddy-shared/shortcuts/keybinding'
 import { computed, onScopeDispose, shallowRef } from 'vue'
 import { translateBuddy } from '@/i18n/buddyMessages'
@@ -22,6 +22,11 @@ const FIXED_SHORTCUTS = [{
   labelKey: 'desktop.shortcuts.composerMentionNextTab' as BuddyI18nKey,
   scope: 'main' as const,
   defaultBinding: DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT,
+}, {
+  id: COMPOSER_MENTION_BACK_SHORTCUT_ID,
+  labelKey: 'desktop.shortcuts.composerMentionBack' as BuddyI18nKey,
+  scope: 'main' as const,
+  defaultBinding: DEFAULT_COMPOSER_MENTION_BACK_SHORTCUT,
 }].map(entry => ({ ...entry, ...composerMentionShortcutRule(entry.id)! }))
 
 export function useDesktopKeybindings(registry: ContributionRegistry, settings: ApplicationSettings, platform: () => string): ShortcutSettings {

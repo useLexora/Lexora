@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import {
+  COMPOSER_MENTION_BACK_SHORTCUT_ID,
   COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID,
   COMPOSER_MENTION_NEXT_TAB_SHORTCUT_ID,
   COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID,
+  composerMentionShortcutLabel,
   composerMentionShortcutNotices,
   composerMentionTabSwitchLabel,
+  DEFAULT_COMPOSER_MENTION_BACK_SHORTCUT,
   DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT,
   DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT,
   DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT,
+  isComposerMentionBackShortcutAllowed,
   isComposerMentionShortcutAllowed,
   isComposerMentionTabShortcutAllowed,
+  resolveComposerMentionBackShortcut,
   resolveComposerMentionShortcut,
   resolveComposerMentionTabShortcuts,
 } from '../composerMentionShortcut'
@@ -31,13 +36,16 @@ describe('composer mention shortcut preferences', () => {
     expect(isComposerMentionShortcutAllowed('F5')).toBe(true)
     expect(isComposerMentionShortcutAllowed('')).toBe(false)
     expect(isComposerMentionShortcutAllowed('M')).toBe(false)
-    expect(isComposerMentionShortcutAllowed('Alt+ArrowLeft')).toBe(false)
+    expect(isComposerMentionShortcutAllowed('Alt+ArrowLeft')).toBe(true)
     expect(isComposerMentionShortcutAllowed('Alt+ArrowUp')).toBe(true)
     expect(isComposerMentionShortcutAllowed('Alt+ArrowDown')).toBe(true)
     expect(isComposerMentionTabShortcutAllowed('Alt+ArrowUp')).toBe(true)
     expect(isComposerMentionTabShortcutAllowed('Alt+ArrowDown')).toBe(true)
-    expect(isComposerMentionTabShortcutAllowed('Alt+ArrowLeft')).toBe(false)
+    expect(isComposerMentionTabShortcutAllowed('Alt+ArrowLeft')).toBe(true)
     expect(isComposerMentionTabShortcutAllowed('')).toBe(false)
+    expect(isComposerMentionBackShortcutAllowed('Alt+ArrowLeft')).toBe(true)
+    expect(isComposerMentionBackShortcutAllowed('Mod+Alt+B')).toBe(true)
+    expect(isComposerMentionBackShortcutAllowed('')).toBe(false)
   })
 
   it('resolves separate tab switch shortcuts with directional defaults and rejects duplicate or reserved keys', () => {
@@ -52,9 +60,21 @@ describe('composer mention shortcut preferences', () => {
     expect(resolveComposerMentionShortcut({ [COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID]: 'Alt+ArrowUp' })).toBe('Mod+Enter')
   })
 
+  it('resolves the configurable back shortcut and keeps composer bindings from colliding', () => {
+    expect(COMPOSER_MENTION_BACK_SHORTCUT_ID).toBe('composer.mentionBack')
+    expect(DEFAULT_COMPOSER_MENTION_BACK_SHORTCUT).toBe('Alt+ArrowLeft')
+    expect(resolveComposerMentionBackShortcut(undefined)).toBe('Alt+ArrowLeft')
+    expect(resolveComposerMentionBackShortcut({ [COMPOSER_MENTION_BACK_SHORTCUT_ID]: 'Mod+Alt+B' })).toBe('Mod+Alt+B')
+    expect(resolveComposerMentionBackShortcut({ [COMPOSER_MENTION_BACK_SHORTCUT_ID]: 'NotAKey' })).toBe('Alt+ArrowLeft')
+    expect(resolveComposerMentionShortcut({ [COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID]: 'Alt+ArrowLeft' })).toBe('Mod+Enter')
+    expect(resolveComposerMentionTabShortcuts({ [COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID]: 'Alt+ArrowLeft' })).toEqual({ previous: 'Alt+ArrowUp', next: 'Alt+ArrowDown' })
+  })
+
   it('formats tab switch labels for shared and distinct modifiers', () => {
     expect(composerMentionTabSwitchLabel('Alt+ArrowUp', 'Alt+ArrowDown', 'win32')).toBe('Alt ↑↓')
     expect(composerMentionTabSwitchLabel('Mod+Alt+P', 'Mod+Alt+N', 'win32')).toBe('Ctrl Alt P / Ctrl Alt N')
+    expect(composerMentionShortcutLabel('Alt+ArrowLeft', 'win32')).toBe('Alt ←')
+    expect(composerMentionShortcutLabel('Mod+Alt+B', 'darwin')).toBe('Alt ⌘ B')
   })
 
   it('reports input method and system conflicts without blocking them', () => {

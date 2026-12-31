@@ -8,6 +8,8 @@ import { BUDDY_ATTACHMENT_COUNT_LIMIT, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from
 import { getBuddyChatCommandDefinition, isBuddyRunChatCommand, parseBuddyChatCommand } from '@buddy-shared/conversation/buddyChatCommands'
 import { BUDDY_SESSION_REFERENCE_LIMIT } from '@buddy-shared/conversation/buddyUserContent'
 import { composerReferencePath } from '@buddy-shared/conversation/composerReferencePath'
+import { DEFAULT_COMPOSER_MENTION_BACK_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { matchesKeybinding } from '@buddy-shared/shortcuts/keybinding'
 import { computed, inject, onScopeDispose, shallowRef, watch } from 'vue'
 import { CHAT_PROMPT_DIRECTIVE_NODE_NAME, getChatComposerResourceIds, serializeChatComposerContent, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
 import { addChatComposerQuote, insertChatComposerActorReference, insertChatComposerQuoteReference, insertChatComposerResources, insertChatComposerSessionReferences, removeChatComposerPanelResource, removeChatComposerQuote, removeChatComposerResource, removeChatComposerSessionReference, replaceChatComposerRangeWithMentions, resolveChatComposerRange } from '@/modules/prompt-input/ui'
@@ -94,7 +96,8 @@ export function useChatComposer(options: UseChatComposerOptions) {
       event.preventDefault()
       return true
     }
-    if (event.key === 'ArrowLeft' && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey && query.activeTrigger.value?.kind === 'mention') {
+    if (query.activeTrigger.value?.kind === 'mention'
+      && matchesKeybinding(event, options.mentionBackShortcut?.value ?? DEFAULT_COMPOSER_MENTION_BACK_SHORTCUT, options.mentionPlatform?.value ?? 'linux')) {
       if (query.sessionScope.value) {
         event.preventDefault()
         changeSessionScope()

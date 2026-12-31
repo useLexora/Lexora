@@ -14,7 +14,7 @@ import { useTaskComposer } from './useTaskComposer'
 const props = defineProps<TaskComposerHostProps>()
 defineSlots<{ leadingContext?: () => unknown, decoration?: () => unknown }>()
 const router = useRouter()
-const { chat, mentionMultiSelectShortcut, mentionPreviousTabShortcut, mentionNextTabShortcut, platform } = useDesktopUi()
+const { chat, mentionMultiSelectShortcut, mentionPreviousTabShortcut, mentionNextTabShortcut, mentionBackShortcut, platform } = useDesktopUi()
 const composerRef = useTemplateRef<InstanceType<typeof DesktopChatComposer>>('composerRef')
 defineExpose({
   focus: () => composerRef.value?.focus(),
@@ -58,6 +58,7 @@ function manageSkills() {
     :mention-multi-select-shortcut="mentionMultiSelectShortcut"
     :mention-previous-tab-shortcut="mentionPreviousTabShortcut"
     :mention-next-tab-shortcut="mentionNextTabShortcut"
+    :mention-back-shortcut="mentionBackShortcut"
     :mention-platform="platform"
     :deep-search="chat.deepSearch"
     :manage-skills="manageSkills"
