@@ -1,8 +1,9 @@
-import type { DesktopUpdateAction, DesktopUpdateChannel, DesktopUpdateCheckResult, DesktopUpdateState } from '../../shared/desktopUpdates'
+import type { DesktopUpdateAction, DesktopUpdateChannel, DesktopUpdateCheckFailure, DesktopUpdateCheckResult, DesktopUpdateState } from '../../shared/desktopUpdates'
 import type { DesktopUpdateRecord, DesktopUpdateStore } from './DesktopUpdateStore'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { compareDesktopVersions, desktopUpdateChannelSchema, isDesktopVersionAllowed } from '../../shared/desktopUpdates'
+import { DesktopUpdateCheckError } from '../desktopUpdateService'
 import { emptyUpdateRecord } from './DesktopUpdateStore'
 
 export const UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000
@@ -13,6 +14,7 @@ interface UpdateRequest {
   controller: AbortController
   manual: boolean
   channel: DesktopUpdateChannel
+  failure?: DesktopUpdateCheckFailure
   promise: Promise<DesktopUpdateCheckResult>
 }
 
@@ -25,7 +27,7 @@ export interface DesktopUpdatesOptions {
   check: (signal: AbortSignal, channel: DesktopUpdateChannel) => Promise<DesktopUpdateCheckResult>
   canPresent: () => boolean
   isIdle: () => Promise<boolean>
-  reportFailure: () => void
+  reportFailure: (failure?: DesktopUpdateCheckFailure) => void
 }
 
 export class DesktopUpdates {
@@ -40,6 +42,7 @@ export class DesktopUpdates {
   #stopped = false
   #automaticAfter = 0
   #attemptAt: number | null = null
+  #checkFailure: DesktopUpdateCheckFailure | null = null
   #request: UpdateRequest | null = null
   #timer: ReturnType<typeof setTimeout> | undefined
   #initialization: Promise<void> | undefined
@@ -49,7 +52,7 @@ export class DesktopUpdates {
     this.#options = options
     this.#enabled = options.enabled
     this.#channel = options.channel ?? 'stable'
-    this.#changes = new Emitter(options.reportFailure)
+    this.#changes = new Emitter(() => options.reportFailure())
     this.onDidChange = this.#changes.event
   }
 
@@ -76,7 +79,19 @@ export class DesktopUpdates {
   }
 
   get state(): DesktopUpdateState {
-    const { result, discoveredAt, seenVersion, ignoredVersion, notifiedVersion, lastNotifiedAt, snoozedReminder } = this.#alignChannel(this.#record)
+    const {
+      result,
+      discoveredAt,
+      seenVersion,
+      ignoredVersion,
+      notifiedVersion,
+      lastNotifiedAt,
+      snoozedReminder,
+      lastCheckedAt,
+      lastSuccessfulCheckAt,
+      checkFailed,
+    } = this.#alignChannel(this.#record)
+    const checkFailure = checkFailed ? this.#checkFailure : this.#activeRateLimit()
     const candidate = result?.status === 'update_available' && !this.#covers(ignoredVersion, result.latestVersion)
     const deferred = candidate && snoozedReminder?.version === result.latestVersion ? snoozedReminder : null
     const available = candidate && (this.#enabled || deferred !== null)
@@ -86,9 +101,10 @@ export class DesktopUpdates {
       checking: this.#request !== null && !this.#request.controller.signal.aborted,
       channel: this.#channel,
       enabled: this.#enabled,
-      lastCheckedAt: this.#record.lastCheckedAt,
-      lastSuccessfulCheckAt: this.#record.lastSuccessfulCheckAt,
-      checkFailed: this.#record.checkFailed,
+      lastCheckedAt,
+      lastSuccessfulCheckAt,
+      checkFailed: checkFailed || checkFailure !== null,
+      checkFailure,
       ignoredVersion: ignoredVersion !== null && isDesktopVersionAllowed(ignoredVersion, this.#channel) && compareDesktopVersions(ignoredVersion, this.#options.currentVersion) > 0 ? ignoredVersion : null,
       result,
       notification: available
@@ -141,6 +157,8 @@ export class DesktopUpdates {
     this.#channel = channel
     this.#request?.controller.abort()
     this.#attemptAt = null
+    // Both channels query the same Releases endpoint, but their results and other failures are independent.
+    this.#checkFailure = this.#activeRateLimit()
     this.#publish()
     return this.#enqueue(async () => {
       if (this.#channel === channel)
@@ -155,11 +173,18 @@ export class DesktopUpdates {
       this.#request.manual ||= manual
       return this.#request.promise
     }
+    const limit = this.#activeRateLimit()
+    if (limit)
+      return Promise.reject(new DesktopUpdateCheckError(limit))
     const request: UpdateRequest = {
       controller: new AbortController(),
       manual,
       channel: this.#channel,
-      promise: Promise.resolve().then(() => this.#check(request)).finally(() => {
+      promise: Promise.resolve().then(() => this.#check(request)).catch((error: unknown) => {
+        request.controller.signal.throwIfAborted()
+        this.#options.reportFailure(request.failure)
+        throw error instanceof DesktopUpdateCheckError ? error : new DesktopUpdateCheckError(request.failure)
+      }).finally(() => {
         if (this.#request === request) {
           this.#request = null
           this.#publish()
@@ -253,10 +278,12 @@ export class DesktopUpdates {
       result = await this.#options.check(signal, request.channel)
       signal.throwIfAborted()
       if (!isDesktopVersionAllowed(result.latestVersion, request.channel))
-        throw new Error('UPDATE_CHANNEL_MISMATCH')
+        throw new DesktopUpdateCheckError({ kind: 'invalid-response' })
     }
     catch (error) {
       if (!signal.aborted) {
+        request.failure = error instanceof DesktopUpdateCheckError ? error.failure : { kind: 'unknown' }
+        this.#checkFailure = request.failure
         await this.#enqueue(async () => {
           if (!signal.aborted && this.#request === request)
             await this.#commit({ ...this.#record, checkFailed: true })
@@ -278,11 +305,20 @@ export class DesktopUpdates {
         ...(request.manual ? { seenVersion: result.latestVersion } : {}),
       })
       signal.throwIfAborted()
+      this.#checkFailure = null
       if (request.manual && !this.#covers(this.#record.seenVersion, result.latestVersion))
         await this.#commit({ ...this.#record, seenVersion: result.latestVersion })
       signal.throwIfAborted()
       return result
     })
+  }
+
+  #activeRateLimit(): DesktopUpdateCheckFailure | null {
+    const failure = this.#checkFailure
+    if (failure?.kind !== 'rate-limit' || failure.retryAt === undefined)
+      return null
+    const remaining = failure.retryAt - Date.now()
+    return remaining > 0 && remaining <= UPDATE_CHECK_INTERVAL ? failure : null
   }
 
   #covers(saved: string | null, candidate: string): boolean {
@@ -328,12 +364,12 @@ export class DesktopUpdates {
     if (this.#stopped || !this.#enabled || !this.#ready || !this.#options.automatic || this.#request)
       return
     const checked = this.#attemptAt
-    const due = Math.max(this.#automaticAfter, checked === null ? 0 : Math.min(checked, Date.now()) + UPDATE_CHECK_INTERVAL)
+    const daily = checked === null ? 0 : Math.min(checked, Date.now()) + UPDATE_CHECK_INTERVAL
+    const due = Math.max(this.#automaticAfter, this.#activeRateLimit()?.retryAt ?? 0, daily)
     this.#timer = setTimeout(() => {
-      void this.check(false).catch(() => {
-        if (this.#enabled && !this.#stopped)
-          this.#options.reportFailure()
-      })
+      if (this.#activeRateLimit())
+        return this.#schedule()
+      void this.check(false).catch(() => {})
     }, Math.max(0, due - Date.now()))
     this.#timer.unref?.()
   }

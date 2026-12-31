@@ -10,7 +10,7 @@ import { createChildProcessEnvironment } from '../process/childProcessEnvironmen
 const execute = promisify(execFile)
 export interface ServiceSession { userId: string, sessionId: string }
 const unsafeEnvironment = ['NODE_OPTIONS', 'NODE_PATH', 'ELECTRON_RUN_AS_NODE', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'BASH_ENV', 'ENV']
-const displayEnvironment = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'XDG_SESSION_ID', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP', 'KDE_SESSION_VERSION']
+export const linuxSessionEnvironmentNames = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'XDG_SESSION_ID', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP', 'KDE_SESSION_VERSION'] as const
 
 async function run(command: string, args: string[]) {
   return (await execute(command, args, { env: createChildProcessEnvironment({ source: process.env }), timeout: 15_000, maxBuffer: 1024 * 1024, windowsHide: true })).stdout.trim()
@@ -67,7 +67,7 @@ export class SessionServiceRegistration {
       const state = await run('/usr/bin/systemctl', ['--user', 'show', unit, '--property=ActiveState', '--value'])
       if (state === 'active' || state === 'activating')
         return
-      const environment = displayEnvironment.flatMap(key => process.env[key] !== undefined ? [`--setenv=${key}=${process.env[key]}`] : [])
+      const environment = linuxSessionEnvironmentNames.flatMap(key => process.env[key] !== undefined ? [`--setenv=${key}=${process.env[key]}`] : [])
       await run('/usr/bin/systemd-run', ['--user', '--collect', `--unit=${unit}`, '--property=Type=exec', '--property=PartOf=graphical-session.target', '--property=After=graphical-session.target', '--property=Restart=on-failure', '--property=RestartSec=2s', '--property=StartLimitBurst=3', '--property=StartLimitIntervalSec=60s', '--property=KillMode=mixed', '--property=TimeoutStopSec=30s', `--property=UnsetEnvironment=${unsafeEnvironment.join(' ')}`, ...environment, '--', this.#launcher, '--launch-service', this.#configPath])
       return
     }
@@ -116,7 +116,7 @@ function quoteWindows(value: string) {
   return `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`
 }
 export function windowsServiceTask(userId: string, executable: string, config: string): string {
-  return `<?xml version="1.0" encoding="UTF-16"?><Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Principals><Principal id="User"><UserId>${xml(userId)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings><Actions Context="User"><Exec><Command>${xml(executable)}</Command><Arguments>--launch-service ${xml(quoteWindows(config))}</Arguments></Exec></Actions></Task>`
+  return `<?xml version="1.0" encoding="UTF-16"?><Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Principals><Principal id="User"><UserId>${xml(userId)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings><Actions Context="User"><Exec><Command>${xml(executable)}</Command><Arguments>--launch-service ${xml(quoteWindows(config))}</Arguments></Exec></Actions></Task>`
 }
 export function macosServiceAgent(label: string, executable: string, config: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${xml(label)}</string><key>ProgramArguments</key><array><string>${xml(executable)}</string><string>--launch-service</string><string>${xml(config)}</string></array><key>LimitLoadToSessionType</key><string>Aqua</string><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>5</integer><key>ExitTimeOut</key><integer>30</integer></dict></plist>`

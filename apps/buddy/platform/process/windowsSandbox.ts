@@ -44,14 +44,16 @@ async function componentVersion(executable: string): Promise<number | undefined>
   catch { return undefined }
 }
 
-async function compatible(executable: string, status: z.infer<typeof statusSchema>): Promise<boolean> {
+async function compatible(executable: string, status: z.infer<typeof statusSchema>, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted()
   if (!status.healthy)
     return false
   const [bundledVersion, installedVersion] = await Promise.all([executable, status.path].map(componentVersion))
   return bundledVersion !== undefined && bundledVersion === installedVersion
 }
 
-async function verifyService(executable: string): Promise<boolean> {
+async function verifyService(executable: string, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted()
   try {
     await execute(executable, ['health'], { env: createWindowsHostEnvironment(executable, process.env), windowsHide: true, timeout: 15_000, maxBuffer: 16 * 1024 })
     return true
@@ -71,30 +73,35 @@ async function verifyService(executable: string): Promise<boolean> {
   }
 }
 
-export async function checkWindowsSandbox(executable: string | undefined): Promise<SandboxEnvironmentStatus> {
-  if (!executable || !isWindows(currentTarget.platform))
+export async function checkWindowsSandbox(executable: string | undefined, signal?: AbortSignal): Promise<SandboxEnvironmentStatus> {
+  if (!executable || !isWindows(currentTarget.platform) || signal?.aborted)
     return 'unavailable'
   try {
     const status = await inspect(executable)
     if (!status.installed)
       return 'needs_setup'
-    if (!await compatible(executable, status))
+    if (!await compatible(executable, status, signal))
       return 'needs_repair'
-    if (!await verifyService(status.path))
+    if (!await verifyService(status.path, signal))
       return 'needs_repair'
-    return await probeWindowsSandbox(status.path, await resolveWindowsPowerShell()) ? 'available' : 'incompatible'
+    signal?.throwIfAborted()
+    const available = await probeWindowsSandbox(status.path, await resolveWindowsPowerShell(), signal)
+    signal?.throwIfAborted()
+    return available ? 'available' : 'incompatible'
   }
   catch { return 'unavailable' }
 }
 
-export async function resolveWindowsSandbox(executable: string | undefined): Promise<string> {
+export async function resolveWindowsSandbox(executable: string | undefined, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
   if (!executable)
     throw new ShellSandboxError('SANDBOX_UNAVAILABLE')
   const status = await inspect(executable)
-  if (!status.installed || !await compatible(executable, status))
+  if (!status.installed || !await compatible(executable, status, signal))
     throw new ShellSandboxError('SANDBOX_UNAVAILABLE')
-  if (!await verifyService(status.path))
+  if (!await verifyService(status.path, signal))
     throw new ShellSandboxError('SANDBOX_UNAVAILABLE')
+  signal?.throwIfAborted()
   return status.path
 }
 

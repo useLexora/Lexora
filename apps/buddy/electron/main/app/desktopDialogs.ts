@@ -1,6 +1,7 @@
 import type { BrowserWindow, MessageBoxOptions } from 'electron'
 import type { LexoraConfig } from '../../shared/desktopApi'
 import type { LexoraConfigStore } from '../config/LexoraConfigStore'
+import type { DesktopSandboxLifecycle, SandboxExitBlocker } from '../sandbox/DesktopSandboxLifecycle'
 import type { RecoveryAction } from './desktopRecoveryPage'
 import type { RecoveryActionResult } from './DesktopRecoveryWindow'
 import type { DesktopEnvironment, DesktopQuitHost, DesktopQuitOptions } from './typing'
@@ -107,26 +108,49 @@ export async function showDesktopStartupFailure(error: unknown, language: Lexora
   }
 }
 
-export async function confirmDesktopQuit(host: DesktopQuitHost, options: DesktopQuitOptions): Promise<boolean> {
-  if (options.reason === 'installation' && await host.isBusy?.()) {
-    const language = host.getLanguage()
-    const window = host.getWindow()
-    if (window && !window.isVisible())
-      window.show()
-    const prompt: MessageBoxOptions = {
-      type: 'warning',
-      message: translateDesktopNative(language, 'closeForInstallation'),
-      detail: translateDesktopNative(language, 'closeForInstallationBody'),
-      buttons: [translateDesktopNative(language, 'cancel'), translateDesktopNative(language, 'closeAndContinue')],
-      cancelId: 0,
-      defaultId: 0,
-      noLink: true,
-    }
-    const result = await (window ? dialog.showMessageBox(window, prompt) : dialog.showMessageBox(prompt))
-    if (result.response !== 1)
-      return false
+function showQuitPrompt(host: DesktopQuitHost, prompt: MessageBoxOptions) {
+  const window = host.getWindow()
+  if (window && !window.isVisible())
+    window.show()
+  return window ? dialog.showMessageBox(window, prompt) : dialog.showMessageBox(prompt)
+}
+
+export async function showRestartFailure(host: DesktopQuitHost): Promise<void> {
+  await showQuitPrompt(host, { type: 'warning', message: translateDesktopNative(host.getLanguage(), 'restartFailed') })
+}
+
+export async function showSandboxExitBlocked(host: DesktopQuitHost, reason: SandboxExitBlocker): Promise<void> {
+  await showQuitPrompt(host, {
+    type: 'warning',
+    message: translateDesktopNative(host.getLanguage(), reason === 'maintenance' ? 'sandboxMaintenanceInProgress' : 'sandboxCleanupInProgress'),
+  })
+}
+
+async function confirmInterruptTasks(host: DesktopQuitHost, restart: boolean) {
+  const language = host.getLanguage()
+  const result = await showQuitPrompt(host, {
+    type: 'warning',
+    message: translateDesktopNative(language, restart ? 'restartWithTasks' : 'closeForInstallation'),
+    detail: translateDesktopNative(language, restart ? 'restartWithTasksBody' : 'closeForInstallationBody'),
+    buttons: [translateDesktopNative(language, 'cancel'), translateDesktopNative(language, restart ? 'restart' : 'closeAndContinue')],
+    cancelId: 0,
+    defaultId: 0,
+    noLink: true,
+  })
+  return result.response === 1
+}
+
+export async function confirmDesktopQuit(host: DesktopQuitHost, options: DesktopQuitOptions, windowsSandbox?: Pick<DesktopSandboxLifecycle, 'maintaining' | 'active'>): Promise<boolean> {
+  const restart = !!windowsSandbox && !!options.restart
+  const interrupting = options.reason === 'installation' || restart
+  if (interrupting && windowsSandbox?.maintaining) {
+    await showSandboxExitBlocked(host, 'maintenance')
+    return false
   }
-  return confirmDraftFlushBeforeQuit(
+  const busy = interrupting && (await host.isBusy?.() || windowsSandbox?.active)
+  if (busy && !await confirmInterruptTasks(host, restart))
+    return false
+  const saved = await confirmDraftFlushBeforeQuit(
     () => requestRendererDraftFlush(host.getWindow(), ipcMain),
     options.discardDraftsOnFailure
       ? async () => 'discard'
@@ -150,6 +174,9 @@ export async function confirmDesktopQuit(host: DesktopQuitHost, options: Desktop
         return result.response === 0 ? 'retry' : result.response === 1 ? 'cancel' : 'discard'
       },
   )
+  if (saved && interrupting && !busy && windowsSandbox?.active)
+    return confirmInterruptTasks(host, restart)
+  return saved
 }
 
 export async function showBackgroundCloseNotice(configStore: LexoraConfigStore): Promise<void> {

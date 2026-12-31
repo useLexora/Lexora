@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DesktopUpdateChannel, DesktopUpdateCheckResult, DesktopUpdateDeliveryState } from '@buddy-electron/shared/desktopUpdates'
+import type { DesktopUpdateChannel, DesktopUpdateCheckFailure, DesktopUpdateCheckResult, DesktopUpdateDeliveryState, DesktopUpdateInstallation } from '@buddy-electron/shared/desktopUpdates'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { compareDesktopVersions } from '@buddy-electron/shared/desktopUpdates'
 import { ArrowDownload20Regular, ArrowUpRight20Regular, CheckmarkCircle20Regular, ChevronDown16Regular, History20Regular, MoreHorizontal20Regular } from '@vicons/fluent'
@@ -8,6 +8,7 @@ import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopMarkdownContent from '@/shared/ui/markdown/DesktopMarkdownContent.vue'
+import { describeUpdateCheckFailure } from '../model/updateFeedback'
 import DesktopUpdateDeliveryActions from './DesktopUpdateDeliveryActions.vue'
 import DesktopUpdateDeliveryStatus from './DesktopUpdateDeliveryStatus.vue'
 
@@ -20,7 +21,9 @@ const props = defineProps<{
   pending: boolean
   manualInstallation?: boolean
   ignored?: boolean
-  checkFailed?: boolean
+  checking: boolean
+  checkFailure: DesktopUpdateCheckFailure | null
+  installationFailure?: DesktopUpdateInstallation
   reminderDeferredUntil?: number | null
   latestVersion?: string
   writeClipboardText: (text: string) => Promise<void>
@@ -42,11 +45,11 @@ const emit = defineEmits<{
   'update:show': [show: boolean]
 }>()
 const { t } = useBuddyI18n(() => props.language)
-const installing = computed(() => props.delivery?.status === 'installing')
+const installing = computed(() => props.delivery?.status === 'installing' && props.delivery.version === props.result?.latestVersion)
 const availableBeta = computed(() => /-beta\.\d+$/.test(props.result?.latestVersion ?? ''))
 const installedBeta = computed(() => /-beta\.\d+$/.test(props.result?.currentVersion ?? ''))
 const channelName = computed(() => t(props.channel === 'beta' ? 'desktop.update.channelBeta' : 'desktop.update.channelStableName'))
-const installationFailed = computed(() => props.delivery?.reason === 'installer-unavailable' && props.delivery.version === props.result?.latestVersion)
+const installationFailed = computed(() => !!props.installationFailure || (props.delivery?.reason === 'installer-unavailable' && props.delivery.version === props.result?.latestVersion))
 const updateAvailable = computed(() => props.result?.status === 'update_available' || installationFailed.value)
 const outdated = computed(() => !installing.value && !!props.result && !!props.latestVersion && props.latestVersion !== props.result.latestVersion)
 const newer = computed(() => !!props.result && !!props.latestVersion && compareDesktopVersions(props.latestVersion, props.result.latestVersion) > 0)
@@ -118,12 +121,23 @@ function updateVersionReminder() {
           </div>
         </header>
 
+        <p v-if="checkFailure && !checking && !outdated" class="mt-0 mb-[12px] text-warning text-[13px] leading-[1.5]" data-testid="update-check-failure" role="status">
+          {{ describeUpdateCheckFailure(checkFailure, language, true) }}
+        </p>
         <section class="rounded-[8px] border border-solid border-border bg-raised py-[12px] px-[14px] min-h-0 flex flex-col">
           <div class="flex items-center justify-between gap-[12px] mb-[8px] flex-none">
             <h3 class="desktop-update-dialog__card-title m-0 text-strong text-[12px] font-600">
               {{ t('desktop.update.releaseNotes') }}
             </h3>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center justify-end gap-3">
+              <NButton
+                v-if="!outdated && delivery?.reason !== 'metadata-required'"
+                data-testid="update-recheck" text type="primary" size="tiny"
+                :disabled="pending || checking || installing"
+                @click="emit('check')"
+              >
+                {{ t(checking ? 'desktop.update.checking' : 'desktop.update.checkAgain') }}
+              </NButton>
               <NButton
                 text
                 type="primary"
@@ -181,14 +195,14 @@ function updateVersionReminder() {
       <!-- 已是最新版本视图 -->
       <template v-else>
         <div class="flex flex-col items-center justify-center text-center pt-[16px] pr-0 pb-[12px] pl-0">
-          <div class="desktop-update-dialog__icon-wrap flex items-center justify-center flex-none w-[44px] h-[44px] rounded-[12px]" :class="checkFailed ? 'bg-subtle text-muted' : 'is-latest'">
-            <DesktopIcon :component="checkFailed ? History20Regular : CheckmarkCircle20Regular" :size="24" aria-hidden="true" />
+          <div class="desktop-update-dialog__icon-wrap flex items-center justify-center flex-none w-[44px] h-[44px] rounded-[12px]" :class="checkFailure || outdated ? 'bg-subtle text-muted' : 'is-latest'">
+            <DesktopIcon :component="checkFailure || outdated ? History20Regular : CheckmarkCircle20Regular" :size="24" aria-hidden="true" />
           </div>
           <h2 class="mt-[12px] mr-0 mb-[4px] ml-0 text-strong text-[16px] font-600 leading-[1.35]">
-            {{ t(checkFailed ? 'desktop.update.cachedResult' : 'desktop.update.latest') }}
+            {{ t(outdated ? 'desktop.update.cachedResult' : checkFailure ? 'desktop.update.checkIncomplete' : 'desktop.update.latest') }}
           </h2>
-          <p class="m-0 text-muted text-[13px] leading-[1.5]">
-            {{ t(checkFailed ? 'desktop.update.cachedResultDescription' : 'desktop.update.latestDescription', { channel: channelName }) }}
+          <p v-if="!outdated" class="m-0 text-muted text-[13px] leading-[1.5]" role="status">
+            {{ checkFailure ? describeUpdateCheckFailure(checkFailure, language) : t('desktop.update.latestDescription', { channel: channelName }) }}
           </p>
           <p class="mt-2 mb-0 flex flex-wrap items-center justify-center gap-2 text-muted text-[13px] leading-[1.5]">
             <span>{{ t('desktop.update.currentVersion') }} v{{ result.currentVersion }}</span>
@@ -205,12 +219,19 @@ function updateVersionReminder() {
         <p v-if="outdated" class="m-0 text-muted text-[12px] leading-[1.5]" role="status">
           {{ t(newer ? 'desktop.update.newerVersion' : 'desktop.update.changedResult', { version: latestVersion ?? '' }) }}
         </p>
-        <DesktopUpdateDeliveryStatus v-else-if="updateAvailable && result" :delivery="delivery" :version="result.latestVersion" :language="language" :pending="pending" />
+        <DesktopUpdateDeliveryStatus
+          v-else-if="updateAvailable && result"
+          :delivery="delivery"
+          :version="result.latestVersion"
+          :language="language"
+          :checking="checking"
+          :installation-failure="installationFailure"
+        />
         <p v-if="reminderDescription" class="m-0 text-muted text-[12px] leading-[1.5]" role="status">
           {{ reminderDescription }}
         </p>
         <div class="flex flex-wrap items-center justify-between gap-[12px] w-full">
-          <div v-if="updateAvailable" class="desktop-update-dialog__secondary-actions flex flex-wrap items-center gap-[8px]">
+          <div v-if="result?.status === 'update_available'" class="desktop-update-dialog__secondary-actions flex flex-wrap items-center gap-[8px]">
             <NDropdown v-if="!ignored && !outdated" :menu-props="() => ({ role: 'menu' })" :node-props="option => ({ 'role': 'menuitem', 'aria-disabled': option.disabled ? 'true' : 'false' })" trigger="click" :options="laterOptions" @select="selectLater">
               <NButton :disabled="pending || installing">
                 {{ t('desktop.update.later') }}
@@ -236,15 +257,21 @@ function updateVersionReminder() {
             <NButton v-if="outdated" type="primary" :disabled="pending" @click="emit('showLatest')">
               {{ t(newer ? 'desktop.update.viewLatest' : 'desktop.update.viewResult') }}
             </NButton>
-            <NButton v-else-if="!updateAvailable" @click="emit('update:show', false)">
-              {{ t('common.close') }}
-            </NButton>
+            <template v-else-if="!updateAvailable">
+              <NButton @click="emit('update:show', false)">
+                {{ t('common.close') }}
+              </NButton>
+              <NButton v-if="checkFailure" data-testid="update-recheck" type="primary" :disabled="pending || checking" @click="emit('check')">
+                {{ t(checking ? 'desktop.update.checking' : 'desktop.update.retryCheck') }}
+              </NButton>
+            </template>
             <DesktopUpdateDeliveryActions
               v-else-if="updateAvailable && result"
               :delivery="delivery"
               :version="result.latestVersion"
               :language="language"
               :pending="pending"
+              :checking="checking"
               :manual-installation="manualInstallation"
               @check="emit('check')"
               @download="emit('download')"

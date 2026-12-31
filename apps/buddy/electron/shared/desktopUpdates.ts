@@ -63,7 +63,23 @@ export interface DesktopUpdateCapabilities {
   readonly install: boolean
 }
 
+export interface DesktopUpdateCheckFailure {
+  readonly kind: 'rate-limit' | 'network' | 'timeout' | 'service' | 'invalid-response' | 'unknown'
+  readonly retryAt?: number
+}
+
+export const desktopUpdateInstallationSchema = z.object({
+  version: desktopVersionSchema,
+  outcome: z.enum(['installed', 'failed']),
+  reason: z.enum(['application-running', 'sandbox-busy', 'exit-timeout', 'exit-failed', 'package-manager', 'preparation', 'version-mismatch', 'unknown']).optional(),
+  reopenFailed: z.boolean().optional(),
+  unread: z.boolean().default(true),
+}).strict()
+
+export type DesktopUpdateInstallation = Readonly<z.infer<typeof desktopUpdateInstallationSchema>>
+
 export interface DesktopUpdateState {
+  readonly installation?: DesktopUpdateInstallation | null
   readonly manualInstallation?: DesktopUpdateManualInstallation
   readonly delivery?: DesktopUpdateDeliveryState
   readonly downloadDirectory?: string | null
@@ -74,6 +90,7 @@ export interface DesktopUpdateState {
   readonly lastCheckedAt: number | null
   readonly lastSuccessfulCheckAt: number | null
   readonly checkFailed: boolean
+  readonly checkFailure?: DesktopUpdateCheckFailure | null
   readonly ignoredVersion: string | null
   readonly result: DesktopUpdateCheckResult | null
   readonly notification: DesktopUpdateNotification | null
@@ -90,7 +107,7 @@ export interface DesktopUpdateManualInstallation {
 }
 
 export const desktopUpdateActionSchema = z.discriminatedUnion('action', [
-  z.object({ version: desktopVersionSchema, action: z.enum(['seen', 'ignore', 'reminded', 'unignore', 'cancel-snooze']) }).strict(),
+  z.object({ version: desktopVersionSchema, action: z.enum(['seen', 'ignore', 'reminded', 'unignore', 'cancel-snooze', 'installation-seen']) }).strict(),
   z.object({ version: desktopVersionSchema, action: z.literal('snooze'), delay: z.enum(['30-minutes', 'tomorrow']) }).strict(),
 ])
 

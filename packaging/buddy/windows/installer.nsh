@@ -5,6 +5,25 @@ Var /GLOBAL BuddyInstallMutex
 !include "FileFunc.nsh"
 !include "WordFunc.nsh"
 
+!macro BuddyProbe Component RelativePath
+  StrCpy $5 "${Component}"
+  nsExec::ExecToStack /TIMEOUT=30000 '"$PLUGINSDIR\buddy-process-control.exe" --check-running "$INSTDIR\${RelativePath}"'
+  Pop $0
+  Pop $1
+  DetailPrint "$5 check: $0 $1"
+  ClearErrors
+  FileOpen $2 "$TEMP\Lexora-Buddy-installer.log" a
+  ${IfNot} ${Errors}
+    FileSeek $2 0 END
+    FileWrite $2 "$5: $0 $1$\r$\n"
+    FileClose $2
+  ${EndIf}
+  StrCmp $0 "32" buddy_running
+  StrCmp $0 "timeout" buddy_probe_timeout
+  StrCmp $0 "0" +2
+    Goto buddy_probe_failed
+!macroend
+
 !macro customHeader
   !ifdef BUILD_UNINSTALLER
     Function un.BuddyCheckAppRunning
@@ -16,6 +35,7 @@ Var /GLOBAL BuddyInstallMutex
     Push $2
     Push $3
     Push $4
+    Push $5
     InitPluginsDir
     ClearErrors
     File /oname=$PLUGINSDIR\buddy-process-control.exe "$%LEXORA_INSTALLER_PROCESS_HELPER%"
@@ -26,31 +46,12 @@ Var /GLOBAL BuddyInstallMutex
 
     buddy_retry:
       DetailPrint "正在检查应用状态 / Checking application state..."
-      nsExec::ExecToStack /TIMEOUT=30000 '"$PLUGINSDIR\buddy-process-control.exe" --check-running "$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
-      Pop $0
-      Pop $1
-      DetailPrint "Process check: $0 $1"
-      ClearErrors
-      FileOpen $2 "$TEMP\Lexora-Buddy-installer.log" a
-      IfErrors buddy_probe_logged
-      FileWrite $2 "$INSTDIR\${APP_EXECUTABLE_FILENAME}: $0 $1$\r$\n"
-      FileClose $2
-    buddy_probe_logged:
-      StrCmp $0 "0" buddy_check_core
-      StrCmp $0 "32" buddy_running
-      StrCmp $0 "timeout" buddy_probe_timeout
-
-      Goto buddy_probe_failed
-
-    buddy_check_core:
-      IfFileExists "$INSTDIR\resources\lexora-runtime\node.exe" 0 buddy_ready
-      nsExec::ExecToStack /TIMEOUT=30000 '"$PLUGINSDIR\buddy-process-control.exe" --check-running "$INSTDIR\resources\lexora-runtime\node.exe"'
-      Pop $0
-      Pop $1
-      DetailPrint "Core process check: $0 $1"
-      StrCmp $0 "0" buddy_ready
-      StrCmp $0 "32" buddy_running
-      StrCmp $0 "timeout" buddy_probe_timeout
+      !insertmacro BuddyProbe "Desktop" "${APP_EXECUTABLE_FILENAME}"
+      !insertmacro BuddyProbe "Core" "resources\lexora-runtime\node.exe"
+      !insertmacro BuddyProbe "Sandbox" "resources\lexora-service\resources\native-host\lexora-buddy-sandbox.exe"
+      !insertmacro BuddyProbe "Runtime guard" "resources\lexora-service\resources\native-host\lexora-buddy-runtime-guard.exe"
+      !insertmacro BuddyProbe "Core launcher" "resources\lexora-service\resources\native-host\lexora-buddy-process-control.exe"
+      Goto buddy_ready
 
     buddy_probe_failed:
       SetErrorLevel 1603
@@ -69,6 +70,17 @@ Var /GLOBAL BuddyInstallMutex
         Goto buddy_retry
       ${EndIf}
       SetErrorLevel 32
+      ${If} $5 == "Sandbox"
+        ${If} ${isUpdated}
+        ${AndIf} $4 == 0
+          StrCpy $4 1
+          StrCpy $3 30
+          Goto buddy_wait_updated
+        ${EndIf}
+        SetErrorLevel 33
+        StrCpy $1 "Windows 沙盒仍在使用中。请等命令、安装或修复结束后再重试。$\r$\n$\r$\nThe sandbox helper is in use. Wait for sandbox commands, setup or repair to finish, then retry."
+        Goto buddy_blocked
+      ${EndIf}
       StrCmp $4 "1" buddy_manual_exit
       ClearErrors
       ${GetFileVersion} "$INSTDIR\${APP_EXECUTABLE_FILENAME}" $0
@@ -98,7 +110,7 @@ Var /GLOBAL BuddyInstallMutex
 
     buddy_manual_exit:
       StrCpy $4 0
-      StrCpy $1 "Lexora 仍在运行。请从系统托盘选择退出，等待退出完成后重试。$\r$\n$\r$\nLexora is still running. Quit from the system tray, then retry after it exits."
+      StrCpy $1 "Lexora 组件仍在使用中（$5）。请从系统托盘选择退出，等待退出完成后重试。$\r$\n$\r$\nLexora is still in use ($5). Quit from the system tray, then retry after it exits."
 
     buddy_blocked:
       IfSilent 0 +2
@@ -109,6 +121,7 @@ Var /GLOBAL BuddyInstallMutex
 
     buddy_ready:
       SetErrorLevel 0
+      Pop $5
       Pop $4
       Pop $3
       Pop $2
@@ -224,7 +237,18 @@ Var /GLOBAL BuddyInstallMutex
   ${If} $0 == "verified"
   ${AndIf} ${Silent}
   ${AndIf} ${isUpdated}
-    Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --updated'
+    ; A supervised update must let its caller record the result before reopening.
+    ; Older clients still rely on the installer to launch the application.
+    ReadEnvStr $0 LEXORA_BUDDY_SUPERVISED_UPDATE
+    ${If} $0 == ""
+      Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --updated'
+    ${Else}
+      System::Call 'kernel32::OpenEventW(i 0x0002, i 0, w r0) p.r0'
+      ${If} $0 != 0
+        System::Call 'kernel32::SetEvent(p r0)'
+        System::Call 'kernel32::CloseHandle(p r0)'
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
   Pop $0
 !macroend

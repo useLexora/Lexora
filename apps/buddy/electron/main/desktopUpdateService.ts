@@ -1,6 +1,7 @@
 import type { DesktopUpdateCheckResult } from '../shared/desktopApi'
-import type { DesktopUpdateChannel } from '../shared/desktopUpdates'
+import type { DesktopUpdateChannel, DesktopUpdateCheckFailure } from '../shared/desktopUpdates'
 import { readResponseBytes } from '../../platform/network/publicWebTransport'
+import { WebError } from '../../shared/network/webProtocol'
 import { compareDesktopVersions, desktopUpdateResultSchema, desktopVersionSchema, isDesktopBetaVersion, isDesktopVersionAllowed } from '../shared/desktopUpdates'
 import { isLexoraReleaseUrl, RELEASES_API_URL, REPOSITORY_URL } from '../shared/productLinks'
 
@@ -22,38 +23,74 @@ export interface GithubRelease {
 }
 
 const RELEASE_TAG_PREFIX = 'v'
+const MAX_RETRY_DELAY = 24 * 60 * 60 * 1000
 
 export class DesktopUpdateCheckError extends Error {
   readonly code = 'UPDATE_CHECK_FAILED'
+  readonly failure: DesktopUpdateCheckFailure
 
-  constructor(options?: ErrorOptions) {
-    super('Lexora Buddy update check failed', options)
+  constructor(failure: DesktopUpdateCheckFailure = { kind: 'unknown' }) {
+    super('Lexora Buddy update check failed')
     this.name = 'DesktopUpdateCheckError'
+    this.failure = failure
   }
+}
+
+function httpDate(value: string | null): number | undefined {
+  if (!value)
+    return
+  const timestamp = Date.parse(value)
+  return Number.isFinite(timestamp) && new Date(timestamp).toUTCString() === value ? timestamp : undefined
+}
+
+function httpFailure({ headers, status }: Response): DesktopUpdateCheckFailure {
+  if (status !== 429 && status !== 403)
+    return { kind: 'service' }
+
+  const now = Date.now()
+  const serverNow = httpDate(headers.get('date')) ?? now
+  const retryTime = (delay: number) => delay > 0 && delay <= MAX_RETRY_DELAY ? now + delay : undefined
+  const after = headers.get('retry-after') ?? ''
+  const retryAfter = retryTime(/^\d+$/.test(after) ? Number(after) * 1000 : (httpDate(after) ?? Number.NaN) - serverNow)
+  if (status === 403 && headers.get('x-ratelimit-remaining') !== '0' && retryAfter === undefined)
+    return { kind: 'service' }
+
+  const reset = headers.get('x-ratelimit-reset') ?? ''
+  const retryAt = retryAfter ?? (/^\d+$/.test(reset) ? retryTime(Number(reset) * 1000 - serverNow) : undefined)
+  return retryAt === undefined ? { kind: 'rate-limit' } : { kind: 'rate-limit', retryAt }
+}
+
+function transportError(error: unknown): DesktopUpdateCheckError {
+  if (error instanceof WebError && error.code === 'WEB_RESPONSE_TOO_LARGE')
+    return new DesktopUpdateCheckError({ kind: 'invalid-response' })
+  if (error instanceof Error) {
+    const code = 'code' in error ? error.code : undefined
+    if (error.name === 'TimeoutError' || code === 'ETIMEDOUT' || code === 'WEB_TIMEOUT'
+      || error.message === 'net::ERR_TIMED_OUT' || error.message === 'net::ERR_CONNECTION_TIMED_OUT') {
+      return new DesktopUpdateCheckError({ kind: 'timeout' })
+    }
+  }
+  return new DesktopUpdateCheckError({ kind: 'network' })
 }
 
 export async function checkForDesktopUpdate(
   options: CheckForDesktopUpdateOptions,
 ): Promise<DesktopUpdateCheckResult> {
+  const timeout = AbortSignal.timeout(15_000)
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
   try {
-    const timeout = AbortSignal.timeout(15_000)
-    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
     const releases: unknown[] = []
     let remainingBytes = 4 * 1024 * 1024
     for (let page = 1; ; page++) {
       signal.throwIfAborted()
       const url = page === 1 ? RELEASES_API_URL : `${RELEASES_API_URL}&page=${page}`
-      const response = await fetchReleasePage(options.fetchRelease ?? fetch, url, signal)
-      if (!response.ok)
-        throw new Error(`GitHub release request failed with ${response.status}`)
-      const body = await readResponseBytes(response, remainingBytes)
+      const { body, hasNext } = await fetchReleasePage(options.fetchRelease ?? fetch, url, signal, remainingBytes)
       remainingBytes -= body.byteLength
       const batch: unknown = JSON.parse(new TextDecoder().decode(body))
       if (!Array.isArray(batch))
         throw new Error('GitHub release response is invalid')
       releases.push(...batch)
-      const next = response.headers.get('link')?.match(/<([^>]+)>;\s*rel="next"/)?.[1]
-      if (!next)
+      if (!hasNext)
         break
       if (page >= 10)
         throw new Error('GitHub release listing is incomplete')
@@ -61,8 +98,7 @@ export async function checkForDesktopUpdate(
     signal.throwIfAborted()
     const release = parseLatestBuddyRelease(releases, options.channel ?? 'stable')
     const current = desktopVersionSchema.parse(options.currentVersion)
-    options.onRelease?.(release.metadata, release.version, release.previous?.version === current ? release.previous.metadata : undefined)
-    return desktopUpdateResultSchema.parse({
+    const result = desktopUpdateResultSchema.parse({
       currentVersion: current,
       latestVersion: release.version,
       releaseUrl: release.metadata.html_url,
@@ -71,9 +107,20 @@ export async function checkForDesktopUpdate(
         ? 'update_available'
         : 'up_to_date',
     })
+    try {
+      options.onRelease?.(release.metadata, release.version, release.previous?.version === current ? release.previous.metadata : undefined)
+    }
+    catch {
+      throw new DesktopUpdateCheckError()
+    }
+    return result
   }
   catch (error) {
-    throw new DesktopUpdateCheckError({ cause: error })
+    if (signal.aborted)
+      throw new DesktopUpdateCheckError({ kind: signal.reason?.name === 'TimeoutError' ? 'timeout' : 'unknown' })
+    if (error instanceof DesktopUpdateCheckError)
+      throw error
+    throw new DesktopUpdateCheckError({ kind: 'invalid-response' })
   }
 }
 
@@ -81,24 +128,37 @@ const MAX_RELEASE_REDIRECTS = 2
 
 // Chromium keeps a 301 without an expiry in its disk cache forever, and the host request layer does not follow
 // redirects, so one stale 301 would fail every later check. Always revalidate and follow permanent redirects on the API origin.
-async function fetchReleasePage(fetchRelease: NonNullable<CheckForDesktopUpdateOptions['fetchRelease']>, pageUrl: string, signal: AbortSignal): Promise<Response> {
+async function fetchReleasePage(fetchRelease: NonNullable<CheckForDesktopUpdateOptions['fetchRelease']>, pageUrl: string, signal: AbortSignal, remainingBytes: number) {
   const origin = new URL(RELEASES_API_URL).origin
   let url = pageUrl
   for (let redirects = 0; redirects <= MAX_RELEASE_REDIRECTS; redirects++) {
-    const response = await fetchRelease(url, {
-      signal,
-      headers: {
-        'accept': 'application/vnd.github+json',
-        'cache-control': 'no-cache',
-        'user-agent': 'Lexora-Buddy',
-      },
-    })
+    let response: Response
+    try {
+      response = await fetchRelease(url, {
+        signal,
+        redirect: 'manual',
+        headers: {
+          'accept': 'application/vnd.github+json',
+          'cache-control': 'no-cache',
+          'user-agent': 'Lexora-Buddy',
+        },
+      })
+      if (response.ok) {
+        const body = await readResponseBytes(response, remainingBytes, signal)
+        return { body, hasNext: /<[^>]+>;\s*rel="next"/.test(response.headers.get('link') ?? '') }
+      }
+    }
+    catch (error) {
+      throw transportError(error)
+    }
+    void response.body?.cancel().catch(() => {})
     const location = response.headers.get('location')
     if (!location || (response.status !== 301 && response.status !== 308))
-      return response
-    url = new URL(location, url).href
-    if (new URL(url).origin !== origin)
+      throw new DesktopUpdateCheckError(httpFailure(response))
+    const target = new URL(location, url)
+    if (target.origin !== origin || target.username || target.password)
       throw new Error('GitHub release request was redirected off the API origin')
+    url = target.href
   }
   throw new Error('GitHub release request was redirected too many times')
 }

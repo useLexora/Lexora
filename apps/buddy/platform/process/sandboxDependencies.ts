@@ -29,9 +29,9 @@ export async function resolveSandboxDependencies(options: { backend: SrtBackend,
 
 export type SrtSandboxDependencies = Awaited<ReturnType<typeof resolveSandboxDependencies>>
 
-export async function checkSandboxEnvironment(options: { sandboxDirectory?: string, searchDirectory: string, windowsSandbox?: string, processControl?: string }): Promise<SandboxEnvironmentStatus> {
+export async function checkSandboxEnvironment(options: { sandboxDirectory?: string, searchDirectory: string, windowsSandbox?: string, processControl?: string }, signal?: AbortSignal): Promise<SandboxEnvironmentStatus> {
   if (isWindows(currentTarget.platform))
-    return checkWindowsSandbox(options.windowsSandbox)
+    return checkWindowsSandbox(options.windowsSandbox, signal)
   try {
     if (isLinux(currentTarget.platform) && !options.sandboxDirectory)
       return 'unavailable'

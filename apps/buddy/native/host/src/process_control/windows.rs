@@ -137,9 +137,22 @@ pub fn wait_for_service_exit(input: impl std::io::Read) -> Result<bool, ProcessE
 }
 
 pub(super) fn executable_running(executable: &str) -> Result<bool, ProcessError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::{
+        Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_WRITE},
+        Storage::FileSystem::DELETE,
+    };
+
+    let busy = |error: &std::io::Error| {
+        matches!(
+            error.raw_os_error().map(|code| code as u32),
+            Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        )
+    };
     let expected = match std::fs::canonicalize(executable) {
         Ok(path) => path,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if busy(&error) => return Ok(true),
         Err(_) => return Err(ProcessError::Failed),
     };
     let name = expected
@@ -173,7 +186,16 @@ pub(super) fn executable_running(executable: &str) -> Result<bool, ProcessError>
             return Ok(true);
         }
     }
-    Ok(false)
+    // A setup helper under UAC may not expose its process identity. Test only
+    // this installation's image for conflicting handles, without modifying it.
+    match std::fs::OpenOptions::new()
+        .access_mode(GENERIC_WRITE | DELETE)
+        .open(expected)
+    {
+        Ok(_) => Ok(false),
+        Err(error) if busy(&error) => Ok(true),
+        Err(_) => Err(ProcessError::Failed),
+    }
 }
 
 fn inspect(

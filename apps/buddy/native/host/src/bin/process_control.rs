@@ -50,11 +50,17 @@ fn main() -> ExitCode {
         #[cfg(target_os = "linux")]
         if matches!(
             command.to_str(),
-            Some("--supervise-linux-update" | "--install-linux-update" | "--check-linux-update")
+            Some(
+                "--launch-linux-update"
+                    | "--supervise-linux-update"
+                    | "--install-linux-update"
+                    | "--check-linux-update"
+            )
         ) && arguments.next().is_none()
         {
             use lexora_buddy_host::linux_update;
             let result = match command.to_str() {
+                Some("--launch-linux-update") => linux_update::launch_supervisor().map(|()| false),
                 Some("--supervise-linux-update") => linux_update::supervise().map(|()| false),
                 Some("--install-linux-update") => linux_update::install().map(|()| false),
                 _ => linux_update::installation_active(),
