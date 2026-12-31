@@ -106,11 +106,15 @@ if (!$opened -and $reopen -and $saved) {
 if (!$opened -or !$saved) {
   $chinese = [Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'zh'
   if ($receipt.outcome -eq 'installed') {
-    $message = if ($chinese) { '更新已安装。请打开 Lexora Buddy，在“设置 → 关于”确认版本。' } else { 'The update was installed. Open Lexora Buddy and check the version in Settings > About.' }
+    $message = if ($chinese) { '更新已安装。如果 Lexora Buddy 没有自动打开，请手动打开，在“设置 → 关于”中确认版本。' } else { 'The update is installed. If Lexora Buddy did not reopen, open it manually. Check the version in Settings > About.' }
   } elseif ($receipt.reason -eq 'sandbox-busy') {
-    $message = if ($chinese) { 'Windows 沙盒仍在使用，更新未安装。请等命令或修复结束后重试。' } else { 'The sandbox helper is busy. Wait for commands or repairs to finish, then retry the update.' }
+    $message = if ($chinese) { 'Windows 沙盒仍被占用，更新未安装。请等沙盒中的命令或沙盒维护操作结束后，在 Lexora Buddy 中重试安装。' } else { 'The Windows sandbox was busy. Wait for sandbox commands, setup or repairs to finish, then retry the update in Lexora Buddy.' }
+  } elseif ($receipt.reason -eq 'application-running') {
+    $message = if ($chinese) { 'Lexora Buddy 尚未完全退出，更新未安装。请从系统托盘退出应用，再打开应用重试安装。' } else { 'Lexora Buddy was still running. Quit the app from the system tray, then reopen it and retry the update.' }
+  } elseif ($receipt.reason -eq 'package-manager') {
+    $message = if ($chinese) { '未能确认更新是否安装成功。请等安装程序退出后，在“设置 → 关于”中核对版本。如果无法打开 Lexora Buddy，请运行安装包修复。' } else { 'Installation could not be confirmed. Once the installer closes, check the version in Settings > About. If Lexora Buddy does not open, run the installer to repair it.' }
   } else {
-    $message = if ($chinese) { '更新未完成。请重新打开 Lexora Buddy 并重试；若无法打开，请运行安装包修复。' } else { 'The update did not finish. Reopen Lexora Buddy and retry. If it cannot open, run the installer to repair it.' }
+    $message = if ($chinese) { '更新未安装。请重新打开 Lexora Buddy，在“设置 → 关于”中重试安装。' } else { 'The update was not installed. Reopen Lexora Buddy and retry the update from Settings > About.' }
   }
   $null = (New-Object -ComObject WScript.Shell).Popup($message, 60, 'Lexora Buddy', 48)
 }

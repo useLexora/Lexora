@@ -8,7 +8,7 @@ import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopMarkdownContent from '@/shared/ui/markdown/DesktopMarkdownContent.vue'
-import { describeUpdateCheckFailure } from '../model/updateFeedback'
+import { describeUpdateCheckFailure, isInstallationUnconfirmed } from '../model/updateFeedback'
 import DesktopUpdateDeliveryActions from './DesktopUpdateDeliveryActions.vue'
 import DesktopUpdateDeliveryStatus from './DesktopUpdateDeliveryStatus.vue'
 
@@ -51,8 +51,16 @@ const installedBeta = computed(() => /-beta\.\d+$/.test(props.result?.currentVer
 const channelName = computed(() => t(props.channel === 'beta' ? 'desktop.update.channelBeta' : 'desktop.update.channelStableName'))
 const installationFailed = computed(() => !!props.installationFailure || (props.delivery?.reason === 'installer-unavailable' && props.delivery.version === props.result?.latestVersion))
 const updateAvailable = computed(() => props.result?.status === 'update_available' || installationFailed.value)
+const versionTag = computed(() => {
+  if (isInstallationUnconfirmed(props.installationFailure))
+    return t('desktop.update.unconfirmedInstall')
+  if (installationFailed.value)
+    return t('desktop.update.installationIncomplete')
+  return t(props.ignored ? 'desktop.update.skippedTag' : 'desktop.update.newTag')
+})
 const outdated = computed(() => !installing.value && !!props.result && !!props.latestVersion && props.latestVersion !== props.result.latestVersion)
 const newer = computed(() => !!props.result && !!props.latestVersion && compareDesktopVersions(props.latestVersion, props.result.latestVersion) > 0)
+const changedResult = computed(() => t(newer.value ? 'desktop.update.newerVersion' : 'desktop.update.changedResult', { version: props.latestVersion ?? '' }))
 const laterOptions = computed(() => [
   { key: 'close', label: t('desktop.update.dismiss') },
   { key: '30-minutes', label: t('desktop.update.remindIn30Minutes') },
@@ -110,7 +118,7 @@ function updateVersionReminder() {
               <NTag v-if="availableBeta" size="small" type="warning" :bordered="false">
                 {{ t('desktop.update.betaTag') }}
               </NTag>
-              <span class="inline-flex items-center py-[2px] px-[7px] rounded-[4px] bg-accent-surface text-accent-text text-[11px] font-600 leading-[1.3]">{{ t(installationFailed ? 'desktop.update.installationIncomplete' : ignored ? 'desktop.update.skippedTag' : 'desktop.update.newTag') }}</span>
+              <span class="inline-flex items-center py-[2px] px-[7px] rounded-[4px] bg-accent-surface text-accent-text text-[11px] font-600 leading-[1.3]">{{ versionTag }}</span>
             </div>
             <p class="mt-[3px] mr-0 mb-0 ml-0 flex flex-wrap items-center gap-2 text-muted text-[12px] leading-[1.5]">
               <span>{{ t('desktop.update.currentVersion') }} v{{ result.currentVersion }}</span>
@@ -199,10 +207,10 @@ function updateVersionReminder() {
             <DesktopIcon :component="checkFailure || outdated ? History20Regular : CheckmarkCircle20Regular" :size="24" aria-hidden="true" />
           </div>
           <h2 class="mt-[12px] mr-0 mb-[4px] ml-0 text-strong text-[16px] font-600 leading-[1.35]">
-            {{ t(outdated ? 'desktop.update.cachedResult' : checkFailure ? 'desktop.update.checkIncomplete' : 'desktop.update.latest') }}
+            {{ outdated ? changedResult : t(checkFailure ? 'desktop.update.checkIncomplete' : 'desktop.update.latest', { channel: channelName }) }}
           </h2>
-          <p v-if="!outdated" class="m-0 text-muted text-[13px] leading-[1.5]" role="status">
-            {{ checkFailure ? describeUpdateCheckFailure(checkFailure, language) : t('desktop.update.latestDescription', { channel: channelName }) }}
+          <p v-if="!outdated && checkFailure" class="m-0 text-muted text-[13px] leading-[1.5]" role="status">
+            {{ describeUpdateCheckFailure(checkFailure, language, true) }}
           </p>
           <p class="mt-2 mb-0 flex flex-wrap items-center justify-center gap-2 text-muted text-[13px] leading-[1.5]">
             <span>{{ t('desktop.update.currentVersion') }} v{{ result.currentVersion }}</span>
@@ -216,8 +224,8 @@ function updateVersionReminder() {
 
     <template #footer>
       <div class="grid gap-[1rem]">
-        <p v-if="outdated" class="m-0 text-muted text-[12px] leading-[1.5]" role="status">
-          {{ t(newer ? 'desktop.update.newerVersion' : 'desktop.update.changedResult', { version: latestVersion ?? '' }) }}
+        <p v-if="outdated && updateAvailable" class="m-0 text-muted text-[12px] leading-[1.5]" role="status">
+          {{ changedResult }}
         </p>
         <DesktopUpdateDeliveryStatus
           v-else-if="updateAvailable && result"
@@ -262,7 +270,7 @@ function updateVersionReminder() {
                 {{ t('common.close') }}
               </NButton>
               <NButton v-if="checkFailure" data-testid="update-recheck" type="primary" :disabled="pending || checking" @click="emit('check')">
-                {{ t(checking ? 'desktop.update.checking' : 'desktop.update.retryCheck') }}
+                {{ t(checking ? 'desktop.update.checking' : 'desktop.update.checkAgain') }}
               </NButton>
             </template>
             <DesktopUpdateDeliveryActions

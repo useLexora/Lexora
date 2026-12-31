@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { BuddyLocale } from '@/i18n/buddyI18n'
+import type { BuddyI18nKey, BuddyLocale } from '@/i18n/buddyMessages'
 import { useDocumentVisibility, useWindowFocus } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
 import { computed, shallowRef, watch } from 'vue'
@@ -68,7 +68,7 @@ async function download() {
   }
 }
 
-async function action(operation: () => Promise<unknown>) {
+async function action(operation: () => Promise<unknown>, failure: BuddyI18nKey = 'desktop.command.failed') {
   if (pending.value)
     return
   const channel = state.value?.channel
@@ -79,17 +79,32 @@ async function action(operation: () => Promise<unknown>) {
   }
   catch {
     if (channel === state.value?.channel && (!version || details.value?.latestVersion === version))
-      message.error(t('desktop.command.failed'))
+      message.error(t(failure))
   }
   finally {
     pending.value = false
   }
 }
 
-function versionedAction(operation: (version: string) => Promise<unknown>) {
+function versionedAction(operation: (version: string) => Promise<unknown>, failure?: BuddyI18nKey) {
   const version = details.value?.latestVersion
-  if (version && available.value?.latestVersion === version && state.value?.delivery?.version === version)
-    return action(() => operation(version))
+  if (!version || available.value?.latestVersion !== version || state.value?.delivery?.version !== version)
+    return
+  return action(async () => {
+    try {
+      await operation(version)
+    }
+    catch (error) {
+      // A failed integrity check already has its own warning and download actions.
+      const current = state.value?.delivery
+      if (current?.version !== version || current.status !== 'error')
+        throw error
+    }
+  }, failure)
+}
+
+function openDownloadDirectory() {
+  return action(api.app.updates.openDownloadDirectory, 'desktop.update.openDirectoryFailed')
 }
 </script>
 
@@ -130,7 +145,7 @@ function versionedAction(operation: (version: string) => Promise<unknown>) {
     :manual-installation="!!manualInstallation"
     :write-clipboard-text="api.clipboard.writeText"
     @update:show="!$event && updates.closeDetails()"
-    @open-release="url => action(() => api.app.openReleasePage(url))"
+    @open-release="url => action(() => api.app.openReleasePage(url), 'desktop.update.openReleaseFailed')"
     @ignore="version => action(() => updates.ignore(version))"
     @restore="version => action(() => updates.restore(version))"
     @cancel-snooze="version => action(() => updates.cancelSnooze(version))"
@@ -139,10 +154,10 @@ function versionedAction(operation: (version: string) => Promise<unknown>) {
     @check="runCheck(updates.check)"
     @download="download"
     @cancel-download="versionedAction(api.app.updates.cancelDownload)"
-    @install="versionedAction(api.app.updates.install)"
+    @install="versionedAction(api.app.updates.install, 'desktop.update.startInstallFailed')"
     @show-installation="installationVisible = true"
-    @open-package="versionedAction(api.app.updates.openPackage)"
-    @open-download-directory="action(api.app.updates.openDownloadDirectory)"
+    @open-package="versionedAction(api.app.updates.openPackage, 'desktop.update.openPackageFailed')"
+    @open-download-directory="openDownloadDirectory"
   />
   <DesktopUpdateInstallDialog
     v-if="manualInstallation"
@@ -153,7 +168,7 @@ function versionedAction(operation: (version: string) => Promise<unknown>) {
     :pending="pending"
     :write-clipboard-text="api.clipboard.writeText"
     @update:show="installationVisible = $event"
-    @open-directory="action(api.app.updates.openDownloadDirectory)"
+    @open-directory="openDownloadDirectory"
     @quit="action(() => api.commands.execute('app.quit'))"
   />
 </template>

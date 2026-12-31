@@ -153,8 +153,8 @@ async function retryCheck() {
         </template>
         <template v-if="checkFailure && !checking" #hint>
           <small class="text-muted text-[0.75rem] leading-[1.5]" role="status">
-            {{ describeUpdateCheckFailure(checkFailure, language, !!updates.available.value) }}
-            <NButton text size="tiny" type="primary" @click="retryCheck">{{ t('desktop.update.retryCheck') }}</NButton>
+            {{ describeUpdateCheckFailure(checkFailure, language, true) }}
+            <NButton text size="tiny" type="primary" @click="retryCheck">{{ t('desktop.update.checkAgain') }}</NButton>
           </small>
         </template>
       </DesktopApplicationToggle>
