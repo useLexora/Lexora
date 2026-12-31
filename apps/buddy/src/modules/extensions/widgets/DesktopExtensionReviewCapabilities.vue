@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { ExtensionReview } from '@buddy-shared/extensions/extensionApi'
 import { PlugConnected20Regular } from '@vicons/fluent'
+import { NAlert } from 'naive-ui'
 import { computed } from 'vue'
+import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import { extensionLabels } from '../extensionLabels'
 import DesktopExtensionSubagentReview from './DesktopExtensionSubagentReview.vue'
@@ -12,7 +14,9 @@ const props = defineProps<{
   busy: boolean
 }>()
 const labels = computed(() => extensionLabels(props.language))
+const { t } = useBuddyI18n(() => props.language)
 const connectors = computed(() => props.review.manifest.contributes.mcpConnectors)
+const hasPrograms = computed(() => connectors.value.some(connector => connector.transport === 'stdio'))
 const agents = computed(() => props.review.manifest.contributes.subagents)
 </script>
 
@@ -37,6 +41,9 @@ const agents = computed(() => props.review.manifest.contributes.subagents)
         {{ labels.reviewMcp }}
         <span class="text-[12px] font-normal text-muted">{{ connectors.length }}</span>
       </h3>
+      <NAlert v-if="hasPrograms" type="warning" :title="labels.reviewMcpPrograms" class="mb-3">
+        {{ labels.reviewMcpProgramConsent }} {{ t('desktop.mcp.managed.programRisk') }}
+      </NAlert>
       <ul class="m-0 grid list-none gap-2 p-0">
         <li v-for="connector in connectors" :key="connector.id" class="min-w-0 rounded-lg border border-solid border-border bg-surface px-3.5 py-3">
           <div class="flex items-start gap-2.5">
@@ -49,12 +56,20 @@ const agents = computed(() => props.review.manifest.contributes.subagents)
                   {{ connector.name }}
                 </h4>
                 <span class="rounded bg-subtle px-1.5 py-0.5 text-[11px] leading-4 text-muted">
-                  {{ labels.reviewMcpAuthentication[connector.authentication] }}
+                  {{ connector.transport === 'stdio' ? t('desktop.mcp.managed.program') : labels.reviewMcpAuthentication[connector.authentication] }}
                 </span>
                 <span class="ml-auto text-[11px] leading-4 text-muted">{{ labels.reviewMcpDisabled }}</span>
               </div>
-              <p class="m-0 mt-1 text-[12px] leading-[1.6] text-muted [overflow-wrap:anywhere]">
+              <ul v-if="connector.transport === 'stdio'" class="m-0 mt-1 list-none p-0 font-mono text-[12px] leading-[1.6] text-muted [overflow-wrap:anywhere]">
+                <li v-for="(path, platform) in connector.executables" :key="platform">
+                  {{ path }}
+                </li>
+              </ul>
+              <p v-else class="m-0 mt-1 text-[12px] leading-[1.6] text-muted [overflow-wrap:anywhere]">
                 {{ connector.url }}
+              </p>
+              <p v-if="connector.transport === 'stdio' && connector.interactive" class="m-0 mt-2 text-[12px] leading-[1.6] text-fg">
+                {{ labels.reviewMcpInteractive }}
               </p>
             </div>
           </div>

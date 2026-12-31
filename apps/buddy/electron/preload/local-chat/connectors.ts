@@ -18,8 +18,8 @@ export function createConnectorsApi(): Pick<LocalChatApi, 'connectors'> {
         ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.connectorsUpsert, input),
       remove: connectorId =>
         ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.connectorsRemove, { connectorId }),
-      confirmExecution: connectorId =>
-        ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.connectorsConfirmExecution, { connectorId }),
+      confirmExecution: (connectorId, expectedRevision) =>
+        ipcRenderer.invoke(LOCAL_CHAT_IPC_CHANNELS.connectorsConfirmExecution, { connectorId, expectedRevision }),
       setCredential: (connectorId, credential) =>
         ipcRenderer.invoke(
           LOCAL_CHAT_IPC_CHANNELS.connectorsSetCredential,

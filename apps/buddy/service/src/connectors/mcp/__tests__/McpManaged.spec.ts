@@ -1,5 +1,5 @@
 import type { ConnectorCredential } from '../../../../../shared/connectors/connectorCredentials'
-import type { ExtensionMcpConnectorContribution } from '../../../../../shared/extensions/extensionMcpConnectors'
+import type { ExtensionMcpRemote } from '../../../../../shared/extensions/extensionMcpConnectors'
 import type { RuntimeRequestHandler } from '../../../../../shared/runtime/rpcPeer'
 import type { ManagedCapabilityInput } from '../../../storage/managedCapabilityRepository'
 import type { McpConnectionEvent, McpConnectorEvent } from '../mcpEvents'
@@ -19,7 +19,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-function fixture(authentication: ExtensionMcpConnectorContribution['authentication'] = 'bearer') {
+function fixture(authentication: ExtensionMcpRemote['authentication'] = 'bearer') {
   const database = openBuddyDatabase({ databasePath: ':memory:' })
   const managed = createManagedCapabilityRepository(database)
   const connectors = createConnectorRepository(database)
@@ -182,7 +182,7 @@ describe('managed MCP source and configuration', () => {
     expect(f.connectors.findStoredById(f.source.id)).toEqual(before)
     expect(f.events).toEqual([])
     expect(f.changes).toEqual([])
-    const renamed = f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpConnectorContribution, name: 'Renamed' } })
+    const renamed = f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpRemote, name: 'Renamed' } })
     await f.service.applyManaged(renamed)
     expect(f.service.state(f.source.id)).toMatchObject({ status: 'ready', toolCount: 1 })
     expect(f.events.filter(event => ['generation', 'catalog'].includes(event.type))).toEqual([])
@@ -202,7 +202,7 @@ describe('managed MCP source and configuration', () => {
     await f.service.setEnabled(f.source.id, true)
     await f.service.test(f.source.id)
     const tools = f.service.getTools()
-    const changed = f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpConnectorContribution, url: 'https://new.example.test/mcp' } })
+    const changed = f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpRemote, url: 'https://new.example.test/mcp' } })
     expect(f.connectors.findById(f.source.id)).toMatchObject({ enabled: false, managed: { unavailableReason: 'target_changed' } })
     expect(tools.available(tools.tools[0]!.name)).toBe(false)
     const count = f.requests.length
@@ -235,7 +235,7 @@ describe('managed MCP source and configuration', () => {
     const f = fixture('none')
     await f.service.applyManaged(f.source)
     f.managed.setUserEnabled(f.source.id, true)
-    f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpConnectorContribution, url: 'https://new.example.test/mcp' } })
+    f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpRemote, url: 'https://new.example.test/mcp' } })
     await f.service.save({ config: { ...f.config(), url: 'https://new.example.test/mcp', toolExposure: 'direct' }, credential: { mode: 'keep' } })
     expect(f.connectors.findById(f.source.id)).toMatchObject({ enabled: false, managed: { unavailableReason: 'target_changed' } })
     expect(f.requests).toEqual([])
@@ -272,7 +272,7 @@ describe('managed MCP source and configuration', () => {
     })
     const pending = f.service.saveCredential(f.source.id, { type: 'http', bearerToken: 'fixture-raced' })
     await entered.promise
-    f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpConnectorContribution, authentication: 'oauth' } })
+    f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpRemote, authentication: 'oauth' } })
     release.resolve()
     await expect(pending).rejects.toMatchObject({ code: 'MCP_CONNECTOR_CHANGED' })
     expect(f.secrets.get(f.source.id)).toEqual({ type: 'http', bearerToken: 'fixture-retained' })
@@ -284,7 +284,7 @@ describe('managed MCP source and configuration', () => {
     const f = fixture()
     await f.service.applyManaged(f.source)
     await f.service.saveCredential(f.source.id, { type: 'http', bearerToken: 'fixture-old-bearer' })
-    const source = f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpConnectorContribution, authentication: 'oauth' } })
+    const source = f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpRemote, authentication: 'oauth' } })
     await f.service.applyManaged(source)
     f.enableOAuth()
     f.service.login(f.source.id)
@@ -323,7 +323,7 @@ describe('managed MCP source and configuration', () => {
     await f.service.applyManaged(f.source)
     await f.service.saveCredential(f.source.id, { type: 'http', bearerToken: 'fixture-original' })
     const target = f.managed.get(f.source.id)!.credentialTarget
-    await f.service.applyManaged(f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpConnectorContribution, url: 'https://changed.example.test/mcp' } }))
+    await f.service.applyManaged(f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpRemote, url: 'https://changed.example.test/mcp' } }))
     f.database.exec('CREATE TRIGGER fail_managed_user BEFORE UPDATE OF user_enabled ON extension_capabilities BEGIN SELECT RAISE(FAIL, \'fixture SQL failure\'); END')
     await expect(f.service.saveCredential(f.source.id, { type: 'http', bearerToken: 'fixture-replacement' })).rejects.toThrow('fixture SQL failure')
     expect(f.secrets.get(f.source.id)).toEqual({ type: 'http', bearerToken: 'fixture-original' })
@@ -357,7 +357,7 @@ describe('managed MCP source and configuration', () => {
     const records = (result as unknown[]).map(record => connectorSchema.parse(record))
     expect(records.find(record => record.id === f.source.id)?.managed?.extensionId).toBe('fixture.plugin')
     expect(records.find(record => record.id === 'user-connection')).not.toHaveProperty('managed')
-    f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpConnectorContribution, authentication: 'oauth' } })
+    f.managed.upsertSource({ ...f.input, revision: 'v2', definition: { ...f.source.definition as ExtensionMcpRemote, authentication: 'oauth' } })
     const updated = (await handlers.get('connectors.list')!({}) as unknown[]).map(record => connectorSchema.parse(record))
     expect(updated.find(record => record.id === f.source.id)).toMatchObject({
       enabled: false,

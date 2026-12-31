@@ -539,7 +539,7 @@ export interface LocalChatApi {
       credential: LocalConnectorCredentialMutation
     }) => Promise<ReadonlyArray<LocalConnector>>
     remove: (connectorId: string) => Promise<LocalMutationResult>
-    confirmExecution: (connectorId: string) => Promise<LocalMutationResult>
+    confirmExecution: (connectorId: string, expectedRevision?: string) => Promise<LocalMutationResult>
     setCredential: (
       connectorId: string,
       credential: LocalConnectorCredential,

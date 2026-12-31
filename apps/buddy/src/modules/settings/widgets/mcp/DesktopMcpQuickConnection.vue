@@ -4,7 +4,7 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NButton, NSwitch, NTag, NTooltip } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { connectorCanEnable, connectorCanLogin, connectorUserEnabled } from '../../model/desktopConnectorManaged'
+import { connectorCanEnable, connectorCanLogin, connectorErrorKey, connectorUserEnabled } from '../../model/desktopConnectorManaged'
 import DesktopMcpManagedSource from './DesktopMcpManagedSource.vue'
 
 const props = defineProps<{ connector: LocalConnector, language: BuddyLocale, busy: boolean, codemodeEnabled: boolean }>()
@@ -42,7 +42,7 @@ const canReconnect = computed(() => {
         {{ t(userEnabled ? 'desktop.mcp.disableHint' : 'desktop.mcp.enableHint') }}
       </NTooltip>
     </div>
-    <DesktopMcpManagedSource v-if="connector.managed" :source="connector.managed" :language="language" />
+    <DesktopMcpManagedSource v-if="connector.managed" :source="connector.managed" :local-program="connector.transport === 'stdio'" :language="language" />
     <div class="flex flex-wrap items-center gap-[0.35rem] mt-[0.35rem] text-muted text-[0.78rem]">
       <NButton
         v-if="connector.runtime.toolCount"
@@ -71,7 +71,7 @@ const canReconnect = computed(() => {
       </div>
     </div>
     <p v-if="connector.runtime.errorCode" class="mcp-quick-connection__notice">
-      {{ t(`desktop.mcp.error.${connector.runtime.errorCode}`) }}
+      {{ t(connectorErrorKey(connector, connector.runtime.errorCode)) }}
     </p>
     <NButton v-if="connector.enabled && connector.toolExposure === 'codemode' && !codemodeEnabled" class="mcp-quick-connection__notice" size="tiny" text :disabled="busy" @click="emit('runtime')">
       {{ t('desktop.mcp.codemodeRequired') }}

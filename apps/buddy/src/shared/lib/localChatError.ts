@@ -64,6 +64,8 @@ export function resolveLocalChatErrorMessage(error: unknown, language: BuddyLoca
     MCP_MANAGED_READ_ONLY: 'desktop.error.mcpManagedReadOnly',
     MCP_AUTHENTICATION_REQUIRED: 'desktop.mcp.error.MCP_AUTHENTICATION_REQUIRED',
     MCP_CONNECTOR_DISABLED: 'desktop.mcp.error.MCP_CONNECTOR_DISABLED',
+    MCP_CONNECTOR_CHANGED: 'desktop.mcp.error.MCP_CONNECTOR_CHANGED',
+    MCP_EXECUTION_CONFIRMATION_REQUIRED: 'desktop.mcp.error.MCP_EXECUTION_CONFIRMATION_REQUIRED',
     BUDDY_MANAGED_PROTECTED: 'desktop.error.buddyManagedProtected',
     BUDDY_BUILTIN_PROTECTED: 'desktop.error.buddyBuiltinProtected',
     BUDDY_DEFAULT_PROTECTED: 'desktop.error.buddyDefaultProtected',
