@@ -98,7 +98,7 @@ const messages = {
     diagnosticActionFailed: '未能完成诊断操作，可以复制诊断信息或保留截图。',
     startupLogsUnavailable: '启动日志未能完整保存。请保留此对话框截图，包括错误码及诊断编号（如有）。',
     startupFailureStage: '失败的启动步骤',
-    restartFailed: 'Lexora Buddy 未能重启。请退出应用后手动重新打开。',
+    restartFailed: '无法自动重启。请退出后再手动启动 Lexora Buddy。',
     rendererRecoveryTitle: '界面无法继续运行',
     rendererRecoveryReason: '主窗口再次崩溃，本次启动已停止自动恢复。',
     rendererRecoveryNotice: '对话和设置没有被重置，后台任务可能仍在运行。',
