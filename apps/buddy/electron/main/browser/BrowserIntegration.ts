@@ -1,5 +1,6 @@
 import type { BrowserWindow, WebContents } from 'electron'
 import type { LocalEndpoint } from '../../../platform/ipc/localTransport'
+import type { BrowserAdapterIssueLeaseParams } from '../../../shared/browser/browserAdapterProtocol'
 import type { DesktopBrowserMovePresentationInput, DesktopBrowserPageIdentity, DesktopBrowserPresentationInput, DesktopBrowserState } from '../../../shared/browser/browserDesktopApi'
 import type { BrowserPageCommand } from '../../../shared/browser/browserPageTools'
 import type { BrowserPreferences } from '../../../shared/browser/browserPreferences'
@@ -41,7 +42,7 @@ interface BrowserIntegrationOptions {
 }
 
 export class BrowserIntegration {
-  readonly adapter: BrowserAdapterServer
+  readonly #adapter: BrowserAdapterServer
   readonly passwords?: BrowserPasswords
   readonly data: BrowserDataService
   readonly screenshots: BrowserScreenshotService
@@ -73,7 +74,7 @@ export class BrowserIntegration {
   #window: BrowserWindow | null = null
   readonly #operations = new BrowserOperationGuard()
   #host: BrowserHost | null = null
-  #adapterStarted = false
+  #adapterReady?: Promise<void>
   #testLeasePublisher: BrowserAdapterTestLeasePublisher | null = null
   readonly #closingHosts = new Set<Promise<void>>()
 
@@ -81,7 +82,7 @@ export class BrowserIntegration {
 
   constructor(options: BrowserIntegrationOptions) {
     this.#options = options
-    this.adapter = new BrowserAdapterServer({ getHost: () => this.host?.runtime.adapter ?? null, endpoint: options.endpoint })
+    this.#adapter = new BrowserAdapterServer({ getHost: () => this.host?.runtime.adapter ?? null, endpoint: options.endpoint })
     if (options.vault)
       this.passwords = new BrowserPasswords(options.vault, () => this.#send(DESKTOP_IPC_CHANNELS.browserAutofillChanged))
     this.data = new BrowserDataService(() => this.host, this.#operations)
@@ -283,7 +284,7 @@ export class BrowserIntegration {
       requestGuestAttachment: () => {
         this.#send(DESKTOP_IPC_CHANNELS.browserGuestsChanged)
       },
-      revokeSession: id => this.adapter.revokeSession(id),
+      revokeSession: id => this.#adapter.revokeSession(id),
     })
     this.#host.onDidChange((change) => {
       if (change.kind === 'session' && change.status === 'closed')
@@ -339,26 +340,48 @@ export class BrowserIntegration {
     this.#host = null
   }
 
-  async startAdapter(): Promise<void> {
+  async start(): Promise<void> {
     this.#startHost()
-    await this.adapter.start()
-    this.#adapterStarted = true
+    // Only the test broker issues leases proactively. Ordinary browser sessions
+    // and the workbench do not require the external adapter socket.
     if (this.#options.testBrokerSocketPath) {
+      await this.#ensureAdapter()
       this.#testLeasePublisher = new BrowserAdapterTestLeasePublisher({
         brokerSocketPath: this.#options.testBrokerSocketPath,
-        issueLease: input => this.adapter.issueLease(input),
+        issueLease: input => this.#adapter.issueLease(input),
       })
     }
   }
 
-  async stopAdapter(): Promise<void> {
+  async #ensureAdapter() {
+    if (!this.host)
+      throw new Error('BROWSER_SESSION_NOT_FOUND')
+    this.#adapterReady ??= this.#adapter.start().catch(() => {
+      this.#adapterReady = undefined
+      this.#options.report?.({ component: 'desktop.browser', event: 'browser.adapter.start_failed', level: 'warn' })
+      throw Object.assign(new Error('Browser adapter is unavailable'), { code: 'BROWSER_SESSION_NOT_FOUND' })
+    })
+    await this.#adapterReady
+    if (!this.host)
+      throw new Error('BROWSER_SESSION_NOT_FOUND')
+  }
+
+  async createAdapterLease(input: BrowserAdapterIssueLeaseParams, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    await this.#ensureAdapter()
+    signal?.throwIfAborted()
+    return this.#adapter.issueLease(input)
+  }
+
+  async stop(): Promise<void> {
     this.#stopHost()
     await Promise.all([...this.#closingHosts])
     this.#testLeasePublisher?.dispose()
     this.#testLeasePublisher = null
-    if (this.#adapterStarted) {
-      this.#adapterStarted = false
-      await this.adapter.dispose()
+    const ready = this.#adapterReady
+    if (ready) {
+      await ready.then(() => this.#adapter.dispose(), () => {})
+      this.#adapterReady = undefined
     }
     this.#presentation.dispose()
   }

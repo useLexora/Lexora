@@ -1,3 +1,4 @@
+import type { StartupFailure } from '../../platform/service/serviceStartupFailure'
 import type { ApplicationDiagnostic } from '../../shared/diagnostics/applicationDiagnostic'
 import type { DesktopOpenIntent, ServiceLaunch, serviceRuntimeStateSchema } from '../../shared/service/localServiceProtocol'
 import type { startServiceRuntime } from './startServiceRuntime'
@@ -7,15 +8,17 @@ import process from 'node:process'
 import { z } from 'zod'
 import { currentPlatform } from '../../platform/currentPlatform'
 import { localTransports } from '../../platform/ipc/localTransport'
+import { RuntimeRemoteError, RuntimeRequestTimeoutError } from '../../platform/ipc/runtimeRpcPeer'
 import { createBuddyNativeEnvironment, resolveBuddyProcessControl } from '../../platform/native/nativeHost'
 import { createProxyEnvironment } from '../../platform/process/proxyEnvironment'
 import { windowsProgramDataEnvironment } from '../../platform/process/windowsHostShellDirectories'
 import { HostConnection } from '../../platform/service/HostConnection'
 import { LocalServiceServer } from '../../platform/service/LocalServiceServer'
-import { createPrivateStartupRecord } from '../../platform/service/privateStartupRecord'
+import { createPrivateStartupRecord, pruneCoreStartupRecords } from '../../platform/service/privateStartupRecord'
 import { ServiceChildProcess } from '../../platform/service/ServiceChildProcess'
 import { ServiceProfileOwner } from '../../platform/service/ServiceProfileOwner'
 import { ServiceRpcChannel } from '../../platform/service/ServiceRpcChannel'
+import { startupFailure } from '../../platform/service/serviceStartupFailure'
 import { measureServiceStartupStep } from '../../platform/service/serviceStartupStep'
 import { writePlatformHostDiagnostic } from '../../platform/service/writePlatformHostDiagnostic'
 import { validateWindowsFilePath } from '../../platform/windows/filePath'
@@ -23,6 +26,7 @@ import { APPLICATION_DIAGNOSTIC_METHOD, safeDiagnosticReporter } from '../../sha
 import { ApplicationEvents } from '../../shared/observability/ApplicationEvents'
 import { isWindows } from '../../shared/platform/identifiers'
 import { desktopOpenIntentSchema, platformHostReadySchema, serviceIdentitySchema, serviceMaintenanceTicketSchema, serviceStopReasonSchema } from '../../shared/service/localServiceProtocol'
+import { RuntimeRollbackError } from './RuntimeRollbackError'
 import { writeServiceStderr } from './writeServiceStderr'
 
 type Runtime = Awaited<ReturnType<typeof startServiceRuntime>>
@@ -47,17 +51,18 @@ export class CancelledServiceStartup extends Error {
   constructor() { super('SERVICE_STOPPING') }
 }
 
-export async function startLocalServiceDaemon(config: ServiceLaunch, options: { restartDesktop?: () => void, foreground?: boolean, signal?: AbortSignal, parentOperationId?: string, startupSteps?: readonly ApplicationDiagnostic[] } = {}) {
+export async function startLocalServiceDaemon(config: ServiceLaunch, options: { tryRestartDesktop?: () => boolean, foreground?: boolean, signal?: AbortSignal, parentOperationId?: string, startupSteps?: readonly ApplicationDiagnostic[] } = {}) {
   const nativePaths = { serviceResourcesRoot: config.resourcesRoot }
   const processControl = resolveBuddyProcessControl(nativePaths)
   const owner = await ServiceProfileOwner.acquire(config, processControl)
   const recordStartup = createPrivateStartupRecord(join(config.profileRoot, '.runtime'), 'core', config.buildId)
-  let hostBoundary: 'core_management' | 'host_spawn' | 'host_bootstrap' | 'host_handshake' = 'core_management'
+  let hostBoundary: 'core_management' | 'host_spawn' | 'host_bootstrap' | 'host_handshake' | 'runtime' = 'core_management'
   let initialHostPid: number | undefined
-  let hostEvidenceWrite: Promise<void> | undefined
-  function hostEvidence(outcome: 'pending' | 'ready' | 'failed' | 'cancelled' | 'timeout') {
-    hostEvidenceWrite = recordStartup(hostBoundary, outcome, { hostPid: initialHostPid })
-  }
+  let firstFailure: StartupFailure | undefined
+  let hostOutcome: 'pending' | 'ready' | 'failed' | 'cancelled' | 'timeout' = 'pending'
+  let cleanup: NonNullable<Parameters<typeof recordStartup>[2]>['cleanup']
+  let stopStarted: number
+  let hostVerifiedBy: 'process_group' | 'exit_and_guard' | undefined
   const identity = serviceIdentitySchema.parse(serviceIdentitySchema.strip().parse(owner.discovery))
   const host = new HostConnection()
   const events = new ApplicationEvents()
@@ -75,6 +80,7 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
   let runtime: Runtime | undefined
   let generation: HostGeneration | undefined
   let startup: Promise<void>
+  let foreground: Promise<unknown> | undefined
   let stopping: Promise<void> | undefined
   let recovering: Promise<void> | undefined
   let failures = 0
@@ -88,6 +94,22 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
   const platformReady = Promise.withResolvers<void>()
   const desktopRequests = new AbortController()
   void platformReady.promise.catch(() => {})
+  function recordStartupFailure(error: unknown) {
+    if (hostOutcome === 'ready')
+      hostBoundary = 'runtime'
+    firstFailure ??= startupFailure(error instanceof RuntimeRollbackError ? error.cause : error)
+    hostEvidence(hostOutcome === 'timeout' ? 'timeout' : 'failed')
+  }
+  function hostEvidence(outcome = hostOutcome) {
+    hostOutcome = outcome
+    void recordStartup(hostBoundary, outcome, {
+      hostPid: initialHostPid,
+      hostLaunchId: readyHost?.launchId,
+      serviceInstanceId: identity.serviceInstanceId,
+      parentOperationId: parent,
+      cleanup: cleanup && { ...cleanup, durationMs: Math.round(performance.now() - stopStarted), hostVerifiedBy },
+    }, firstFailure)
+  }
   function publishRuntime(status: z.infer<typeof serviceRuntimeStateSchema>['status'], errorCode: string | null = null) {
     if (host.available)
       host.notify('service.runtimeState', { generation: runtimeGeneration, status, maintenance: maintenance?.kind === 'backup' ? 'backup' : null, errorCode })
@@ -121,40 +143,54 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
     value.startMaintenance()
     return value
   }
+  let stopAdmission: Promise<void> | undefined
+  let stopFailed = false
+  let executionStopped = false
   async function requestStop(raw: unknown, fromHost = false) {
     const input = z.object({ expectedServiceInstanceId: z.literal(identity.serviceInstanceId), reason: serviceStopReasonSchema, commandId: z.uuid() }).strict().parse(raw)
-    if (runtime?.commands) {
+    if (stopFailed)
+      throw Object.assign(new Error('SERVICE_REQUIRES_RECOVERY'), { code: 'SERVICE_REQUIRES_RECOVERY' })
+    // The management acknowledgement is not a second durable command receipt.
+    // Join the first admission even in the gap before setImmediate starts drain.
+    restartRequested = false
+    if (!stopping) {
+      stopAdmission ??= admitStop(input.commandId).catch((error) => {
+        stopAdmission = undefined
+        throw error
+      })
+      await stopAdmission
+    }
+    if (fromHost && generation)
+      exitingHost = generation.id
+    return fromHost && executionStopped ? { accepted: true, executionStopped: true } : { accepted: true }
+  }
+  async function admitStop(commandId: string) {
+    if (runtime?.commands && !maintenance) {
       const commands = runtime.commands
-      const result = await commands.control.execute('runtime.stop', { dataGeneration: commands.identity.dataGeneration, expectedServiceInstanceId: commands.identity.serviceInstanceId, commandId: input.commandId, intent: { targetServiceInstanceId: commands.identity.serviceInstanceId, scope: 'stop_service' } })
+      const result = await commands.control.execute('runtime.stop', { dataGeneration: commands.identity.dataGeneration, expectedServiceInstanceId: commands.identity.serviceInstanceId, commandId, intent: { targetServiceInstanceId: commands.identity.serviceInstanceId, scope: 'stop_service' } })
       if (result.receipt.decision !== 'accepted')
         throw new Error('SERVICE_STOP_REJECTED')
       await commands.control.waitForEffects()
     }
-    if (generation) {
+    if (generation)
       generation.intentional = true
-      if (fromHost)
-        exitingHost = generation.id
-    }
     desktopRequests.abort()
     setImmediate(() => {
-      void stop().catch(failed)
+      void beginStop().catch(reportFailure)
     })
-    return { accepted: true }
   }
   host.onRequest('service.exitDesktop', raw => requestStop(raw, true))
-  host.onRequest('service.restartDesktop', async (raw) => {
+  host.onRequest('service.restartDesktop', (raw) => {
     z.object({ expectedServiceInstanceId: z.literal(identity.serviceInstanceId) }).strict().parse(raw)
-    if (!options.restartDesktop || stopping || recovering || maintenance || owner.discovery.phase !== 'ready')
-      throw new Error('SERVICE_NOT_READY')
-    if (!restartRequested) {
-      restartRequested = true
-      setImmediate(() => options.restartDesktop!())
-    }
+    const ready = !stopAdmission && !stopping && !recovering && !maintenance && owner.discovery.phase === 'ready'
+    if (!ready || !options.tryRestartDesktop?.())
+      throw Object.assign(new Error('SERVICE_NOT_READY'), { code: 'SERVICE_NOT_READY' })
+    restartRequested = true
     return { accepted: true }
   })
   host.onRequest('service.beginMaintenance', async (raw) => {
     const input = z.object({ expectedServiceInstanceId: z.literal(identity.serviceInstanceId), kind: z.enum(['backup', 'restart']) }).strict().parse(raw)
-    if (stopping || recovering || maintenance || !runtime || owner.discovery.phase !== 'ready' || !host.instanceId)
+    if (stopAdmission || restartRequested || stopping || recovering || maintenance || !runtime || owner.discovery.phase !== 'ready' || !host.instanceId)
       throw new Error('SERVICE_NOT_READY')
     if (input.kind === 'backup' && !runtime.prepareIdleShutdown())
       throw new Error('SNAPSHOT_RUNTIME_BUSY')
@@ -212,20 +248,64 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
   async function openDesktop(intent: DesktopOpenIntent, signal?: AbortSignal) {
     const allowStarting = intent.kind === 'tasks' && !intent.conversationId
     const requestSignal = signal ? AbortSignal.any([signal, desktopRequests.signal]) : desktopRequests.signal
+    const deadline = performance.now() + (allowStarting ? 145_000 : 25_000)
+    const remaining = () => {
+      requestSignal.throwIfAborted()
+      const ms = Math.ceil(deadline - performance.now())
+      if (ms <= 0)
+        throw new RuntimeRequestTimeoutError('host.openDesktop')
+      return ms
+    }
+    const waitForHost = async (pending: Promise<void>) => {
+      const ms = remaining()
+      const cancelled = Promise.withResolvers<never>()
+      const abort = () => cancelled.reject(requestSignal.reason)
+      const timer = setTimeout(() => cancelled.reject(new RuntimeRequestTimeoutError('host.openDesktop')), ms)
+      requestSignal.addEventListener('abort', abort, { once: true })
+      try {
+        await Promise.race([pending, cancelled.promise])
+      }
+      finally {
+        clearTimeout(timer)
+        requestSignal.removeEventListener('abort', abort)
+      }
+    }
     try {
       if (owner.discovery.phase === 'starting' && allowStarting)
-        await platformReady.promise
-      requestSignal.throwIfAborted()
-      const phase = owner.discovery.phase
-      if (stopping || !generation?.peer || (phase !== 'ready' && !(allowStarting && phase === 'starting')))
-        throw new Error('SERVICE_NOT_READY')
-      // The foreground launcher already bounds the whole cold start. Keep its
-      // cancellation signal live through renderer readiness and target ACK.
-      return await generation.peer.request('host.openDesktop', intent, allowStarting ? 145_000 : 25_000, requestSignal)
+        await waitForHost(platformReady.promise)
+      const target = allowStarting ? { kind: 'tasks', foregroundLaunch: true } : intent
+      let lostHost: HostGeneration | undefined
+      for (;;) {
+        if (allowStarting && recovering)
+          await waitForHost(recovering)
+        requestSignal.throwIfAborted()
+        const phase = owner.discovery.phase
+        const current = generation
+        if (stopping || !current?.peer || current.intentional || current === lostHost || (phase !== 'ready' && !(allowStarting && phase === 'starting')))
+          throw new Error('SERVICE_NOT_READY')
+        const hostLaunchId = readyHost?.launchId
+        try {
+          const reply = await current.peer.request('host.openDesktop', target, remaining(), requestSignal)
+          if (reply && typeof reply === 'object' && hostLaunchId)
+            return { ...reply, hostLaunchId }
+          return reply
+        }
+        catch (error) {
+          // Only a lost Host can invalidate a pending default-window request.
+          // Never replay a target action, timeout, explicit reply or cancellation.
+          if (!allowStarting || lostHost || !current.peer.closed || !recovering || requestSignal.aborted
+            || error instanceof RuntimeRemoteError || error instanceof RuntimeRequestTimeoutError) {
+            throw error
+          }
+          lostHost = current
+        }
+      }
     }
     catch (error) {
-      if (desktopRequests.signal.aborted)
-        return { accepted: false, uiReady: false, targetVisible: false, visible: false, focused: false }
+      if (desktopRequests.signal.aborted || firstFailure) {
+        const reason = firstFailure ? 'startup_failed' : 'cancelled'
+        return { accepted: false, uiReady: false, targetVisible: false, visible: false, focused: false, reason, failure: firstFailure, hostLaunchId: readyHost?.launchId }
+      }
       throw error
     }
   }
@@ -304,15 +384,12 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
   function reportFailure(error: unknown) {
     writeServiceStderr(`Lexora service unavailable: ${error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : 'SERVICE_FAILED'}\n`)
   }
-  function failed(error: unknown) {
-    reportFailure(error)
-    void owner.publish('failed').catch(() => {})
-  }
   function terminate(error: unknown) {
+    recordStartupFailure(error)
     reportFailure(error)
-    void stop().then(() => {
+    void beginStop().then(() => {
       process.exitCode = 1
-    }).catch(failed)
+    }).catch(reportFailure)
   }
   async function launchHost(afterBootstrap?: () => Promise<unknown>) {
     if (stopping)
@@ -401,8 +478,11 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
       return input
     }
     catch (error) {
-      if (afterBootstrap)
+      if (afterBootstrap) {
+        if (!stopping)
+          firstFailure ??= startupFailure(error)
         hostEvidence(stopping ? 'cancelled' : error instanceof Error && error.message === 'PLATFORM_HOST_READINESS_TIMEOUT' ? 'timeout' : 'failed')
+      }
       if (current) {
         current.intentional = true
         host.detach(id)
@@ -476,69 +556,148 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
       recovering = undefined
     })
   }
+  function beginStop(): Promise<void> {
+    return stopping ??= Promise.resolve().then(drain).catch(async (error: unknown) => {
+      stopFailed = true
+      if (cleanup?.outcome !== 'failed')
+        cleanup = { outcome: 'failed', code: 'SERVICE_STOP_UNCONFIRMED' }
+      hostEvidence()
+      await owner.publish('failed').catch(() => {})
+      throw error
+    })
+  }
   async function stop(): Promise<void> {
-    return stopping ??= (async () => {
-      const errors: unknown[] = []
-      const phase = async (operation: () => Promise<unknown>, milliseconds: number) => {
-        let timer: ReturnType<typeof setTimeout> | undefined
+    // Bound the caller, not the cleanup. Late confirmations must still reach
+    // owner.dispose(); a second caller joins the original drain, never a retry.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([beginStop(), new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('SERVICE_STOP_UNCONFIRMED')), 45_000)
+      })])
+    }
+    finally { clearTimeout(timer) }
+  }
+  async function drain(): Promise<void> {
+    stopStarted = performance.now()
+    const errors: unknown[] = []
+    const report = safeDiagnosticReporter((event) => {
+      writePlatformHostDiagnostic(event)
+      if (host.available)
+        host.notify(APPLICATION_DIAGNOSTIC_METHOD, event)
+    })
+    const phase = async (name: string, operation: () => Promise<unknown>, milliseconds: number) => {
+      const component = `runtime.stop.${name}`
+      const timer = setTimeout(() => {
+        report({ event: 'service.stop_slow', component, level: 'warn', durationMs: milliseconds })
+        if (!errors.length) {
+          cleanup = { outcome: 'pending', component: name }
+          hostEvidence()
+        }
+      }, milliseconds)
+      try {
+        await operation()
+      }
+      catch (error) {
+        errors.push(error)
+        const errorCode = error instanceof Error && /^SERVICE_[A-Z_]{1,88}$/.test(error.message) ? error.message : 'SERVICE_STOP_UNCONFIRMED'
+        if (errors.length === 1)
+          cleanup = { outcome: 'failed', component: name, code: errorCode }
+        report({ event: 'service.stop_failed', component, errorCode, level: 'error' })
+      }
+      finally { clearTimeout(timer) }
+    }
+    desktopRequests.abort()
+    localChecks.abort(new Error('SERVICE_STOPPING'))
+    cancelStartup.reject(new Error('SERVICE_STOPPING'))
+    generation?.cancelReady()
+    await phase('startup', async () => {
+      const [result] = await Promise.allSettled([startup, resources, stopAdmission])
+      // A rejected start normally owns no Runtime. Failed rollback is different:
+      // there is no handle for runtime?.dispose() to verify a second time.
+      if (result.status === 'rejected' && result.reason instanceof RuntimeRollbackError)
+        throw result.reason
+    }, 20_000)
+    try {
+      await owner.publish('stopping')
+    }
+    catch {
+      // A full or unwritable volume must not prevent the actual shutdown.
+      // Admission is already closed in memory and the lease is still held.
+      report({ event: 'service.stop_notification_failed', component: 'runtime.stop.discovery', level: 'warn' })
+    }
+    await phase('product', () => product.dispose(), 2_000)
+    await phase('recovery', async () => recovering, 15_000)
+    await phase('maintenance', async () => maintenance?.pending, 30_000)
+    await phase('runtime', async () => runtime?.dispose(), 20_000)
+    executionStopped = !errors.length
+    if (executionStopped && host.available) {
+      try {
+        host.notify('service.executionStopped', {})
+      }
+      catch {
+        report({ event: 'service.stop_notification_failed', component: 'runtime.stop.host', level: 'warn' })
+      }
+    }
+    if (generation) {
+      generation.intentional = true
+      const current = generation
+      const fromHost = exitingHost === current.id
+      const peer = current.peer
+      if (!fromHost && peer && !peer.closed) {
         try {
-          await Promise.race([operation(), new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => reject(new Error('SERVICE_STOP_PHASE_TIMEOUT')), milliseconds)
-          })])
+          await peer.request('host.stop', {}, 10_000)
         }
         catch (error) {
-          errors.push(error)
-        }
-        finally {
-          clearTimeout(timer)
-        }
-      }
-      desktopRequests.abort()
-      localChecks.abort(new Error('SERVICE_STOPPING'))
-      cancelStartup.reject(new Error('SERVICE_STOPPING'))
-      generation?.cancelReady()
-      await phase(() => Promise.allSettled([startup, resources]), 20000)
-      await owner.publish('stopping')
-      await phase(() => product.dispose(), 2000)
-      await phase(async () => recovering, 15000)
-      await phase(async () => maintenance?.pending, 30000)
-      await phase(async () => runtime?.dispose(), 20000)
-      if (!errors.length && host.available)
-        host.notify('service.executionStopped', {})
-      if (generation) {
-        generation.intentional = true
-        const current = generation
-        await phase(async () => {
-          if (exitingHost === current.id) {
-            await current.child.exited
+          // A lost acknowledgement is not a negative cleanup receipt. Still
+          // fail closed on an explicit failure returned by the desktop.
+          if (error instanceof RuntimeRequestTimeoutError || (peer.closed && !(error instanceof RuntimeRemoteError))) {
+            report({ event: 'service.stop_notification_failed', component: 'runtime.stop.host', level: 'warn' })
           }
-          else if (current.peer && !current.peer.closed) {
-            await current.peer.request('host.stop', {}, 10000)
-            // Windows schedules app.exit after replying. Do not race that exit
-            // with a fresh PID lookup and termination in stopAndVerify().
-            if (isWindows(currentPlatform.id))
-              await current.child.exited
+          else {
+            report({ event: 'service.stop_failed', component: 'runtime.stop.host', level: 'error' })
+            if (!errors.length)
+              cleanup = { outcome: 'failed', component: 'host', code: 'SERVICE_STOP_UNCONFIRMED' }
+            errors.push(error)
           }
-        }, exitingHost === current.id ? 20000 : 11000)
-        await phase(() => current.child.stopAndVerify(), 12000)
-        host.detach(current.id)
-        await phase(() => current.server.dispose(), 2000)
+        }
       }
-      host.close(new Error('SERVICE_STOPPED'))
-      if (errors.length) {
-        await owner.publish('failed')
-        throw new AggregateError(errors, 'SERVICE_STOP_UNCONFIRMED')
+      // Graceful exit is best effort; only stopAndVerify proves group/Job cleanup.
+      if (fromHost || isWindows(currentPlatform.id)) {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([current.child.exited, new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, fromHost ? 20_000 : 11_000)
+          })])
+        }
+        catch (error) { errors.push(error) }
+        finally { clearTimeout(timer) }
       }
-      await management.dispose()
-      await hostEvidenceWrite
-      await owner.dispose()
-    })()
+      await phase('host_cleanup', async () => {
+        await current.child.stopAndVerify()
+        hostVerifiedBy = isWindows(currentPlatform.id) ? 'exit_and_guard' : 'process_group'
+      }, 12_000)
+      host.detach(current.id)
+      await phase('host_listener', () => current.server.dispose(), 2_000)
+    }
+    host.close(new Error('SERVICE_STOPPED'))
+    // After verified Host cleanup let a failed bootstrap process exit naturally.
+    // SQLite retains the profile lease until process exit, never a manual release.
+    if (errors.length === 1 && errors[0] instanceof RuntimeRollbackError)
+      management.unref()
+    if (errors.length)
+      throw new AggregateError(errors, 'SERVICE_STOP_UNCONFIRMED')
+    await management.dispose()
+    cleanup = { outcome: 'verified' }
+    hostEvidence()
+    await owner.dispose()
+    writePlatformHostDiagnostic({ event: 'service.lease_released', component: 'runtime.stop', level: 'info', parentOperationId: parent, durationMs: Math.round(performance.now() - stopStarted) })
   }
   startup = (async () => {
     hostEvidence('pending')
     try {
       await management.listen()
       await owner.publish('starting')
+      pruneCoreStartupRecords(join(config.profileRoot, '.runtime'), identity.serviceInstanceId, localChecks.signal)
     }
     catch (error) {
       hostEvidence(stopping ? 'cancelled' : 'failed')
@@ -559,7 +718,10 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
     publishRuntime('starting')
     platformReady.resolve()
     if (options.foreground)
-      void openDesktop({ kind: 'tasks' }).catch(() => {})
+      foreground = openDesktop({ kind: 'tasks' })
+    // A renderer may fail before runtime admission completes. Observe the
+    // rejection now, but keep it for the supervisor rather than inventing a reply.
+    void foreground?.catch(() => {})
     const { record: admission } = await measureServiceStartupStep('runtime.product_ready', parent, async () => {
       const [local, loaded] = await Promise.race([Promise.all([resources, modules]), cancelStartup.promise])
       reportStartup(local.record)
@@ -586,23 +748,36 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
       publishRuntime('ready')
   })()
   const onAbort = () => {
-    void stop().catch(failed)
+    void beginStop().catch(reportFailure)
   }
   options.signal?.addEventListener('abort', onAbort, { once: true })
   if (options.signal?.aborted)
     onAbort()
   try {
     await startup
-    return { config, discovery: owner.discovery, stop }
+    return {
+      config,
+      discovery: owner.discovery,
+      stop,
+      foreground,
+      reopen: () => openDesktop({ kind: 'tasks' }),
+      async stopForRestart() {
+        await beginStop()
+        return restartRequested
+      },
+    }
   }
   catch (error) {
-    const cancelled = stopping && error instanceof Error && error.message === 'SERVICE_STOPPING'
+    const cancelled = !!stopping && !firstFailure && error instanceof Error && error.message === 'SERVICE_STOPPING'
+    if (cancelled) {
+      hostEvidence('cancelled')
+    }
+    else if (!stopping) {
+      recordStartupFailure(error)
+    }
     platformReady.reject(error)
     rejectRuntime(error)
-    await stop().catch((failure) => {
-      failed(failure)
-      throw failure
-    })
+    await stop()
     if (cancelled)
       throw new CancelledServiceStartup()
     throw error

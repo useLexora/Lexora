@@ -98,6 +98,7 @@ export type ServiceManagementRequest = z.infer<typeof serviceManagementRequestSc
 
 export const platformHostReadySchema = z.object({
   hostInstanceId: z.uuid(),
+  launchId: z.uuid().optional(),
   windowsPowerShell: bounded.optional(),
   proxy: z.object({ httpProxy: z.string(), httpsProxy: z.string(), noProxy: z.string() }).strict(),
   preferences: runtimePreferencesSchema,

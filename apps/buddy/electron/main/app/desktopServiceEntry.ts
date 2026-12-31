@@ -1,26 +1,32 @@
 import type { LocalServiceLaunchOptions } from '../../../platform/service/launchLocalService'
+import type { ServiceStartupFailure, ServiceStartupStage } from './desktopServiceFailure'
+import type { LauncherRecovery } from './desktopServiceRecovery'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
-import { app, dialog, powerMonitor } from 'electron'
+import { app, clipboard, dialog, powerMonitor } from 'electron'
 import originalFs from 'original-fs'
 import { z } from 'zod'
 import { ensurePrivateDirectoriesSync } from '../../../platform/filesystem/privateDirectories'
 import { RuntimeRemoteError, RuntimeRequestTimeoutError } from '../../../platform/ipc/runtimeRpcPeer'
 import { resolveBuddyPrivateDirectories } from '../../../platform/native/nativeHost'
 import { prepareLocalServiceLauncher } from '../../../platform/service/launchLocalService'
-import { createPrivateStartupRecord } from '../../../platform/service/privateStartupRecord'
+import { createPrivateStartupRecord, readCoreStartupRecord } from '../../../platform/service/privateStartupRecord'
+import { needsLauncherRecovery, readLauncherOpenResult, RESTART_RECOVERY_ARGUMENT, RESTART_RETRY_EXIT, restartRecoverySchema } from '../../../platform/service/serviceStartupFailure'
 import { storageBootstrapRoot } from '../../../platform/storage/StorageLocationStore'
 import { acquireStorageRootLease } from '../../../platform/storage/StorageRootLease'
-import { desktopOpenResultSchema } from '../../../shared/service/localServiceProtocol'
+import { translateDesktopNative } from '../desktopNativeI18n'
 import { INSTALLER_EXIT_ARGUMENT, resolveDesktopLaunchIntent } from '../startupIntent'
 import { prepareStorageBootstrap, readStorageBootstrap } from '../storage/storageBootstrap'
 import { resolveDesktopRuntimePaths } from './desktopRuntimePaths'
+import { readServiceStartupFailure, serviceStartupFailureText } from './desktopServiceFailure'
 
 export async function startDesktopServiceEntry(allowReady?: () => void): Promise<boolean> {
   const platformHost = process.argv.includes('--lexora-platform-host')
   const maintenance = process.argv.includes('--lexora-storage-maintenance')
+  if (!platformHost && !maintenance && process.env.LEXORA_BUDDY_SERVICE_MODE === 'utility' && process.argv.includes(RESTART_RECOVERY_ARGUMENT))
+    return restartRecovery(allowReady)
   if (platformHost || maintenance || process.env.LEXORA_BUDDY_SERVICE_MODE === 'utility' || (!app.isPackaged && process.env.LEXORA_BUDDY_SERVICE_MODE !== 'daemon')) {
     if (process.platform === 'win32')
       app.setPath('sessionData', join(storageBootstrapRoot(resolveDesktopRuntimePaths().lexoraHome), 'migration-session'))
@@ -29,7 +35,10 @@ export async function startDesktopServiceEntry(allowReady?: () => void): Promise
   const installerExit = process.argv.includes(INSTALLER_EXIT_ARGUMENT)
   let foreground = !installerExit && resolveDesktopLaunchIntent(process.argv) === 'foreground'
   let evidence: ReturnType<typeof createPrivateStartupRecord> | undefined
-  let stage: 'connect' | 'storage' | 'service_start' = 'connect'
+  let stage: ServiceStartupStage = 'installation'
+  const parentOperationId = randomUUID()
+  const context: LauncherRecovery = { parentOperationId, retry: () => app.relaunch() }
+  let pendingFailure: ServiceStartupFailure | undefined
   try {
     const paths = resolveDesktopRuntimePaths()
     const previousUserData = app.getPath('userData')
@@ -37,8 +46,11 @@ export async function startDesktopServiceEntry(allowReady?: () => void): Promise
     if (process.platform === 'win32')
       app.setPath('sessionData', join(storageBootstrapRoot(paths.lexoraHome), 'launcher'))
     const releaseSetPath = app.isPackaged ? join(process.resourcesPath, 'release-set.json') : join(app.getAppPath(), '.output/release-set.json')
-    const launcher = await prepareLocalServiceLauncher(releaseSetPath, paths.lexoraHome, installerExit ? 'quit_for_install' : 'launch', originalFs)
+    const launcher = await prepareLocalServiceLauncher(releaseSetPath, paths.lexoraHome, installerExit ? 'quit_for_install' : 'launch', originalFs, parentOperationId)
+    context.buildId = launcher.buildId
+    stage = 'storage'
     const storage = readStorageBootstrap(paths.lexoraHome)
+    context.activeRoot = storage.state.activeRoot
     const launcherData = join(storage.bootstrapRoot, 'launcher')
     ensurePrivateDirectoriesSync([launcherData], resolveBuddyPrivateDirectories({ appPath: app.getAppPath(), resourcesPath: process.resourcesPath, isPackaged: app.isPackaged }))
     app.setName(paths.appName)
@@ -53,9 +65,10 @@ export async function startDesktopServiceEntry(allowReady?: () => void): Promise
     if (process.platform === 'darwin' && !installerExit)
       await app.whenReady()
     foreground = foreground && !(process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)
+    stage = 'connect'
     if (foreground && launcher.buildId) {
       evidence = createPrivateStartupRecord(launcherData, 'launcher', launcher.buildId)
-      void evidence(stage, 'pending')
+      void evidence(stage, 'pending', { parentOperationId })
     }
     const options: LocalServiceLaunchOptions = {
       profileRoot: storage.state.activeRoot,
@@ -70,26 +83,39 @@ export async function startDesktopServiceEntry(allowReady?: () => void): Promise
     let connection = await launcher.connect(options)
     if (!connection && launcher.start) {
       stage = 'storage'
-      void evidence?.(stage, 'pending')
-      const release = acquireStorageRootLease(storage.state.activeRoot, options.leaseDirectory, resolveBuddyPrivateDirectories({ appPath: app.getAppPath(), resourcesPath: process.resourcesPath, isPackaged: app.isPackaged }))
-      let maintenance: boolean
+      void evidence?.(stage, 'pending', { parentOperationId })
+      const acquire = () => acquireStorageRootLease(storage.state.activeRoot, options.leaseDirectory, resolveBuddyPrivateDirectories({ appPath: app.getAppPath(), resourcesPath: process.resourcesPath, isPackaged: app.isPackaged }))
+      let release: (() => void) | undefined
       try {
-        const prepared = prepareStorageBootstrap(paths, resolveBuddyPrivateDirectories({ appPath: app.getAppPath(), resourcesPath: process.resourcesPath, isPackaged: app.isPackaged }))
-        const { requestPersistenceUpgrade } = await import('../storage/requestPersistenceUpgrade')
-        await requestPersistenceUpgrade(prepared)
-        maintenance = !!(await prepared.store.read()).pending
+        release = acquire()
       }
-      finally { release() }
-      if (maintenance) {
-        await evidence?.(stage, 'maintenance')
-        app.setPath('userData', previousUserData)
-        app.setPath('sessionData', previousSessionData)
-        return false
+      catch (error) {
+        if (!(error instanceof Error) || !('code' in error) || error.code !== 'STORAGE_ROOT_IN_USE')
+          throw error
+        connection = await launcher.connect({ ...options, waitForDiscovery: true })
+        if (!connection)
+          release = acquire()
       }
-      allowReady?.()
-      stage = 'service_start'
-      void evidence?.(stage, 'pending')
-      connection = await launcher.start(options)
+      if (release) {
+        let maintenance: boolean
+        try {
+          const prepared = prepareStorageBootstrap(paths, resolveBuddyPrivateDirectories({ appPath: app.getAppPath(), resourcesPath: process.resourcesPath, isPackaged: app.isPackaged }))
+          const { requestPersistenceUpgrade } = await import('../storage/requestPersistenceUpgrade')
+          await requestPersistenceUpgrade(prepared)
+          maintenance = !!(await prepared.store.read()).pending
+        }
+        finally { release() }
+        if (maintenance) {
+          await evidence?.(stage, 'maintenance', { parentOperationId })
+          app.setPath('userData', previousUserData)
+          app.setPath('sessionData', previousSessionData)
+          return false
+        }
+        allowReady?.()
+        stage = 'service_start'
+        void evidence?.(stage, 'pending', { parentOperationId })
+        connection = await launcher.start(options)
+      }
     }
     allowReady?.()
     if (!connection) {
@@ -112,16 +138,25 @@ export async function startDesktopServiceEntry(allowReady?: () => void): Promise
         await connection.waitForExit()
       }
       else if (foreground) {
-        const processes = { corePid: connection.discovery.process.pid }
-        void evidence?.('open_desktop', 'pending', processes)
         const { peer, discovery } = connection
-        const outcome = await peer.request('service.openDesktop', { expectedServiceInstanceId: discovery.serviceInstanceId, intent: { kind: 'tasks' } }, 145_000)
-          .then(desktopOpenOutcome, (error: unknown) => desktopRequestFailure(error, peer.closed))
-        await evidence?.('open_desktop', outcome, processes)
-        if (outcome !== 'visible') {
-          process.stderr.write(`DESKTOP_OPEN_${outcome.toUpperCase()}\n`)
-          exitCode = 1
+        const corePid = discovery.process.pid
+        const serviceInstanceId = discovery.serviceInstanceId
+        context.serviceInstanceId = serviceInstanceId
+        stage = 'open_desktop'
+        void evidence?.(stage, 'pending', { corePid, serviceInstanceId, parentOperationId })
+        const result = await peer.request('service.openDesktop', { expectedServiceInstanceId: serviceInstanceId, intent: { kind: 'tasks' } }, 145_000)
+          .then(readLauncherOpenResult, (error: unknown) => ({ outcome: desktopRequestFailure(error, peer.closed), reply: undefined } as const))
+        const { outcome, reply } = result
+        context.outcome = outcome
+        context.hostLaunchId = reply?.hostLaunchId
+        if (needsLauncherRecovery(outcome)) {
+          const failure = outcome === 'startup_failed' ? reply?.failure : undefined
+          pendingFailure = { stage, code: failure?.code ?? `DESKTOP_OPEN_${outcome.toUpperCase()}`, sqliteCode: failure?.sqliteCode, corePid }
+          throw new Error(pendingFailure.code)
         }
+        await evidence?.(stage, outcome, { corePid, serviceInstanceId, parentOperationId, hostLaunchId: context.hostLaunchId })
+        if (outcome !== 'visible')
+          exitCode = 1
       }
     }
     finally { connection.peer.close(new Error('SERVICE_LAUNCHER_FINISHED')) }
@@ -129,39 +164,104 @@ export async function startDesktopServiceEntry(allowReady?: () => void): Promise
   }
   catch (error) {
     allowReady?.()
-    const code = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : 'SERVICE_START_FAILED'
-    await evidence?.(stage, code === 'SERVICE_START_TIMEOUT' ? 'timeout' : 'failed')
-    process.stderr.write(`${code}\n`)
-    if (foreground) {
-      await app.whenReady()
-      if (!(process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin) && powerMonitor.getSystemIdleState(1) !== 'locked')
-        dialog.showErrorBox('Lexora', `无法启动后台服务。请保留当前数据并重试。\n${code}`)
+    const failure = pendingFailure ?? readServiceStartupFailure(error, stage)
+    if (failure.corePid && error instanceof Error && 'details' in error)
+      context.serviceInstanceId = z.object({ serviceInstanceId: z.uuid() }).safeParse(error.details).data?.serviceInstanceId
+    // A channel can close before the terminal reply is delivered. Never use a
+    // previous instance's failure or turn an explicit cancellation into a popup.
+    if (context.activeRoot && context.buildId && (context.outcome === 'channel_closed' || context.outcome === 'remote_error' || context.outcome === 'timeout' || stage === 'service_start')) {
+      const core = await readCoreStartupRecord(context.activeRoot, context.buildId, context)
+      if (core?.failure) {
+        context.hostLaunchId = core.hostLaunchId
+        context.outcome = 'startup_failed'
+        failure.code = core.failure.code
+        failure.sqliteCode = core.failure.sqliteCode
+      }
+      else if (core?.outcome === 'cancelled' || failure.code === 'SERVICE_START_CANCELLED') {
+        context.outcome = 'cancelled'
+      }
     }
+    context.outcome ??= failure.code === 'SERVICE_START_TIMEOUT' ? 'timeout' : 'failed'
+    const saved = evidence?.(stage, context.outcome, { corePid: failure.corePid, parentOperationId, serviceInstanceId: context.serviceInstanceId, hostLaunchId: context.hostLaunchId }, context.outcome === 'cancelled'
+      ? undefined
+      : {
+          code: failure.code,
+          cause: failure.causeCode,
+          sqliteCode: failure.sqliteCode,
+        })
+    if (context.outcome !== 'cancelled') {
+      process.stderr.write(`${failure.code}\n`)
+      if (foreground)
+        await presentFailure(context, failure)
+    }
+    if (saved)
+      await Promise.race([saved, new Promise<void>(resolve => setTimeout(resolve, 250).unref())])
     app.exit(1)
   }
   return true
 }
 
-function desktopRequestFailure(error: unknown, closed: boolean) {
+async function presentFailure(context: LauncherRecovery, failure: ServiceStartupFailure) {
+  await app.whenReady()
+  if ((process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin) || powerMonitor.getSystemIdleState(1) === 'locked')
+    return
+  const language = app.getLocale().toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US'
+  try {
+    const { showLauncherRecovery } = await import('./desktopServiceRecovery')
+    await showLauncherRecovery(context, failure, language)
+  }
+  catch {
+    const { message, detail, copyDetails } = serviceStartupFailureText(failure, language)
+    try {
+      const { response } = await dialog.showMessageBox({
+        type: 'error',
+        title: 'Lexora',
+        message,
+        detail,
+        buttons: [translateDesktopNative(language, 'serviceStartupClose'), translateDesktopNative(language, 'copyDiagnosticDetails')],
+        defaultId: 0,
+        cancelId: 0,
+      })
+      if (response === 1)
+        clipboard.writeText(copyDetails)
+    }
+    catch { dialog.showErrorBox(message, detail) }
+  }
+}
+
+async function restartRecovery(allowReady?: () => void): Promise<boolean> {
+  let exitCode = 0
+  try {
+    const paths = resolveDesktopRuntimePaths()
+    if (process.platform === 'win32')
+      app.setPath('sessionData', join(storageBootstrapRoot(paths.lexoraHome), 'launcher'))
+    allowReady?.()
+    const { readInheritedBootstrap } = await import('../runtime/platformHostBootstrap')
+    const input = restartRecoverySchema.parse(await readInheritedBootstrap())
+    const { failure, retry, buildId, parentOperationId, hostLaunchId, serviceInstanceId } = input
+    await presentFailure({
+      parentOperationId,
+      buildId,
+      hostLaunchId,
+      serviceInstanceId,
+      resolveRoot: () => readStorageBootstrap(paths.lexoraHome).state.activeRoot,
+      retry: retry ? () => { exitCode = RESTART_RETRY_EXIT } : undefined,
+    }, { ...failure, stage: 'service_start' })
+  }
+  catch {
+    exitCode = 1
+  }
+  finally {
+    allowReady?.()
+    app.exit(exitCode)
+  }
+  return true
+}
+
+function desktopRequestFailure(error: unknown, closed: boolean): 'timeout' | 'remote_error' | 'channel_closed' | 'request_failed' {
   if (error instanceof RuntimeRequestTimeoutError)
     return 'timeout'
   if (error instanceof RuntimeRemoteError)
     return 'remote_error'
   return closed ? 'channel_closed' : 'request_failed'
-}
-
-function desktopOpenOutcome(raw: unknown) {
-  const result = desktopOpenResultSchema.safeParse(raw)
-  if (!result.success)
-    return 'invalid_reply'
-  const { accepted, uiReady, targetVisible, visible, focused, reason } = result.data
-  if (!accepted)
-    return uiReady || targetVisible || visible || focused ? 'invalid_reply' : reason === 'locked' ? 'locked' : 'refused'
-  if (reason)
-    return 'invalid_reply'
-  if (!visible)
-    return 'hidden'
-  if (!uiReady)
-    return 'ui_not_ready'
-  return targetVisible ? 'visible' : 'target_not_visible'
 }

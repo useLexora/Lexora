@@ -13,7 +13,7 @@ import type { LoadedSkill } from './skillFiles'
 import type { ResolvedSkill, SkillMetadata } from './SkillPackageCache'
 import type { SkillSourceVersion } from './SkillSourceCache'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, realpath, rm } from 'node:fs/promises'
+import { lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises'
 import { basename, dirname, join, posix, relative } from 'node:path'
 import { Emitter, filterEvent } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
@@ -67,6 +67,7 @@ interface SkillServiceOptions {
   repository: SkillRepository
   paths: BuddyDataPaths
   onListenerError?: ListenerErrorHandler
+  onCleanupFailure?: () => void
 }
 
 interface Candidate {
@@ -97,6 +98,7 @@ interface ImportPreview {
 export class SkillService {
   readonly #options: SkillServiceOptions
   readonly #previews = new Map<string, ImportPreview>()
+  readonly #preparing = new Set<string>()
   readonly #inspector: SkillInspector
   readonly #plugins: PluginSkillSource
   readonly #packages = new SkillPackageCache()
@@ -135,21 +137,49 @@ export class SkillService {
     return Object.freeze([...this.#resources].map(([spaceId, resolution]) => Object.freeze({ spaceId, resolution })))
   }
 
-  async initialize() {
+  initialize() {
     this.#options.repository.pruneApplicationSkills(BUDDY_BUILTIN_SKILLS)
-    await this.#cleanup()
+  }
+
+  startMaintenance() {
+    if (this.#quiescing)
+      return
+    // Installed revisions share the mutation queue; preview garbage never gates installs.
+    void this.#mutate(() => this.#cleanup()).catch(() => this.#options.onCleanupFailure?.())
+    void this.#cleanupImports().catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT' && !this.#quiescing)
+        this.#options.onCleanupFailure?.()
+    })
+  }
+
+  async #importRoot() {
     const imports = join(this.#options.paths.root, 'skill-imports')
-    try {
-      await requireSkillPath(this.#options.paths.root, imports)
-      for (const entry of await readdir(imports, { withFileTypes: true })) {
-        if (entry.isDirectory() && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(entry.name))
-          await rm(join(imports, entry.name), { recursive: true, force: true })
+    if (!(await lstat(imports)).isDirectory())
+      throw new SkillError('SKILL_INVALID')
+    return requireSkillPath(this.#options.paths.root, imports)
+  }
+
+  async #cleanupImports() {
+    const imports = await this.#importRoot()
+    const entries = await readdir(imports, { withFileTypes: true })
+    let failed = false
+    for (const entry of entries) {
+      if (this.#quiescing)
+        return
+      if (!entry.isDirectory() || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(entry.name))
+        continue
+      // A concurrent preview reserves its id before mkdir, not just once it is published.
+      if (this.#preparing.has(entry.name) || this.#previews.has(entry.name))
+        continue
+      try {
+        await this.#track(() => rm(join(imports, entry.name), { recursive: true, force: true }))
+      }
+      catch {
+        failed = true
       }
     }
-    catch (error) {
-      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT')
-        throw error
-    }
+    if (failed)
+      this.#options.onCleanupFailure?.()
   }
 
   list(spaceId: string | null, metadataOnly = false, forceReload = false): Promise<LocalSkillCatalog> {
@@ -406,10 +436,14 @@ export class SkillService {
     const updating = input.updateId ? this.#record(input.updateId) : undefined
     if (updating && (updating.managedBy !== 'user' || updating.spaceId !== input.spaceId))
       throw new SkillError('SKILL_READ_ONLY')
+    await mkdir(join(this.#options.paths.root, 'skill-imports'), { recursive: true, mode: 0o700 })
     const id = randomUUID()
-    const directory = join(this.#options.paths.root, 'skill-imports', id)
-    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const directory = join(await this.#importRoot(), id)
+    this.#preparing.add(id)
+    let created = false
     try {
+      await mkdir(directory, { mode: 0o700 })
+      created = true
       const prepared = await prepareSkillSource(input.source, directory)
       const diagnostics: Array<{ code: 'SKILL_INVALID', message: string, path: string }> = []
       const paths = mode === 'authoring'
@@ -468,10 +502,14 @@ export class SkillService {
       return result
     }
     catch (error) {
-      await rm(directory, { recursive: true, force: true })
+      if (created)
+        await rm(directory, { recursive: true, force: true }).catch(() => this.#options.onCleanupFailure?.())
       if (error instanceof SkillError)
         throw error
       throw new SkillError('SKILL_SOURCE_UNAVAILABLE', { cause: error })
+    }
+    finally {
+      this.#preparing.delete(id)
     }
   }
 
@@ -591,7 +629,7 @@ export class SkillService {
     this.#sources.dispose()
     this.#plugins.dispose()
     this.#packages.clear()
-    await Promise.all([...this.#previews.keys()].map(id => this.discard(id)))
+    await Promise.all([...this.#previews.keys()].map(id => this.discard(id).catch(() => this.#options.onCleanupFailure?.())))
     this.#events.dispose()
   }
 

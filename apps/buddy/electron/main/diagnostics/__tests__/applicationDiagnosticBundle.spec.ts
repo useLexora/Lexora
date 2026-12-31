@@ -28,6 +28,23 @@ function unpack(bytes: Uint8Array) {
 }
 
 describe('application diagnostic bundles', () => {
+  it('keeps the startup summary if a later page is unreadable without silently changing normal exports', async () => {
+    const hostLaunchId = crypto.randomUUID()
+    const { reader } = await fixture(Array.from({ length: 102 }, (_, index) => record(index + 1, { launchId: hostLaunchId })))
+    const query = reader.query.bind(reader)
+    reader.query = async (input) => {
+      if (input.page === 2)
+        throw new Error('private log path')
+      return query(input)
+    }
+    const summary = { stage: 'open_desktop', outcome: 'startup_failed', parentOperationId: crypto.randomUUID(), hostLaunchId, failure: { code: 'ERR_SQLITE_ERROR', sqliteCode: 776 } } as const
+    const bundle = await createApplicationDiagnosticBundle(reader, hostLaunchId, undefined, summary)
+    const { manifest, files } = unpack(bundle!.bytes)
+    expect(JSON.parse(strFromU8(files['startup.json']!))).toEqual(summary)
+    expect(manifest.coverage).toEqual({ limited: true, reasons: ['host_logs_unavailable'] })
+    await expect(createApplicationDiagnosticBundle(reader, hostLaunchId)).rejects.toThrow('private log path')
+  })
+
   it('retains platform host disconnect metadata in the application log and export', async () => {
     const directory = await createTemporaryDirectory('lexora-host-disconnect-')
     const logger = new DesktopDiagnosticLogger({ directory, appVersion: '0.22.0', userHome: '/fixture' })

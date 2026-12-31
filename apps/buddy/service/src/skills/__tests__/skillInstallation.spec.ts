@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { randomUUID } from 'node:crypto'
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -9,6 +10,7 @@ import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { openBuddyDatabase } from '../../storage/database'
 import { createSkillRepository } from '../../storage/skillRepository'
 import { createSpaceRepository } from '../../storage/spaceRepository'
+import * as skillImport from '../skillImport'
 import { extractSkillArchive } from '../skillImport'
 import { SkillService } from '../SkillService'
 
@@ -19,7 +21,7 @@ afterEach(async () => {
     await dispose()
 })
 
-async function fixture() {
+async function fixture(onCleanupFailure?: () => void) {
   const root = await mkdtemp(join(tmpdir(), 'buddy-skill-install-'))
   const paths = new BuddyDataPaths(join(root, 'buddy'))
   const database = openBuddyDatabase({ databasePath: ':memory:' })
@@ -27,7 +29,7 @@ async function fixture() {
   const spaces = createSpaceRepository(database)
   const builtin = join(root, 'application')
   await mkdir(builtin)
-  const options = { agentDirectory: join(paths.root, 'agent'), paths, spaces, repository, builtinSkillsDirectories: [builtin] }
+  const options = { agentDirectory: join(paths.root, 'agent'), paths, spaces, repository, builtinSkillsDirectories: [builtin], onCleanupFailure }
   const services: SkillService[] = []
   function createService() {
     const service = new SkillService(options)
@@ -56,6 +58,50 @@ async function fixture() {
 }
 
 describe('skill installation lifecycle', () => {
+  it('leaves an unusable preview root alone without losing the catalog or blocking startup', async () => {
+    const failed = vi.fn()
+    const f = await fixture(failed)
+    await mkdir(f.paths.root)
+    const imports = join(f.paths.root, 'skill-imports')
+    await writeFile(imports, 'not a directory')
+    f.service.initialize()
+    f.service.startMaintenance()
+    await expect.poll(() => failed.mock.calls.length).toBe(1)
+    expect((await f.service.list(null)).skills).toEqual([])
+    expect(await readFile(imports, 'utf8')).toBe('not a directory')
+  })
+
+  it('cleans only abandoned preview directories, including while a new preview is being prepared', async () => {
+    const f = await fixture()
+    const imports = join(f.paths.root, 'skill-imports')
+    const stale = join(imports, randomUUID())
+    await mkdir(stale, { recursive: true })
+    await writeFile(join(imports, 'keep'), 'not an import')
+    const source = { kind: 'directory' as const, location: await f.source('existing') }
+    const existing = await f.service.preview({ source, spaceId: null })
+    const ready = Promise.withResolvers<string>()
+    const resume = Promise.withResolvers<void>()
+    const prepare = skillImport.prepareSkillSource
+    vi.spyOn(skillImport, 'prepareSkillSource').mockImplementationOnce(async (input, directory) => {
+      ready.resolve(directory)
+      await resume.promise
+      return prepare(input, directory)
+    })
+    const pending = f.service.preview({ source, spaceId: null })
+    const directory = await ready.promise
+    try {
+      f.service.startMaintenance()
+      await expect.poll(() => stat(stale).catch(() => null)).toBeNull()
+      expect((await stat(directory)).isDirectory()).toBe(true)
+      expect((await stat(join(imports, existing.id))).isDirectory()).toBe(true)
+      expect(await readFile(join(imports, 'keep'), 'utf8')).toBe('not an import')
+    }
+    finally {
+      resume.resolve()
+      await pending
+    }
+  })
+
   it('serves image metadata by scoped URL and rechecks scope, paths and removal before byte access', async () => {
     const f = await fixture()
     const source = await f.source('image-guide')
@@ -245,7 +291,7 @@ describe('skill installation lifecycle', () => {
     await rm(f.builtin, { recursive: true })
 
     const upgraded = f.createService()
-    await upgraded.initialize()
+    upgraded.initialize()
     expect((await upgraded.list(null)).skills).toMatchObject([{ name: retained, status: 'invalid' }])
     expect((await upgraded.loadForSpace('space-a')).skills).toMatchObject([{ id: local.id }])
 
@@ -253,7 +299,7 @@ describe('skill installation lifecycle', () => {
     const installed = await upgraded.install({ previewId: preview.id, candidateIds: [preview.candidates[0]!.id] })
     const global = installed.skills.find(skill => skill.name === name)!
     const restarted = f.createService()
-    await restarted.initialize()
+    restarted.initialize()
     expect((await restarted.loadForSpace(null)).skills).toMatchObject([{ id: global.id, name }])
   })
 
@@ -335,7 +381,11 @@ describe('skill installation lifecycle', () => {
     await mkdir(orphan, { recursive: true })
     await writeFile(join(orphan, 'pending.txt'), 'uncommitted')
     f.repository.scheduleCleanup(null, 'orphan-installation', orphan)
-    await f.createService().initialize()
+    const restarted = f.createService()
+    restarted.initialize()
+    expect((await stat(orphan)).isDirectory()).toBe(true)
+    restarted.startMaintenance()
+    await restarted.whenIdle()
     await expect(stat(orphan)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(f.repository.pendingCleanup()).toEqual([])
     expect(await readFile(installed.filePath, 'utf8')).toContain('Version one')

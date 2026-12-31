@@ -18,6 +18,7 @@ import { createRunEventLog } from './events/createRunEventLog'
 import { RunEventLogFatalError } from './events/RunEventFailure'
 import { SqliteRunEventLog } from './events/SqliteRunEventLog'
 import { RuntimeNetwork } from './network/runtimeNetwork'
+import { RuntimeRollbackError } from './RuntimeRollbackError'
 import { openBuddyDatabase, openBuddySqliteDatabase, resolveBuddyDatabasePath } from './storage/database'
 import { registerHistorySearchCache } from './storage/historySearchCache'
 import { guardStorageDatabase, StorageIsolatedError } from './storage/StorageIsolation'
@@ -41,7 +42,6 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
   const { buddyHome } = options
   const serviceInstanceId = options.serviceInstanceId ?? randomUUID()
   const network = new RuntimeNetwork()
-  let database: ReturnType<typeof openBuddyDatabase> | null = null
   const events = options.events ?? new ApplicationEvents()
   const diagnostics = new DiagnosticForwarder(event => options.notify(APPLICATION_DIAGNOSTIC_METHOD, event))
   events.subscribe(event => diagnostics.record(event))
@@ -50,13 +50,6 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
   const host = new ServiceHost(lifecycle)
   const stopLifecycleDiagnostics = observeLifecycleDiagnostics(host.lifecycle, events)
   const lifecycleDelivery = host.lifecycle.onDidChange(change => options.notify(SERVICE_LIFECYCLE_METHOD, change))
-  let isDatabaseClosed = false
-  const closeDatabase = () => {
-    if (isDatabaseClosed || !database)
-      return
-    isDatabaseClosed = true
-    database.close()
-  }
   let serviceHandle: Awaited<ReturnType<typeof startBuddyService>> | null = null
   let eventLog: RunEventLogPort | null = null
   let stopping: Promise<void> | undefined
@@ -74,7 +67,6 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
       lifecycleDelivery.dispose()
       stopLifecycleDiagnostics()
       diagnostics.dispose()
-      closeDatabase()
     }
   })()
   try {
@@ -84,10 +76,10 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
     })
     const openedDatabase = await host.start('runtime.database', ({ defer }) => {
       const databasePath = resolveBuddyDatabasePath(buddyHome)
-      database = options.storageAuthority === 'sqlite'
+      const database = options.storageAuthority === 'sqlite'
         ? openBuddySqliteDatabase({ databasePath, verifyForeignKeys: options.forceEventRecovery })
         : openBuddyDatabase({ databasePath })
-      defer(closeDatabase)
+      defer(() => database.close())
       if (options.storageAuthority === 'sqlite') {
         defer(registerHistorySearchCache(database, join(dirname(buddyHome), 'cache', 'history-search'), () => {
           record({ event: 'observer.failed', component: 'runtime.history_search', level: 'warn' })
@@ -168,12 +160,19 @@ export async function startServiceRuntime(options: ServiceRuntimeOptions) {
     }
   }
   catch (error) {
-    await dispose().catch(() => {})
+    try {
+      await dispose()
+    }
+    catch (cleanupError) {
+      throw new RuntimeRollbackError(error, cleanupError)
+    }
     throw error
   }
 }
 
 export function readBuddyServiceFailureCode(error: unknown): BuddyServiceFailureCode {
+  if (error instanceof RuntimeRollbackError)
+    return readBuddyServiceFailureCode(error.cause)
   if (error instanceof StorageIsolatedError)
     return 'EVENT_STORAGE_FAILED'
   if (error instanceof RunEventLogFatalError) {

@@ -1,6 +1,7 @@
+import type { LauncherOpenResult } from '../../../platform/service/serviceStartupFailure'
 import type { ExtensionInspection } from '../../../shared/extensions/extensionAuthoring'
 import type { RuntimeRpcPeerContract } from '../../../shared/runtime/rpcPeer'
-import type { DesktopOpenIntent, DesktopOpenResult } from '../../../shared/service/localServiceProtocol'
+import type { DesktopOpenIntent } from '../../../shared/service/localServiceProtocol'
 import type { SpeechProvider } from '../../../shared/speech/speechApi'
 import type { TerminalAgentHost } from '../../../shared/terminal/terminalAgent'
 import type { LexoraConfig } from '../../shared/desktopApi'
@@ -20,6 +21,7 @@ import shellSandbox from '../../../platform/native/shellSandbox.json'
 import { checkSandboxEnvironment } from '../../../platform/process/sandboxDependencies'
 import { setupWindowsSandbox } from '../../../platform/process/windowsSandbox'
 import { resolveServiceResource } from '../../../platform/service/serviceResources'
+import { launcherIntentSchema } from '../../../platform/service/serviceStartupFailure'
 import { SshHostStore } from '../../../platform/ssh/sshHosts'
 import { currentTarget } from '../../../platform/target'
 import { resolveWindowsPowerShell } from '../../../platform/windows/powerShell'
@@ -71,7 +73,7 @@ import { withProfileWritesStopped } from '../storage/profileWrites'
 import { SshPasswords } from './SshPasswords'
 
 export class DesktopRuntimeHost {
-  openDesktop: ((intent: DesktopOpenIntent, signal?: AbortSignal) => Promise<DesktopOpenResult>) | null = null
+  openDesktop: ((intent: DesktopOpenIntent, signal?: AbortSignal, foregroundLaunch?: boolean) => Promise<LauncherOpenResult>) | null = null
   terminalAgent: TerminalAgentHost | null = null
   readonly performance: DesktopPerformanceMonitor
   inspectExtension: ((id: string) => Promise<ExtensionInspection>) | null = null
@@ -266,6 +268,8 @@ export class DesktopRuntimeHost {
         peer.onRequest('host.openDesktop', (raw, signal) => {
           if (!this.openDesktop)
             throw new Error('DESKTOP_UNAVAILABLE')
+          if (launcherIntentSchema.safeParse(raw).success)
+            return this.openDesktop({ kind: 'tasks' }, signal, true)
           return this.openDesktop(desktopOpenIntentSchema.parse(raw), signal)
         }),
         peer.onRequest(imageRpc.preferences, async () => (await this.configStore.read()).desktop.images ?? {}),
@@ -333,7 +337,7 @@ export class DesktopRuntimeHost {
         }),
         registerWebHostRpc(peer, this.#webHost!),
         registerBrowserHostRpc(peer, {
-          createAdapterLease: input => this.#browser.adapter.issueLease(input),
+          createAdapterLease: (input, signal) => this.#browser.createAdapterLease(input, signal),
           getHost: () => this.#browser.host,
         }),
         registerCredentialHostRpc(peer, credentials),
@@ -438,6 +442,7 @@ export class DesktopRuntimeHost {
       return
     await host.peer.request('host.ready', {
       hostInstanceId: host.bootstrap.hostInstanceId,
+      launchId: this.#environment.diagnostics.launchId,
       ...(this.#windowsPowerShell ? { windowsPowerShell: this.#windowsPowerShell } : {}),
       preferences: this.#config!.runtime,
       display: true,

@@ -187,6 +187,7 @@ import { registerRunRpc } from './runs/registerRunRpc'
 import { RunContinuityService } from './runs/RunContinuityService'
 import { RunLifecycleService } from './runs/RunLifecycleService'
 import { RunRecoveryService } from './runs/RunRecoveryService'
+import { RuntimeRollbackError } from './RuntimeRollbackError'
 import { observeSandboxClient } from './sandbox/observeSandboxClient'
 import { observeSkillDiagnostics, observeSkillNotifications } from './skills/observeSkillEvents'
 import {
@@ -775,6 +776,7 @@ export async function startBuddyService(
           onDidChange: pluginSkillsChanged.event,
         },
         onListenerError: () => record({ event: 'skills.observer.failed', level: 'warn', errorCode: 'SKILL_OBSERVER_FAILED' }),
+        onCleanupFailure: () => record({ event: 'skills.cleanup.failed', level: 'warn', errorCode: 'SKILL_CLEANUP_FAILED' }),
       })
       const sessionResources = new SessionResourceReconciler({
         skills: skillService,
@@ -799,7 +801,7 @@ export async function startBuddyService(
           notifications.dispose()
         }
       })
-      await skillService.initialize()
+      skillService.initialize()
       return { skillService, sessionResources }
     })
     await host.start('runtime.connector-resources', ({ defer }) => {
@@ -2052,6 +2054,7 @@ export async function startBuddyService(
         }
       },
       startMaintenance: () => {
+        skillService.startMaintenance()
         providerService.snapshotSync.start(snapshotCheckedAt)
         options.eventLog.startMaintenance({ isBusy })
         changeCaptureService.startMaintenance({ isBusy })
@@ -2104,7 +2107,7 @@ export async function startBuddyService(
       await host.stop()
     }
     catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], 'Runtime initialization and cleanup failed')
+      throw new RuntimeRollbackError(error, cleanupError)
     }
     finally {
       stopLifecycleDiagnostics()

@@ -2,8 +2,8 @@ import type { DesktopStorage } from './storageBootstrap'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isMissing, storageError } from '../../../platform/storage/storageFiles'
+import { readBuddyDatabaseVersion } from '../../../service/src/storage/database'
 import { BUDDY_SCHEMA_VERSION } from '../../../service/src/storage/schema'
-import { snapshotDatabaseVersion } from '../../../service/src/storage/snapshotDatabase'
 
 export async function requestPersistenceUpgrade(storage: DesktopStorage): Promise<void> {
   if (storage.state.pending)
@@ -18,6 +18,6 @@ export async function requestPersistenceUpgrade(storage: DesktopStorage): Promis
     return
   if (!metadata.isFile() || metadata.isSymbolicLink())
     throw storageError('STORAGE_DATABASE_INVALID')
-  if (snapshotDatabaseVersion(path) <= BUDDY_SCHEMA_VERSION)
+  if (readBuddyDatabaseVersion(path) <= BUDDY_SCHEMA_VERSION)
     await storage.store.request('upgrade', storage.state.activeRoot)
 }

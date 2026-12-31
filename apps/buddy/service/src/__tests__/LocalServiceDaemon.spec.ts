@@ -1,14 +1,20 @@
 import type { RuntimeRequestHandler } from '../../../shared/runtime/rpcPeer'
 import type { ServiceLaunch } from '../../../shared/service/localServiceProtocol'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
 import { createTemporaryDirectory } from '@buddy-tests/temporaryDirectories'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readCoreStartupRecord } from '../../../platform/service/privateStartupRecord'
+import * as files from '../../../platform/service/serviceFiles'
 import { ServiceRpcChannel } from '../../../platform/service/ServiceRpcChannel'
 import { ServiceFrameError } from '../../../platform/service/SocketFrames'
 import { Emitter } from '../../../shared/events/Emitter'
 import { startLocalServiceDaemon } from '../LocalServiceDaemon'
+import { startLocalServiceSupervisor } from '../LocalServiceSupervisor'
+import { RuntimeRollbackError } from '../RuntimeRollbackError'
+
+vi.mock('../validateServiceRelease', () => ({ validateServiceRelease: async () => 'installed_identity' }))
 
 const fixture = vi.hoisted(() => ({
   servers: [] as any[],
@@ -19,10 +25,18 @@ const fixture = vi.hoisted(() => ({
   windowsShell: false,
   hostShell: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' as string | undefined,
   phases: [] as string[],
+  stopPublishFailure: false,
   failures: new Set<number>(),
   cleanupFailures: new Set<number>(),
   cleanup: undefined as Promise<void> | undefined,
+  control: undefined as { execute: () => Promise<unknown>, waitForEffects: () => Promise<void> } | undefined,
+  recovery: undefined as unknown,
+  holdRecovery: false,
+  retry: false,
+  launchId: 'fa84d712-ba4e-4868-bb25-b756289ebe79',
   disposeFailure: false,
+  disposeGate: undefined as Promise<void> | undefined,
+  disposeCount: 0,
   unready: new Set<number>(),
   ownerReleased: false,
   disposed: false,
@@ -83,8 +97,11 @@ vi.mock('../startServiceRuntime', () => ({ startServiceRuntime: async () => {
   fixture.initializing = true
   await fixture.initialize
   return {
+    commands: fixture.control ? { control: fixture.control, identity: {} } : undefined,
     startMaintenance() {},
     async dispose() {
+      fixture.disposeCount++
+      await fixture.disposeGate
       if (fixture.disposeFailure)
         throw new Error('RUNTIME_DISPOSE_FAILED')
       fixture.disposed = true
@@ -102,6 +119,8 @@ vi.mock('../../../platform/service/ServiceProfileOwner', () => ({ ServiceProfile
   productSecret: 'c'.repeat(64),
   async publish(phase: string) {
     this.discovery.phase = phase
+    if (fixture.stopPublishFailure && phase === 'stopping')
+      throw new Error('ENOSPC')
     fixture.phases.push(phase)
   },
   async dispose() { fixture.ownerReleased = true },
@@ -114,6 +133,8 @@ vi.mock('../../../platform/service/LocalServiceServer', () => ({ LocalServiceSer
     fixture.servers.push(this)
   }
 
+  unreferenced = false
+  unref() { this.unreferenced = true }
   async listen() {}
   async dispose() { this.disposed = true }
 } }))
@@ -121,21 +142,28 @@ vi.mock('../../../platform/service/ServiceChildProcess', () => ({ ServiceChildPr
   readonly ordinal = fixture.children.length
   readonly child = { pid: 9000 + this.ordinal }
   readonly exited: Promise<{ code: number, signal: null }>
-  exit!: () => void
+  exit!: (code?: number) => void
   peer?: ServiceRpcChannel
   clean = false
   verifying = false
   holdExit = false
+  stopReply?: Promise<unknown>
   stopAcknowledged = false
   readyHost!: (id?: string) => Promise<unknown>
   readonly env: NodeJS.ProcessEnv
   constructor(options: { env: NodeJS.ProcessEnv }) {
     this.env = options.env
     fixture.children.push(this)
-    this.exited = new Promise(resolve => this.exit = () => resolve({ code: 1, signal: null }))
+    this.exited = new Promise(resolve => this.exit = (code = 1) => resolve({ code, signal: null }))
   }
 
   async ready(bootstrap: any) {
+    if (bootstrap.failure) {
+      fixture.recovery = bootstrap
+      if (!fixture.holdRecovery)
+        this.exit(fixture.retry ? 42 : 0)
+      return
+    }
     if (fixture.unready.has(this.ordinal))
       return
     if (fixture.failures.has(this.ordinal))
@@ -150,10 +178,10 @@ vi.mock('../../../platform/service/ServiceChildProcess', () => ({ ServiceChildPr
       this.stopAcknowledged = true
       if (!this.holdExit)
         this.exit()
-      return { stopped: true }
+      return this.stopReply ?? { stopped: true }
     })
     this.peer.onRequest('host.openDesktop', (input, signal) => fixture.openDesktop?.(input, signal) ?? { visible: true })
-    this.readyHost = (id = bootstrap.hostInstanceId) => this.peer!.request('host.ready', { hostInstanceId: id, windowsPowerShell: fixture.hostShell, preferences: { cacheWarming: 'off', codemode: 'off', codemodeWorkerLimit: 2, codemodeOverflow: 'wait', modelRetryLimit: 2, modelSnapshotAutoSync: false }, display: true, proxy: { httpProxy: 'http://127.0.0.1:10000', httpsProxy: 'http://127.0.0.1:10000', noProxy: '' } })
+    this.readyHost = (id = bootstrap.hostInstanceId) => this.peer!.request('host.ready', { hostInstanceId: id, launchId: fixture.launchId, windowsPowerShell: fixture.hostShell, preferences: { cacheWarming: 'off', codemode: 'off', codemodeWorkerLimit: 2, codemodeOverflow: 'wait', modelRetryLimit: 2, modelSnapshotAutoSync: false }, display: true, proxy: { httpProxy: 'http://127.0.0.1:10000', httpsProxy: 'http://127.0.0.1:10000', noProxy: '' } })
     if (!fixture.holdReady)
       await this.readyHost()
   }
@@ -191,7 +219,7 @@ let environment: NodeJS.ProcessEnv
 beforeEach(() => {
   exitCode = process.exitCode
   environment = { ...process.env }
-  Object.assign(fixture, { accesses: [], accessGate: undefined, holdReady: false, windowsShell: false, hostShell: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', servers: [], children: [], phases: [], failures: new Set(), cleanupFailures: new Set(), cleanup: undefined, disposeFailure: false, unready: new Set(), ownerReleased: false, disposed: false, suspended: 0, resumed: 0, resume: undefined, initializing: false, initialize: undefined, openDesktop: undefined })
+  Object.assign(fixture, { control: undefined, recovery: undefined, holdRecovery: false, retry: false, accesses: [], accessGate: undefined, holdReady: false, windowsShell: false, hostShell: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', servers: [], children: [], phases: [], stopPublishFailure: false, failures: new Set(), cleanupFailures: new Set(), cleanup: undefined, disposeFailure: false, disposeGate: undefined, disposeCount: 0, unready: new Set(), ownerReleased: false, disposed: false, suspended: 0, resumed: 0, resume: undefined, initializing: false, initialize: undefined, openDesktop: undefined })
 })
 afterEach(async () => {
   await daemon?.stop().catch(() => {})
@@ -273,8 +301,7 @@ it('retains the last verified Core→Host boundary without attributing a bootstr
   await mkdir(join(profileRoot, '.runtime'), { mode: 0o700 })
   fixture.failures.add(0)
   await expect(startLocalServiceDaemon({ ...config, profileRoot })).rejects.toThrow('PLATFORM_HOST_START_FAILED')
-  const record = JSON.parse(await readFile(join(profileRoot, '.runtime', 'core-host-startup.json'), 'utf8'))
-  expect(record).toEqual({ version: 1, buildId: config.buildId, startedAt: expect.any(String), occurredAt: expect.any(String), pid: process.pid, hostPid: 9000, stage: 'host_bootstrap', outcome: 'failed' })
+  await expect.poll(() => readCoreStartupRecord(profileRoot, config.buildId, { serviceInstanceId: '09f1e2ae-4b53-4730-b4e9-160bd5b14da3' })).toMatchObject({ version: 1, buildId: config.buildId, startedAt: expect.any(String), occurredAt: expect.any(String), pid: process.pid, hostPid: 9000, stage: 'host_bootstrap', outcome: 'failed', failure: { code: 'PLATFORM_HOST_START_FAILED' } })
   expect(fixture.ownerReleased).toBe(true)
 })
 
@@ -321,6 +348,405 @@ it('waits for the Windows host to exit after acknowledging restart and still req
     await stopping
   }
   expect(child.clean).toBe(true)
+  expect(fixture.ownerReleased).toBe(true)
+})
+
+it.each([true, false])('drains even when the stopping record cannot be written (verified: %s)', async (verified) => {
+  daemon = await startLocalServiceDaemon(config)
+  fixture.stopPublishFailure = true
+  if (!verified)
+    fixture.cleanupFailures.add(0)
+  if (verified)
+    await daemon.stop()
+  else
+    await expect(daemon.stop()).rejects.toThrow('SERVICE_STOP_UNCONFIRMED')
+  expect(fixture.disposeCount).toBe(1)
+  expect(fixture.children[0].verifying).toBe(true)
+  expect(fixture.ownerReleased).toBe(verified)
+  expect(fixture.phases.includes('failed')).toBe(!verified)
+})
+
+it('does not treat a negative desktop cleanup reply as a lost acknowledgement', async () => {
+  daemon = await startLocalServiceDaemon(config)
+  const reply = Promise.withResolvers<void>()
+  fixture.children[0].stopReply = reply.promise
+  const result = expect(daemon.stop()).rejects.toThrow('SERVICE_STOP_UNCONFIRMED')
+  await expect.poll(() => fixture.children[0].stopAcknowledged).toBe(true)
+  reply.reject(new Error('HOST_DISPOSE_FAILED'))
+  await result
+  expect(fixture.children[0].clean).toBe(true)
+  expect(fixture.phases.at(-1)).toBe('failed')
+  expect(fixture.ownerReleased).toBe(false)
+})
+
+it.each([true, false])('requires verified cleanup after a lost desktop stop reply (verified: %s)', async (verified) => {
+  fixture.windowsShell = true
+  daemon = await startLocalServiceDaemon(config)
+  const reply = Promise.withResolvers<void>()
+  fixture.children[0].stopReply = reply.promise
+  if (!verified)
+    fixture.cleanupFailures.add(0)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const stopped = daemon.stop()
+    const result = verified ? expect(stopped).resolves.toBeUndefined() : expect(stopped).rejects.toThrow('SERVICE_STOP_UNCONFIRMED')
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(fixture.ownerReleased).toBe(false)
+    await vi.advanceTimersByTimeAsync(2)
+    await result
+    expect(fixture.children[0].verifying).toBe(true)
+    expect(fixture.ownerReleased).toBe(verified)
+    expect(fixture.phases.includes('failed')).toBe(!verified)
+  }
+  finally {
+    reply.resolve()
+    vi.useRealTimers()
+  }
+})
+
+it('acknowledges a late Runtime drain exactly once and waits for Windows Job cleanup before releasing the profile', async () => {
+  fixture.windowsShell = true
+  daemon = await startLocalServiceDaemon(config)
+  const child = fixture.children[0]
+  const runtime = Promise.withResolvers<void>()
+  const guard = Promise.withResolvers<void>()
+  fixture.disposeGate = runtime.promise
+  fixture.cleanup = guard.promise
+  let acknowledgements = 0
+  child.peer.onNotification((method: string) => {
+    if (method === 'service.executionStopped') {
+      acknowledgements++
+      child.exit()
+    }
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const expectedServiceInstanceId = daemon.discovery.serviceInstanceId
+    await child.peer.request('service.exitDesktop', { expectedServiceInstanceId, reason: 'explicit', commandId: expectedServiceInstanceId })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const stopping = daemon.stop()
+    await vi.advanceTimersByTimeAsync(20_001)
+    expect(fixture.phases.at(-1)).toBe('stopping')
+    expect(fixture.ownerReleased).toBe(false)
+    expect(acknowledgements).toBe(0)
+    runtime.resolve()
+    await vi.advanceTimersByTimeAsync(12_001)
+    expect(acknowledgements).toBe(1)
+    expect(child.verifying).toBe(true)
+    expect(fixture.ownerReleased).toBe(false)
+    guard.resolve()
+    await stopping
+    expect(fixture.disposeCount).toBe(1)
+    expect(fixture.ownerReleased).toBe(true)
+    expect(fixture.servers.every(server => server.disposed)).toBe(true)
+    expect(fixture.phases).not.toContain('failed')
+  }
+  finally {
+    runtime.resolve()
+    guard.resolve()
+    child.exit()
+    vi.useRealTimers()
+  }
+})
+
+it.each([true, false])('bounds the caller but releases the lease only on actual late cleanup success (%s)', async (success) => {
+  fixture.windowsShell = true
+  daemon = await startLocalServiceDaemon(config)
+  const gate = Promise.withResolvers<void>()
+  fixture.cleanup = gate.promise
+  if (!success)
+    fixture.cleanupFailures.add(0)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const timedOut = expect(daemon.stop()).rejects.toThrow('SERVICE_STOP_UNCONFIRMED')
+    await vi.advanceTimersByTimeAsync(45_001)
+    await timedOut
+    expect(fixture.ownerReleased).toBe(false)
+    expect(fixture.servers[0].disposed).toBe(false)
+    gate.resolve()
+    if (success)
+      await daemon.stop()
+    else
+      await expect(daemon.stop()).rejects.toThrow('SERVICE_STOP_UNCONFIRMED')
+    expect(fixture.phases.includes('failed')).toBe(!success)
+    expect(fixture.ownerReleased).toBe(success)
+    expect(fixture.servers[0].disposed).toBe(success)
+    expect(fixture.disposeCount).toBe(1)
+  }
+  finally {
+    gate.resolve()
+    vi.useRealTimers()
+  }
+})
+
+function managementPeer() {
+  const client = new Frames()
+  const service = new Frames()
+  client.opposite = service
+  service.opposite = client
+  fixture.servers[0].options.connected(service)
+  return new ServiceRpcChannel(client as never)
+}
+
+it.each([false, true])('joins concurrent and late stop requests without re-entering disposed storage (cleanup failure: %s)', async (fail) => {
+  const gate = Promise.withResolvers<void>()
+  const admission = Promise.withResolvers<void>()
+  const effects = vi.fn(async () => {})
+  const execute = vi.fn(async () => {
+    if (fixture.disposed)
+      throw new Error('database is not open')
+    await admission.promise
+    return { receipt: { decision: 'accepted' } }
+  })
+  fixture.control = { execute, waitForEffects: effects }
+  fixture.cleanup = gate.promise
+  if (fail)
+    fixture.cleanupFailures.add(0)
+  daemon = await startLocalServiceDaemon(config)
+  const peer = managementPeer()
+  const child = fixture.children[0]
+  const request = { expectedServiceInstanceId: daemon.discovery.serviceInstanceId, commandId: crypto.randomUUID(), reason: 'explicit' }
+  try {
+    const first = peer.request('service.stop', request)
+    const second = child.peer.request('service.exitDesktop', { ...request, commandId: crypto.randomUUID() })
+    const closing = child.peer.onNotification((method: string) => {
+      if (method === 'service.executionStopped')
+        child.exit()
+    })
+    admission.resolve()
+    expect(await Promise.all([first, second])).toEqual([{ accepted: true }, { accepted: true }])
+    await expect.poll(() => child.verifying).toBe(true)
+    closing()
+    expect(child.stopAcknowledged).toBe(false)
+    expect(fixture.disposed).toBe(true)
+    await expect(peer.request('service.stop', request)).resolves.toEqual({ accepted: true })
+    await expect(child.peer.request('service.exitDesktop', { ...request, commandId: crypto.randomUUID() })).resolves.toEqual({ accepted: true, executionStopped: true })
+    await expect(peer.request('service.stop', { ...request, expectedServiceInstanceId: crypto.randomUUID() })).rejects.toThrow()
+    gate.resolve()
+    if (fail) {
+      await expect(daemon.stop()).rejects.toThrow('SERVICE_STOP_UNCONFIRMED')
+      await expect(peer.request('service.stop', request)).rejects.toMatchObject({ data: { code: 'SERVICE_REQUIRES_RECOVERY' } })
+    }
+    else {
+      await daemon.stop()
+    }
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(effects).toHaveBeenCalledTimes(1)
+    expect(fixture.ownerReleased).toBe(!fail)
+  }
+  finally {
+    admission.resolve()
+    gate.resolve()
+    peer.close(new Error('TEST_FINISHED'))
+  }
+})
+
+it('does not release a failed bootstrap writer or report verified cleanup when Runtime rollback failed', async () => {
+  const profileRoot = await createTemporaryDirectory('lexora-core-rollback-')
+  await mkdir(join(profileRoot, '.runtime'), { mode: 0o700 })
+  const initialization = Promise.withResolvers<void>()
+  fixture.initialize = initialization.promise
+  const failed = expect(startLocalServiceDaemon({ ...config, profileRoot })).rejects.toThrow('SERVICE_STOP_UNCONFIRMED')
+  await expect.poll(() => fixture.initializing).toBe(true)
+  initialization.reject(new RuntimeRollbackError(Object.assign(new Error('private'), { code: 'EACCES' }), new Error('database close failed')))
+  await failed
+  expect(fixture.ownerReleased).toBe(false)
+  expect(fixture.phases.at(-1)).toBe('failed')
+  expect(fixture.children[0].clean).toBe(true)
+  expect(fixture.servers[0].unreferenced).toBe(true)
+  await expect.poll(() => readCoreStartupRecord(profileRoot, config.buildId, { serviceInstanceId: '09f1e2ae-4b53-4730-b4e9-160bd5b14da3' })).toMatchObject({
+    failure: { code: 'EACCES' },
+    cleanup: { outcome: 'failed', component: 'startup' },
+  })
+})
+
+it('releases the profile without waiting for a stalled final diagnostic write', async () => {
+  const profileRoot = await createTemporaryDirectory('lexora-core-diagnostic-')
+  await mkdir(join(profileRoot, '.runtime'), { mode: 0o700 })
+  const blocked = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const write = files.writePrivateServiceJson
+  vi.spyOn(files, 'writePrivateServiceJson').mockImplementation(async (file, value) => {
+    if ((value as { cleanup?: { outcome?: string } }).cleanup?.outcome === 'verified') {
+      entered.resolve()
+      await blocked.promise
+    }
+    return write(file, value)
+  })
+  daemon = await startLocalServiceDaemon({ ...config, profileRoot })
+  const stopped = daemon.stop()
+  try {
+    await entered.promise
+    await expect.poll(() => fixture.ownerReleased).toBe(true)
+    await stopped
+  }
+  finally { blocked.resolve() }
+  await expect.poll(() => readCoreStartupRecord(profileRoot, config.buildId, { serviceInstanceId: daemon!.discovery.serviceInstanceId })).toMatchObject({ cleanup: { outcome: 'verified' } })
+})
+
+it('reports the first database startup failure to the waiting launcher even if cleanup fails', async () => {
+  const profileRoot = await createTemporaryDirectory('lexora-core-startup-failure-')
+  await mkdir(join(profileRoot, '.runtime'), { mode: 0o700 })
+  const initialization = Promise.withResolvers<void>()
+  const dispatched = Promise.withResolvers<void>()
+  fixture.initialize = initialization.promise
+  fixture.cleanupFailures.add(0)
+  fixture.openDesktop = async (_raw, signal) => {
+    dispatched.resolve()
+    await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }))
+  }
+  const failed = expect(startLocalServiceDaemon({ ...config, profileRoot })).rejects.toThrow('SERVICE_STOP_UNCONFIRMED')
+  await expect.poll(() => fixture.initializing).toBe(true)
+  const peer = managementPeer()
+  const expectedServiceInstanceId = '09f1e2ae-4b53-4730-b4e9-160bd5b14da3'
+  const opening = peer.request('service.openDesktop', { expectedServiceInstanceId, intent: { kind: 'tasks' } })
+  await dispatched.promise
+  initialization.reject(Object.assign(new Error('sensitive path'), { code: 'ERR_SQLITE_ERROR', errcode: 776 }))
+  const failure = { code: 'ERR_SQLITE_ERROR', sqliteCode: 776 }
+  await expect(opening).resolves.toMatchObject({ accepted: false, reason: 'startup_failed', failure, hostLaunchId: fixture.launchId })
+  await failed
+  await expect.poll(() => readCoreStartupRecord(profileRoot, config.buildId, { serviceInstanceId: expectedServiceInstanceId })).toMatchObject({
+    stage: 'runtime',
+    outcome: 'failed',
+    failure,
+    serviceInstanceId: expectedServiceInstanceId,
+    hostLaunchId: fixture.launchId,
+    cleanup: { outcome: 'failed', component: 'host_cleanup' },
+  })
+  peer.close(new Error('TEST_FINISHED'))
+})
+
+it.each(['late', 'cancel', 'failed'])('keeps restart intent until verified cleanup, respecting shutdown and failures (%s)', async (mode) => {
+  const profileRoot = await createTemporaryDirectory('lexora-restart-')
+  const parent = crypto.randomUUID()
+  const supervisor = startLocalServiceSupervisor(join(profileRoot, 'launch.json'), {
+    config: { ...config, profileRoot },
+    validation: { event: 'startup.step.completed', level: 'info' },
+    parent,
+  })
+  await supervisor.ready
+  const gate = Promise.withResolvers<void>()
+  fixture.cleanup = gate.promise
+  if (mode === 'failed')
+    fixture.cleanupFailures.add(0)
+  const child = fixture.children[0]
+  fixture.openDesktop = async () => ({ accepted: true, visible: true, focused: false, uiReady: true, targetVisible: true })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const expectedServiceInstanceId = '09f1e2ae-4b53-4730-b4e9-160bd5b14da3'
+    await expect(child.peer.request('service.restartDesktop', { expectedServiceInstanceId })).resolves.toEqual({ accepted: true })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    await vi.advanceTimersByTimeAsync(45_001)
+    expect(child.verifying).toBe(true)
+    expect(fixture.ownerReleased).toBe(false)
+    expect(fixture.children).toHaveLength(1)
+    const cancelled = mode === 'cancel' ? supervisor.stop() : undefined
+    vi.useRealTimers()
+    gate.resolve()
+    if (mode === 'late')
+      await expect.poll(() => fixture.phases).toEqual(['starting', 'ready', 'stopping', 'starting', 'ready'])
+    if (mode === 'failed') {
+      await expect.poll(() => fixture.recovery).toMatchObject({ retry: false, failure: { code: 'SERVICE_STOP_UNCONFIRMED' } })
+      expect(fixture.phases.at(-1)).toBe('failed')
+      expect(fixture.ownerReleased).toBe(false)
+    }
+    if (cancelled) {
+      await cancelled
+      expect(fixture.children).toHaveLength(1)
+    }
+  }
+  finally {
+    vi.useRealTimers()
+    gate.resolve()
+    await supervisor.stop().catch(() => {})
+  }
+})
+
+it('rejects overlapping restarts without blocking maintenance or a later restart', async () => {
+  const profileRoot = await createTemporaryDirectory('lexora-restart-')
+  const supervisor = startLocalServiceSupervisor(join(profileRoot, 'launch.json'), {
+    config: { ...config, profileRoot },
+    validation: { event: 'startup.step.completed', level: 'info' },
+    parent: crypto.randomUUID(),
+  })
+  const expectedServiceInstanceId = '09f1e2ae-4b53-4730-b4e9-160bd5b14da3'
+  const restart = (peer: ServiceRpcChannel) => peer.request('service.restartDesktop', { expectedServiceInstanceId })
+  const busy = { data: { code: 'SERVICE_NOT_READY' } }
+  const foreground = Promise.withResolvers<void>()
+  fixture.holdRecovery = true
+  fixture.openDesktop = async () => {
+    await foreground.promise
+    return { accepted: false, visible: false, focused: false, uiReady: false, targetVisible: false, reason: 'ui_not_ready' }
+  }
+  try {
+    await supervisor.ready
+    const first = fixture.children[0].peer
+    await expect(restart(first)).resolves.toEqual({ accepted: true })
+    await expect(restart(first)).rejects.toMatchObject(busy)
+    await expect.poll(() => fixture.phases).toEqual(['starting', 'ready', 'stopping', 'starting', 'ready'])
+    const next = fixture.children[1].peer
+    await expect(restart(next)).rejects.toMatchObject(busy)
+    foreground.resolve()
+    await expect.poll(() => fixture.recovery).toMatchObject({ retry: true })
+    await expect(restart(next)).rejects.toMatchObject(busy)
+    fixture.children[2].exit(0)
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    const ticket = await next.request('service.beginMaintenance', { expectedServiceInstanceId, kind: 'restart' })
+    await next.request('service.endMaintenance', ticket)
+    fixture.openDesktop = () => ({ accepted: true, visible: true, focused: false, uiReady: true, targetVisible: true })
+    await expect(restart(next)).resolves.toEqual({ accepted: true })
+    await expect.poll(() => fixture.phases.slice(-3)).toEqual(['stopping', 'starting', 'ready'])
+    expect(fixture.children).toHaveLength(4)
+  }
+  finally {
+    foreground.resolve()
+    await supervisor.stop()
+  }
+})
+
+it.each(['retry', 'shutdown', 'refused'])('handles a foreground result after in-app reboot without starting a second writer (%s)', async (mode) => {
+  const profileRoot = await createTemporaryDirectory('lexora-reopen-')
+  const supervisor = startLocalServiceSupervisor(join(profileRoot, 'launch.json'), {
+    config: { ...config, profileRoot },
+    validation: { event: 'startup.step.completed', level: 'info' },
+    parent: crypto.randomUUID(),
+  })
+  await supervisor.ready
+  const expectedServiceInstanceId = '09f1e2ae-4b53-4730-b4e9-160bd5b14da3'
+  const opened = Promise.withResolvers<void>()
+  const refused = { accepted: false, visible: false, focused: false, uiReady: false, targetVisible: false }
+  let requests = 0
+  fixture.retry = mode === 'retry'
+  fixture.openDesktop = async (raw, signal) => {
+    requests++
+    expect(raw).toEqual({ kind: 'tasks', foregroundLaunch: true })
+    if (requests === 1) {
+      if (mode === 'shutdown') {
+        opened.resolve()
+        await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }))
+      }
+      if (mode === 'retry')
+        return { ...refused, reason: 'ui_not_ready' }
+      opened.resolve()
+      return refused
+    }
+    opened.resolve()
+    return { accepted: true, visible: true, focused: false, uiReady: true, targetVisible: true }
+  }
+  try {
+    await fixture.children[0].peer.request('service.restartDesktop', { expectedServiceInstanceId })
+    await opened.promise
+    await expect.poll(() => fixture.phases.at(-1)).toBe('ready')
+    if (fixture.retry)
+      expect(fixture.recovery).toMatchObject({ retry: true, failure: { code: 'DESKTOP_OPEN_UI_NOT_READY' }, hostLaunchId: fixture.launchId })
+  }
+  finally {
+    await supervisor.stop()
+  }
+  expect(requests).toBe(fixture.retry ? 2 : 1)
+  expect(fixture.children).toHaveLength(fixture.retry ? 3 : 2)
+  expect(fixture.phases).toEqual(['starting', 'ready', 'stopping', 'starting', 'ready', 'stopping'])
   expect(fixture.ownerReleased).toBe(true)
 })
 
@@ -371,7 +797,7 @@ it('opens the startup window while Core initializes and waits for initialization
     peer = new ServiceRpcChannel(client as never)
     const expectedServiceInstanceId = '09f1e2ae-4b53-4730-b4e9-160bd5b14da3'
     await expect(peer.request('service.openDesktop', { expectedServiceInstanceId, intent: { kind: 'settings' } })).rejects.toThrow('Lexora Buddy runtime request failed')
-    await expect(peer.request('service.openDesktop', { expectedServiceInstanceId, intent: { kind: 'tasks' } })).resolves.toEqual({ visible: true })
+    await expect(peer.request('service.openDesktop', { expectedServiceInstanceId, intent: { kind: 'tasks' } })).resolves.toMatchObject({ visible: true })
     expect(fixture.phases).toEqual(['starting'])
     const dispatched = Promise.withResolvers<void>()
     fixture.openDesktop = async (_input, signal) => {
@@ -381,7 +807,7 @@ it('opens the startup window while Core initializes and waits for initialization
     const opening = peer.request('service.openDesktop', { expectedServiceInstanceId, intent: { kind: 'tasks' } })
     await dispatched.promise
     await expect(peer.request('service.stop', { expectedServiceInstanceId, reason: 'explicit', commandId: expectedServiceInstanceId })).resolves.toEqual({ accepted: true })
-    await expect(opening).resolves.toMatchObject({ accepted: false, visible: false })
+    await expect(opening).resolves.toMatchObject({ accepted: false, visible: false, reason: 'cancelled' })
     await new Promise<void>(resolve => setImmediate(resolve))
     expect(fixture.ownerReleased).toBe(false)
   }
@@ -447,6 +873,53 @@ it('keeps the lease if a Runtime that finished initializing after cancellation c
 })
 
 describe('local service host recovery', () => {
+  it.each(['default', 'target', 'cancelled', 'second-loss'])('replays only one pending default open on a verified replacement (%s)', async (mode) => {
+    daemon = await startLocalServiceDaemon(config)
+    const peer = managementPeer()
+    const dispatched = Promise.withResolvers<void>()
+    const resumed = Promise.withResolvers<void>()
+    fixture.resume = () => resumed.promise
+    const abort = new AbortController()
+    let calls = 0
+    fixture.openDesktop = async (_input, signal) => {
+      calls++
+      if (calls === 1) {
+        dispatched.resolve()
+        await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }))
+      }
+      if (calls === 2 && mode === 'second-loss') {
+        fixture.children[1].exit()
+        await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }))
+      }
+      return { visible: true }
+    }
+    try {
+      const opening = peer.request('service.openDesktop', {
+        expectedServiceInstanceId: daemon.discovery.serviceInstanceId,
+        intent: mode === 'target' ? { kind: 'settings' } : { kind: 'tasks' },
+      }, 5000, abort.signal)
+      void opening.catch(() => {})
+      await dispatched.promise
+      fixture.children[0].exit()
+      await expect.poll(() => fixture.resumed).toBe(1)
+      expect(calls).toBe(1)
+      if (mode === 'cancelled')
+        abort.abort()
+      resumed.resolve()
+      if (mode === 'default')
+        await expect(opening).resolves.toMatchObject({ visible: true, hostLaunchId: fixture.launchId })
+      else
+        await expect(opening).rejects.toThrow()
+      await expect.poll(() => fixture.phases.at(-1)).toBe('ready')
+      expect(calls).toBe(mode === 'default' || mode === 'second-loss' ? 2 : 1)
+      expect(fixture.children[0].clean).toBe(true)
+    }
+    finally {
+      resumed.resolve()
+      peer.close(new Error('TEST_FINISHED'))
+    }
+  })
+
   it.each(['process', 'socket'])('recovers exactly once when %s loss arrives first', async (first) => {
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {})
     daemon = await startLocalServiceDaemon(config)
