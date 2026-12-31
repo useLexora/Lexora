@@ -1,25 +1,32 @@
 import type { ProductRecoveryItem } from '../../../shared/runtime/productRecovery'
 import type { DesktopNotificationInbox } from '../notifications/DesktopNotificationInbox'
+import type { ProductRecoveryReview } from './ProductRecoveryReview'
+import { isDeepStrictEqual } from 'node:util'
 import { buddyUserContentToText } from '../../../shared/conversation/buddyUserContent'
-import { isUnsavedDraftRecovery } from '../../../shared/runtime/productRecovery'
+import { describeProductRecovery, isDraftSubmissionMethod, isUnsavedDraftRecovery } from '../../../shared/runtime/productRecovery'
 import { recoveryNotificationPrefix } from '../../shared/desktopNotifications'
 
 const initialRecheckMs = 1_000
 const maxRecheckMs = 30_000
+type RecoveryUpdate = Pick<ProductRecoveryReview, 'item' | 'retry'>
 
 export class ProductRecoveryNotifications {
   readonly #inbox: DesktopNotificationInbox
-  readonly #items: () => Promise<ProductRecoveryItem[]>
+  readonly #items: () => Promise<RecoveryUpdate[]>
   readonly #onError: (error: unknown) => void
-  readonly #published = new Map<string, ProductRecoveryItem['state']>()
+  readonly #published = new Set<string>()
+  #handoff = new Map<string, string>()
+  #pending = new Set<string>()
+  readonly #watchedDrafts = new Map<string, string>()
   #version = 0
   #refreshing: Promise<void> | undefined
+  #requested = false
   #recheck: ReturnType<typeof setTimeout> | undefined
   #delay = initialRecheckMs
   #active = true
   #disposed = false
 
-  constructor(inbox: DesktopNotificationInbox, items: () => Promise<ProductRecoveryItem[]>, onError: (error: unknown) => void) {
+  constructor(inbox: DesktopNotificationInbox, items: () => Promise<RecoveryUpdate[]>, onError: (error: unknown) => void) {
     this.#inbox = inbox
     this.#items = items
     this.#onError = onError
@@ -28,8 +35,8 @@ export class ProductRecoveryNotifications {
   #publish(item: ProductRecoveryItem) {
     const { id, state, sourceKind, sourceTitle } = item
     const unsaved = isUnsavedDraftRecovery(item)
-    const preview = unsaved && item.content ? [...buddyUserContentToText(item.content).replace(/\s+/gu, ' ').trim()].slice(0, 100).join('') : undefined
-    this.#published.set(id, state)
+    const preview = item.content ? [...buddyUserContentToText(item.content).replace(/\s+/gu, ' ').trim()].slice(0, 100).join('') : undefined
+    this.#published.add(id)
     this.#inbox.publish({
       id: recoveryNotificationPrefix + id,
       kind: 'operation.recovery',
@@ -43,14 +50,14 @@ export class ProductRecoveryNotifications {
   }
 
   #scheduleRecheck() {
-    if (!this.#active || this.#disposed || this.#recheck)
+    if (!this.#active || this.#disposed || this.#recheck || this.#delay > maxRecheckMs)
       return
     this.#recheck = setTimeout(() => {
       this.#recheck = undefined
       void this.reconcile()
     }, this.#delay)
     this.#recheck.unref()
-    this.#delay = Math.min(maxRecheckMs, this.#delay * 2)
+    this.#delay *= 2
   }
 
   #stopRecheck() {
@@ -59,39 +66,76 @@ export class ProductRecoveryNotifications {
     this.#delay = initialRecheckMs
   }
 
-  replace(items: ProductRecoveryItem[]) {
+  needsDraftCheck(method: string, draftId: unknown) {
+    if (typeof draftId !== 'string' || (method !== 'composerDrafts.save' && !isDraftSubmissionMethod(method)))
+      return false
+    for (const watched of this.#watchedDrafts.values()) {
+      if (watched === draftId)
+        return true
+    }
+    return false
+  }
+
+  replace(reviews: RecoveryUpdate[]) {
     if (!this.#active || this.#disposed)
       return
     this.#version++
-    const active = new Set(items.map(item => item.id))
-    for (const id of this.#published.keys()) {
+    const pending = new Set<string>()
+    const handoff = new Map<string, string>()
+    this.#watchedDrafts.clear()
+    for (const { item, retry } of reviews) {
+      if (item.draftId && (item.state === 'unknown' || (item.canRestore && (item.method === 'composerDrafts.save' || item.method === 'composerDrafts.open'))))
+        this.#watchedDrafts.set(item.id, item.draftId)
+      if (item.state === 'unknown' || retry)
+        pending.add(item.id)
+      if (isDraftSubmissionMethod(item.method) && (item.state === 'unknown' || item.state === 'accepted'))
+        handoff.set(item.id, item.draftReceipt ? 'committed' : item.state)
+    }
+    if (!pending.size || [...pending].some(id => !this.#pending.has(id)))
+      this.#stopRecheck()
+    this.#pending = pending
+    if (pending.size)
+      this.#scheduleRecheck()
+    if (!isDeepStrictEqual(handoff, this.#handoff)) {
+      this.#handoff = handoff
+      this.#inbox.recoveryChanged()
+    }
+    const active = new Set<string>()
+    for (const { item, retry } of reviews) {
+      if ((item.state !== 'rejected' && item.state !== 'not_accepted') || !describeProductRecovery(item) || (retry && this.#recheck))
+        continue
+      active.add(item.id)
+      this.#publish(item)
+    }
+    for (const id of this.#published) {
       if (!active.has(id) && this.#published.delete(id))
         this.#inbox.withdraw(recoveryNotificationPrefix + id)
     }
-    for (const item of items)
-      this.#publish(item)
-    if (items.some(item => item.state === 'unknown'))
-      this.#scheduleRecheck()
-    else
-      this.#stopRecheck()
   }
 
   withdraw(id: string) {
+    if (!this.#active || this.#disposed || (!this.#published.has(id) && !this.#pending.has(id) && !this.#handoff.has(id) && !this.#watchedDrafts.has(id)))
+      return
     this.#version++
-    if (this.#published.delete(id)) {
+    this.#watchedDrafts.delete(id)
+    if (this.#pending.delete(id) && !this.#pending.size)
+      this.#stopRecheck()
+    if (this.#handoff.delete(id))
+      this.#inbox.recoveryChanged()
+    if (this.#published.delete(id))
       this.#inbox.withdraw(recoveryNotificationPrefix + id)
-      if (![...this.#published.values()].includes('unknown'))
-        this.#stopRecheck()
-    }
   }
 
   reset() {
     this.#active = false
     this.#version++
     this.#stopRecheck()
-    for (const id of this.#published.keys())
+    for (const id of this.#published)
       this.#inbox.withdraw(recoveryNotificationPrefix + id)
     this.#published.clear()
+    this.#handoff.clear()
+    this.#pending.clear()
+    this.#watchedDrafts.clear()
   }
 
   resume(): Promise<void> {
@@ -103,12 +147,14 @@ export class ProductRecoveryNotifications {
     if (!this.#active || this.#disposed)
       return Promise.resolve()
     this.#version++
+    this.#requested = true
     return this.#refreshing ??= this.#restore()
   }
 
   async #restore() {
     try {
       while (this.#active && !this.#disposed) {
+        this.#requested = false
         const version = this.#version
         const items = await this.#items().catch((error: unknown) => {
           if (this.#disposed || version !== this.#version)
@@ -120,9 +166,10 @@ export class ProductRecoveryNotifications {
         if (version !== this.#version)
           continue
         this.replace(items)
-        const publishedVersion = this.#version
         await this.#inbox.reconcileReadState(recoveryNotificationPrefix)
-        if (publishedVersion === this.#version)
+        // An explicit list already supplied a newer snapshot. Only another
+        // reconciliation request requires a fresh pass through the outbox.
+        if (!this.#requested)
           return
       }
     }
@@ -139,5 +186,8 @@ export class ProductRecoveryNotifications {
     this.#disposed = true
     this.#stopRecheck()
     this.#published.clear()
+    this.#handoff.clear()
+    this.#pending.clear()
+    this.#watchedDrafts.clear()
   }
 }

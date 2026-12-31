@@ -13,13 +13,17 @@ export class DesktopNotificationInbox<T extends Fact = PublishedDeviceNotificati
   readonly #path: string
   readonly #onError: (error: unknown) => void
   readonly #entries = new Map<string, T>()
-  readonly #changed = new Emitter<void>(() => {})
+  readonly #changed = new Emitter<'recovery' | void>(() => {})
   readonly onChanged = this.#changed.event
   #tail: Promise<unknown> = Promise.resolve()
 
   constructor(attentionPath: string, onError: (error: unknown) => void) {
     this.#path = attentionPath
     this.#onError = onError
+  }
+
+  recoveryChanged() {
+    this.#changed.fire('recovery')
   }
 
   publish(entry: T) {

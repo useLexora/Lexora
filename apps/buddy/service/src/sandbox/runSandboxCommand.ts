@@ -35,13 +35,11 @@ export async function runSandboxCommand(input: SandboxProcessInput, options: Omi
           lifecycle.start()
       },
     }
-    const exitCode = input.backend.kind === SHELL_SANDBOX_BACKEND.Windows
+    result = input.backend.kind === SHELL_SANDBOX_BACKEND.Windows
       ? await (await import('./backends/windows/runWindowsSandbox')).runWindowsSandbox({ ...input, backend: input.backend }, execution)
-      : await (await import('./backends/srt/runSrtSandbox')).runSrtSandbox({ ...input, backend: input.backend }, execution)
+      : { ok: true, exitCode: await (await import('./backends/srt/runSrtSandbox')).runSrtSandbox({ ...input, backend: input.backend }, execution) }
     if (lifecycle.signal.aborted)
       result = { ok: false, code: lifecycle.timedOut ? 'SANDBOX_TIMEOUT' : 'SANDBOX_CANCELLED' }
-    else
-      result = { ok: true, exitCode }
     return result
   }
   catch (error) {

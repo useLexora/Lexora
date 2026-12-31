@@ -46,6 +46,11 @@ export interface AttachmentServiceOptions {
 
 export type AttachmentFileReader = (path: string) => Promise<Buffer>
 
+interface HistoricalSnapshotProof {
+  fileId: string
+  sha256: string
+}
+
 interface AttachmentReadOptions {
   signal?: AbortSignal
   expected?: string
@@ -587,47 +592,50 @@ export class AttachmentService {
     return result
   }
 
-  #assertCurrent(record: AttachmentRecord) {
+  #assertCurrent(record: AttachmentRecord, purpose: 'input' | 'history' = 'input') {
     if (this.#stopping)
       throw new AttachmentError('RUNTIME_OFFLINE')
-    const current = this.#requireAvailable(record.id)
+    const current = this.#requireAvailable(record.id, purpose)
     if (current.messageId !== record.messageId || current.draftId !== record.draftId || current.conversationId !== record.conversationId
       || current.storedPath !== record.storedPath || current.sizeBytes !== record.sizeBytes || current.mimeType !== record.mimeType) {
       throw new AttachmentError('ATTACHMENT_INVALID')
     }
   }
 
-  async #version(record: AttachmentRecord) {
+  async #version(record: AttachmentRecord, restoring = false) {
     const metadata = await lstat(record.storedPath, { bigint: true })
-    if (!metadata.isFile() || metadata.size !== BigInt(record.sizeBytes) || await realpath(record.storedPath) !== record.storedPath) {
+    if (!metadata.isFile() || (restoring && metadata.nlink !== 1n) || metadata.size !== BigInt(record.sizeBytes) || await realpath(record.storedPath) !== record.storedPath) {
       this.#repository.persistence?.unavailable(record.storedPath)
       throw new AttachmentError('ATTACHMENT_INVALID')
     }
     return mediaFileIdentity(metadata)
   }
 
-  #lease<T>(record: AttachmentRecord, read: (version: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const result = this.#readLeased(record, read, signal)
+  #lease<T>(record: AttachmentRecord, read: (version: string) => Promise<T>, signal?: AbortSignal, restore?: HistoricalSnapshotProof): Promise<T> {
+    const result = this.#readLeased(record, read, signal, restore)
     this.#pendingReads.add(result)
     void result.then(() => this.#pendingReads.delete(result), () => this.#pendingReads.delete(result))
     return result
   }
 
-  async #readLeased<T>(record: AttachmentRecord, read: (version: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  async #readLeased<T>(record: AttachmentRecord, read: (version: string) => Promise<T>, signal?: AbortSignal, restore?: HistoricalSnapshotProof): Promise<T> {
     signal?.throwIfAborted()
-    this.#assertCurrent(record)
+    const purpose = restore ? 'history' : 'input'
+    this.#assertCurrent(record, purpose)
     if (record.sizeBytes > BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT)
       throw new AttachmentError('ATTACHMENT_TOO_LARGE')
     const path = normalize(record.storedPath)
     this.#leasedPaths.set(path, (this.#leasedPaths.get(path) ?? 0) + 1)
     try {
-      const version = await this.#version(record)
+      const version = await this.#version(record, !!restore)
       signal?.throwIfAborted()
       const result = await read(version)
-      if (await this.#version(record) !== version)
+      if (await this.#version(record, !!restore) !== version)
         throw new AttachmentError('ATTACHMENT_INVALID')
       signal?.throwIfAborted()
-      this.#assertCurrent(record)
+      this.#assertCurrent(record, purpose)
+      if (restore)
+        this.#repository.persistence!.restoreVerifiedSnapshot(record, restore)
       return result
     }
     catch (error) {
@@ -889,20 +897,42 @@ export class AttachmentService {
     return this.#projector.preparePrompt(...input)
   }
 
-  getInputMetadata(ids: readonly string[], conversationId: string | null, draftId: string | null = null): AttachmentRecord[] {
-    return ids.map(id => this.#requireForPrompt(id, conversationId, draftId))
+  getInputMetadata(ids: readonly string[], conversationId: string | null, draftId: string | null = null, purpose: 'input' | 'history' = 'input'): AttachmentRecord[] {
+    return ids.map(id => this.#requireForPrompt(id, conversationId, draftId, undefined, purpose))
   }
 
-  #requireAvailable(id: string): AttachmentRecord {
-    const record = this.#repository.findById(id)
+  async revalidateHistorySnapshot(record: AttachmentRecord): Promise<'ready' | 'restored' | 'unavailable'> {
+    const persistence = this.#repository.persistence
+    if (!persistence)
+      return 'ready'
+    const file = persistence.get(record.storedPath)
+    if (file?.state === 'ready')
+      return 'ready'
+    if (file?.state !== 'unavailable' || !record.messageId || !record.conversationId || record.draftId !== null || file.sizeBytes !== record.sizeBytes)
+      throw new AttachmentError('ATTACHMENT_INVALID')
+    if (!file.sha256)
+      return 'unavailable'
+    const proof = { fileId: file.id, sha256: file.sha256 }
+    await this.#lease(record, async () => {
+      await this.#load(record, { expected: proof.sha256 })
+    }, undefined, proof)
+    return 'restored'
+  }
+
+  #requireAvailable(id: string, purpose: 'input' | 'history' = 'input'): AttachmentRecord {
+    const record = purpose === 'history' ? this.#repository.findVisibleById(id) : this.#repository.findById(id)
     if (!record)
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
-    this.#assertFileReady(record)
+    this.#assertFileReady(record, purpose)
     return record
   }
 
-  #assertFileReady(record: AttachmentRecord): void {
-    if (this.#repository.persistence && this.#repository.persistence.get(record.storedPath)?.state !== 'ready')
+  #assertFileReady(record: AttachmentRecord, purpose: 'input' | 'history' = 'input'): void {
+    if (!this.#repository.persistence)
+      return
+    const state = this.#repository.persistence.get(record.storedPath)?.state
+    // Only historical metadata and the bound digest check may inspect an unavailable snapshot.
+    if (state !== 'ready' && !(purpose === 'history' && record.messageId && state === 'unavailable'))
       throw new AttachmentError('ATTACHMENT_NOT_FOUND')
   }
 
@@ -935,8 +965,9 @@ export class AttachmentService {
     conversationId: string | null,
     draftId: string | null,
     legacyResourceDraftId?: string,
+    purpose: 'input' | 'history' = 'input',
   ): AttachmentRecord {
-    const record = this.#requireAvailable(id)
+    const record = this.#requireAvailable(id, purpose)
     if (record.draftId !== null) {
       if (record.draftId === draftId || record.draftId === legacyResourceDraftId)
         return record

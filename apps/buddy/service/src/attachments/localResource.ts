@@ -14,15 +14,20 @@ export async function inspectLocalResource(path: string): Promise<BuddyLocalReso
   if (sensitivePaths.matches(path))
     throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
   let canonicalPath: string
+  let info
   try {
     canonicalPath = await realpath(filePaths.resolveInput(path))
+    if (sensitivePaths.matches(canonicalPath))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    info = await stat(canonicalPath)
   }
   catch (cause) {
+    if (cause instanceof BuddyServiceError)
+      throw cause
+    if (['EACCES', 'EPERM'].includes((cause as NodeJS.ErrnoException).code ?? ''))
+      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     throw new AttachmentError('ATTACHMENT_NOT_FOUND', { cause })
   }
-  if (sensitivePaths.matches(canonicalPath))
-    throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
-  const info = await stat(canonicalPath)
   if (!info.isFile() && !info.isDirectory())
     throw new AttachmentError('VALIDATION_FAILED')
   return describeLocalResource(canonicalPath, info.isDirectory() ? 'directory' : 'file', info.size)

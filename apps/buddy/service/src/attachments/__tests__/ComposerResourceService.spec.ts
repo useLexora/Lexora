@@ -1,3 +1,4 @@
+import type { AgentSession } from '@earendil-works/pi-coding-agent'
 import type { DatabaseSync } from 'node:sqlite'
 import type { BuddyUserContentV1 } from '../../../../shared/conversation/buddyUserContent'
 import type { BuddyComposerDraftScope } from '../../../../shared/conversation/composerDraft'
@@ -12,8 +13,9 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BUDDY_ATTACHMENT_COUNT_LIMIT } from '../../../../shared/conversation/attachmentPolicy'
 import { createBuddyUserContent, readBuddyUserMessageContent } from '../../../../shared/conversation/buddyUserContent'
-import { createBuddyInputReference } from '../../agent/context/BuddyInputReference'
+import { createBuddyInputReference, createBuddyInputReferenceMessage } from '../../agent/context/BuddyInputReference'
 import { BuddySessionBlueprintService } from '../../agent/sessions/BuddySessionBlueprintService'
+import { createReusableBuddySession } from '../../agent/sessions/createReusableBuddySession'
 import { BuddySessionRecoveryService } from '../../agent/sessions/recovery/BuddySessionRecoveryService'
 import { BuddyConversationTree } from '../../agent/sessions/tree/BuddyConversationTree'
 import { ArtifactService } from '../../artifacts/ArtifactService'
@@ -197,6 +199,51 @@ describe('attachment submission validation', () => {
     }
   })
 
+  it.each(['bound', 'steering'] as const)('retains the supplement draft when a required %s snapshot is unavailable', async (mode) => {
+    const f = await checkedTurns({ input: ['text', 'image'] }, openBuddySqliteDatabase)
+    f.control.completeRuns = false
+    const first = await f.draft('first', 'image.png', imageBytes())
+    const { conversationId, branchId, runId } = await f.turns.start({ draftId: first.draftId, expectedRevision: first.revision, requestId: 'first' })
+    const record = f.attachmentRepository.listAll().find(item => item.messageId)!
+    await rm(record.storedPath)
+    await expect(f.attachments.readSnapshotBytes(record.id, conversationId)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+    expect(f.attachmentRepository.persistence!.get(record.storedPath)?.state).toBe('unavailable')
+    const input = createBuddyInputReference({ messageId: record.messageId!, prompt: 'Inspect', images: [{ attachmentId: record.id, mimeType: record.mimeType }] })
+    const current = mode === 'bound' ? input : createBuddyInputReference({ messageId: 'initial', prompt: 'Start', images: [] })
+    const live = createReusableBuddySession({
+      session: {
+        model: f.model,
+        messages: [createBuddyInputReferenceMessage(current, 1)],
+        agent: { state: { isStreaming: true }, steer: () => {} },
+        subscribe: () => () => {},
+      } as unknown as AgentSession,
+      runContext: { current: { runId, signal: new AbortController().signal, inputMessageIds: new Set([current.messageId]), flushProjectedEvents: async () => {}, onToolExecutionAuthorized: async () => {} } },
+      inputReferences: { pending: null },
+      assertModelAccess: async () => f.model,
+      materializeInput: async input => input.prompt,
+      shutdown: async () => {},
+    })
+    f.control.live = live
+    if (mode === 'steering')
+      expect(live.steer!(() => input)).toBe(true)
+    const content = createBuddyUserContent('One more detail')
+    const now = new Date().toISOString()
+    const opened = f.drafts.open({ draftId: 'supplement', initialContent: content, initialExecutionConfig: { approvalPolicy: 'manual', executionProfile: 'read_only' }, initialModelSelection: null, scope: { kind: 'conversation_branch', conversationId, branchId }, now })
+    const draft = f.drafts.save({ ...opened, content, expectedRevision: opened.revision, now })
+    const queue = createChatQueueRepository(f.database)
+    const service = new ChatQueueService({ getRunPermissionCeiling: () => undefined, eventLog: { state: 'open' }, runInputs: createRunInputRepository(f.database), queue, turns: f.turns, runs: f.runs, requests: createTurnRequestRepository(f.database), launcher: f.launcher, runner: { hasActiveExecution: () => true, hasDegradedCleanup: () => false, isStopping: false, followUp: () => false, steer: () => false } })
+    try {
+      await expect(service.enqueue({ draftId: draft.draftId, expectedRevision: draft.revision, requestId: 'supplement' })).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+      expect(f.drafts.findById(draft.draftId)).toEqual(draft)
+      expect(queue.list({ conversationId, branchId })).toEqual([])
+      expect(f.conversations.listBranchMessages(conversationId, branchId).filter(message => message.role === 'user')).toHaveLength(1)
+    }
+    finally {
+      service.dispose()
+      await live.shutdown('quit')
+    }
+  })
+
   it('forks before a delivered in-run supplement when editing after cancellation', async () => {
     const f = await checkedTurns()
     f.control.completeRuns = false
@@ -258,7 +305,7 @@ async function checkedTurns(overrides: Partial<InputModel> = {}, open = openBudd
   const runInputs = createRunInputRepository(database)
   const model: InputModel = { api: 'google-generative-ai', provider: 'fixture', id: 'fixture', name: 'Fixture', baseUrl: 'https://example.test', contextWindow: 1_000_000, maxTokens: 8192, input: ['text'], audioInput: true, reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...overrides }
   const models = { resolve: () => model, resolveAvailable: async () => model, getServiceTiers: () => [] }
-  const control = { completeRuns: true, history: [] as { role: 'user', content: string, timestamp: number }[] }
+  const control = { completeRuns: true, history: [] as { role: 'user', content: string, timestamp: number }[], live: null as ReturnType<typeof createReusableBuddySession> | null }
   const launcher = { launch: async (runId: string) => {
     if (!control.completeRuns) {
       runs.markRunning(runId, new Date().toISOString())
@@ -275,7 +322,7 @@ async function checkedTurns(overrides: Partial<InputModel> = {}, open = openBudd
   const turns = new ChatTurnService({
     definitions: new BuddyDefinitionResolver({ buddies: createBuddyRepository(database), members: createConversationMemberRepository(database), providers }),
     getDefaultBuddyId: () => 'default',
-    inputValidation: new ChatInputValidationService({ attachments, models, paths, runInputs, runs, tree, sessions: { getReady: () => control.history.length ? { getInputContext: () => ({ messages: control.history }) } as never : null } }),
+    inputValidation: new ChatInputValidationService({ attachments, models, paths, runInputs, runs, tree, sessions: { getReady: () => control.live ?? (control.history.length ? { getInputContext: () => ({ messages: control.history }) } as never : null) } }),
     attachments,
     composerResources: fixture.service,
     conversations,
@@ -299,6 +346,188 @@ async function checkedTurns(overrides: Partial<InputModel> = {}, open = openBudd
     return draft
   } }
 }
+
+describe('current input with unavailable references', () => {
+  const executionConfig = { approvalPolicy: 'manual', executionProfile: 'read_only' } as const
+
+  it.each(['local', 'space'])('keeps valid materials in order and freezes the missing %s directory at its original positions', async (source) => {
+    const f = await checkedTurns({ input: ['text', 'image'] }, openBuddySqliteDatabase)
+    const draftId = 'note'
+    const missing = join(f.root, 'private-missing-directory')
+    const panelMissing = join(f.root, 'private-panel-directory')
+    const image = join(f.root, 'photo.png')
+    const present = join(f.root, 'present')
+    await mkdir(missing)
+    await mkdir(panelMissing)
+    await mkdir(present)
+    await writeFile(image, imageBytes())
+    const space = source === 'space' ? await new SpaceService(f.spaces).create({ name: 'Space', memoryScope: 'space_only', primaryDirectory: { id: null, root: f.root }, primaryDirectorySelectionVerified: true }) : null
+    const draft = await f.draft(draftId, 'note.txt', Buffer.from('Stored evidence'), space ? { kind: 'space', spaceId: space.id } : { kind: 'global' })
+    await f.service.selectSource({ draftId, resourceId: 'gone', source: space ? { spaceId: space.id, bindingId: space.primaryDirectory!.id, relativePath: 'private-missing-directory' } : { localPath: missing } })
+    await f.service.selectSource({ draftId, resourceId: 'image', source: { localPath: image } })
+    await f.service.selectSource({ draftId, resourceId: 'missing-panel', source: { localPath: panelMissing } })
+    await f.service.selectSource({ draftId, resourceId: 'present', source: { localPath: present } })
+    const content: BuddyUserContentV1 = {
+      ...draft.content,
+      body: [{ type: 'paragraph', content: [
+        { type: 'text', text: 'Summarize [UNAVAILABLE#9] and ' },
+        { type: 'resource_ref', resourceId: 'image' },
+        { type: 'text', text: '. Compare ' },
+        { type: 'resource_ref', resourceId: 'gone' },
+        { type: 'text', text: ' with ' },
+        { type: 'resource_ref', resourceId: 'present' },
+        { type: 'text', text: ' only if available: ' },
+        { type: 'resource_ref', resourceId: 'gone' },
+      ] }],
+      panelResourceIds: ['note', 'missing-panel', 'gone'],
+    }
+    const saved = f.drafts.save({ ...draft, content, expectedRevision: draft.revision, now: new Date().toISOString() })
+    await rm(missing, { recursive: true })
+    await rm(panelMissing, { recursive: true })
+    const turn = await f.turns.start({ draftId, expectedRevision: saved.revision, requestId: 'send-with-directory' })
+    const runInputs = createRunInputRepository(f.database)
+    const input = runInputs.findByRunId(turn.runId)!
+    expect(input.prompt).toContain('[FILE#1]\n[UNAVAILABLE#1]\n\nSummarize ［UNAVAILABLE#9］ and [FILE#2]. Compare [UNAVAILABLE#2] with [LOCAL#1] only if available: [UNAVAILABLE#2]')
+    expect(input.prompt).toContain('[UNAVAILABLE#2] {"kind":"directory","status":"unavailable","contentsIncluded":false}')
+    expect(input.prompt).not.toContain('private-panel-directory')
+    expect(input.prompt).toContain('Do not substitute another reference')
+    expect(input.prompt).not.toContain('private-missing-directory')
+    expect(input.prompt).not.toContain('ENOENT')
+    expect(input.prompt).toContain('Stored evidence')
+    expect(input.prompt).toContain(present)
+    expect(input.attachmentIds).toHaveLength(2)
+    expect(await f.attachments.readSnapshotBytes(input.attachmentIds[1]!, turn.conversationId)).toEqual(imageBytes())
+    const message = f.conversations.listBranchMessages(turn.conversationId, turn.branchId).find(item => item.role === 'user')!
+    const sent = readBuddyUserMessageContent(message.content)!
+    expect(sent.resourceSnapshots.map(item => item.resourceId)).toEqual(['note', 'image', 'present'])
+    expect(sent.userContent.panelResourceIds).toEqual(['note'])
+    expect(sent.userContent.body[0]?.content).toEqual(content.body[0]!.content.map(node => node.type === 'resource_ref' && node.resourceId === 'gone' ? { type: 'text', text: '[Directory unavailable #2]' } : node))
+    expect(sent.userContent.body[1]?.content).toEqual([{ type: 'text', text: '[Panel item #2: directory unavailable]' }])
+    expect(f.conversations.listBranchMessages(turn.conversationId, turn.branchId).map(item => item.role)).toEqual(['user', 'assistant'])
+    await mkdir(missing)
+    const replay = await f.turns.regenerateAssistant({ conversationId: turn.conversationId, sourceRunId: turn.runId, requestId: 'regenerate' })
+    expect(runInputs.findByRunId(replay.runId)?.prompt).toBe(input.prompt)
+  })
+
+  it.each(['image.png', 'document.pdf'])('refuses %s when the managed bytes disappear before handoff', async (name) => {
+    const f = await checkedTurns({ input: ['text', 'image'] }, openBuddySqliteDatabase)
+    const bytes = name.endsWith('.png') ? imageBytes() : Buffer.from('%PDF-1.7\nExample\n%%EOF\n')
+    const draft = await f.draft('missing-managed', name, bytes)
+    const record = f.attachmentRepository.listAll()[0]!
+    await rm(record.storedPath)
+    await expect(f.turns.start({ draftId: draft.draftId, expectedRevision: draft.revision, requestId: 'missing-managed' })).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+    expect(f.drafts.findById(draft.draftId)).toEqual(draft)
+    expect(f.attachmentRepository.listAll()).toEqual([record])
+    expect(f.database.prepare('SELECT COUNT(*) AS count FROM runs').get()).toEqual({ count: 0 })
+  })
+
+  it('keeps a frozen excerpt without an attachment id even after its original disappears', async () => {
+    const f = await checkedTurns()
+    const original = join(f.root, 'notes.txt')
+    await writeFile(original, 'Frozen excerpt')
+    const space = await new SpaceService(f.spaces).create({ name: 'Space', memoryScope: 'space_only', primaryDirectory: { id: null, root: f.root }, primaryDirectorySelectionVerified: true })
+    const file = { spaceId: space.id, directoryId: space.primaryDirectory!.id, revision: space.primaryDirectory!.revision, path: 'notes.txt' }
+    const content: BuddyUserContentV1 = { ...createBuddyUserContent('Summarize the excerpt'), resourceQuotes: [{ id: 'quote', text: await readFile(original, 'utf8'), source: { kind: 'file', title: 'notes.txt', file, format: 'source' } }] }
+    const draft = f.drafts.open({ draftId: 'excerpt', initialContent: content, initialExecutionConfig: executionConfig, initialModelSelection: null, scope: { kind: 'space', spaceId: space.id }, now: new Date().toISOString() })
+    await rm(original)
+    const turn = await f.turns.start({ draftId: draft.draftId, expectedRevision: draft.revision, requestId: 'quote' })
+    const input = createRunInputRepository(f.database).findByRunId(turn.runId)!
+    expect(input.prompt).toContain('Frozen excerpt')
+    expect(input.prompt).not.toContain('[UNAVAILABLE#')
+    expect(input.attachmentIds).toEqual([])
+    const message = f.conversations.listBranchMessages(turn.conversationId, turn.branchId).find(item => item.role === 'user')!
+    expect(message.content).toMatchObject({ userContent: content, resourceSnapshots: [] })
+  })
+
+  it('does not downgrade a revoked Space binding even when the selected directory is missing', async () => {
+    const f = await checkedTurns()
+    const space = await new SpaceService(f.spaces).create({ name: 'Space', memoryScope: 'space_only', primaryDirectory: { id: null, root: f.root }, primaryDirectorySelectionVerified: true })
+    const bindingId = space.primaryDirectory!.id
+    const folder = join(f.root, 'folder')
+    const draftId = 'revoked'
+    await mkdir(folder)
+    await f.service.selectSpaceFile({ draftId, resourceId: 'directory', source: { spaceId: space.id, bindingId, relativePath: 'folder' } })
+    const content = { ...createBuddyUserContent('Answer what you can'), panelResourceIds: ['directory'] }
+    const draft = f.drafts.open({ draftId, initialContent: content, initialExecutionConfig: executionConfig, initialModelSelection: null, scope: { kind: 'space', spaceId: space.id }, now: new Date().toISOString() })
+    await rm(folder, { recursive: true })
+    const pending = await f.service.resolveInput(draftId, content, { spaceId: space.id, conversationId: null, branchId: null })
+    preparedInputs.push(pending)
+    expect(pending.unavailableDirectoryIds).toEqual(['directory'])
+    f.database.prepare('UPDATE space_directory_bindings SET revision = revision + 1 WHERE id = ?').run(bindingId)
+    expect(() => pending.validate()).toThrow(expect.objectContaining({ code: 'DIRECTORY_NOT_AUTHORIZED' }))
+    await expect(f.turns.start({ draftId, expectedRevision: draft.revision, requestId: 'revoked' })).rejects.toMatchObject({ code: 'DIRECTORY_NOT_AUTHORIZED' })
+    expect(f.drafts.findById(draftId)).toEqual(draft)
+  })
+
+  it('shows a non-actionable placeholder without losing the review permission ceiling on edit and replay', async () => {
+    const f = await checkedTurns()
+    const folder = join(f.root, 'unavailable')
+    await mkdir(folder)
+    const draftId = 'panel'
+    await f.service.selectSource({ draftId, resourceId: 'folder', source: { localPath: folder } })
+    const reviewConfig = { approvalPolicy: 'manual', executionProfile: 'workspace_write' } as const
+    const draft = f.drafts.open({ draftId, initialContent: { ...createBuddyUserContent('/review check the changes'), panelResourceIds: ['folder'] }, initialExecutionConfig: reviewConfig, initialModelSelection: null, scope: { kind: 'global' }, now: new Date().toISOString() })
+    await rm(folder, { recursive: true })
+    const turn = await f.turns.start({ draftId, expectedRevision: draft.revision, requestId: 'panel' })
+    const message = f.conversations.listBranchMessages(turn.conversationId, turn.branchId).find(item => item.role === 'user')!
+    const sent = readBuddyUserMessageContent(message.content)!
+    expect(sent.resourceSnapshots).toEqual([])
+    expect(sent.userContent).toEqual(createBuddyUserContent('/review check the changes\n[Panel item #1: directory unavailable]'))
+    expect(f.conversations.findById(turn.conversationId)?.executionProfile).toBe('workspace_write')
+    expect(turn.run.executionProfile).toBe('read_only')
+    const edit = f.drafts.open({ draftId: 'edit', initialContent: sent.userContent, initialExecutionConfig: reviewConfig, initialModelSelection: null, scope: { kind: 'message_edit', conversationId: turn.conversationId, branchId: turn.branchId, userMessageId: message.id }, now: new Date().toISOString() })
+    const edited = await f.turns.editUserMessage({ conversationId: turn.conversationId, userMessageId: message.id, draftId: edit.draftId, expectedRevision: edit.revision, requestId: 'edit-panel' })
+    const input = createRunInputRepository(f.database).findByRunId(edited.runId)!
+    expect(input.prompt).toContain('[Panel item #1: directory unavailable]')
+    expect(input.prompt).not.toContain(folder)
+    expect(input.attachmentIds).toEqual([])
+    expect(edited.run.executionProfile).toBe('read_only')
+    const replay = await f.turns.regenerateAssistant({ conversationId: turn.conversationId, sourceRunId: turn.runId, requestId: 'panel-replay' })
+    expect(replay.run.executionProfile).toBe('read_only')
+  })
+
+  it.each([
+    ['directory-only', 'ATTACHMENT_NOT_FOUND'],
+    ['deleted-image', 'ATTACHMENT_NOT_FOUND'],
+    ['deleted-document', 'ATTACHMENT_NOT_FOUND'],
+    ['invalid-image', 'ATTACHMENT_INVALID'],
+    ['changed-kind', 'DIRECTORY_NOT_AUTHORIZED'],
+    ['missing-primary', 'RESOURCE_UNAVAILABLE'],
+    ['outside-binding', 'PATH_OUTSIDE_GRANTED_DIRECTORY'],
+    ['dangling-link', 'ATTACHMENT_NOT_FOUND'],
+    ['redirected-parent', 'PATH_NOT_FOUND'],
+  ])('keeps the draft and refuses to substitute a required or unsafe reference: %s', async (scenario, code) => {
+    const f = await checkedTurns({ input: ['text', 'image'] })
+    const root = join(f.root, 'primary')
+    await mkdir(root)
+    const filename = scenario.endsWith('image') ? 'photo.png' : scenario === 'deleted-document' ? 'document.pdf' : 'directory'
+    const selected = join(root, filename)
+    if (filename === 'directory')
+      await mkdir(selected)
+    else
+      await writeFile(selected, imageBytes())
+    const space = ['missing-primary', 'outside-binding', 'redirected-parent'].includes(scenario) ? await new SpaceService(f.spaces).create({ name: 'Space', memoryScope: 'space_only', primaryDirectory: { id: null, root }, primaryDirectorySelectionVerified: true }) : null
+    const draftId = 'required'
+    await f.service.selectSource({ draftId, resourceId: 'required-item', source: space ? { spaceId: space.id, bindingId: space.primaryDirectory!.id, relativePath: filename } : { localPath: selected } })
+    const content = { ...createBuddyUserContent(scenario === 'directory-only' ? '  ' : 'Inspect my selection'), panelResourceIds: ['required-item'] }
+    const draft = f.drafts.open({ draftId, initialContent: content, initialExecutionConfig: executionConfig, initialModelSelection: null, scope: space ? { kind: 'space', spaceId: space.id } : { kind: 'global' }, now: new Date().toISOString() })
+    await rm(scenario === 'missing-primary' || scenario === 'redirected-parent' ? root : selected, { recursive: true })
+    if (scenario === 'changed-kind' || scenario === 'invalid-image')
+      await writeFile(selected, 'replacement')
+    if (scenario === 'outside-binding')
+      await symlink(f.root, selected, 'dir')
+    if (scenario === 'dangling-link')
+      await symlink(join(root, 'other-missing'), selected, 'dir')
+    if (scenario === 'redirected-parent')
+      await symlink(f.root, root, 'dir')
+    await expect(f.turns.start({ draftId, expectedRevision: draft.revision, requestId: 'not-sent' })).rejects.toMatchObject({ code })
+    expect(f.drafts.findById(draftId)).toEqual(draft)
+    expect(f.service.list(draftId).map(item => item.resourceId)).toEqual(['required-item'])
+    expect(f.attachmentRepository.listAll()).toEqual([])
+    expect(f.database.prepare('SELECT COUNT(*) AS count FROM runs').get()).toEqual({ count: 0 })
+    expect(f.database.prepare('SELECT COUNT(*) AS count FROM messages').get()).toEqual({ count: 0 })
+  })
+})
 
 describe('saved reference input projection', () => {
   it.each(['adaptive', 'model_without_tools', 'role_without_tools'] as const)('preserves the snapshot and prepares readable input with %s', async (mode) => {
@@ -1195,7 +1424,7 @@ describe('composer resource import', () => {
     expect(await list('file-000')).toEqual([])
   })
 
-  it.each(['conversation', 'space', 'space-with-primary'])('keeps owned Artifacts and historical inputs available in %s', async (owner) => {
+  it.each(['conversation', 'space', 'space-with-primary'])('preserves owned Artifacts and historical copies but rechecks reselected live paths in %s', async (owner) => {
     const fixture = await setup()
     const spaceId = owner === 'conversation' ? null : 'space-1'
     const ownerId = spaceId ?? 'conversation-1'
@@ -1235,7 +1464,9 @@ describe('composer resource import', () => {
       createdAt: '2026-09-06T00:00:30.000Z',
       content: { userContent: { ...createBuddyUserContent(), panelResourceIds: ['local-1', 'snapshot-1'] }, resourceSnapshots: [{ resourceId: 'local-1', localReference }, { resourceId: 'snapshot-1', attachmentId: 'history-copy' }] },
     })
-    fixture.attachmentRepository.create({ id: 'history-copy', conversationId: 'conversation-1', messageId: 'input-1', draftId: null, name: 'history.txt', mimeType: 'text/plain', sizeBytes: 8, storedPath: historicalPath, createdAt: '2026-09-06T00:00:30.000Z' })
+    const copy = join(fixture.root, 'history.txt')
+    await writeFile(copy, 'original')
+    fixture.attachmentRepository.create({ id: 'history-copy', conversationId: 'conversation-1', messageId: 'input-1', draftId: null, name: 'history.txt', mimeType: 'text/plain', sizeBytes: 8, storedPath: copy, createdAt: '2026-09-06T00:00:30.000Z' })
     fixture.conversations.createMessage({
       branchId: 'branch-1',
       content: { text: 'generated output' },
@@ -1271,8 +1502,14 @@ describe('composer resource import', () => {
 
     expect(catalog.files.filter(item => item.category === 'history').map(item => item.label)).toEqual(['original.txt', 'history.txt'])
     const historical = await fixture.service.selectSource({ draftId: 'draft-1', resourceId: 'historical-local', source: catalog.files.find(item => item.label === 'original.txt')!.source })
+    const scope = { branchId: 'branch-1', conversationId: 'conversation-1', spaceId }
+    const original = { ...createBuddyUserContent(), panelResourceIds: [historical.resourceId] }
+    expect(await resolveInputs(fixture.service, 'draft-1', original, scope)).toEqual([{ resourceId: 'historical-local', localReference }])
     await rm(historicalPath)
-    expect(await resolveInputs(fixture.service, 'draft-1', { ...createBuddyUserContent(), panelResourceIds: [historical.resourceId] }, { branchId: 'branch-1', conversationId: 'conversation-1', spaceId })).toEqual([{ resourceId: 'historical-local', localReference }])
+    await expect(resolveInputs(fixture.service, 'draft-1', original, scope)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+    const saved = await fixture.service.selectSource({ draftId: 'draft-1', resourceId: 'historical-copy', source: catalog.files.find(item => item.label === 'history.txt')!.source })
+    expect(await resolveInputs(fixture.service, 'draft-1', { ...createBuddyUserContent(), panelResourceIds: [saved.resourceId] }, scope)).toEqual([{ resourceId: 'historical-copy', attachmentId: 'history-copy' }])
+    expect(await readFile(copy, 'utf8')).toBe('original')
     const artifactOption = catalog.files.find(item => item.category === 'artifact')
     expect(artifactOption).toMatchObject({
       label: 'artifact.txt',

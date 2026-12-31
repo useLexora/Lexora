@@ -1,9 +1,12 @@
+import type { DirectoryIdentity } from './directoryIdentity'
 import { containsCanonicalPath } from '../../../platform/filesystem/filePaths'
 import { FilePathResolutionError, resolveFilePath } from '../../../platform/filesystem/resolveFilePath'
+import { readDirectoryIdentity, sameDirectoryIdentity } from './directoryIdentity'
 
 export interface DirectoryGrant {
   canonicalRoot: string
   grantId: string
+  identity?: DirectoryIdentity
   kind: 'granted' | 'workspace'
   root: string
 }
@@ -49,6 +52,11 @@ export async function resolveGrantedEntry(grants: readonly DirectoryGrant[], req
     .find(grant => containsCanonicalPath(grant.canonicalRoot, target.canonicalPath))
   if (!grant)
     throw new GrantedPathError('PATH_OUTSIDE_GRANTED_DIRECTORY')
+  if (grant.identity) {
+    const current = await readDirectoryIdentity(grant.root, grant.canonicalRoot)
+    if (!current || !sameDirectoryIdentity(grant.identity, current))
+      throw new GrantedPathError('PATH_OUTSIDE_GRANTED_DIRECTORY')
+  }
 
   return { grant, target }
 }

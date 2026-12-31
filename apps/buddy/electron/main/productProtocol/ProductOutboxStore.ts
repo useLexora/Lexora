@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { isMissing, readStorageJson, syncStorageDirectory, writeStorageJson } from '../../../platform/storage/storageFiles'
 import { buddyUserContentV1Schema } from '../../../shared/conversation/buddyUserContent'
@@ -40,6 +41,14 @@ export type ProductRecoverySource = ProductRecoveryInput | (() => Promise<Produc
 interface ExistingAdmission { status: 'existing' | 'blocked', record: ProductOutboxRecord }
 const maxRecordBytes = PRODUCT_LIMITS.frameBytes * 2
 
+// Retain the archive comparison values while the renderer flushes its journal,
+// not another in-memory copy of the user's input. Nothing new is persisted.
+export function productOutboxEvidence(record: ProductOutboxRecord) {
+  const { owner, commandId, fingerprint, state, recovery, receipt } = record
+  return { owner, commandId, fingerprint, state, accepted: receipt?.decision === 'accepted', recoveryDigest: digest(recovery), receiptDigest: digest(receipt) }
+}
+export type ProductOutboxEvidence = ReturnType<typeof productOutboxEvidence>
+
 export class ProductOutboxStore {
   #tail: Promise<unknown> = Promise.resolve()
 
@@ -64,11 +73,11 @@ export class ProductOutboxStore {
     if (envelope.dataGeneration !== owner.dataGeneration)
       throw new Error('OUTBOX_IDENTITY_CHANGED')
     const fingerprint = digest({ method: input.method, dataGeneration: envelope.dataGeneration, commandId: envelope.commandId, intent: envelope.intent })
-    const draftId = submissionDraftId(input.method, envelope.intent)
-    const prior = () => this.#admission(owner, envelope.commandId, fingerprint, draftId)
+    const submission = submissionDraft(input.method, envelope.intent)
+    const prior = (snapshot?: ProductRecoveryInput | 'loading') => this.#admission(owner, envelope.commandId, fingerprint, submission, snapshot)
     let recovery = input.recovery
     if (typeof recovery === 'function') {
-      const existing = await this.#serial(prior)
+      const existing = await this.#serial(() => prior('loading'))
       if (existing)
         return existing
       try {
@@ -82,7 +91,7 @@ export class ProductOutboxStore {
       }
     }
     return this.#serial(async () => {
-      const existing = await prior()
+      const existing = await prior(recovery)
       if (existing)
         return existing
       const record = recordSchema.parse({ version: 1, owner, commandId: envelope.commandId, method: input.method, fingerprint, createdAt: new Date().toISOString(), state: input.initialState ?? 'prepared', envelope, recovery: recovery ?? null, receipt: null })
@@ -91,19 +100,29 @@ export class ProductOutboxStore {
     })
   }
 
-  async #admission(owner: ProductOutboxOwner, commandId: string, fingerprint: string, draftId?: string): Promise<ExistingAdmission | undefined> {
+  async #admission(owner: ProductOutboxOwner, commandId: string, fingerprint: string, submission?: SubmissionDraft, snapshot?: ProductRecoveryInput | 'loading'): Promise<ExistingAdmission | undefined> {
     const existing = await this.#read(owner, commandId)
     if (existing) {
       if (existing.fingerprint !== fingerprint)
         throw new Error('OUTBOX_COMMAND_ID_REUSED')
       return { status: 'existing', record: existing }
     }
-    if (draftId) {
+    if (submission) {
       for await (const record of this.#activeRecords()) {
-        if (isProductOutboxOwner(record.owner, owner) && submissionDraftId(record.method, record.envelope?.intent) === draftId
-          && !isConfirmedAbsent(record) && record.receipt?.decision !== 'rejected') {
-          return { status: 'blocked', record }
+        if (!isProductOutboxOwner(record.owner, owner) || isConfirmedAbsent(record) || record.receipt?.decision === 'rejected')
+          continue
+        const previous = submissionDraft(record.method, record.envelope?.intent)
+        if (previous?.draftId !== submission.draftId)
+          continue
+        // An unknown dispatch still owns the whole draft. After admission only an
+        // independently captured, newer input may pass while delivery finishes.
+        if (record.receipt?.decision === 'accepted' && previous.revision && submission.revision && BigInt(submission.revision) > BigInt(previous.revision)
+          && record.recovery?.draftId === previous.draftId && record.recovery.editSequence === previous.revision
+          && (snapshot === 'loading' || (snapshot?.draftId === submission.draftId && snapshot.editSequence === submission.revision
+            && !isDeepStrictEqual(snapshot.content, record.recovery.content)))) {
+          continue
         }
+        return { status: 'blocked', record }
       }
     }
   }
@@ -192,14 +211,15 @@ export class ProductOutboxStore {
     return current
   }
 
-  archive(record: ProductOutboxRecord): Promise<ProductOutboxRecord> {
+  archive(record: ProductOutboxRecord | ProductOutboxEvidence): Promise<ProductOutboxRecord> {
     return this.#serial(async () => {
       const current = await this.#read(record.owner, record.commandId)
       if (!current || current.fingerprint !== record.fingerprint)
         throw new Error('OUTBOX_RECORD_CHANGED')
       if (!current.envelope && !current.recovery)
         return current
-      if (current.state !== record.state || digest(current.recovery) !== digest(record.recovery) || digest(current.receipt) !== digest(record.receipt))
+      const expected = 'recoveryDigest' in record ? record : productOutboxEvidence(record)
+      if (current.state !== expected.state || digest(current.recovery) !== expected.recoveryDigest || digest(current.receipt) !== expected.receiptDigest)
         throw new Error('OUTBOX_RECORD_CHANGED')
       return this.#archive(current)
     })
@@ -258,9 +278,10 @@ export class ProductOutboxStore {
   }
 }
 
-function submissionDraftId(method: string, intent: unknown): string | undefined {
+interface SubmissionDraft { draftId: string, revision?: string }
+function submissionDraft(method: string, intent: unknown): SubmissionDraft | undefined {
   if (isDraftSubmissionMethod(method) && intent && typeof intent === 'object' && 'draftId' in intent && typeof intent.draftId === 'string')
-    return intent.draftId
+    return { draftId: intent.draftId, revision: productRevisionSchema.safeParse('expectedRevision' in intent ? intent.expectedRevision : null).data }
 }
 
 export function isConfirmedAbsent(record: ProductOutboxRecord): boolean {

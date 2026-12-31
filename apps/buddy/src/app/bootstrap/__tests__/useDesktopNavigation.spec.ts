@@ -119,15 +119,27 @@ describe('desktop navigation intent', () => {
     expect(f.misses).toEqual(['missing'])
   })
 
-  it('opens an edit recovery directly even without a notification entry', async () => {
+  it('dispatches only the selected input conflict and marks that notification seen', async () => {
     const f = await fixture()
     const review = vi.fn()
     const id = 'ab'.repeat(32)
     const stop = f.navigation.registerNotificationAction('review-operation', review)
     try {
-      await f.navigation.reviewOperation(id)
-      expect(review).toHaveBeenCalledWith({ type: 'review-operation', recoveryId: id })
-      expect(f.markSeen).not.toHaveBeenCalled()
+      const action = { type: 'review-operation' as const, recoveryId: id }
+      const notice = {
+        id,
+        revision: 'rejected',
+        kind: 'operation.recovery',
+        origin: 'desktop',
+        lifecycle: 'active',
+        occurredAt: '2026-01-01T00:00:00Z',
+        attention: 'unseen',
+        action,
+        presentation: { title: 'desktop.recovery.unsavedInput', description: 'desktop.recovery.rejected', icon: 'messageRetry' },
+      } as const
+      await f.navigation.openNotification(notice)
+      expect(review).toHaveBeenCalledExactlyOnceWith(action)
+      expect(f.markSeen).toHaveBeenCalledExactlyOnceWith(notice)
     }
     finally { stop() }
   })

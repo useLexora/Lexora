@@ -37,6 +37,7 @@ export const sandboxDirectoryGrantSchema = z.object({
   path: pathSchema,
   device: z.string().regex(/^\d{1,20}$/),
   inode: z.string().regex(/^\d{1,20}$/),
+  birthtimeNs: z.string().regex(/^-?\d{1,24}$/).optional(),
 }).strict()
 export type SandboxDirectoryGrant = z.infer<typeof sandboxDirectoryGrantSchema>
 
@@ -46,6 +47,7 @@ export const sandboxCommandSchema = z.object({
   cwd: pathSchema,
   readOnly: z.boolean(),
   roots: z.array(pathSchema).min(1).max(128),
+  rootIdentities: z.array(sandboxDirectoryGrantSchema).max(128).optional(),
   workspaceRoots: z.array(pathSchema).max(128).default([]),
   resourceReadRoots: z.array(pathSchema).max(512).default([]),
   additionalDirectories: z.array(sandboxDirectoryGrantSchema).max(128).default([]),
@@ -94,11 +96,19 @@ export const sandboxNetworkRequestSchema = sandboxNetworkTargetSchema.extend({
 export const sandboxCancelSchema = sandboxCommandSchema.pick({ requestId: true })
 export const sandboxOutputSchema = sandboxCancelSchema.extend({ data: z.string().max(128 * 1024) })
 
+export const sandboxRejectionCodeSchema = z.enum(['SANDBOX_UNAVAILABLE', 'SANDBOX_BUSY', 'SANDBOX_DIRECTORY_CHANGED'])
+export type SandboxRejectionCode = z.infer<typeof sandboxRejectionCodeSchema>
+
+export interface SandboxDispatchRejection {
+  requestId: string
+  code: SandboxRejectionCode
+}
+
 export const sandboxResultSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), exitCode: z.number().int().nullable() }).strict(),
   z.object({
     ok: z.literal(false),
-    code: z.enum(['SANDBOX_UNAVAILABLE', 'SANDBOX_FAILED', 'SANDBOX_CANCELLED', 'SANDBOX_TIMEOUT', 'SANDBOX_BUSY', 'SANDBOX_DIRECTORY_CHANGED']),
+    code: z.enum([...sandboxRejectionCodeSchema.options, 'SANDBOX_FAILED', 'SANDBOX_CANCELLED', 'SANDBOX_TIMEOUT']),
     notStarted: z.literal(true).optional(),
   }).strict(),
 ])
@@ -120,16 +130,19 @@ export const SANDBOX_RPC_TIMEOUT_MS = 25 * 60 * 60 * 1_000
 export class ShellSandboxError extends Error {
   readonly code: Extract<SandboxResult, { ok: false }>['code']
 
-  constructor(code: ShellSandboxError['code']) {
+  constructor(code: ShellSandboxError['code'], execution?: 'not-started' | 'unknown', options?: ErrorOptions) {
     const hints: Record<ShellSandboxError['code'], string> = {
       SANDBOX_UNAVAILABLE: 'The sandbox is unavailable. Check its status in the permission menu before retrying. Related commands remain blocked until the sandbox is available.',
       SANDBOX_FAILED: 'The sandboxed command could not complete. Do not assume it made no changes.',
       SANDBOX_CANCELLED: 'Command cancelled.',
       SANDBOX_TIMEOUT: 'Command timed out.',
-      SANDBOX_BUSY: 'Too many isolated commands are running. Retry after another command finishes.',
-      SANDBOX_DIRECTORY_CHANGED: 'An authorized directory was replaced or redirected. Request authorization for its current identity before using it.',
+      SANDBOX_BUSY: 'The sandbox is busy. Wait for running commands to finish.',
+      SANDBOX_DIRECTORY_CHANGED: 'An authorized directory is unavailable or changed. Check its binding or ask the user to confirm the current directory before using it; do not retry with broader permissions.',
     }
-    super(`${code}: ${hints[code]}`)
+    const fact = execution === 'not-started'
+      ? 'The sandboxed command did not start. '
+      : execution === 'unknown' ? 'The command outcome is unknown. Check the target state before continuing; do not replay a non-idempotent command. ' : ''
+    super(`${code}: ${fact}${hints[code]}`, options)
     this.name = 'ShellSandboxError'
     this.code = code
   }

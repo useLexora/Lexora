@@ -24,7 +24,10 @@ import { LOCAL_CHAT_IPC_CHANNELS } from '../../shared/localChatApi'
 
 export function registerLocalChatNotifications(options: RegisterLocalChatIpcOptions): () => void {
   let notificationRevision = 0
-  const notifyCenter = () => sendToRenderer(options.getWindow(), LOCAL_CHAT_IPC_CHANNELS.notificationsChanged, { revision: ++notificationRevision })
+  const notifyCenter = (change?: 'recovery' | void) => sendToRenderer(options.getWindow(), LOCAL_CHAT_IPC_CHANNELS.notificationsChanged, {
+    revision: ++notificationRevision,
+    ...(change === 'recovery' ? { recoveryChanged: true } : {}),
+  })
   const inboxSubscription = options.notificationInbox?.onChanged(notifyCenter)
   const stopChannelChanges = options.messageChannels?.subscribeChanged(() => sendToRenderer(options.getWindow(), LOCAL_CHAT_IPC_CHANNELS.messageChannelsChanged, {}))
   const stopStateSubscription = options.runtime.onStateChange((state) => {

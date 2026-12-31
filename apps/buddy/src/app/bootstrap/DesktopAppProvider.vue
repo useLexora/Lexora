@@ -17,7 +17,7 @@ import { useProvideFileOpening } from '@/modules/files'
 import { fileOperationsKey } from '@/modules/files/ui'
 import { useProvideModelsContext } from '@/modules/models'
 import { useDesktopOnboarding, useFeatureDiscovery } from '@/modules/onboarding'
-import { DesktopRecoveryHost, reviewOperationKey } from '@/modules/operation-recovery/ui'
+import { DesktopRecoveryHost } from '@/modules/operation-recovery/ui'
 import { useCloudBackupFeedback, usePluginSettings, useProvideSettingsContext } from '@/modules/settings'
 import { useProvideSkillsContext } from '@/modules/skills'
 import { DesktopSkillReviewHost } from '@/modules/skills/ui'
@@ -60,6 +60,7 @@ import { useDesktopExtensions } from './useDesktopExtensions'
 import { useDesktopLifecycle } from './useDesktopLifecycle'
 import { useDesktopNavigation } from './useDesktopNavigation'
 import { useDesktopRecoveryNavigation } from './useDesktopRecoveryNavigation'
+import { useDesktopSubmissionRecovery } from './useDesktopSubmissionRecovery'
 
 const emit = defineEmits<{
   languageChange: [language: 'zh-CN' | 'en-US']
@@ -193,6 +194,15 @@ const lifecycle = useDesktopLifecycle({
 })
 const shortcuts = useDesktopKeybindings(workbench.controller.registry, stores.applicationSettings, () => shell.appInfo.value?.platform ?? 'linux')
 const { ready } = lifecycle
+const { recoveryWorkspace, openRecoveryTask } = useDesktopRecoveryNavigation(router, ready, workbench)
+useDesktopSubmissionRecovery({
+  api: api.localChat,
+  ready: computed(() => runtimeReady.value && !lifecycle.loading.value && !lifecycle.failed.value),
+  workbench,
+  adoptDraft: (draftId, conversationId) => resources.adoptDraft(draftId, conversationId),
+  openTask: openRecoveryTask,
+  refreshIndex: () => taskIndex.refresh(),
+})
 provide(runtimeAvailabilityKey, { loading: lifecycle.loading, maintenance: lifecycle.maintenance, failed: lifecycle.failed, language: stores.applicationSettings.language, retry: lifecycle.retry })
 const navigation = useDesktopNavigation({
   router,
@@ -219,7 +229,6 @@ const navigation = useDesktopNavigation({
   },
   onError: () => message.error(translateBuddy(stores.applicationSettings.language.value, 'desktop.command.failed')),
 })
-provide(reviewOperationKey, navigation.reviewOperation)
 useProvideBrowserDraftAttachmentHost(createBrowserDraftAttachmentHost({
   references: workbench.selectionReferences,
   controller: workbench.controller,
@@ -231,7 +240,6 @@ useProvideBrowserDraftAttachmentHost(createBrowserDraftAttachmentHost({
   showTaskInput: workbench.showTaskInput,
   openTask: conversationId => navigation.openTask(conversationId),
 }))
-const { recoveryWorkspace, openRecoveryTask, openRecoveryEdit } = useDesktopRecoveryNavigation(router, ready, workbench)
 const { notificationTarget } = navigation
 onScopeDispose(api.app.onOpenTarget(navigation.openTarget))
 const browserGuestHost = useTemplateRef<DesktopBrowserGuestSurfaceHost>('browserGuestHost')
@@ -442,7 +450,7 @@ watch(() => stores.applicationSettings.config.value?.desktop.language, (language
   <DesktopSkillReviewHost />
   <DesktopRecoveryHost
     :language="stores.applicationSettings.language.value" :register-action="navigation.registerNotificationAction" :notifications="stores.notifications.items.value"
-    :workspace="recoveryWorkspace" :open-task="openRecoveryTask" :open-edit="openRecoveryEdit" :open-draft="workbench.openRecoveredDraft"
+    :workspace="recoveryWorkspace" :open-task="openRecoveryTask" :open-draft="workbench.openRecoveredDraft"
   />
   <DesktopUpdateHost v-if="!onboarding.pending.value" :language="stores.applicationSettings.language.value" />
   <slot :shell="shellBindings" />

@@ -84,6 +84,23 @@ describe('sandbox host shutdown on Windows', () => {
     expect(host.active).toBe(false)
   })
 
+  it('does not turn cancellation during host setup into a not-started response', async () => {
+    const { host, execute } = fixture()
+    const resolving = deferred<void>()
+    const resolved = deferred<string>()
+    vi.mocked(resolveWindowsSandbox).mockImplementationOnce(() => {
+      resolving.resolve()
+      return resolved.promise
+    })
+    const command = execute()
+    await resolving.promise
+    const pausing = host.pause()
+    resolved.resolve('C:\\sandbox.exe')
+    await expect(command).resolves.toEqual({ ok: false, code: 'SANDBOX_CANCELLED' })
+    await pausing
+    await host.dispose()
+  })
+
   it('does not accept an aborted command as proof that native sandbox cleanup succeeded', async () => {
     const started = deferred<void>()
     vi.mocked(runSandboxCommand).mockImplementationOnce(async (_input, { signal, onLifecycle }) => {

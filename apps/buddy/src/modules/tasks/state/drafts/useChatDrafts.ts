@@ -6,7 +6,6 @@ import type { JSONContent } from '@tiptap/core'
 import type { ComputedRef } from 'vue'
 import type { ChatDrafts, ChatDraftSnapshot, ChatDraftState, ComposerDraftReceipt } from './typing'
 import { buddyUserContentToText, createBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
-import { buddyComposerDraftScopeKey } from '@buddy-shared/conversation/composerDraft'
 import { BUDDY_DEFAULT_PERMISSION_MODE, resolveBuddyPermissionSettings } from '@buddy-shared/permissions/permissionMode'
 import { computed, shallowReactive, shallowRef, watch } from 'vue'
 import {
@@ -148,7 +147,7 @@ export function useChatDrafts(options: UseChatDraftsOptions): ChatDrafts {
   }
 
   return {
-    acknowledgeSend(receipt: ComposerDraftReceipt, targetKey: string) {
+    acknowledgeSend(receipt: ComposerDraftReceipt, targetKey: string, submitted) {
       const source = findDraft(receipt.draftId)
       if (!source)
         return false
@@ -156,6 +155,7 @@ export function useChatDrafts(options: UseChatDraftsOptions): ChatDrafts {
       if (current.revision !== receipt.sourceRevision)
         return current.revision === receipt.committedRevision
       const wasConfirmed = current.confirmedSnapshot === stateValueFingerprint(current)
+        && (!submitted || current.editVersion === submitted.editVersion)
       const empty = createBuddyUserContent()
       const destination = draftsByScope.get(targetKey)
       const key = destination && destination.draftId !== current.draftId ? sourceKey : targetKey
@@ -193,22 +193,6 @@ export function useChatDrafts(options: UseChatDraftsOptions): ChatDrafts {
     },
     approvalPolicy,
     composerContent,
-    openSavedEdit(remote) {
-      const scope = remote.scope
-      if (scope.kind !== 'message_edit' || options.targetKey.value !== buddyComposerDraftScopeKey({ kind: 'conversation_branch', conversationId: scope.conversationId, branchId: scope.branchId }))
-        return false
-      const targetKey = buddyComposerDraftScopeKey(scope)
-      if (isolatedDraft.value && isolatedDraft.value.targetKey !== targetKey)
-        return false
-      const existing = draftsByScope.get(targetKey)
-      const fingerprint = createDraftValueFingerprint(remote)
-      if (existing && (existing.draftId !== remote.draftId || existing.revision !== remote.revision || stateValueFingerprint(existing) !== fingerprint))
-        return false
-      if (!existing)
-        draftsByScope.set(targetKey, fromRemote(remote))
-      isolatedDraft.value = { sourceKey: options.targetKey.value, targetKey }
-      return currentDraft.value.draftId === remote.draftId && stateValueFingerprint(currentDraft.value) === fingerprint
-    },
     resumeIsolated(targetKey: string) {
       if (!draftsByScope.has(targetKey)) {
         const current = currentDraft.value
@@ -227,7 +211,9 @@ export function useChatDrafts(options: UseChatDraftsOptions): ChatDrafts {
         approvalPolicy: current.approvalPolicy,
         content: cloneContent(content),
         editorSessionId: crypto.randomUUID(),
-        editVersion: existing.editVersion + 1,
+        // A history seed is not a user edit. The synchronous scope restore may
+        // replace it with a newer local journal before the first save.
+        editVersion: 0,
         executionProfile: current.executionProfile,
         modelSelection: actorTarget(content) === actorTarget(current.content) ? current.modelSelection : null,
       })
@@ -241,16 +227,18 @@ export function useChatDrafts(options: UseChatDraftsOptions): ChatDrafts {
       isolatedDraft.value = null
       return true
     },
-    completeIsolated(receipt: ComposerDraftReceipt, targetKey: string, sourceKey: string) {
+    completeIsolated(receipt: ComposerDraftReceipt, targetKey: string, sourceKey: string, submitted) {
       const current = draftsByScope.get(sourceKey)
       if (
         !current
         || current.draftId !== receipt.draftId
         || current.revision !== receipt.sourceRevision
+        || (targetKey !== sourceKey && draftsByScope.has(targetKey))
       ) {
         return false
       }
       const wasConfirmed = current.confirmedSnapshot === stateValueFingerprint(current)
+        && (!submitted || current.editVersion === submitted.editVersion)
       const empty = createBuddyUserContent()
       if (isolatedDraft.value?.targetKey === sourceKey)
         isolatedDraft.value = null

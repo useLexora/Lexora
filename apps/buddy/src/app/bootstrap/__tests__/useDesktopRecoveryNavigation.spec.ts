@@ -1,4 +1,3 @@
-import type { ProductRecoveryEditTarget } from '@buddy-shared/runtime/productRecovery'
 import type { TaskCapability } from '@/modules/tasks/contracts'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it, onTestFinished } from 'vitest'
@@ -8,7 +7,7 @@ import { ContributionRegistry } from '@/workbench/services/ContributionRegistry'
 import { WorkbenchController } from '@/workbench/services/WorkbenchController'
 import { useDesktopRecoveryNavigation } from '../useDesktopRecoveryNavigation'
 
-const target: ProductRecoveryEditTarget = { conversationId: 'task', branchId: 'branch', draftId: 'draft', revision: '1', userMessageId: 'message' }
+const target = { conversationId: 'task', branchId: 'branch' }
 
 async function fixture(ready = Promise.resolve()) {
   const router = createRouter({ history: createMemoryHistory(), routes: [
@@ -23,17 +22,8 @@ async function fixture(ready = Promise.resolve()) {
   const viewId = (await controller.open(resource, 'Task', { state: { viewMode: 'canvas', anchor: 'here' } }))!
   const activeBranchId = shallowRef(target.branchId)
   const activeViewId = shallowRef<string | null>(viewId)
-  const editing = deferred<void>()
-  const resume = deferred<void>()
   const workspace = {
     session: { activeConversationId: shallowRef(target.conversationId), activeBranchId },
-    restoration: {
-      async openSavedEdit(_target: ProductRecoveryEditTarget, isFocused: () => boolean) {
-        editing.resolve()
-        await resume.promise
-        return isFocused()
-      },
-    },
   }
   const task = { workspace } as TaskCapability
   const navigation = useDesktopRecoveryNavigation(router, ready, {
@@ -44,7 +34,7 @@ async function fixture(ready = Promise.resolve()) {
   })
   const abort = new AbortController()
   const open = () => navigation.openRecoveryTask(target.conversationId, target.branchId, abort.signal)
-  return { navigation, router, activeBranchId, activeViewId, abort, open, editing, resume, state: () => controller.layout.views[viewId]!.state }
+  return { navigation, router, activeBranchId, activeViewId, abort, open, state: () => controller.layout.views[viewId]!.state }
 }
 
 describe('desktop recovery navigation', () => {
@@ -72,12 +62,13 @@ describe('desktop recovery navigation', () => {
     expect(f.state()).toEqual({ viewMode: 'chat', anchor: 'here' })
   })
 
-  it('invalidates a pending edit when focus switches to a different view', async () => {
-    const f = await fixture()
-    const pending = f.navigation.openRecoveryEdit(target, f.abort.signal)
-    await f.editing.promise
+  it('leaves the original canvas intact when focus changes during navigation', async () => {
+    const ready = deferred<void>()
+    const f = await fixture(ready.promise)
+    const pending = f.open()
     f.activeViewId.value = 'other'
-    f.resume.resolve()
+    ready.resolve()
     expect(await pending).toBe(false)
+    expect(f.state().viewMode).toBe('canvas')
   })
 })

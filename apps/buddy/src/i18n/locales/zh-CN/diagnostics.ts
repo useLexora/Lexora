@@ -82,7 +82,7 @@ export default {
   'desktop.error.workspaceConnectionFailed': '无法连接 Linux 工作区，请检查 SSH 连接或 WSL 发行版状态。',
   'desktop.error.workspaceHostDisabled': 'SSH 主机未启用或配置已移除，请在「连接」中检查 SSH 主机。',
   'desktop.error.workspaceIdentityChanged': '工作区主机或用户身份不匹配，请先核对连接目标。',
-  'desktop.error.workspaceDirectoryUnavailable': 'Linux 工作目录不存在或无法访问，请检查目录和访问权限。',
+  'desktop.error.workspaceDirectoryUnavailable': '工作目录不存在或无法访问，请检查目录和访问权限。',
   'desktop.error.workspaceRuntimeUnavailable': 'Linux 工作区运行包不可用，请检查安装状态和目标磁盘空间。',
   'desktop.error.fileNotFound': '文件已被移动或删除',
   'desktop.error.taskRecoveryRequired': '此执行的部分记录无法读取，原始记录已保留。可以继续新一轮任务；如需协助，可在日志中导出诊断信息。',

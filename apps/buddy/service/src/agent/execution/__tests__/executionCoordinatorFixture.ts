@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { createRunEventLog } from '../../../events/createRunEventLog'
+import type { RunEventLogPort } from '../../../events/RunEventPorts'
 import type { RunLifecycleService } from '../../../runs/RunLifecycleService'
 import type { ExecutionCoordinatorOptions } from '../ExecutionCoordinator'
 import { MutationCoordinator } from '../../../changes/MutationCoordinator'
@@ -12,7 +12,7 @@ import { readExecutionResult } from '../readExecutionResult'
 
 export function createTestExecutionCoordinator(options: {
   database: DatabaseSync
-  eventLog: ReturnType<typeof createRunEventLog>
+  eventLog: RunEventLogPort
   lifecycle: RunLifecycleService
   stopExecution?: ExecutionCoordinatorOptions['stopExecution']
 }) {

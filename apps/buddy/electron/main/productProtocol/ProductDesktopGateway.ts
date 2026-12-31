@@ -4,8 +4,8 @@ import type { productCommandReceiptSchema } from '../../../shared/productProtoco
 import type { ProductRecoveryItem } from '../../../shared/runtime/productRecovery'
 import type { DesktopRuntimeGateway } from '../local-chat/registrar'
 import type { DesktopNotificationInbox } from '../notifications/DesktopNotificationInbox'
-import type { DesktopCommandOutcome } from './DesktopProductCommands'
-import type { ProductOutboxRecord, ProductRecoveryInput } from './ProductOutboxStore'
+import type { DesktopCommandOutcome, DesktopReconciliationOutcome } from './DesktopProductCommands'
+import type { ProductOutboxEvidence, ProductOutboxRecord, ProductRecoveryInput } from './ProductOutboxStore'
 import { randomUUID } from 'node:crypto'
 import { buddyComposerDraftSchema } from '../../../shared/conversation/composerDraft'
 import { conversationResponseSchemas } from '../../../shared/conversation/conversationApi'
@@ -21,12 +21,13 @@ import { userQuestionRpc } from '../../../shared/questions/userQuestionApi'
 import { runsResponseSchemas } from '../../../shared/runs/runApi'
 import { LocalChatCommandError, readLocalChatErrorCode } from '../../../shared/runtime/localChatError'
 import { isDraftSubmissionMethod } from '../../../shared/runtime/productRecovery'
-import { DesktopProductCommands } from './DesktopProductCommands'
-import { isProductOutboxOwner, productOutboxRecordId, ProductOutboxStore, productRecoveryDigest } from './ProductOutboxStore'
+import { DesktopProductCommands, isBusinessFailure } from './DesktopProductCommands'
+import { isProductOutboxOwner, productOutboxEvidence, productOutboxRecordId, ProductOutboxStore, productRecoveryDigest } from './ProductOutboxStore'
 import { ProductRecoveryNotifications } from './ProductRecoveryNotifications'
-import { findRecoveryReview, recoveryRecordIds, reviewProductRecoveries } from './ProductRecoveryReview'
+import { acceptedSubmission, committedDraftReceipt, findRecoveryReview, recoveryRecordIds, reviewProductRecoveries } from './ProductRecoveryReview'
 import { ProductRpcClient } from './ProductRpcClient'
 
+const handoffGraceMs = 5_000
 const turnMethods = new Set(['chat.startTurn', 'chat.editUserMessage', 'chat.regenerateAssistant', 'chat.executeCommand'])
 const draftMethods = new Set(['composerDrafts.open', 'composerDrafts.save'])
 const questionMethods = new Set(['questions.answer', 'questions.cancel', 'questions.retry'])
@@ -44,6 +45,9 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
   readonly #recoveryNotifications: ProductRecoveryNotifications
   #recoveryTail: Promise<unknown> = Promise.resolve()
   readonly #saving = new Set<Promise<unknown>>()
+  readonly #issuedRecoveries = new Map<string, ProductOutboxEvidence>()
+  readonly #directHandoffs = new Map<string, number>()
+  #handoffTimer: ReturnType<typeof setTimeout> | undefined
   #generation = 0
   #ready = false
   #detach: (() => void) | null = null
@@ -52,7 +56,7 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
     this.#runtime = runtime
     this.#version = version
     this.#commands = new DesktopProductCommands(new ProductOutboxStore(directory))
-    this.#recoveryNotifications = new ProductRecoveryNotifications(inbox, () => this.#serialRecovery(async () => (await this.#reviews()).map(review => review.item)), onNotificationError)
+    this.#recoveryNotifications = new ProductRecoveryNotifications(inbox, () => this.#serialRecovery(() => this.#reviews()), onNotificationError)
     const onStateChange = (state: unknown) => {
       if (state && typeof state === 'object' && 'status' in state && state.status === 'ready') {
         this.#ready = true
@@ -161,40 +165,98 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
     const delivery = { client, commandId }
     this.#delivering.add(delivery)
     let outcome: DesktopCommandOutcome | undefined
-    const finish = (needsReview: boolean) => {
-      this.#delivering.delete(delivery)
-      if (needsReview || method === 'composerDrafts.save')
-        void this.#recoveryNotifications.reconcile()
-      else if (outcome)
-        this.#recoveryNotifications.withdraw(productOutboxRecordId(outcome.record))
-    }
+    let needsReview = true
+    let handedOff = false
     try {
       outcome = await this.#commands.execute({ method: actualMethod as ProductCommandMethod, commandId, intent, recovery })
       this.#assertClient(client)
       const { record, state } = outcome
       const recoveryId = record.envelope || record.recovery ? productOutboxRecordId(record) : undefined
-      if (state === 'not_accepted')
-        throw new LocalChatCommandError('COMMAND_NOT_ACCEPTED', 'not_applied', recoveryId)
+      if (state === 'not_accepted' || (state === 'decided' && record.receipt?.decision === 'rejected')) {
+        const code = record.receipt?.errorCode ?? readLocalChatErrorCode({ code: outcome.errorCode }) ?? 'COMMAND_NOT_ACCEPTED'
+        const retire = requiredClient || isBusinessFailure(outcome)
+        if (retire) {
+          needsReview = !await this.#commands.outbox.archive(record).catch(() => null)
+        }
+        else if (record.recovery && isDraftSubmissionMethod(method)) {
+          const reviews = await this.#review([outcome], client, () => this.#assertClient(client)).catch(() => undefined)
+          needsReview = reviews?.length !== 0
+        }
+        this.#assertClient(client)
+        throw new LocalChatCommandError(code, 'not_applied', needsReview && !retire && record.recovery ? recoveryId : undefined)
+      }
       if (state !== 'decided' || !record.receipt)
         throw new LocalChatCommandError(state === 'trust_changed' ? 'AUTHENTICATION_REQUIRED' : 'COMMAND_RESULT_UNKNOWN', 'indeterminate', recoveryId)
-      if (record.receipt.decision === 'rejected') {
-        if (requiredClient)
-          await this.#commands.outbox.archive(record)
-        throw new LocalChatCommandError(record.receipt.errorCode, 'not_applied', requiredClient ? undefined : recoveryId)
-      }
-      const result = await this.#projectResult(method, input, record.receipt, options, Boolean(requiredClient))
+      if (record.recovery && isDraftSubmissionMethod(method) && !acceptedSubmission(record)?.draftReceipt)
+        throw gatewayError('COMMAND_RESULT_UNKNOWN')
+      const project = () => this.#projectResult(client, method, input, record.receipt!, options, Boolean(requiredClient))
+      // Retry only the read projection, never the command. If it remains unavailable
+      // the original receipt and snapshot go through the normal recovery handoff.
+      const result = await project().catch((error: unknown) => {
+        this.#assertClient(client)
+        if (!turnMethods.has(method) && !draftMethods.has(method))
+          throw error
+        return project()
+      })
       this.#assertClient(client)
-      await this.#commands.outbox.archive(record).then(() => finish(false), () => finish(true))
+      if (recoveryId && record.recovery && isDraftSubmissionMethod(method)) {
+        // An IPC result is not a durable renderer handoff. Keep the original
+        // envelope available through a lost reply, crash, or failed local flush.
+        const response = { ...objectInput(result), recoveryId }
+        this.#issuedRecoveries.set(recoveryId, productOutboxEvidence(record))
+        this.#directHandoffs.set(commandId, performance.now() + handoffGraceMs)
+        this.#armHandoffTimer()
+        handedOff = true
+        needsReview = false
+        return response
+      }
+      needsReview = !await this.#commands.outbox.archive(record).catch(() => null)
+      this.#assertClient(client)
       return result
     }
     catch (error) {
-      finish(true)
       if (!outcome || error instanceof LocalChatCommandError)
         throw error
       const { record } = outcome
       // A projection failure does not undo an accepted command.
-      throw new LocalChatCommandError(readLocalChatErrorCode(error) ?? 'COMMAND_RESULT_UNKNOWN', 'indeterminate', record.envelope || record.recovery ? productOutboxRecordId(record) : undefined)
+      const pending = this.#current === client && (record.recovery || (isDraftSubmissionMethod(method) && record.envelope))
+      throw new LocalChatCommandError(readLocalChatErrorCode(error) ?? 'COMMAND_RESULT_UNKNOWN', 'indeterminate', pending ? productOutboxRecordId(record) : undefined)
     }
+    finally {
+      this.#delivering.delete(delivery)
+      if (!needsReview && !handedOff && outcome) {
+        const id = productOutboxRecordId(outcome.record)
+        this.#issuedRecoveries.delete(id)
+        this.#recoveryNotifications.withdraw(id)
+      }
+      if (needsReview || this.#recoveryNotifications.needsDraftCheck(method, input.draftId))
+        void this.#recoveryNotifications.reconcile()
+    }
+  }
+
+  // One deadline queue per connection. A normal acknowledgement runs directly;
+  // only overdue handoffs wake recovery, once, and never redispatch the command.
+  #armHandoffTimer() {
+    if (this.#handoffTimer || !this.#directHandoffs.size)
+      return
+    let deadline = Infinity
+    for (const expiresAt of this.#directHandoffs.values())
+      deadline = Math.min(deadline, expiresAt)
+    this.#handoffTimer = setTimeout(() => {
+      this.#handoffTimer = undefined
+      const now = performance.now()
+      let expired = false
+      for (const [id, expiresAt] of this.#directHandoffs) {
+        if (expiresAt <= now) {
+          this.#directHandoffs.delete(id)
+          expired = true
+        }
+      }
+      if (expired)
+        void this.#recoveryNotifications.reconcile()
+      this.#armHandoffTimer()
+    }, Math.max(1, Math.ceil(deadline - performance.now())))
+    this.#handoffTimer.unref()
   }
 
   async getIdentity() {
@@ -202,7 +264,16 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
   }
 
   #serialRecovery<T>(operation: () => Promise<T>): Promise<T> {
-    const pending = this.#recoveryTail.then(operation, operation)
+    const generation = this.#generation
+    const run = async () => {
+      if (generation !== this.#generation)
+        throw gatewayError('COMMAND_RESULT_UNKNOWN')
+      const result = await operation()
+      if (generation !== this.#generation)
+        throw gatewayError('COMMAND_RESULT_UNKNOWN')
+      return result
+    }
+    const pending = this.#recoveryTail.then(run, run)
     this.#recoveryTail = pending.catch(() => {})
     return pending
   }
@@ -219,44 +290,91 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
       if (generation !== this.#generation || (connection && connection !== this.#current))
         throw gatewayError('COMMAND_RESULT_UNKNOWN')
     }
-    const available = (record: ProductOutboxRecord) => !Array.from(this.#delivering).some(delivery =>
+    const available = (record: ProductOutboxRecord) => !this.#directHandoffs.has(record.commandId) && !Array.from(this.#delivering).some(delivery =>
       delivery.commandId === record.commandId && isProductOutboxOwner(record.owner, delivery.client.identity))
-    const records = (await this.#commands.outbox.list()).filter(record => available(record) && (record.method !== 'composerDrafts.save' || record.recovery?.scope))
+    const records = (await this.#commands.outbox.list()).filter(record => available(record)
+      && (record.method !== 'composerDrafts.save' || record.recovery?.scope || record.receipt?.decision === 'accepted'))
     assertCurrent()
-    if (!records.length)
+    if (!records.length) {
+      if (!this.#delivering.size && !this.#directHandoffs.size)
+        this.#issuedRecoveries.clear()
       return []
+    }
     connection = this.#ready ? await this.#connect().catch(() => null) : null
     assertCurrent()
     const outcomes = (await this.#commands.recover(records)).filter(outcome => available(outcome.record))
+    assertCurrent()
+    const reviews = (await this.#review(outcomes, connection, assertCurrent)).filter(review => available(review.record))
+    if (this.#issuedRecoveries.size && !this.#delivering.size) {
+      const active = new Set(reviews.map(review => review.item.id))
+      for (const [id, issued] of this.#issuedRecoveries) {
+        if (!this.#directHandoffs.has(issued.commandId) && !active.has(id) && !reviews.some(({ record }) => record.mergedCommandIds?.includes(issued.commandId) && isProductOutboxOwner(record.owner, issued.owner)))
+          this.#issuedRecoveries.delete(id)
+      }
+    }
+    return reviews
+  }
+
+  #review(outcomes: DesktopReconciliationOutcome[], connection: ProductRpcClient | null, assertCurrent: () => void) {
     return reviewProductRecoveries({ outcomes, connection, assertCurrent, outbox: this.#commands.outbox, readLocalDraft: draftId => this.#runtime.request('composerDrafts.get', { draftId }) })
   }
 
   recover(id?: string): Promise<ProductRecoveryItem[]> {
     return this.#serialRecovery(async () => {
       const reviews = await this.#reviews()
-      this.#recoveryNotifications.replace(reviews.map(review => review.item))
-      if (!id)
-        return reviews.map(review => review.item)
-      const review = findRecoveryReview(reviews, id)
-      return review ? [review.item] : []
+      this.#recoveryNotifications.replace(reviews)
+      const review = id ? findRecoveryReview(reviews, id) : undefined
+      const selected = id ? (review ? [review] : []) : reviews
+      for (const { item, record } of selected) {
+        if ((item.state === 'accepted' && item.draftReceipt) || item.canRestore)
+          this.#issuedRecoveries.set(item.id, productOutboxEvidence(record))
+      }
+      return selected.map(entry => entry.item)
     })
   }
 
   acknowledgeRecovery(id: string): Promise<void> {
-    const pending = [...this.#saving]
+    const pending = this.#issuedRecoveries.get(id)?.accepted ? [] : [...this.#saving]
     return this.#serialRecovery(async () => {
-      await Promise.allSettled(pending)
+      if (pending.length)
+        await Promise.allSettled(pending)
       const client = await this.#connect()
-      const review = findRecoveryReview(await this.#reviews(), id)
+      // A notification read is not a delivery. Archive the exact immutable receipt
+      // and snapshot previously returned to this client, without a new global scan.
       this.#assertClient(client)
-      if (!review) {
-        this.#recoveryNotifications.withdraw(id)
-        return
+      const issued = this.#issuedRecoveries.get(id)
+      let record: ProductOutboxRecord | ProductOutboxEvidence
+      let members = [id]
+      if (issued?.accepted) {
+        record = issued
       }
-      if (!isProductOutboxOwner(review.record.owner, client.identity) || !['accepted', 'rejected', 'not_accepted'].includes(review.item.state))
+      else {
+        const review = findRecoveryReview(await this.#reviews(), id)
+        this.#assertClient(client)
+        if (!review) {
+          this.#recoveryNotifications.withdraw(id)
+          return
+        }
+        const { item } = review
+        if (!issued || (item.state !== 'rejected' && item.state !== 'not_accepted') || !item.canRestore || !item.content
+          || issued.recoveryDigest !== productRecoveryDigest(review.record.recovery)
+          || (issued.commandId === review.record.commandId && issued.fingerprint !== review.record.fingerprint)) {
+          throw gatewayError('COMMAND_RESULT_UNKNOWN')
+        }
+        record = review.record
+        members = recoveryRecordIds(record)
+      }
+      if (!isProductOutboxOwner(record.owner, client.identity))
         throw gatewayError('COMMAND_RESULT_UNKNOWN')
-      await this.#commands.outbox.archive(review.record)
-      this.#recoveryNotifications.withdraw(review.item.id)
+      await this.#commands.outbox.archive(record)
+      this.#assertClient(client)
+      if (this.#directHandoffs.delete(record.commandId) && !this.#directHandoffs.size) {
+        clearTimeout(this.#handoffTimer)
+        this.#handoffTimer = undefined
+      }
+      for (const member of members)
+        this.#issuedRecoveries.delete(member)
+      this.#recoveryNotifications.withdraw(members[0]!)
     })
   }
 
@@ -363,7 +481,7 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
     else {
       draft = buddyComposerDraftSchema.parse(await this.#runtime.request('composerDrafts.get', { draftId: input.draftId }))
       if (draft.revision !== input.expectedRevision)
-        return undefined
+        throw new LocalChatCommandError('DRAFT_CONFLICT', 'not_applied')
     }
     const { draftId, scope, revision, content, executionConfig, modelSelection, participants } = draft
     if (draftId !== input.draftId || (scope.kind === 'task' && scope.draftId !== draftId))
@@ -386,12 +504,19 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
   }
 
   #disconnect(): void {
+    const hadDirectHandoffs = this.#directHandoffs.size > 0
+    clearTimeout(this.#handoffTimer)
+    this.#handoffTimer = undefined
+    this.#directHandoffs.clear()
+    this.#issuedRecoveries.clear()
     const client = this.#current
     this.#current = null
     this.#client = null
     this.#detach?.()
     this.#detach = null
     client?.close()
+    if (this.#ready && hadDirectHandoffs)
+      void this.#recoveryNotifications.reconcile()
   }
 
   #connect(): Promise<ProductRpcClient> {
@@ -426,8 +551,16 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
     return this.#client
   }
 
-  async #projectResult(method: string, input: Record<string, unknown>, receipt: Receipt, options?: { timeoutMs?: number, requestId?: string }, restoring = false): Promise<unknown> {
-    const read = (method: string, params: unknown) => this.#runtime.request(method, params, options)
+  async #projectResult(client: ProductRpcClient, method: string, input: Record<string, unknown>, receipt: Receipt, options?: { timeoutMs?: number, requestId?: string }, restoring = false): Promise<unknown> {
+    const read = async (method: string, params: unknown) => {
+      this.#assertClient(client)
+      const value = await this.#runtime.request(method, params, options)
+      this.#assertClient(client)
+      return value
+    }
+    const draftReceipt = committedDraftReceipt(receipt, input.draftId, input.expectedRevision)
+    if (isDraftSubmissionMethod(method) && (!draftReceipt || !receipt.target.conversationId || !receipt.target.branchId))
+      throw gatewayError('COMMAND_RESULT_UNKNOWN')
     if (questionMethods.has(method)) {
       const questions = userQuestionRpc.list.response.parse(await read('questions.list', { conversationId: input.conversationId, branchId: input.branchId }))
       const question = questions.find(question => question.id === receipt.target.questionId)
@@ -436,22 +569,35 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
       return question
     }
     if (turnMethods.has(method)) {
-      const run = runsResponseSchemas.run.parse(await read('runs.get', { runId: receipt.target.runId }))
+      const { runId, conversationId, branchId, messageId } = receipt.target
+      if (!runId)
+        throw gatewayError('COMMAND_RESULT_UNKNOWN')
+      const run = runsResponseSchemas.run.parse(await read('runs.get', { runId }))
+      if (run.id !== runId || (conversationId && run.conversationId !== conversationId) || (branchId && run.branchId !== branchId)
+        || (input.conversationId && run.conversationId !== input.conversationId) || (messageId && run.triggeringMessageId !== messageId)) {
+        throw gatewayError('COMMAND_RESULT_UNKNOWN')
+      }
       let userMessage = null
       if (run.purpose === 'chat' && run.triggeringMessageId) {
         const { detail } = conversationTreeRpc
         const page = detail.response.parse(await read(detail.method, { kind: 'question', conversationId: run.conversationId, branchId: run.branchId, messageId: run.triggeringMessageId }))
         const item = page.items[0]
-        if (item?.kind !== 'message' || item.id !== run.triggeringMessageId)
+        if (item?.kind !== 'message' || item.id !== run.triggeringMessageId || item.conversationId !== run.conversationId || item.role !== 'user')
           throw gatewayError('VALIDATION_FAILED')
         const { kind: _, ...message } = item
         userMessage = message
       }
-      const draft = receipt.result.draftReceipt
-      return { conversationId: run.conversationId, branchId: run.branchId, runId: run.id, run, userMessage, draftReceipt: draft ? { draftId: draft.draftId, sourceRevision: input.expectedRevision, committedRevision: decodeSafeProductRevision(draft.committedRevision) } : null }
+      return { conversationId: run.conversationId, branchId: run.branchId, runId: run.id, run, userMessage, draftReceipt: draftReceipt ?? null }
     }
     if (draftMethods.has(method) || method === 'composerDrafts.copy') {
-      const draft = buddyComposerDraftSchema.parse(await read('composerDrafts.get', { draftId: receipt.target.draftId }))
+      const { draftId, sourceDraftId } = receipt.target
+      if (!draftId || (receipt.result.draftId && receipt.result.draftId !== draftId)
+        || (method === 'composerDrafts.save' && (draftId !== input.draftId || receipt.result.revision !== String(Number(input.expectedRevision) + 1)
+          || (receipt.result.sourceRevision && receipt.result.sourceRevision !== String(input.expectedRevision))))
+        || (restoring && (method === 'composerDrafts.open' ? draftId !== input.draftId : sourceDraftId !== input.sourceDraftId))) {
+        throw gatewayError('COMMAND_RESULT_UNKNOWN')
+      }
+      const draft = buddyComposerDraftSchema.parse(await read('composerDrafts.get', { draftId }))
       if (draft.draftId !== receipt.target.draftId || (restoring && (draft.scope.kind !== 'task' || draft.scope.draftId !== draft.draftId))
         || ((method === 'composerDrafts.save' || restoring) && draft.revision !== decodeSafeProductRevision(receipt.result.revision!))) {
         throw gatewayError('DRAFT_CONFLICT')
@@ -461,8 +607,9 @@ export class ProductDesktopGateway implements DesktopRuntimeGateway {
     if (method === 'composerDrafts.discard')
       return receipt.result.discarded === true
     if (method === 'chat.queue.enqueue') {
-      const draft = receipt.result.draftReceipt!
-      return { id: receipt.target.queueId, conversationId: receipt.target.conversationId, branchId: receipt.target.branchId, draftReceipt: { draftId: draft.draftId, sourceRevision: input.expectedRevision, committedRevision: decodeSafeProductRevision(draft.committedRevision) } }
+      if (!receipt.target.queueId)
+        throw gatewayError('COMMAND_RESULT_UNKNOWN')
+      return { id: receipt.target.queueId, conversationId: receipt.target.conversationId, branchId: receipt.target.branchId, draftReceipt }
     }
     if (method === 'chat.queue.cancel')
       return receipt.result.cancelled === true

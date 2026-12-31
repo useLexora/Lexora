@@ -8,6 +8,7 @@ import { createBuddyUserContent } from '@buddy-shared/conversation/buddyUserCont
 import { afterEach, describe, expect, it } from 'vitest'
 import { computed, shallowRef } from 'vue'
 import { createDraftRecovery } from '../createDraftRecovery'
+import { acceptedDraftSubmission, settleStoredSubmission } from '../submissionRecovery'
 import { useChatDrafts } from '../useChatDrafts'
 
 const roots: string[] = []
@@ -97,6 +98,88 @@ describe('local draft recovery', () => {
     await reopened.journal.initialize()
     expect(reopened.drafts.draft.value).toBe(edited ? 'next input' : '')
     expect(reopened.drafts.snapshot('global').revision).toBe(2)
+  })
+
+  it.each(['global', 'space:work', 'message-edit:task:parent:question'])('moves only a proven later edit to its committed revision and leaves other owners untouched: %s', async (key) => {
+    const { store, api } = await storage()
+    const first = editor(api())
+    first.target.value = key
+    await first.journal.initialize()
+    first.drafts.setUserContent(createBuddyUserContent('submitted'))
+    const original = first.drafts.snapshot(key)
+    const edit = key.startsWith('message-edit:')
+    const saved: LocalComposerDraft = {
+      ...remote(original.draftId, 'submitted', 1),
+      scope: edit
+        ? { kind: 'message_edit', conversationId: 'task', branchId: 'parent', userMessageId: 'question' }
+        : key === 'global' ? { kind: 'global' } : { kind: 'space', spaceId: 'work' },
+    }
+    first.drafts.confirmOpen(original, saved)
+    await first.journal.flush()
+    const initial = (await store.load(key))[0]!
+    const other = { ...owner, dataGeneration: 'other-generation' }
+    await store.write({ ...initial, owner: other })
+    await store.write({ ...initial, snapshot: { ...initial.snapshot, editorSessionId: crypto.randomUUID() } })
+    first.drafts.setUserContent(createBuddyUserContent('later edit'))
+    await first.journal.flush()
+    const submission = acceptedDraftSubmission({
+      id: 'a'.repeat(64),
+      commandId: 'submit',
+      createdAt: saved.updatedAt,
+      state: 'accepted',
+      method: edit ? 'chat.editUserMessage' : 'chat.startTurn',
+      canRestore: false,
+      draftId: saved.draftId,
+      draftOwner: owner,
+      content: saved.content,
+      sourceKind: edit ? 'conversation' : 'draft',
+      conversationId: edit ? 'task' : null,
+      branchId: edit ? 'parent' : null,
+      draftInput: { scope: saved.scope, expectedRevision: '1', modelSelection: null, executionConfig: saved.executionConfig },
+      draftReceipt: { draftId: saved.draftId, sourceRevision: 1, committedRevision: 2 },
+      acceptedTarget: { conversationId: 'task', branchId: 'child' },
+    })!
+    const openTarget = async () => {
+      const destination = editor(api())
+      destination.target.value = submission.destinationKey
+      await destination.journal.initialize()
+      destination.drafts.confirmOpen(destination.drafts.snapshot(submission.destinationKey), {
+        ...remote(saved.draftId, '', 2),
+        scope: { kind: 'conversation_branch', ...submission.target },
+      })
+      return destination
+    }
+    const opened = await openTarget()
+    const typed = await openTarget()
+    typed.drafts.setUserContent(createBuddyUserContent('another new input'))
+    const before = await store.load()
+    expect(before).toHaveLength(3)
+    expect(await settleStoredSubmission(api(other), submission, () => true)).toBe(false)
+    expect(await settleStoredSubmission(api(), submission, () => false)).toBe(false)
+    expect(await settleStoredSubmission(api(), { ...submission, submitted: 'unrelated' }, () => true)).toBe(false)
+    expect(await store.load()).toEqual(before)
+    const stored = await settleStoredSubmission(api(), submission, () => true)
+    expect(stored && stored.transferred).toHaveLength(1)
+    expect(stored && opened.journal.finishStored(stored)).toBe(true)
+    expect(opened.drafts.draft.value).toBe('later edit')
+    expect(stored && typed.journal.finishStored(stored)).toBe(false)
+    expect(typed.drafts.draft.value).toBe('another new input')
+    expect(await settleStoredSubmission(api(), submission, () => true)).toEqual({ submission, transferred: [] })
+    expect(await store.load(key)).toEqual([{ ...initial, owner: other }])
+    const [continued] = await store.load('conversation:task:child')
+    expect(continued).toMatchObject({ owner, sequence: 3, snapshot: {
+      draftId: saved.draftId,
+      editorSessionId: original.editorSessionId,
+      confirmedSnapshot: submission.empty,
+      content: createBuddyUserContent('later edit'),
+      targetKey: 'conversation:task:child',
+      revision: 2,
+    } })
+    const next = editor(api())
+    next.target.value = 'conversation:task:child'
+    await next.journal.initialize()
+    expect(next.drafts.draft.value).toBe('later edit')
+    expect(next.drafts.isPersisted(next.drafts.snapshot(next.target.value))).toBe(false)
   })
 
   it('skips a pure read but journals undo back to the saved value while a different save is unconfirmed', async () => {

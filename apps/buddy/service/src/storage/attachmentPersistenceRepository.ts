@@ -163,6 +163,22 @@ export function createAttachmentPersistenceRepository(database: DatabaseSync) {
         database.prepare('UPDATE managed_files SET state = \'unavailable\', updated_at = ? WHERE path = ? AND state = \'ready\'').run(new Date().toISOString(), path)
       })
     },
+    restoreVerifiedSnapshot(record: AttachmentRecord, proof: { fileId: string, sha256: string }): void {
+      withTransaction(database, () => {
+        const restored = database.prepare(`UPDATE managed_files SET state = 'ready', updated_at = ?
+          WHERE id = ? AND path = ? AND size_bytes = ? AND sha256 = ? AND state = 'unavailable'
+            AND EXISTS (SELECT 1 FROM file_references r
+              JOIN attachments a ON a.id = r.binding_id AND a.message_id = r.owner_id
+              JOIN messages m ON m.id = a.message_id
+              JOIN conversations c ON c.id = m.conversation_id
+              WHERE r.file_id = managed_files.id AND r.kind = 'message' AND r.binding_id = ? AND r.owner_id = ?
+                AND a.draft_id IS NULL AND a.stored_path = managed_files.path AND a.size_bytes = managed_files.size_bytes
+                AND m.conversation_id = ? AND c.deleted_at IS NULL)`)
+          .run(new Date().toISOString(), proof.fileId, record.storedPath, record.sizeBytes, proof.sha256, record.id, record.messageId, record.conversationId)
+        if (Number(restored.changes) !== 1)
+          throw new Error('FILE_SOURCE_CHANGED')
+      })
+    },
     adopt(input: { path: string, sizeBytes: number, sha256: string | null }): ManagedFileRecord {
       return withTransaction(database, () => {
         const existing = get(input.path)

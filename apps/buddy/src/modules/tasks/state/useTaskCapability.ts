@@ -2,7 +2,6 @@ import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
 import type { BuddyCatalog } from '@buddy-shared/buddies/buddyApi'
 import type { LocalConversation } from '@buddy-shared/conversation/conversationApi'
 import type { BuddyPermissionMode } from '@buddy-shared/permissions/permissionMode'
-import type { ProductRecoveryEditTarget } from '@buddy-shared/runtime/productRecovery'
 import type { Ref } from 'vue'
 import type { OpenTaskBranch, TaskCapability } from '../contracts'
 import type { TaskIndexController } from './task-index/useTaskIndex'
@@ -32,12 +31,14 @@ import { useTaskSpaces } from '@/modules/tasks/state/task-index/useTaskSpaces'
 import { resolveLocalChatErrorMessage } from '@/shared/lib/localChatError'
 import { createSessionContextOptions } from '../model/composer/sessionContextOptions'
 import { createDraftScopeKey } from '../model/drafts/draftScope'
+import { resolveChatAgentTurnFailurePresentation } from '../model/transcript/chatAgentTurnDisclosure'
 import { createHistoryInputRestorer } from './composer/restoreHistoryInput'
 import { useChatConversations } from './conversations/useChatConversations'
 import { useChatSession } from './conversations/useChatSession'
 import { useConversationTree } from './conversations/useConversationTree'
 import { useTaskMembers } from './conversations/useTaskMembers'
 import { createDraftConflictResolver } from './drafts/matchedDraftRecovery'
+import { matchesSubmittedDraft } from './drafts/submissionRecovery'
 import { useChatDrafts } from './drafts/useChatDrafts'
 import { useChatPermissionSettings } from './drafts/useChatPermissionSettings'
 import { useTaskActorModel } from './drafts/useTaskActorModel'
@@ -104,10 +105,10 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   const welcomeCompanionImage = computed(() => applicationSettings.config.value?.desktop.chat.welcomeCompanionImage ?? 'lexora')
   const { t } = useBuddyI18n(language)
   const taskMarks = options.index.index.marks
-  const getRunTerminationMessage = (errorCode: string | null) =>
-    errorCode === 'SESSION_STORAGE_UNAVAILABLE'
-      ? t('desktop.chat.sessionStorageUnavailable')
-      : t('desktop.chat.runTerminated')
+  function getRunTerminationMessage(errorCode: string | null) {
+    const { messageKey } = resolveChatAgentTurnFailurePresentation(errorCode, null)
+    return t(messageKey === 'desktop.chat.runFailed' ? 'desktop.chat.runTerminated' : messageKey)
+  }
   const runSync = useChatRunSync({
     activeBranchId,
     activeConversationId,
@@ -418,6 +419,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     isImportingResources,
     persistence: workspacePersistence,
   })
+  let disposed = false
   const execution = useChatExecution({
     activeConversation,
     branchActiveRun: computed(() => runs.value.find(run => run.status === 'queued' || run.status === 'running') ?? null),
@@ -441,6 +443,13 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     modelSelection: taskModels,
     onActionCommandRunStarted: composerInteractions.trackActionCommand,
     onDraftCommitted: options.onDraftCommitted,
+    ownsOwner: owner => workspacePersistence.ownsSubmission({ owner }),
+    async confirmDelivery(id, delivery) {
+      if (await workspacePersistence.finishSubmission(delivery) && !disposed
+        && workspacePersistence.deliveryFlushed(delivery.previousSession, delivery.nextSession)) {
+        await api.localChat.runtime.acknowledgeRecovery(id)
+      }
+    },
     openBranch: options.openBranch,
     refreshBranches,
     selectComposerSource: composerResources.selectSource,
@@ -539,6 +548,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   }
 
   function dispose() {
+    disposed = true
     stopConversationChanges()
     composerResources.dispose()
     lifecycle.dispose()
@@ -550,23 +560,70 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     runSync.dispose()
   }
 
-  async function openSavedEdit(target: ProductRecoveryEditTarget, isFocused: () => boolean) {
-    const { conversationId, branchId, userMessageId } = target
-    const generation = chatSession.generation()
-    await lifecycle.initialLoad
-    const canOpen = () => isFocused() && chatSession.isCurrent(generation, conversationId, branchId)
-      && canUseRestoredDraft.value && !isSending.value && !isMutatingBranch.value
-    if (!canOpen())
-      return false
-    const [draft, hasSource] = await Promise.all([
-      api.localChat.composerDrafts.get(target.draftId),
-      messages.value.some(message => message.id === userMessageId && message.role === 'user')
-      || api.localChat.conversations.getNodeDetail({ conversationId, branchId, kind: 'question', messageId: userMessageId })
-        .then(detail => detail.items.some(item => item.kind === 'message' && item.id === userMessageId && item.role === 'user')),
-    ])
-    return canOpen() && hasSource && draft.draftId === target.draftId && String(draft.revision) === target.revision
-      && draft.scope.kind === 'message_edit' && draft.scope.conversationId === conversationId
-      && draft.scope.branchId === branchId && draft.scope.userMessageId === userMessageId && drafts.openSavedEdit(draft)
+  const submissionRecovery: TaskCapability['submissionRecovery'] = {
+    pendingId: computed(() => execution.composerTarget.pending.value?.id ?? null),
+    setLegacy: execution.composerTarget.setLegacy,
+    settle: execution.composerTarget.settle,
+    finishStored: workspacePersistence.finishStored,
+    async apply(submission, canFollow, current) {
+      const { sourceKey, destinationKey, receipt, scope, target } = submission
+      // Reading mode exposes the pane before its journal is ready. Never retire
+      // a snapshot while that same pane is still loading it from disk.
+      if ((drafts.targetKey.value === sourceKey || drafts.targetKey.value === destinationKey)
+        && workspacePersistence.restorationState.value === 'restoring') {
+        await workspacePersistence.restore()
+        if (disposed || (current && !current()))
+          return false
+      }
+      const source = drafts.findSnapshot(sourceKey)
+      if (source?.draftId !== receipt.draftId) {
+        const destination = drafts.findSnapshot(destinationKey)
+        if (destination?.draftId !== receipt.draftId || destination.revision !== receipt.committedRevision)
+          return true
+        if (disposed || !workspacePersistence.ownsSubmission(submission))
+          return false
+        await workspacePersistence.flushLocalChanges()
+        return !disposed
+      }
+      if (disposed || !workspacePersistence.ownsSubmission(submission))
+        return false
+      if (source.revision === receipt.committedRevision)
+        return workspacePersistence.finishSubmission(submission)
+      if (source.revision !== null && source.revision > receipt.committedRevision) {
+        await workspacePersistence.flushLocalChanges()
+        return !disposed
+      }
+      const active = execution.composerTarget.inFlight(submission.commandId)
+      if (!matchesSubmittedDraft(submission, source) || (!active && (isSending.value || isMutatingBranch.value || isClosing.value)))
+        return false
+      if (scope.kind === 'task' && !activeConversationId.value && spaceId.value !== scope.spaceId)
+        return true
+      const pending = execution.composerTarget.pending.value
+      const original = active?.draft ?? (pending?.id === submission.id ? pending.draft : undefined)
+      const follow = drafts.targetKey.value === sourceKey && canFollow()
+        && (scope.kind === 'task' || !!original)
+      execution.composerTarget.complete(receipt, destinationKey, sourceKey, original)
+      const committed = drafts.findSnapshot(destinationKey)
+      if (committed?.draftId !== receipt.draftId || committed.revision !== receipt.committedRevision)
+        return false
+      active?.take()
+      if (follow && destinationKey !== sourceKey)
+        chatSession.acceptTurn(target.conversationId, target.branchId)
+      if (activeConversationId.value === target.conversationId && activeBranchId.value === target.branchId) {
+        if (submission.method === 'chat.queue.enqueue')
+          void execution.refreshQueue().catch(() => {})
+        if (destinationKey !== sourceKey) {
+          // A receipt has no turn projection. A scheduled refresh only updates
+          // an already selected branch, so open its first page explicitly.
+          void runSync.refreshActiveConversation()
+          void refreshBranches().catch(() => {})
+        }
+        else {
+          runSync.scheduleRefresh(target)
+        }
+      }
+      return workspacePersistence.finishSubmission(submission)
+    },
   }
 
   function dismissChatBlocker() {
@@ -690,7 +747,8 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
       editUserMessage,
       beginFollowup: execution.beginFollowup,
       cancelFollowup: execution.cancelFollowup,
-      editRecovery: execution.editRecovery,
+      checkingSubmission: execution.composerTarget.checkingSubmission,
+      blockedSubmission: execution.composerTarget.blockedSubmission,
       editingMessageId,
       isMutatingBranch: readonly(isMutatingBranch),
       isSending: readonly(isSending),
@@ -713,7 +771,6 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
     welcomeCompanionImage: readonly(welcomeCompanionImage),
     restoration: {
       freshDraft,
-      openSavedEdit,
       state: workspacePersistence.restorationState,
       conflict: workspacePersistence.restorationConflict,
       restore: lifecycle.refreshRuntimeDependentState,
@@ -763,6 +820,7 @@ export function useTaskCapability(options: UseTaskCapabilityOptions): TaskCapabi
   } as const
 
   return {
+    submissionRecovery,
     contextTarget: contextUsageTracker.target,
     prepareClose: () => prepareClose(execution, draftEditor),
     cancelClose,

@@ -2,15 +2,18 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { InputModel } from '../../providers/modelCapabilities'
 import { Buffer } from 'node:buffer'
 import { Hash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { convertToLlm } from '@earendil-works/pi-coding-agent'
+import { createAssistantMessageEventStream, normalizeContext } from '@earendil-works/pi-ai'
+import { convertToLlm, SessionManager } from '@earendil-works/pi-coding-agent'
 import { PhotonImage } from '@silvia-odwyer/photon-node'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as boundedFile from '../../../../platform/filesystem/boundedFile'
 import { createBuddyInputReference, createBuddyInputReferenceMessage } from '../../agent/context/BuddyInputReference'
+import { recoverMissingHistoryInput } from '../../agent/context/recoverMissingHistoryInput'
 import { PiRequestMaterializer } from '../../agent/sessions/PiRequestMaterializer'
+import { ChatInputValidationService } from '../../chat/ChatInputValidationService'
 import { createAttachmentRepository } from '../../storage/attachmentRepository'
 import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { createConversationRepository } from '../../storage/conversationRepository'
@@ -180,6 +183,153 @@ describe('persistent managed attachment lifecycle', () => {
     await writeFile(path, replacement)
     await expect(f.service.materializeConversationImages('conversation-1', [id])).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
     await expect(preview()).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+  })
+
+  it('keeps a missing historical snapshot isolated across validation, native projection and restart without relaxing ownership or corruption checks', async () => {
+    const f = await setup()
+    const image = new PhotonImage(new Uint8Array(32 * 16 * 4).fill(255), 32, 16)
+    const bytes = Buffer.from(image.get_bytes())
+    image.free()
+    const records = await f.service.registerUploads('draft-1', [
+      { name: 'lost.png', mimeType: 'image/png', bytes },
+      { name: 'kept.png', mimeType: 'image/png', bytes },
+      { name: 'notes.txt', mimeType: 'text/plain', bytes: Buffer.from('original note') },
+      { name: 'book.pdf', mimeType: 'application/pdf', bytes: Buffer.from('%PDF-1.7\nbook\n%%EOF\n') },
+    ])
+    const attachmentIds = records.map(record => record.id)
+    const conversationId = 'conversation-1'
+    const prepared = await f.service.prepareMessageAttachments({ attachmentIds, conversationId, draftId: 'draft-1', messageId: 'message-1' })
+    message(f.database)
+    withTransaction(f.database, () => prepared.bindings.forEach(item => bind(f.database, item.storedPath, item.id)))
+    await prepared.commit()
+    const prompt = 'Compare [IMAGE#1] and [IMAGE#2].\n[FILE#1] "notes.txt" (TEXT)\noriginal note\n[FILE#2] book.pdf'
+    const { images, documents } = await f.service.resolveInputReferences(attachmentIds, conversationId, prompt)
+    const old = createBuddyInputReferenceMessage(createBuddyInputReference({ messageId: 'message-1', attachmentIds, images, documents, prompt }), 1)
+    const history = SessionManager.inMemory(f.root)
+    history.appendMessage(old)
+    const model: InputModel = { api: 'openai-responses', id: 'vision', name: 'Vision', provider: 'fixture', baseUrl: 'https://example.test', contextWindow: 128000, maxTokens: 1024, input: ['text', 'image'], pdfInput: true, reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+    const validate = (scope = conversationId) => new ChatInputValidationService({
+      attachments: f.service,
+      models: { resolveAvailable: async () => model },
+      paths: f.paths,
+      sessions: { getReady: () => null },
+      tree: { preview: async () => history, snapshot: async () => history },
+      runs: { findById: () => null },
+      runInputs: { findByMessageId: () => null },
+    }).validate({ actorId: 'default', branchId: 'branch-1', conversationId: scope, modelId: model.id, providerId: model.provider, contextWindow: null, maxTokens: null, prompt: 'New question', attachments: [] })
+    const requests: string[] = []
+    const materializer = new PiRequestMaterializer({
+      convertToLlm,
+      hasPendingInput: () => false,
+      streamFunction: (_model, context) => {
+        requests.push(JSON.stringify(context.messages))
+        return createAssistantMessageEventStream()
+      },
+      onRequest: () => {},
+      getInputMetadata: ids => f.service.getInputMetadata(ids, conversationId),
+      recoverMissingHistoryInput: input => recoverMissingHistoryInput(input, f.service, conversationId),
+      prepareInputImages: (images, model) => f.service.prepareInputImages(images, conversationId, model),
+      materializeDocuments: input => f.service.materializeDocumentInputs(input.documents!, conversationId),
+      materializeInput: async (input, prepared) => [
+        { type: 'text', text: input.prompt },
+        { type: 'text', text: await f.service.materializeInputResources(input, conversationId, undefined, undefined, {
+          canUse: () => true,
+          resolveSource: (id, sourceMessageId) => ({ sourceMessageId, referenceId: `ref-${id}` }),
+        }) },
+        ...input.images.map(item => prepared!.get(item.attachmentId)!.image),
+      ],
+    })
+    async function send(messageId: string) {
+      await validate()
+      history.appendMessage(createBuddyInputReferenceMessage(createBuddyInputReference({ messageId, prompt: `New question: ${messageId}`, images: [] }), 2))
+      const messages = await materializer.convert(history.buildSessionContext().messages, model, new Set([messageId]))
+      return materializer.stream(model, normalizeContext({ messages }))
+    }
+    await send('baseline')
+    expect(requests[0]).toContain('lost.png')
+    const lost = prepared.bindings[0]!
+    await unlink(lost.storedPath)
+    for (const id of ['follow', 'again']) {
+      await send(id)
+      const request = requests.at(-1)!
+      expect(request).toContain(`New question: ${id}`)
+      expect(request).toContain('Historical attachment snapshots unavailable: [IMAGE#1]')
+      expect(request).not.toContain('lost.png')
+      expect(request).not.toContain(lost.id)
+      expect(request).not.toContain(f.root)
+      expect(request).toContain('original note')
+      expect(request).toContain(`ref-${attachmentIds[1]}`)
+      expect(request).toContain(`Native attachment: ${attachmentIds[3]}`)
+      expect(request.match(/"type":"image"/g)).toHaveLength(1)
+      const manifest = JSON.parse(request)[0].content[1].text.split('\n')[1]
+      expect(JSON.parse(manifest)).toMatchObject([
+        { name: 'kept.png', label: '[IMAGE#2]', content: 'native', snapshotReference: { sourceMessageId: 'message-1', referenceId: `ref-${attachmentIds[1]}` } },
+        { name: 'notes.txt', label: '[FILE#1]' },
+        { name: 'book.pdf', label: '[FILE#2]', content: 'native' },
+      ])
+      expect(f.repository.persistence!.get(lost.storedPath)?.state).toBe('unavailable')
+      expect(() => f.service.getInputMetadata([lost.id], conversationId)).toThrow(expect.objectContaining({ code: 'ATTACHMENT_NOT_FOUND' }))
+      if (id === 'follow')
+        await f.reopen()
+    }
+    await expect(validate('different-conversation')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+    const registered = f.repository.persistence!.get(lost.storedPath)!
+    await writeFile(lost.storedPath, Buffer.alloc(bytes.length, 1))
+    const replaced = await send('wrong-bytes')
+    expect(await replaced.result()).toMatchObject({ stopReason: 'error', errorMessage: 'RESOURCE_MATERIALIZATION_FAILED' })
+    expect(f.repository.persistence!.get(lost.storedPath)).toEqual(registered)
+    await writeFile(lost.storedPath, bytes)
+    for (const id of ['after-repair', 'one-more']) {
+      await send(id)
+      const request = requests.at(-1)!
+      expect(request).toContain(`New question: ${id}`)
+      expect(request).toContain('lost.png')
+      expect(request.match(/"type":"image"/g)).toHaveLength(2)
+      expect(request).not.toContain('Historical attachment snapshots unavailable')
+      expect(f.repository.persistence!.get(lost.storedPath)).toEqual({ ...registered, state: 'ready' })
+    }
+    await unlink(lost.storedPath)
+    await writeFile(prepared.bindings[1]!.storedPath, 'damaged')
+    const failure = await send('damaged')
+    expect(await failure.result()).toMatchObject({ stopReason: 'error', errorMessage: 'RESOURCE_MATERIALIZATION_FAILED' })
+    expect(requests).toHaveLength(5)
+    expect(old.buddyInput.attachmentIds).toEqual(attachmentIds)
+    expect(f.database.prepare('SELECT count(*) AS count FROM file_references').get()?.count).toBe(4)
+  })
+
+  it('does not promote reappearing legacy bytes without a registered digest', async () => {
+    const f = await setup()
+    message(f.database)
+    const path = join(f.root, 'legacy.txt')
+    f.database.exec(`UPDATE storage_profile SET authority = 'legacy_jsonl', migration_state = 'pending'`)
+    f.repository.create({ id: 'legacy', messageId: 'message-1', conversationId: 'conversation-1', draftId: null, storedPath: path, name: 'legacy.txt', sizeBytes: 4, mimeType: 'text/plain', createdAt: new Date().toISOString() })
+    f.repository.persistence!.adopt({ path, sizeBytes: 4, sha256: null })
+    f.database.exec(`UPDATE storage_profile SET authority = 'sqlite', migration_state = 'ready'`)
+    await writeFile(path, 'data')
+    const input = createBuddyInputReference({ messageId: 'message-1', attachmentIds: ['legacy'], prompt: 'Earlier text', images: [] })
+    const result = await recoverMissingHistoryInput(input, f.service, 'conversation-1')
+    expect(result).toMatchObject({ input: { attachmentIds: [], prompt: 'Earlier text' }, notice: expect.stringContaining('unavailable: [FILE#1]') })
+    expect(f.repository.persistence!.get(path)).toMatchObject({ state: 'unavailable', sha256: null })
+    await expect(f.service.readSnapshotBytes('legacy', 'conversation-1')).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+  })
+
+  it('refuses even matching bytes behind a second link or a lost message binding', async () => {
+    const f = await setup()
+    const { prepared, record, target } = await prepare(f)
+    message(f.database)
+    bind(f.database, target, record.id)
+    await prepared.commit()
+    const input = createBuddyInputReference({ messageId: 'message-1', attachmentIds: [record.id], prompt: 'Earlier text', images: [] })
+    const persistence = f.repository.persistence!
+    persistence.unavailable(target)
+    const other = join(f.root, 'second-link')
+    await link(target, other)
+    await expect(recoverMissingHistoryInput(input, f.service, 'conversation-1')).rejects.toMatchObject({ code: 'ATTACHMENT_INVALID' })
+    expect(persistence.get(target)?.state).toBe('unavailable')
+    await unlink(other)
+    f.database.prepare('DELETE FROM file_references WHERE binding_id = ?').run(record.id)
+    await expect(recoverMissingHistoryInput(input, f.service, 'conversation-1')).rejects.toThrow('FILE_SOURCE_CHANGED')
+    expect(persistence.get(target)?.state).toBe('unavailable')
   })
 
   it('rejects a late binding after the source owner or actor changes', async () => {

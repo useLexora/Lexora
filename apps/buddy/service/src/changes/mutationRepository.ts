@@ -1,9 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { SandboxDispatchRejection, SandboxRejectionCode } from '../../../shared/permissions/shellSandbox'
 import type { MutationClaim, MutationIdentity, MutationLifetime } from './MutationCoordinator'
 import { z } from 'zod'
+import { sandboxRejectionCodeSchema } from '../../../shared/permissions/shellSandbox'
+import { OPERATING_SYSTEM } from '../../../shared/platform/identifiers'
 import { withTransaction } from '../storage/database'
 
 export const UNSTARTED_LINUX_DISPATCH = 'LINUX_V3_DISPATCH_SEALED_BEFORE_NATIVE_PREPARATION'
+export const SANDBOX_REJECTION_REASON = {
+  SANDBOX_UNAVAILABLE: 'SANDBOX_UNAVAILABLE_BEFORE_LAUNCH',
+  SANDBOX_BUSY: 'SANDBOX_BUSY_BEFORE_LAUNCH',
+  SANDBOX_DIRECTORY_CHANGED: 'SANDBOX_DIRECTORY_CHANGED_BEFORE_LAUNCH',
+} satisfies Record<SandboxRejectionCode, string>
 
 export type OwnedProcessSettlement = 'pending' | 'released' | 'unknown'
 
@@ -11,6 +19,7 @@ export interface MutationExecutionUpdate {
   executionId?: string
   dispatchId?: string
   launchState?: 'prepared' | 'authorized' | 'settled'
+  notStarted?: SandboxDispatchRejection
 }
 
 export interface StoredMutation extends MutationIdentity {
@@ -41,14 +50,21 @@ const claimsSchema = z.array(z.union([
   z.object({ kind: z.literal('host') }).strict(),
 ]))
 
-const linuxSandboxDispatchSchema = z.object({
+const sandboxDispatchSchema = z.object({
   kind: z.literal('sandbox-dispatch'),
-  platform: z.literal('linux'),
+  platform: z.enum(OPERATING_SYSTEM),
   version: z.literal(3),
   requestId: z.uuid(),
   executionId: z.uuid(),
   dispatchId: z.uuid(),
 }).strict()
+
+export function parseSandboxDispatch(processId: string) {
+  try {
+    return sandboxDispatchSchema.safeParse(JSON.parse(processId)).data
+  }
+  catch { return undefined }
+}
 
 interface MutationRow {
   invocation_id: string
@@ -101,22 +117,30 @@ export function createMutationRepository(database: DatabaseSync): MutationReposi
           AND p.process_id <> run_mutation_processes.process_id
       )
   `)
+  const preparedDispatch = database.prepare(`
+    SELECT 1 FROM run_mutation_executions e
+      JOIN run_mutation_processes p ON p.invocation_id = e.invocation_id
+      JOIN run_mutation_leases l ON l.invocation_id = e.invocation_id
+    WHERE e.invocation_id = ? AND e.execution_id = ? AND e.dispatch_id = ? AND e.launch_state = 'prepared'
+      AND p.process_id = ? AND p.settlement = 'pending' AND l.status = 'active'
+      AND NOT EXISTS (
+        SELECT 1 FROM run_mutation_processes other WHERE other.invocation_id = e.invocation_id AND other.process_id <> p.process_id
+          AND CASE WHEN json_valid(other.process_id) THEN coalesce(
+            json_extract(other.process_id, '$.requestId') = ? OR json_extract(other.process_id, '$.executionId') = e.execution_id
+            OR json_extract(other.process_id, '$.dispatchId') = e.dispatch_id, 1) ELSE 1 END
+      )
+  `)
   const recordUnstarted = database.prepare(`INSERT INTO run_mutation_evidence (invocation_id, kind, outcome, actor, reason, process_id, created_at)
     VALUES (?, 'constructive', 'applied', 'system', ?, ?, ?)`)
   return {
     releaseUnstartedLinuxSandboxDispatch(invocationId, processId) {
-      let value: unknown
-      try {
-        value = JSON.parse(processId)
-      }
-      catch { return false }
-      const identity = linuxSandboxDispatchSchema.safeParse(value)
-      if (!identity.success)
+      const identity = parseSandboxDispatch(processId)
+      if (identity?.platform !== OPERATING_SYSTEM.Linux)
         return false
       // Linux v3 must persist native preparation before starting its helper. A settled execution rejects late preparation.
       return withTransaction(database, () => {
         const now = new Date().toISOString()
-        if (!releaseDispatch.run(now, invocationId, processId, identity.data.executionId, identity.data.dispatchId).changes)
+        if (!releaseDispatch.run(now, invocationId, processId, identity.executionId, identity.dispatchId).changes)
           return false
         recordUnstarted.run(invocationId, UNSTARTED_LINUX_DISPATCH, processId, now)
         return true
@@ -136,6 +160,16 @@ export function createMutationRepository(database: DatabaseSync): MutationReposi
     recordProcess(invocationId, processId, settlement, execution) {
       withTransaction(database, () => {
         const now = new Date().toISOString()
+        if (execution?.notStarted) {
+          const identity = parseSandboxDispatch(processId)
+          const code = sandboxRejectionCodeSchema.parse(execution.notStarted.code)
+          if (!identity || settlement !== 'released' || execution.launchState !== 'settled'
+            || identity.requestId !== execution.notStarted.requestId || identity.executionId !== execution.executionId || identity.dispatchId !== execution.dispatchId
+            || !preparedDispatch.get(invocationId, identity.executionId, identity.dispatchId, processId, identity.requestId)) {
+            throw new Error('MUTATION_EXECUTION_CONFLICT')
+          }
+          recordUnstarted.run(invocationId, SANDBOX_REJECTION_REASON[code], processId, now)
+        }
         if (execution?.launchState) {
           const value = executionSchema.parse(execution)
           if (Number(updateExecution.run(value.executionId, invocationId, value.dispatchId, value.launchState, now, now).changes) !== 1)

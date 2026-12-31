@@ -21,6 +21,7 @@ import { ImageReadingMaterialStore } from '../../images/ImageReadingMaterialStor
 import { supportsModelToolCalls } from '../../providers/modelCapabilities'
 import { BuddyAgentRunError } from '../../runs/runError'
 import { projectAttachmentPrompt } from '../context/attachmentGuidelines'
+import { recoverMissingHistoryInput } from '../context/recoverMissingHistoryInput'
 import { createBuddySessionExtensions } from '../extensions/createBuddySessionExtensions'
 import { createBuddySession } from './createBuddySession'
 import { createReusableBuddySession } from './createReusableBuddySession'
@@ -123,6 +124,7 @@ export class BuddySessionFactory {
         conversationId: blueprint.conversationId,
         executionProfile: blueprint.executionProfile,
         grants: blueprint.grants,
+        unavailableDirectories: blueprint.unavailableDirectories,
         skillReadRoots: blueprint.resources.skillReadRoots,
         desktopSkills: blueprint.resources.desktopSkills,
         sessionMode: blueprint.sessionMode,
@@ -224,6 +226,7 @@ export class BuddySessionFactory {
         inputReferences: extensions.inputReferences,
         allowsNativeImages: () => this.#options.services.imageReading?.allowsNativeInput(extensions.runContext.current?.imagePreferences) ?? Promise.resolve(true),
         getInputMetadata: ids => this.#options.services.attachmentService.getInputMetadata(ids, blueprint.conversationId),
+        recoverMissingHistoryInput: input => recoverMissingHistoryInput(input, this.#options.services.attachmentService, blueprint.conversationId),
         prepareInputImages: (images, model) => this.#options.services.attachmentService.prepareInputImages(images, blueprint.conversationId, model),
         materializeDocuments: input => this.#options.services.attachmentService.materializeDocumentInputs(
           input.documents ?? [],
@@ -273,6 +276,7 @@ export class BuddySessionFactory {
       }
       return {
         piSessionFile: session.piSessionFile,
+        isDirectorySnapshotCurrent: extensions.isDirectorySnapshotCurrent,
         resourceRevisions: extensions.resourceRevisions,
         recoveredFromProductHistory: tree.recoveredFromProductHistory,
         recoveryDegradation: tree.recoveryDegradation,

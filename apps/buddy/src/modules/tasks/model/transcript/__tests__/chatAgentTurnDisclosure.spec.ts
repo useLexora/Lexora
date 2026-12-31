@@ -17,6 +17,28 @@ describe('local inference failure disclosure', () => {
     expect(translateBuddy('en-US', presentation.messageKey)).toMatch(en)
   })
 
+  it.each([
+    ['WORKSPACE_DIRECTORY_UNAVAILABLE', 'desktop.error.workspaceDirectoryUnavailable'],
+    ['DIRECTORY_NOT_AUTHORIZED', 'desktop.error.directoryNotAuthorized'],
+    ['SPACE_UNAVAILABLE', 'desktop.error.spaceUnavailable'],
+    ['BUDDY_NOT_FOUND', 'desktop.error.buddyNotFound'],
+    ['SKILL_CHANGED', 'desktop.skills.error.SKILL_CHANGED'],
+    ['SKILL_NOT_FOUND', 'desktop.skills.error.SKILL_NOT_FOUND'],
+    ['SKILL_INVALID', 'desktop.skills.error.SKILL_INVALID'],
+    ['SKILL_TOO_LARGE', 'desktop.skills.error.SKILL_TOO_LARGE'],
+    ['ATTACHMENT_NOT_FOUND', 'desktop.chat.resourceUnavailable'],
+    ['ATTACHMENT_INVALID', 'desktop.chat.attachmentInvalid'],
+    ['CREDENTIAL_STORE_FAILURE', 'desktop.error.credentialStoreFailure'],
+    ['COMMAND_RESULT_UNKNOWN', 'desktop.chat.runCommandResultUnknown'],
+  ] as const)('presents a safe terminal input error for %s without diagnostic text or automatic retry', (code, messageKey) => {
+    const failure = resolveChatAgentTurnFailurePresentation(runSchema.shape.errorCode.parse(code), 'ENOENT: /private/fixture')
+    expect(failure).toEqual({ messageKey, detail: null, message: null })
+    for (const locale of ['zh-CN', 'en-US'] as const) {
+      const message = translateBuddy(locale, failure.messageKey)
+      expect(message).not.toMatch(/desktop\.|Linux|自动|automatically|\/private\/fixture/)
+    }
+  })
+
   it('only displays the directory recorded for this launch failure', () => {
     const code = 'MODEL_LAUNCH_NO_SPACE'
     const location = '<profile>/cache/extensions/fixture.local/launches'

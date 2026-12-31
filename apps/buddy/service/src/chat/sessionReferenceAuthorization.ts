@@ -12,7 +12,7 @@ export function resolveAuthorizedSessionReferences(
     seen.add(id)
     const target = conversations.findById(id)
     if (!target || target.deletedAt)
-      throw new BuddyServiceError('VALIDATION_FAILED')
+      throw new BuddyServiceError('RESOURCE_UNAVAILABLE')
     return [{ id, title: target.title?.replace(/[\r\n]+/gu, ' ').trim().slice(0, 80) || 'Untitled conversation' }]
   })
 }

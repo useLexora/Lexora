@@ -102,6 +102,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
   const canSend = computed(() =>
     options.runtimeSupervisor.runtimeState.value.status === 'ready'
     && options.canSendDraft.value
+    && !options.composerTarget.blockedSubmission.value
     && !options.archived?.value
     && options.modelSelection.selectedModel.value !== null
     && (!options.activeRun.value || targetKind.value === 'conversation_branch' || targetKind.value === 'message_followup')
@@ -110,6 +111,8 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
   )
 
   async function send(payload: ChatComposerSubmitPayload | string) {
+    if (isDisposed || !canSend.value)
+      return false
     const userContent = typeof payload === 'string' ? undefined : payload.userContent
     const content = typeof payload === 'string' ? payload : payload.content
     if (userContent)
@@ -125,7 +128,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
     // Action commands replace the draft with a bare directive, so any material the run cannot use
     // has to be refused instead of silently dropped on the way to the server-side validation.
     const hasMaterials = Boolean(resourceIds.length || hasQuotes || currentContent.sessionReferences?.length)
-    if ((!content.trim() && !resourceIds.length && !hasQuotes) || !canSend.value)
+    if (!content.trim() && !resourceIds.length && !hasQuotes)
       return false
     const command = parseBuddyChatCommand(content)
     const isRunCommand = Boolean(command && isBuddyRunChatCommand(command.name))
@@ -152,6 +155,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
     const requiresTextAnswer = submittedDelivery?.mode === 'current' && options.actorInput?.execution.value?.canAnswer && !isExecutionTextInput(currentContent)
     let sendingToMailbox = false
     let operationKey: string | undefined
+    let submitted: ChatDraftSnapshot | undefined
     const sourceScopeKey = options.draftScopeKey.value
     const submittedDraft = options.drafts.snapshot(sourceScopeKey)
     const initialConfiguration = draftSubmissionConfiguration(submittedDraft)
@@ -161,7 +165,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
       executionProfile: options.executionProfile.value,
     })
     const navigationVersion = options.session.generation()
-    const isSourceViewCurrent = () => options.session.isCurrent(navigationVersion)
+    const isSourceViewCurrent = () => !isDisposed && options.session.isCurrent(navigationVersion)
       && options.draftScopeKey.value === sourceScopeKey
     isSending.value = true
     try {
@@ -220,33 +224,40 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
           submissionRevision.value += 1
         return true
       }
+      submitted = confirmedDraft
       const requestId = requestIds.resolve(operationKey)
       if (context.enqueue) {
-        const result = await options.api.chat.enqueue({ draftId: confirmedDraft.draftId, expectedRevision, requestId, ...(delivery ? { delivery } : {}) })
+        const result = await options.composerTarget.submit(requestId, confirmedDraft, () => options.api.chat.enqueue({ draftId: confirmedDraft.draftId, expectedRevision, requestId, ...(delivery ? { delivery } : {}) }))
+        if (result && !result.draftReceipt)
+          throw new Error('Queued turn did not commit its Composer draft')
         requestIds.release(operationKey)
         pendingDeliveries.delete(operationKey)
-        if (result.draftReceipt)
-          options.composerTarget.complete(result.draftReceipt, sourceScopeKey, sourceScopeKey)
-        if (isSourceViewCurrent())
+        if (!result?.draftReceipt)
+          return true
+        options.composerTarget.complete(result.draftReceipt, `conversation:${result.conversationId}:${result.branchId}`, sourceScopeKey, confirmedDraft, result.recoveryId)
+        if (isSourceViewCurrent()) {
           submissionRevision.value += 1
-        await queue.refreshQueue()
+          void queue.refreshQueue().catch(() => {})
+        }
         return true
       }
-      const result = await options.api.chat.startTurn({
+      const result = await options.composerTarget.submit(requestId, confirmedDraft, () => options.api.chat.startTurn({
         ...(buddyId ? { buddyId } : {}),
         ...(delivery ? { delivery } : {}),
         draftId: confirmedDraft.draftId,
         expectedRevision,
         requestId,
-      })
-      if (!result.draftReceipt)
+      }))
+      if (result && !result.draftReceipt)
         throw new Error('Turn did not commit its Composer draft')
       requestIds.release(operationKey)
       pendingDeliveries.delete(operationKey)
+      if (!result?.draftReceipt)
+        return true
       const sourceViewIsCurrent = isSourceViewCurrent()
       const targetScopeKey = `conversation:${result.conversationId}:${result.branchId}`
       const source = parseDraftScopeKey(confirmedDraft.targetKey)
-      const acknowledged = options.composerTarget.complete(result.draftReceipt, targetScopeKey, sourceScopeKey)
+      const acknowledged = options.composerTarget.complete(result.draftReceipt, targetScopeKey, sourceScopeKey, confirmedDraft, result.recoveryId)
       options.onDraftCommitted?.(result.draftReceipt.draftId, result.conversationId)
       if (sourceViewIsCurrent && (acknowledged || source.kind === 'task' || sourceScopeKey === targetScopeKey)) {
         options.session.acceptTurn(result.conversationId, result.branchId)
@@ -281,12 +292,31 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
         pendingDeliveries.delete(operationKey)
       }
       if (isSourceViewCurrent())
-        setNormalizedError(error)
+        reportSubmissionError(error, submitted, operationKey)
       return false
     }
     finally {
       isSending.value = false
     }
+  }
+
+  function reportSubmissionError(error: unknown, draft?: ChatDraftSnapshot, operationKey?: string) {
+    const failure = readChatCommandFailure(error)
+    if (operationKey && draft && failure?.disposition === 'indeterminate' && failure.recoveryId) {
+      options.composerTarget.pending.value = {
+        id: failure.recoveryId,
+        draft,
+        release: () => {
+          requestIds.release(operationKey)
+          pendingDeliveries.delete(operationKey)
+        },
+      }
+      return
+    }
+    if (failure?.disposition === 'not_applied' && options.composerTarget.checkingSubmission.value) {
+      options.composerTarget.pending.value = null
+    }
+    setNormalizedError(error)
   }
 
   async function executeActionCommand(
@@ -309,13 +339,11 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
     options.drafts.setUserContent(createActionCommandContent(command))
 
     let operationKey: string | undefined
+    let submitted: ChatDraftSnapshot | undefined
     const sourceScopeKey = options.draftScopeKey.value
     const navigationVersion = options.session.generation()
-    const isSourceViewCurrent = () => options.session.isCurrent(
-      navigationVersion,
-      conversationId,
-      branchId,
-    )
+    const isSourceViewCurrent = () => !isDisposed && options.draftScopeKey.value === sourceScopeKey
+      && options.session.isCurrent(navigationVersion, conversationId, branchId)
     isSending.value = true
     options.setErrorMessage(null)
     try {
@@ -330,15 +358,18 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
       const expectedRevision = confirmedDraft.revision!
       operationKey = `command:${confirmedDraft.draftId}:${expectedRevision}`
       const requestId = requestIds.resolve(operationKey)
-      const result = await options.api.chat.executeCommand({
+      submitted = confirmedDraft
+      const result = await options.composerTarget.submit(requestId, confirmedDraft, () => options.api.chat.executeCommand({
         draftId: confirmedDraft.draftId,
         expectedRevision,
         requestId,
-      })
-      if (!result.draftReceipt)
+      }))
+      if (result && !result.draftReceipt)
         throw new Error('Command did not commit its Composer draft')
       requestIds.release(operationKey)
-      options.composerTarget.complete(result.draftReceipt, sourceScopeKey, sourceScopeKey)
+      if (!result?.draftReceipt || result.conversationId !== conversationId || result.branchId !== branchId)
+        return true
+      options.composerTarget.complete(result.draftReceipt, sourceScopeKey, sourceScopeKey, confirmedDraft, result.recoveryId)
       if (isSourceViewCurrent()) {
         options.onActionCommandRunStarted(result.runId)
         options.runSync.applyRunStart(result)
@@ -360,7 +391,7 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
       if (operationKey && readChatCommandFailure(error)?.disposition === 'not_applied')
         requestIds.release(operationKey)
       if (isSourceViewCurrent())
-        setNormalizedError(error)
+        reportSubmissionError(error, submitted, operationKey)
       return false
     }
     finally {

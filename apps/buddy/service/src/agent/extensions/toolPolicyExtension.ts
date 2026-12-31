@@ -1,8 +1,10 @@
-import type { ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
+import type { ToolCall } from '@earendil-works/pi-ai'
+import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
 import type { BuddyToolClassificationResult } from '../../approvals/toolClassification'
 import type { ToolAuthorizationService } from '../../permissions/ToolAuthorizationService'
 import type { BuddyExtensionRunContext } from './BuddyExtensionRunContext'
 import type { BuddyInProcessExtension } from './BuddyInProcessExtension'
+import { isDeepStrictEqual } from 'node:util'
 import { isToolClassificationFailure } from '../../approvals/toolClassification'
 import { browserPolicyBlock } from '../../browser/browserToolFailure'
 import { readToolCallBlockReason } from '../../permissions/permissionContract'
@@ -21,6 +23,7 @@ export function createToolPolicyExtension(options: CreateToolPolicyExtensionOpti
   return {
     name: 'lexora-tool-policy',
     factory(pi) {
+      installRepeatedFailureHint(pi, options.getRunContext)
       pi.on('tool_call', async (event) => {
         try {
           const run = options.getRunContext()
@@ -55,6 +58,57 @@ export function createToolPolicyExtension(options: CreateToolPolicyExtensionOpti
       })
     },
   }
+}
+
+function installRepeatedFailureHint(pi: ExtensionAPI, getRunContext: CreateToolPolicyExtensionOptions['getRunContext']) {
+  const threshold = 3
+  let pending: ToolCall | undefined
+  let streak: { run: BuddyExtensionRunContext, failure: unknown, count: number, notified: boolean } | undefined
+  function reset() {
+    pending = undefined
+    streak = undefined
+  }
+
+  pi.on('agent_end', reset)
+  pi.on('session_shutdown', reset)
+  // Final messages include validation failures and denials, unlike tool_result. A batch has no feedback between calls.
+  pi.on('message_end', ({ message }) => {
+    if (message.role === 'system')
+      return
+    if (message.role === 'assistant') {
+      const calls = message.content.filter(block => block.type === 'toolCall')
+      if (calls.length !== 1 || calls[0]?.argumentsError)
+        return reset()
+      pending = calls[0]
+      return
+    }
+    const call = pending
+    pending = undefined
+    if (message.role !== 'toolResult' || !message.isError || !call || call.id !== message.toolCallId || call.name !== message.toolName)
+      return reset()
+    const run = getRunContext()
+    if (!run || run.signal.aborted)
+      return reset()
+    const failure = { name: call.name, namespace: call.namespace, input: call.arguments, content: message.content }
+    if (streak?.run !== run || !isDeepStrictEqual(streak.failure, failure))
+      streak = { run, failure, count: 1, notified: false }
+    else if (streak.count < threshold)
+      streak.count++
+  })
+  pi.on('context_with_system', ({ messages }) => {
+    if (streak?.count !== threshold || streak.notified)
+      return
+    if (streak.run !== getRunContext() || streak.run.signal.aborted)
+      return reset()
+    streak.notified = true
+    // Pi supplies a request-only clone here. Keep both the tool result and the journal untouched.
+    messages.push({
+      role: 'system',
+      content: 'The same tool and input failed identically three times. Reuse known results, check current state or change approach. Do not retry blindly or bypass a denial. Continue independent work.',
+      timestamp: messages.at(-1)?.timestamp ?? 0,
+    })
+    return { messages }
+  })
 }
 
 function block(reason: string): ToolCallEventResult {

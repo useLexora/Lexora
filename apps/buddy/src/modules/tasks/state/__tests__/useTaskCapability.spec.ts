@@ -6,20 +6,31 @@ import type { LocalComposerDraft } from '@buddy-shared/conversation/composerApi'
 import type { BuddyComposerResourceAccept } from '@buddy-shared/conversation/composerResource'
 import type { LocalConversation, LocalConversationSummary } from '@buddy-shared/conversation/conversationApi'
 import type { ConversationHistoryQuery } from '@buddy-shared/conversation/conversationHistoryApi'
+import type { DraftRecoveryApi } from '@buddy-shared/conversation/draftRecovery'
 import type { LocalExecution } from '@buddy-shared/executions/executionPresentationApi'
+import type { ProductRecoveryItem } from '@buddy-shared/runtime/productRecovery'
 
 import type { UseTaskCapabilityOptions } from '../useTaskCapability'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { RendererDraftStore } from '@buddy-electron/main/productProtocol/RendererDraftStore'
 import { actorThreadId } from '@buddy-shared/conversation/actorThread'
+import { buddyComposerDraftScopeKey } from '@buddy-shared/conversation/composerDraft'
 import { ServiceHost } from '@buddy-shared/lifecycle/ServiceHost'
 import { formatLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
 import { deferred } from '@buddy-tests/deferred'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { computed, effectScope } from 'vue'
 import { createBuddyUserContent } from '../../../../../shared/conversation/buddyUserContent'
 
 import { useDesktopAppState } from '../../../../app/bootstrap/useDesktopAppState'
+import { createDraftValueFingerprint } from '../../model/drafts/draftValueFingerprint'
+import { acceptedDraftSubmission, settleStoredSubmission } from '../drafts/submissionRecovery'
 import { useTaskIndex } from '../task-index/useTaskIndex'
 import { useTaskCapability } from '../useTaskCapability'
+
+const journalOwner = { serviceId: 'service', profileId: 'profile', dataGeneration: 'generation', deviceId: 'desktop' }
 
 describe('useTaskCapability', () => {
   it('removes a committed paused input from the queue as soon as history arrives, including after a stale queue refresh', async () => {
@@ -468,12 +479,132 @@ describe('useTaskCapability', () => {
     chat.dispose()
   })
 
-  it('unlocks after a failed save and rechecks pending edit recovery across close and cancellation', async () => {
+  it.each(['saved', 'local'] as const)('resolves a real draft conflict via %s and retires only the exact failed save', async (choice) => {
+    const api = createBranchingDesktopApi()
+    const items = new Map<string, ProductRecoveryItem>()
+    api.localChat.runtime.listRecovery = async () => [...items.values()]
+    api.localChat.runtime.acknowledgeRecovery = async (id) => {
+      items.delete(id)
+    }
+    const branch = { conversationId: 'conversation-1', branchId: 'branch-root' }
+    const scope = effectScope()
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const chat = scope.run(() => createTestTask(api, { ...branch, spaceId: null }))!
+    try {
+      await chat.initialize()
+      const { composer, restoration } = chat.workspace
+      const { draftId, revision, executionConfig, modelSelection, scope: source, updatedAt } = await api.localChat.composerDrafts.get(composer.draftId.value)
+      const remote = createBuddyUserContent('Saved by another editor')
+      const local = createBuddyUserContent('My unconfirmed input')
+      await api.localChat.composerDrafts.save({ draftId, expectedRevision: revision, content: remote, executionConfig, modelSelection }, source)
+      composer.updateComposerContent('My unconfirmed input', null)
+      expect(await chat.flushDrafts()).toBe(false)
+      expect(restoration.state.value).toBe('conflict')
+      const key = restoration.conflict.value!.targetKey
+      const rejected: ProductRecoveryItem = {
+        ...branch,
+        id: '4'.repeat(64),
+        commandId: 'failed-save',
+        method: 'composerDrafts.save',
+        createdAt: updatedAt,
+        state: 'rejected',
+        sourceKind: 'conversation',
+        draftId,
+        draftInput: { scope: source, expectedRevision: String(revision), executionConfig, modelSelection },
+        content: local,
+        canRestore: true,
+      }
+      const other = { ...rejected, id: '5'.repeat(64), content: createBuddyUserContent('Other unconfirmed input') }
+      items.set(rejected.id, rejected)
+      items.set(other.id, other)
+      expect(await restoration.resolveConflict(key, choice, other)).toBe(false)
+      expect(items.size).toBe(2)
+      expect(restoration.conflict.value?.local.content).toEqual(local)
+      expect(await restoration.resolveConflict(key, choice, choice === 'saved' ? rejected : undefined)).toBe(true)
+      expect([...items.values()]).toEqual([other])
+      expect(restoration.state.value).toBe('ready')
+      expect(composer.content.value).toEqual(choice === 'saved' ? remote : local)
+      expect((await api.localChat.composerDrafts.get(draftId)).content).toEqual(composer.content.value)
+      expect(api.localChat.chat.startTurn).not.toHaveBeenCalled()
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
+  it.each(['local', 'conflict', 'unconfirmed'] as const)('checks the exact edit journal before seeding the message from history: %s', async (scenario) => {
+    const api = createBranchingDesktopApi()
+    const { store } = await attachJournal(api)
+    const branch = { conversationId: 'conversation-1', branchId: 'branch-root' }
+    const target = { kind: 'message_edit' as const, ...branch, userMessageId: 'user-2' }
+    const saved = await api.localChat.composerDrafts.open({
+      draftId: 'saved-edit',
+      scope: target,
+      initialContent: createBuddyUserContent('Saved A'),
+      initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' },
+      initialModelSelection: null,
+    })
+    const key = buddyComposerDraftScopeKey(target)
+    const editorSessionId = crypto.randomUUID()
+    const local = createBuddyUserContent('Local B')
+    await store.write({
+      owner: journalOwner,
+      sequence: 3,
+      snapshot: {
+        ...saved.executionConfig,
+        content: local,
+        confirmedSnapshot: scenario === 'unconfirmed' ? null : createDraftValueFingerprint(saved),
+        draftId: scenario === 'unconfirmed' ? 'old-local' : saved.draftId,
+        editVersion: 1,
+        editorSessionId,
+        modelSelection: null,
+        revision: scenario === 'unconfirmed' ? null : saved.revision,
+        targetKey: key,
+      },
+    })
+    if (scenario === 'conflict') {
+      await api.localChat.composerDrafts.save({ draftId: saved.draftId, expectedRevision: saved.revision, executionConfig: saved.executionConfig, content: createBuddyUserContent('Saved C'), modelSelection: null }, target)
+    }
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    api.localChat.runtime.listRecovery = async () => []
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { ...branch, spaceId: null }))!
+    try {
+      await chat.initialize()
+      const { composer, execution, restoration } = chat.workspace
+      composer.updateComposerContent('ordinary draft', null)
+      const editing = await execution.editUserMessage(target.userMessageId)
+      if (scenario !== 'local') {
+        expect(editing).toBe(false)
+        expect(restoration.state.value).toBe('conflict')
+        expect(restoration.conflict.value?.local.content).toEqual(local)
+        expect(restoration.conflict.value?.remote.content).toEqual(createBuddyUserContent(scenario === 'conflict' ? 'Saved C' : 'Saved A'))
+        expect(await restoration.resolveConflict(key, 'local')).toBe(true)
+        expect(await execution.editUserMessage(target.userMessageId)).toBe(true)
+      }
+      else {
+        expect(editing).toBe(true)
+        expect(composer.editorKey.value).toBe(editorSessionId)
+      }
+      expect(composer.draft.value).toBe('Local B')
+      expect((await api.localChat.composerDrafts.get(saved.draftId)).content).toEqual(local)
+      expect((await store.load(key)).filter(record => record.snapshot.targetKey === key).map(record => record.snapshot.content)).toEqual([local])
+      execution.cancelEditUserMessage()
+      expect(composer.draft.value).toBe('ordinary draft')
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
+  it('unlocks after a failed save and resumes the exact saved historical edit only after cancelling close', async () => {
     const api = createBranchingDesktopApi()
     const drafts = api.localChat.composerDrafts
     const branch = { conversationId: 'conversation-1', branchId: 'branch-root' }
-    const target = { ...branch, userMessageId: 'user-2', draftId: 'saved-edit', revision: '0' }
-    const edit = await drafts.open({
+    const target = { ...branch, userMessageId: 'user-2', draftId: 'saved-edit' }
+    await drafts.open({
       draftId: target.draftId,
       scope: { ...branch, kind: 'message_edit', userMessageId: target.userMessageId },
       initialContent: createBuddyUserContent('Recovered edit'),
@@ -485,7 +616,7 @@ describe('useTaskCapability', () => {
     const chat = scope.run(() => createTestTask(api, { ...branch, spaceId: null }))!
     try {
       await chat.initialize()
-      const { composer, execution, restoration, status } = chat.workspace
+      const { composer, execution, status } = chat.workspace
       const draftId = composer.draftId.value
       composer.updateComposerContent('Unconfirmed', null)
       vi.mocked(drafts.save).mockRejectedValueOnce(new Error('SAVE_FAILED'))
@@ -494,19 +625,20 @@ describe('useTaskCapability', () => {
       expect(composer.draft.value).toBe('Unconfirmed')
       expect(execution.canSend.value).toBe(true)
       composer.updateComposerContent('Revised after failure', null)
-      const read = deferred<LocalComposerDraft>()
-      vi.mocked(drafts.get).mockReturnValueOnce(read.promise)
-      const opening = restoration.openSavedEdit(target, () => true)
-      await vi.waitUntil(() => vi.mocked(drafts.get).mock.calls.some(([id]) => id === target.draftId))
       expect(await chat.prepareClose()).toBe(true)
-      read.resolve(edit)
-      expect(await opening).toBe(false)
+      expect(await execution.editUserMessage(target.userMessageId)).toBe(false)
       expect(execution.canSend.value).toBe(false)
       expect(composer.draftId.value).toBe(draftId)
       expect((await drafts.get(draftId)).content).toEqual(createBuddyUserContent('Revised after failure'))
       chat.cancelClose()
-      expect(await restoration.openSavedEdit(target, () => true)).toBe(true)
+      expect(await execution.editUserMessage(target.userMessageId)).toBe(true)
+      expect(composer.draftId.value).toBe(target.draftId)
       expect(composer.draft.value).toBe('Recovered edit')
+      composer.updateComposerContent('Changed after reopening', null)
+      execution.cancelEditUserMessage()
+      expect(composer.draft.value).toBe('Revised after failure')
+      expect(await execution.editUserMessage(target.userMessageId)).toBe(true)
+      expect(composer.draft.value).toBe('Changed after reopening')
     }
     finally {
       chat.dispose()
@@ -779,6 +911,304 @@ describe('useTaskCapability', () => {
     expect(chat.workspace.composer.draft.value).toBe('newer unsent input')
   })
 
+  it.each(['success', 'lost', 'restart', 'restart-reading', 'journal-failure', 'archive-failure', 'autosave-conflict', 'lost-and-edited'] as const)('hands off one accepted queue input only after its local journal is durable: %s', async (mode) => {
+    const api = createBranchingDesktopApi()
+    const { journal, store } = await attachJournal(api)
+    const branch = { conversationId: 'conversation-1', branchId: 'branch-root' }
+    const key = 'conversation:conversation-1:branch-root'
+    const id = '6'.repeat(64)
+    const queue: LocalChatQueueItem[] = [{ ...branch, id: 'waiting', buddyId: 'default', state: 'waiting', content: { userContent: createBuddyUserContent('Waiting'), resourceSnapshots: [] }, attachments: [], createdAt: '2026-11-01T00:00:00Z' }]
+    api.localChat.chat.listQueue = async () => queue
+    const acknowledgement = vi.fn(async (_id: string) => {
+      if (mode === 'archive-failure')
+        throw new Error('archive unavailable')
+    })
+    api.localChat.runtime.acknowledgeRecovery = acknowledgement
+    api.localChat.runtime.listRecovery = vi.fn(async () => [])
+    const ipc = deferred<Awaited<ReturnType<typeof api.localChat.chat.enqueue>>>()
+    const enqueue = vi.fn<LexoraDesktopApi['localChat']['chat']['enqueue']>(() => ipc.promise)
+    api.localChat.chat.enqueue = enqueue
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const launch = async (mode: 'reading' | 'interactive' = 'interactive') => {
+      const scope = effectScope()
+      const task = scope.run(() => createTestTask(api, { ...branch, spaceId: null }))!
+      await task.initialize(mode)
+      return { task, close() {
+        task.dispose()
+        scope.stop()
+      } }
+    }
+    let session = await launch()
+    try {
+      const { composer, execution } = session.task.workspace
+      for (const text of ['earlier', 'queued input']) {
+        composer.updateComposerContent(text, null)
+        expect(await session.task.flushDrafts()).toBe(true)
+      }
+      const source = await api.localChat.composerDrafts.get(composer.draftId.value)
+      expect(source.revision).toBe(2)
+      const sending = execution.send('queued input')
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce())
+      const commandId = enqueue.mock.calls[0]![0].requestId
+      const submission = { ...submissionFor(source, id, 'chat.queue.enqueue', branch.branchId), commandId }
+      const response = { ...branch, id: 'queued', draftReceipt: submission.receipt, recoveryId: id }
+      const saved = await api.localChat.composerDrafts.save({ draftId: source.draftId, expectedRevision: 2, content: createBuddyUserContent(), executionConfig: source.executionConfig, modelSelection: source.modelSelection }, source.scope)
+      expect(saved.revision).toBe(3)
+      expect((await store.load(key)).map(entry => entry.snapshot.content)).toEqual([source.content])
+      const edited = mode === 'autosave-conflict' || mode === 'lost-and-edited'
+      if (edited) {
+        composer.updateComposerContent('later unsent input', null)
+        expect(await session.task.flushDrafts()).toBe(false)
+        expect(session.task.workspace.restoration.state.value).toBe('conflict')
+      }
+      const restarted = mode === 'restart' || mode === 'restart-reading'
+      if (mode === 'lost' || restarted || mode === 'lost-and-edited') {
+        const restoring = deferred<void>()
+        if (restarted) {
+          session.close()
+          if (mode === 'restart-reading') {
+            const load = journal.load
+            journal.load = async (key) => {
+              const loaded = await load(key)
+              await restoring.promise
+              return loaded
+            }
+            session = await launch('reading')
+            expect(session.task.workspace.restoration.state.value).toBe('restoring')
+          }
+          else {
+            session = await launch()
+            expect(session.task.workspace.restoration.state.value).toBe('conflict')
+          }
+        }
+        else {
+          expect(await session.task.submissionRecovery.apply({ ...submission, commandId: 'another-command' }, () => false)).toBe(false)
+          expect(execution.isSending.value).toBe(true)
+        }
+        const takeover = session.task.submissionRecovery.apply(submission, () => false)
+        restoring.resolve()
+        expect(await takeover).toBe(true)
+        expect(session.task.workspace.restoration.state.value).toBe('ready')
+        expect(session.task.workspace.composer.draft.value).toBe(edited ? 'later unsent input' : '')
+        if (!restarted) {
+          expect(await sending).toBe(true)
+          expect(execution.isSending.value).toBe(false)
+        }
+        expect(await settleStoredSubmission(journal, submission, () => true)).toMatchObject({ transferred: [] })
+        session.task.workspace.composer.updateComposerContent('new input', null)
+        if (!restarted)
+          ipc.resolve(response)
+        else
+          ipc.reject(new Error('renderer gone'))
+        await sending
+        expect(await session.task.flushDrafts()).toBe(true)
+        expect(session.task.workspace.composer.draft.value).toBe('new input')
+        expect(acknowledgement).not.toHaveBeenCalled()
+      }
+      else {
+        const remove = journal.remove
+        const barrier = deferred<void>()
+        const entered = deferred<void>()
+        journal.remove = async (input) => {
+          entered.resolve()
+          await barrier.promise
+          if (mode === 'journal-failure')
+            throw new Error('storage unavailable')
+          return remove(input)
+        }
+        ipc.resolve(response)
+        await entered.promise
+        expect(acknowledgement).not.toHaveBeenCalled()
+        barrier.resolve()
+        expect(await sending).toBe(true)
+        expect(execution.isSending.value).toBe(false)
+        if (mode === 'journal-failure') {
+          expect(await session.task.flushDrafts()).toBe(false)
+          expect(acknowledgement).not.toHaveBeenCalled()
+          journal.remove = remove
+          expect(await session.task.submissionRecovery.apply(submission, () => false)).toBe(true)
+        }
+        else {
+          await vi.waitFor(() => expect(acknowledgement).toHaveBeenCalledExactlyOnceWith(id))
+        }
+        expect(session.task.workspace.restoration.state.value).toBe('ready')
+        expect((await store.load(key)).map(entry => entry.snapshot)).toMatchObject([{ content: createBuddyUserContent(edited ? 'later unsent input' : ''), revision: edited ? 4 : 3 }])
+      }
+      expect(api.localChat.runtime.listRecovery).not.toHaveBeenCalled()
+      expect(enqueue).toHaveBeenCalledTimes(1)
+      expect(api.localChat.chat.startTurn).not.toHaveBeenCalled()
+    }
+    finally {
+      session.close()
+    }
+  })
+
+  it('explains an old accepted receipt on the same input even after a higher revision, and permits independent input', async () => {
+    const api = createBranchingDesktopApi()
+    await attachJournal(api)
+    const branch = { conversationId: 'conversation-1', branchId: 'branch-root' }
+    const id = '7'.repeat(64)
+    const error = new Error(formatLocalChatPublicError({ code: 'COMMAND_RESULT_UNKNOWN', disposition: 'indeterminate', retryable: false, recoveryId: id }))
+    const start = vi.mocked(api.localChat.chat.startTurn)
+    start.mockRejectedValueOnce(error)
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { ...branch, spaceId: null }))!
+    try {
+      await chat.initialize()
+      const { composer, execution } = chat.workspace
+      composer.updateComposerContent('sent previously', null)
+      expect(await execution.send('sent previously')).toBe(false)
+      expect(execution.checkingSubmission.value).toBe(true)
+      const original = await api.localChat.composerDrafts.get(composer.draftId.value)
+      const item = { ...acceptedItem(original, id, 'chat.startTurn', branch.branchId), draftReceipt: undefined }
+      chat.submissionRecovery.setLegacy([{ item }])
+      expect(execution.blockedSubmission.value).toBeTruthy()
+      expect(execution.checkingSubmission.value).toBe(false)
+      expect(execution.canSend.value).toBe(false)
+      expect(await execution.send('sent previously')).toBe(false)
+      composer.updateComposerContent('something else', null)
+      expect(await chat.flushDrafts()).toBe(true)
+      composer.updateComposerContent('sent previously', null)
+      expect(await chat.flushDrafts()).toBe(true)
+      expect((await api.localChat.composerDrafts.get(original.draftId)).revision).toBeGreaterThan(original.revision)
+      expect(composer.draft.value).toBe('sent previously')
+      expect(execution.blockedSubmission.value).toBeTruthy()
+      expect(start).toHaveBeenCalledOnce()
+      composer.updateComposerContent('independent next input', null)
+      expect(execution.blockedSubmission.value).toBeNull()
+      expect(execution.canSend.value).toBe(true)
+      expect(await chat.flushDrafts()).toBe(true)
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
+  it.each(['unchanged', 'edited', 'retyped', 'retry-read'] as const)('consumes a late first-turn receipt once and retains the new draft version: %s', async (mode) => {
+    const api = createDesktopApi()
+    const recoveryId = 'c'.repeat(64)
+    const target = { conversationId: 'conversation-1', branchId: 'branch-1' }
+    const page = deferred<void>()
+    const timeline = vi.mocked(api.localChat.conversations.listTimeline)
+    const run = { ...queuedRun(), status: 'completed' as const, completedAt: '2026-08-14T00:00:01.000Z' }
+    vi.mocked(api.localChat.conversations.listBranches).mockResolvedValue([branch(target.branchId, null, null, run.startedAt)])
+    timeline.mockImplementation(async () => {
+      await page.promise
+      return {
+        changeSets: [],
+        items: [
+          { ...message('message-1', 'user', target.branchId), kind: 'message', content: { text: 'submitted' } },
+          { ...message('reply-1', 'assistant', target.branchId), kind: 'message', content: { text: 'first reply' }, runId: run.id },
+        ],
+        nextCursor: null,
+        outputs: [],
+        runEvents: [],
+        runs: [run],
+      }
+    })
+    if (mode === 'retry-read')
+      timeline.mockRejectedValueOnce(new Error('TIMELINE_UNAVAILABLE'))
+    const start = vi.mocked<LexoraDesktopApi['localChat']['chat']['startTurn']>(api.localChat.chat.startTurn)
+    const commit = start.getMockImplementation()!
+    let original: LocalComposerDraft | undefined
+    start.mockImplementation(async (input) => {
+      original = await api.localChat.composerDrafts.get(input.draftId)
+      await commit(input)
+      throw new Error(formatLocalChatPublicError({ code: 'COMMAND_RESULT_UNKNOWN', retryable: false, disposition: 'indeterminate', recoveryId }))
+    })
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { draftKey: 'first-draft', conversationId: null, branchId: null, spaceId: null }))!
+    try {
+      await chat.initialize()
+      const { composer, execution, session } = chat.workspace
+      composer.updateComposerContent('submitted', null)
+      expect(await execution.send('submitted')).toBe(false)
+      expect(execution.checkingSubmission.value).toBe(true)
+      expect(original).toBeDefined()
+      const submission = submissionFor(original!, recoveryId, 'chat.startTurn', 'branch-1')
+      if (mode !== 'unchanged')
+        composer.updateComposerContent('later input', null)
+      if (mode === 'retyped')
+        composer.updateComposerContent('submitted', null)
+      expect(await chat.submissionRecovery.apply(submission, () => true)).toBe(true)
+      expect(execution.checkingSubmission.value).toBe(false)
+      expect(session.activeConversationId.value).toBe('conversation-1')
+      expect(session.activeBranchId.value).toBe('branch-1')
+      const { status, transcript } = chat.workspace
+      expect(timeline).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target))
+      expect(composer.draft.value).toBe(mode === 'unchanged' ? '' : mode === 'retyped' ? 'submitted' : 'later input')
+      if (mode === 'retry-read') {
+        expect(status.conversationLoadFailed.value).toBe(true)
+        expect(status.isLoading.value).toBe(false)
+        page.resolve()
+        await status.retryConversation()
+      }
+      else {
+        expect(status.isLoading.value).toBe(true)
+        page.resolve()
+      }
+      await vi.waitFor(() => expect(status.isLoading.value).toBe(false))
+      expect(status.conversationLoadFailed.value).toBe(false)
+      expect(transcript.messages.value).toMatchObject([{ id: 'message-1' }, { id: 'reply-1', content: { text: 'first reply' } }])
+      expect(execution.canSend.value).toBe(true)
+      expect(await chat.flushDrafts()).toBe(true)
+      expect((await api.localChat.composerDrafts.get(original!.draftId)).content).toEqual(createBuddyUserContent(composer.draft.value))
+      composer.updateComposerContent('typing while archive retries', null)
+      expect(await chat.submissionRecovery.apply(submission, () => true)).toBe(true)
+      expect(composer.draft.value).toBe('typing while archive retries')
+      expect(timeline).toHaveBeenCalledTimes(mode === 'retry-read' ? 2 : 1)
+      expect(start).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      page.resolve()
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
+  it.each([true, false])('settles a late edit on its own branch and only follows an active editor: %s', async (active) => {
+    const api = createBranchingDesktopApi()
+    const recoveryId = 'd'.repeat(64)
+    const edit = vi.mocked(api.localChat.chat.editUserMessage)
+    edit.mockRejectedValue(new Error(formatLocalChatPublicError({ code: 'COMMAND_RESULT_UNKNOWN', retryable: false, disposition: 'indeterminate', recoveryId })))
+    vi.stubGlobal('window', Object.assign(globalThis, { lexoraDesktop: api }))
+    const scope = effectScope()
+    const chat = scope.run(() => createTestTask(api, { conversationId: 'conversation-1', branchId: 'branch-root', spaceId: null }))!
+    try {
+      await chat.initialize()
+      const { composer, execution, session } = chat.workspace
+      composer.updateComposerContent('ordinary input', null)
+      const ordinaryId = composer.draftId.value
+      expect(await execution.editUserMessage('user-2')).toBe(true)
+      expect(await execution.submitEditedMessage({ content: 'submitted edit' })).toBe(false)
+      const original = await api.localChat.composerDrafts.get(composer.draftId.value)
+      const submission = submissionFor(original, recoveryId, 'chat.editUserMessage', 'branch-edited')
+      const timeline = vi.mocked(api.localChat.conversations.listTimeline).mockClear()
+      if (!active)
+        execution.cancelEditUserMessage()
+      expect(await chat.submissionRecovery.apply(submission, () => active)).toBe(true)
+      expect(session.activeBranchId.value).toBe(active ? 'branch-edited' : 'branch-root')
+      if (active)
+        expect(timeline).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(submission.target))
+      else
+        expect(timeline).not.toHaveBeenCalled()
+      expect(chat.workspace.status.isLoading.value).toBe(false)
+      expect(itemIds(chat.workspace.transcript.messages.value)).toEqual(active ? ['user-1', 'assistant-1'] : ['user-1', 'assistant-1', 'user-2', 'assistant-2'])
+      expect(composer.draft.value).toBe(active ? '' : 'ordinary input')
+      expect(execution.editingMessageId.value).toBeNull()
+      expect(execution.checkingSubmission.value).toBe(false)
+      expect((await api.localChat.composerDrafts.get(ordinaryId)).content).toEqual(createBuddyUserContent('ordinary input'))
+      expect(edit).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      chat.dispose()
+      scope.stop()
+    }
+  })
+
   it('does not append a late picker result after the same draft has been sent and cleared', async () => {
     const api = createDesktopApi()
     const selected = deferred<Awaited<ReturnType<typeof api.localChat.composerResources.selectFiles>>>()
@@ -949,15 +1379,16 @@ describe('useTaskCapability', () => {
       const submit = () => chat.workspace.execution.submitEditedMessage({ content: 'edited input' })
       expect(await submit()).toBe(false)
       expect(chat.workspace.status.errorMessage.value).toContain('正在自动核对这次编辑')
-      expect(chat.workspace.execution.editRecovery.value).toBeNull()
+      expect(chat.workspace.execution.checkingSubmission.value).toBe(false)
       expect(await submit()).toBe(false)
-      expect(chat.workspace.execution.editRecovery.value).toMatchObject({ recoveryId, message: expect.stringContaining('正在自动核对这次编辑') })
-      expect(await submit()).toBe(false)
-      expect(chat.workspace.execution.editRecovery.value).toMatchObject({ recoveryId, message: expect.stringContaining('未被受理') })
+      expect(chat.workspace.execution.checkingSubmission.value).toBe(true)
       expect(chat.workspace.status.errorMessage.value).toBeNull()
+      expect(await submit()).toBe(false)
+      expect(chat.workspace.execution.checkingSubmission.value).toBe(false)
+      expect(chat.workspace.status.errorMessage.value).toContain('未被受理')
       expect(new Set(edit.mock.calls.map(([request]) => request.requestId)).size).toBe(1)
       expect(await submit()).toBe(false)
-      expect(chat.workspace.execution.editRecovery.value).toBeNull()
+      expect(chat.workspace.execution.checkingSubmission.value).toBe(false)
       expect(chat.workspace.status.errorMessage.value).toBeTruthy()
       expect(chat.workspace.execution.editingMessageId.value).toBe('user-2')
       expect(chat.workspace.composer.draftId.value).toBe(editId)
@@ -993,11 +1424,11 @@ describe('useTaskCapability', () => {
       expect(changed!.expectedRevision).toBeGreaterThan(first!.expectedRevision)
       expect(changed!.requestId).not.toBe(first!.requestId)
       expect(chat.workspace.composer.draft.value).toBe('changed input')
-      expect(chat.workspace.execution.editRecovery.value?.recoveryId).toBe(recoveryId)
+      expect(chat.workspace.execution.checkingSubmission.value).toBe(true)
       expect(chat.workspace.execution.cancelEditUserMessage()).toBe(true)
-      expect(chat.workspace.execution.editRecovery.value).toBeNull()
+      expect(chat.workspace.execution.checkingSubmission.value).toBe(false)
       expect(await chat.workspace.execution.editUserMessage('user-1')).toBe(true)
-      expect(chat.workspace.execution.editRecovery.value).toBeNull()
+      expect(chat.workspace.execution.checkingSubmission.value).toBe(false)
     }
     finally {
       chat.dispose()
@@ -1272,6 +1703,48 @@ describe('useTaskCapability', () => {
   })
 })
 
+async function attachJournal(api: ReturnType<typeof createDesktopApi>) {
+  const directory = await mkdtemp(join(tmpdir(), 'task-handoff-'))
+  const store = new RendererDraftStore(directory)
+  const journal: DraftRecoveryApi = {
+    load: async key => ({ owner: journalOwner, records: await store.load(key) }),
+    write: input => store.write(input),
+    remove: input => store.remove(input.owner, input.editorSessionId, input.sequence),
+  }
+  api.localChat.draftRecovery = journal
+  onTestFinished(async () => {
+    await store.load()
+    await rm(directory, { recursive: true, force: true })
+  })
+  return { journal, store }
+}
+
+function submissionFor(draft: LocalComposerDraft, id: string, method: string, branchId: string) {
+  return acceptedDraftSubmission(acceptedItem(draft, id, method, branchId))!
+}
+
+function acceptedItem(draft: LocalComposerDraft, id: string, method: string, branchId: string): ProductRecoveryItem {
+  const { draftId, revision, content, executionConfig, modelSelection, scope, participants } = draft
+  const source = 'conversationId' in scope ? scope : null
+  return {
+    id,
+    commandId: 'turn-command',
+    state: 'accepted',
+    method,
+    canRestore: false,
+    createdAt: draft.updatedAt,
+    draftOwner: journalOwner,
+    sourceKind: source ? 'conversation' : 'draft',
+    conversationId: source?.conversationId ?? null,
+    branchId: source?.branchId ?? null,
+    draftReceipt: { draftId, sourceRevision: revision, committedRevision: revision + 1 },
+    draftId,
+    content,
+    draftInput: { expectedRevision: String(revision), scope, executionConfig, modelSelection, participants },
+    acceptedTarget: { conversationId: 'conversation-1', branchId },
+  }
+}
+
 function createTestTask(api: ReturnType<typeof createDesktopApi>, initialTarget?: UseTaskCapabilityOptions['initialTarget'], openBranch?: UseTaskCapabilityOptions['openBranch']) {
   const appState = useDesktopAppState({ api })
   const chat = createTaskCapability(api, appState, initialTarget, openBranch)
@@ -1544,7 +2017,7 @@ function createDesktopApi() {
           return structuredClone(draft)
         }),
         open: vi.fn(async (input) => {
-          const key = JSON.stringify(input.scope)
+          const key = buddyComposerDraftScopeKey(input.scope)
           const existing = draftsByScope.get(key)
           if (existing)
             return structuredClone(existing)
@@ -1574,7 +2047,7 @@ function createDesktopApi() {
             updatedAt: '2026-09-06T00:00:01.000Z',
           }
           draftsById.set(draft.draftId, draft)
-          draftsByScope.set(JSON.stringify(draft.scope), draft)
+          draftsByScope.set(buddyComposerDraftScopeKey(draft.scope), draft)
           return structuredClone(draft)
         }),
       },
@@ -1612,29 +2085,30 @@ function createDesktopApi() {
           const draft = draftsById.get(input.draftId)
           if (!draft || draft.revision !== input.expectedRevision)
             throw new Error('Draft conflict')
+          const branchId = draft.scope.kind === 'conversation_branch' ? draft.scope.branchId : 'branch-1'
           const committed: LocalComposerDraft = {
             ...draft,
             content: createBuddyUserContent(),
             revision: draft.revision + 1,
             scope: {
-              branchId: 'branch-1',
+              branchId,
               conversationId: 'conversation-1',
               kind: 'conversation_branch',
             },
             updatedAt: '2026-09-06T00:00:02.000Z',
           }
           draftsById.set(committed.draftId, committed)
-          draftsByScope.delete(JSON.stringify(draft.scope))
-          draftsByScope.set(JSON.stringify(committed.scope), committed)
+          draftsByScope.delete(buddyComposerDraftScopeKey(draft.scope))
+          draftsByScope.set(buddyComposerDraftScopeKey(committed.scope), committed)
           return {
-            branchId: 'branch-1',
+            branchId,
             conversationId: 'conversation-1',
             draftReceipt: {
               committedRevision: committed.revision,
               draftId: committed.draftId,
               sourceRevision: draft.revision,
             },
-            run,
+            run: { ...run, branchId },
             runId: 'run-1',
           }
         }),

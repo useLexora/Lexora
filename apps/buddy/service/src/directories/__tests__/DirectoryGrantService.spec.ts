@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { mkdir, mkdtemp, realpath, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -8,6 +8,8 @@ import { createConversationDirectoryGrantRepository } from '../../storage/conver
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyDatabase } from '../../storage/database'
 import { DirectoryGrantService } from '../DirectoryGrantService'
+import { reviewDirectory } from '../directoryIdentity'
+import { SessionDirectoryGrants } from '../SessionDirectoryGrants'
 
 const timestamp = '2026-09-03T00:00:00.000Z'
 
@@ -32,7 +34,7 @@ describe('directoryGrantService', () => {
     const result = await fixture.service.grant({ owner, root: fixture.child })
     expect(result.changed).toBe(true)
     expect(events).toMatchObject([{ conversationId: owner.id, grantId: result.grant.id, revision: 1 }])
-    expect(() => fixture.service.assertCurrent(owner, result.grant.id)).toThrow()
+    expect(fixture.service.currentGrantIds(owner).has(result.grant.id)).toBe(false)
     expect(fixture.repository.listActive(owner.id)).toEqual([])
     expect(JSON.stringify(events)).not.toContain(fixture.child)
   })
@@ -71,6 +73,24 @@ describe('directoryGrantService', () => {
     expect(fixture.repository.listActive('conversation-1')).toHaveLength(1)
   })
 
+  it('rechecks physical identity before committing and again before applying the receipt to the session', async () => {
+    const f = await createFixture()
+    const owner = { id: 'conversation-1', kind: 'conversation' as const }
+    const reviewed = await reviewDirectory(f.child)
+    await rename(f.child, join(f.root, 'original'))
+    await mkdir(f.child)
+    await expect(f.service.grant({ owner, root: f.child }, reviewed)).rejects.toThrow('DIRECTORY_GRANT_CHANGED')
+    expect(f.repository.listActive(owner.id)).toEqual([])
+    const next = await reviewDirectory(f.child)
+    const mutation = await f.service.grant({ owner, root: f.child }, next)
+    await rename(f.child, join(f.root, 'moved-after-commit'))
+    await mkdir(f.child)
+    const session = new SessionDirectoryGrants([])
+    await expect(session.apply(mutation, next)).rejects.toThrow('DIRECTORY_GRANT_CHANGED')
+    expect(session.snapshot).toEqual([])
+    expect(f.repository.listActive(owner.id)).toHaveLength(1)
+  })
+
   it('creates and persists an approved directory that does not exist yet', async () => {
     const fixture = await createFixture()
     const approvedRoot = join(fixture.child, 'new', 'output')
@@ -78,7 +98,7 @@ describe('directoryGrantService', () => {
     await expect(fixture.service.grant({
       owner: { id: 'conversation-1', kind: 'conversation' },
       root: approvedRoot,
-    })).resolves.toMatchObject({
+    }, await reviewDirectory(approvedRoot))).resolves.toMatchObject({
       changed: true,
       grant: { canonicalRoot: approvedRoot, root: approvedRoot },
     })
@@ -145,7 +165,7 @@ async function createFixture(options: { spaceId?: string } = {}) {
     conversationGrants: repository,
     conversations,
     spaces: {
-      isGrantCurrent: () => false,
+      currentGrantIds: () => new Set(),
       grantAdditionalDirectory: async () => {
         throw new Error('Space grant was not expected')
       },

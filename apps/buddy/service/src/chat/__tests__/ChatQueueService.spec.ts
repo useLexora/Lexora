@@ -11,38 +11,59 @@ import type { ConversationModelSelection } from '../../storage/conversationRecor
 import type { PrepareTurnRequestInput } from '../../storage/turnRequestRepository'
 import type { ChatQueueChange, ChatQueueServiceOptions } from '../ChatQueueService'
 import type { TurnRequestCommit } from '../TurnRequestService'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buddySettingsSchema } from '../../../../shared/buddies/buddySettings'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
+import { chatQueueItemSchema, queueReceiptSchema } from '../../../../shared/conversation/chatQueueApi'
 import { Emitter } from '../../../../shared/events/Emitter'
+import { isExecutionTextInput } from '../../../../shared/executions/executionComposerInput'
 import { resolveBuddyPermissionSettings } from '../../../../shared/permissions/permissionMode'
 import { productQueueControlsInputSchema, productQueueControlsPageSchema } from '../../../../shared/productProtocol/queries'
+import { createTestExecutionCoordinator } from '../../agent/execution/__tests__/executionCoordinatorFixture'
+import { BuddyRunExecutionPlanner } from '../../agent/execution/BuddyRunExecutionPlanner'
+import { BuddyTurnLauncher } from '../../agent/execution/BuddyTurnLauncher'
+import { BuddySessionBlueprintService } from '../../agent/sessions/BuddySessionBlueprintService'
+import { InputMaterialProjector } from '../../attachments/InputMaterialProjector'
 import { BuddyDefinitionResolver } from '../../buddies/BuddyDefinitionResolver'
 import { CommandAdmissionService, createLocalCommandPrincipal } from '../../commands/CommandAdmissionService'
 import { ConversationMetadataService } from '../../conversations/ConversationMetadataService'
 import { RunEventCorruptionError } from '../../events/RunEventFailure'
+import { SqliteRunEventLog } from '../../events/SqliteRunEventLog'
 import { createProductCommandHandlers } from '../../productProtocol/createProductCommandHandlers'
 import { ProductConnection } from '../../productProtocol/ProductConnection'
 import { ProductQueueControls } from '../../productProtocol/ProductQueueControls'
 import { resolveInteractiveModelSelection } from '../../providers/resolveInteractiveModelSelection'
 import { toPublicRun } from '../../runs/publicRun'
+import { RunLifecycleService } from '../../runs/RunLifecycleService'
+import { SkillError } from '../../skills/skillFiles'
+import { SkillService } from '../../skills/SkillService'
 import { createAttachmentRepository } from '../../storage/attachmentRepository'
+import { BuddyDataPaths } from '../../storage/BuddyDataPaths'
 import { createBuddyRepository } from '../../storage/buddyRepository'
 import { ChatControlCommandRepository } from '../../storage/ChatControlCommandRepository'
 import { createChatQueueRepository } from '../../storage/chatQueueRepository'
+import { createCommandRequestRepository } from '../../storage/commandRequestRepository'
 import { createComposerDraftRepository } from '../../storage/composerDraftRepository'
 import { createConversationMemberRepository } from '../../storage/conversationMemberRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
-import { openBuddyDatabase, openBuddyMigrationCandidate } from '../../storage/database'
+import { openBuddyDatabase, openBuddyMigrationCandidate, openBuddySqliteDatabase } from '../../storage/database'
 import { createExecutionRepository } from '../../storage/executionRepository'
 import { createRunInputRepository } from '../../storage/runInputRepository'
 import { createRunRepository } from '../../storage/runRepository'
+import { createSkillRepository } from '../../storage/skillRepository'
+import { createSpaceRepository } from '../../storage/spaceRepository'
 import { createThreadBindingRepository } from '../../storage/threadBindingRepository'
 import { createTurnRequestRepository, TurnRequestAttachmentError } from '../../storage/turnRequestRepository'
 import { isReviewUserMessage } from '../buddyReviewPrompt'
 import { ChatControlCommandService } from '../ChatControlCommandService'
+import { ChatInputCommandService } from '../ChatInputCommandService'
 import { ChatQueueService } from '../ChatQueueService'
 import { ChatTurnService } from '../ChatTurnService'
+import { ComposerDraftService } from '../ComposerDraftService'
+import { PreparedRunCommandService } from '../PreparedRunCommandService'
 import { QueueContinuation } from '../QueueContinuation'
 import { TurnRequestService } from '../TurnRequestService'
 
@@ -697,6 +718,252 @@ describe('persistent chat queue scheduling', () => {
     expect(events.map(event => event.facts.map(fact => fact.kind))).toEqual([['message.created', 'run.queued', 'queue.dispatched']])
   })
 
+  it.each(['new text', 'required skill', 'missing directory'] as const)('checks the original input and the failed SQLite planning step for %s while another actor is running', async (source) => {
+    const f = fixture(false, undefined, true)
+    const actor = f.buddies.create({ name: 'Available' })
+    if (source === 'required skill')
+      f.buddies.update({ buddyId: actor.id, expectedRevision: actor.revision, settings: buddySettingsSchema.parse({ ...actor.settings, requiredSkills: ['required-writer'] }) })
+    f.conversations.addMember({ id: 'conversation', buddyId: actor.id, updatedAt: '2026-10-25T00:00:00.000Z' })
+    const delivery = { mode: 'current' as const, actorId: actor.id, target: null }
+    const addressed = (text: string) => ({ ...createBuddyUserContent(), body: [{ type: 'paragraph', content: [{ type: 'actor_ref', actorId: actor.id, name: actor.name }, { type: 'text', text }] }] } as const)
+    const eventLog = new SqliteRunEventLog({ database: f.database })
+    const requests = new TurnRequestService(f.database, undefined, eventLog, eventLog.transactionWriter)
+    const lifecycle = new RunLifecycleService({ repository: f.runs, eventLog })
+    const executions = createTestExecutionCoordinator({ database: f.database, eventLog, lifecycle })
+    const root = await mkdtemp(join(tmpdir(), 'lexora-queue-planner-'))
+    try {
+      const paths = new BuddyDataPaths(root)
+      const spaces = createSpaceRepository(f.database)
+      const skills = new SkillService({ paths, spaces, agentDirectory: join(root, 'agent'), repository: createSkillRepository(f.database) })
+      const planner = new BuddyRunExecutionPlanner({
+        definitions: f.definitions,
+        attachments: { resolveInputReferences: async () => ({ images: [], documents: [] }) },
+        commands: createCommandRequestRepository(f.database),
+        conversations: f.conversations,
+        models: f.providers.executionModels,
+        runInputs: f.runInputs,
+        runs: f.runs,
+        sessions: new BuddySessionBlueprintService({ conversationGrants: { listActive: () => [] }, paths, skills, spaces }),
+        skills,
+      })
+      const prior = await f.actualTurns.refreshQueuedInput({ ...f.input('stale'), delivery, buddyId: actor.id, actorIds: [actor.id], userMessageContent: { userContent: addressed('Stale Skill'), resourceSnapshots: [] } })
+      prior.runInput.contextItems = [{ kind: 'skill', value: 'writer', skill: { id: 'writer', name: 'writer', revision: 'old' } }]
+      requests.prepare(prior)
+      const launcher = new BuddyTurnLauncher({
+        executions,
+        planner,
+        runner: { startTurn: vi.fn(), startCompaction: vi.fn() },
+      })
+      const failed = await (await launcher.launch('run-stale')).completion
+      expect(failed).toMatchObject({ status: 'failed', errorCode: source === 'required skill' ? 'SKILL_NOT_FOUND' : 'SKILL_CHANGED' })
+      const events = await eventLog.read(failed.id)
+      expect(events.map(event => event.type)).toEqual(['run.queued', 'run.failed'])
+      if (source === 'required skill') {
+        expect(events[1]!.payload).toEqual({ errorCode: 'SKILL_NOT_FOUND' })
+        expect(f.queue.rejectedInput(failed.id)).toBeUndefined()
+      }
+      else {
+        expect(f.queue.rejectedInput(failed.id)).toEqual({ completedAt: failed.completedAt, errorCode: 'SKILL_CHANGED' })
+      }
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(Date.parse(failed.completedAt!) + 1000)
+      const previous = f.drafts.findById('draft')!
+      const text = addressed('New task')
+      const content = source === 'missing directory'
+        ? { ...text, body: [{ type: 'paragraph', content: [...text.body[0].content, { type: 'resource_ref', resourceId: 'directory' }] }] } as const
+        : text
+      if (source === 'missing directory')
+        f.unavailableDirectoryIds.push('directory')
+      const draft = f.drafts.save({ ...previous, expectedRevision: previous.revision, content, now: new Date().toISOString() })
+      f.turns.prepareStart = input => f.actualTurns.prepareStart(input)
+      f.turns.refreshQueuedInput = input => f.actualTurns.refreshQueuedInput(input)
+      f.turns.validatePreparedInput = input => f.actualTurns.validatePreparedInput(input)
+      const request = { draftId: draft.draftId, expectedRevision: draft.revision, delivery, requestId: 'fresh-request' }
+      const receipt = await f.service.enqueue(request)
+      const queued = f.queue.pending(receipt)!
+      expect(queueReceiptSchema.parse(receipt)).toEqual(receipt)
+      expect(chatQueueItemSchema.parse(f.service.list(f.scope)[0])).toMatchObject({ id: receipt.id })
+      expect(f.drafts.findById('draft')!.content).toEqual(createBuddyUserContent())
+      if (source === 'missing directory') {
+        const [item] = f.queue.list(f.scope)
+        expect(isExecutionTextInput(item!.content.userContent)).toBe(true)
+        expect(item!.content.resourceSnapshots).toEqual([])
+        expect(queued.runInput.prompt).toContain('[UNAVAILABLE#')
+        expect(queued.verifiedTextAfterRunId).toBeUndefined()
+      }
+      if (source === 'new text') {
+        expect(queued.verifiedTextAfterRunId).toBe(failed.id)
+        const databasePath = join(root, 'reopened.sqlite')
+        f.database.prepare('VACUUM INTO ?').run(databasePath)
+        const reopened = openBuddySqliteDatabase({ databasePath })
+        try {
+          const restored = createChatQueueRepository(reopened)
+          expect(restored.pending(receipt)).toEqual(queued)
+          expect(chatQueueItemSchema.parse(restored.list(f.scope)[0])).toMatchObject({ id: receipt.id })
+        }
+        finally { reopened.close() }
+      }
+      await f.continuation.start()
+      expect(await f.service.enqueue(request)).toEqual(receipt)
+      await f.service.reconcile(f.scope)
+      if (source !== 'new text') {
+        expect(f.launched).toEqual([])
+        expect(f.queue.list(f.scope)).toMatchObject([{ id: receipt.id, state: 'paused' }])
+        expect(f.runs.findById(queued.runId)).toBeNull()
+        return
+      }
+      expect(f.launched).toHaveLength(1)
+      expect(f.runs.findById(f.launched[0]!)).toMatchObject({ buddyId: actor.id, triggeringMessageId: receipt.id, status: 'queued' })
+      expect(f.runs.findById('run-initial')?.status).toBe('running')
+      expect(f.runs.findById('run-stale')).toEqual(failed)
+      expect(f.queue.list(f.scope)).toEqual([])
+      expect(f.delivered).toEqual([])
+    }
+    finally {
+      vi.useRealTimers()
+      requests.dispose()
+      await lifecycle.dispose()
+      await eventLog.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not mistake a submitted snapshot for a verified original draft, even with a legacy resource draft ID', async () => {
+    const f = commandFixture()
+    recordFailure(f, 'SKILL_CHANGED')
+    const draft = saveQueueText(f, 'Independent text')
+    const drafts = new ComposerDraftService(f.drafts, async () => {})
+    f.turns.prepareStart = input => f.actualTurns.prepareStart(input)
+    const commands = new ChatInputCommandService({
+      actorId: createLocalCommandPrincipal(f.database).actorId,
+      database: f.database,
+      admission: f.admission,
+      drafts,
+      turns: f.actualTurns,
+      queue: f.service,
+      preparedRuns: new PreparedRunCommandService({ database: f.database, sourceInstanceId: 'instance' }),
+      compact: { prepare() { throw new Error('Unexpected compaction') } },
+      onDispatchError: error => f.errors.push(error),
+    })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-09-15T00:00:01.000Z'))
+    try {
+      const command = f.command('snapshot', {
+        operation: 'enqueue',
+        delivery: { mode: 'current', actorId: 'default', target: null },
+        input: { inputId: 'input', content: draft.content, scope: draft.scope, executionConfig: draft.executionConfig, modelSelection: draft.modelSelection, legacyResourceDraftId: draft.draftId },
+      })
+      const accepted = await commands.execute('chat.submitInput', command)
+      await commands.waitForDispatches()
+      expect(accepted.receipt.decision).toBe('accepted')
+      expect(await commands.execute('chat.submitInput', command)).toEqual({ created: false, receipt: accepted.receipt })
+      await f.continuation.start()
+      expect(f.errors).toEqual([])
+      expect(f.queue.list(f.scope)).toMatchObject([{ state: 'paused' }])
+      const queued = f.queue.pending(f.queue.list(f.scope)[0]!)!
+      expect(queued.draft).toBeNull()
+      expect(queued.verifiedTextAfterRunId).toBeUndefined()
+      expect(f.drafts.findById('draft')).toEqual(draft)
+      expect(f.launched).toEqual([])
+    }
+    finally {
+      vi.useRealTimers()
+      await drafts.dispose()
+    }
+  })
+
+  it.each(['legacy', 'bound', 'next', 'concurrent', 'skill', 'old draft', 'missing evidence', 'different failure'] as const)('keeps %s input paused after a failed plan, but not a new idle request behind it', async (kind) => {
+    const f = fixture()
+    const idle = { mode: 'current' as const, actorId: 'default', target: null }
+    const bound = { mode: 'next' as const, actorId: 'default', target: { runId: 'run-initial', rootRunId: 'run-initial' } }
+    recordFailure(f, 'SKILL_CHANGED')
+    saveQueueText(f, 'first', kind === 'old draft' ? '2026-09-15T00:00:00.250Z' : undefined)
+    const delivery = kind === 'legacy' ? undefined : kind === 'bound' ? bound : kind === 'next' ? { ...idle, mode: 'next' as const } : idle
+    const first = { ...f.input('first'), buddyId: 'default', delivery, verifiedTextAfterRunId: 'run-initial' }
+    if (kind === 'concurrent')
+      first.createdAt = f.runs.findById('run-initial')!.completedAt!
+    if (kind === 'skill')
+      first.runInput.contextItems = [{ kind: 'skill', value: 'writer' }]
+    const item = f.queue.enqueue(first)
+    if (kind === 'old draft')
+      expect(f.queue.pending(item)!.verifiedTextAfterRunId).toBeUndefined()
+    if (kind === 'missing evidence')
+      f.database.prepare(`UPDATE chat_queue SET prepared_json = json_remove(prepared_json, '$.verifiedTextAfterRunId') WHERE id = ?`).run(item.id)
+    if (kind === 'different failure')
+      f.database.prepare(`UPDATE chat_queue SET prepared_json = json_set(prepared_json, '$.verifiedTextAfterRunId', ?) WHERE id = ?`).run('other-run', item.id)
+    saveQueueText(f, 'independent')
+    await f.service.enqueue(enqueueRequest(f, { ...f.input('independent'), buddyId: 'default', delivery: idle }))
+    await f.continuation.start()
+    expect(f.queue.list(f.scope)).toMatchObject([{ id: 'first', state: 'paused' }, { id: 'independent', state: 'waiting' }])
+    expect(f.launched).toEqual([])
+    expect(f.service.cancel(f.target('first'))).toBe(true)
+    await f.continuation.start()
+    expect(f.launched).toEqual(['run-independent'])
+    expect(f.runs.findById('run-first')).toBeNull()
+  })
+
+  it.each(['RUN_CANCELLED', 'COMMAND_RESULT_UNKNOWN', 'SESSION_STORAGE_UNAVAILABLE', 'APPROVAL_REQUIRED', 'DIRECTORY_NOT_AUTHORIZED', 'WORKSPACE_IDENTITY_CHANGED', 'WORKSPACE_DIRECTORY_UNAVAILABLE', 'AUTHENTICATION_REQUIRED', 'AGENT_RUN_FAILED', 'RUNTIME_RESTARTED', 'legacy', 'started', 'cleanup', 'stop', 'approval'])('does not auto-dispatch after %s even with a new idle intent', async (cause) => {
+    const f = fixture()
+    recordFailure(f, cause)
+    saveQueueText(f, 'held')
+    const delivery = { mode: 'current' as const, actorId: 'default', target: null }
+    await f.service.enqueue(enqueueRequest(f, { ...f.input('held'), buddyId: 'default', delivery }))
+    await f.continuation.start()
+    await f.service.reconcile(f.scope)
+    expect(f.queue.list(f.scope)).toMatchObject([{ id: 'held', state: 'paused' }])
+    expect(f.launched).toEqual([])
+    expect(f.runs.findById('run-held')).toBeNull()
+  })
+
+  it('rechecks the failed owner after validation and does not consume the queue if cleanup degrades', async () => {
+    const f = fixture()
+    recordFailure(f, 'SKILL_CHANGED')
+    saveQueueText(f, 'idle')
+    f.queue.enqueue({ ...f.input('idle'), buddyId: 'default', delivery: { mode: 'current', actorId: 'default', target: null } })
+    f.validate.mockImplementationOnce(async () => {
+      f.database.exec('UPDATE execution_state SET cleanup_state = \'degraded\'')
+    })
+    expect(await f.service.reconcile(f.scope)).toBe(false)
+    expect(f.queue.list(f.scope)).toMatchObject([{ id: 'idle', state: 'paused' }])
+    expect(f.launched).toEqual([])
+  })
+
+  it('does not relaunch a replayed turn receipt or wake the same pending item indefinitely', async () => {
+    const f = fixture()
+    f.database.exec('UPDATE runs SET status = \'completed\'')
+    f.releaseSlot()
+    const target = f.queue.enqueue({ ...f.input('collision'), requestId: 'request-initial', requestFingerprint: 'initial' })
+    expect(await f.service.reconcile(f.scope)).toBe(false)
+    expect(await f.service.reconcile(f.scope)).toBe(false)
+    const prepared = await f.service.prepareContinue(target)
+    expect(() => f.service.commitContinue(prepared)).toThrow(expect.objectContaining({ code: 'INPUT_DELIVERY_TARGET_UNAVAILABLE' }))
+    expect(f.queue.list(f.scope)).toMatchObject([{ id: 'collision', state: 'paused' }])
+    expect(f.launched).toEqual([])
+    expect(f.runs.findById('run-collision')).toBeNull()
+  })
+
+  it('isolates a rejected queued Skill before commit without blocking a different actor or skipping the paused head', async () => {
+    const f = fixture()
+    const actor = f.buddies.create({ name: 'Available' })
+    f.conversations.addMember({ id: 'conversation', buddyId: actor.id, updatedAt: '2026-10-25T00:00:00.000Z' })
+    await f.enableDefinitions()
+    f.database.exec('UPDATE runs SET status = \'completed\'')
+    f.releaseSlot()
+    f.queue.enqueue(f.input('stale'))
+    f.queue.enqueue(f.input('tail'))
+    f.queue.enqueue({ ...f.input('peer'), buddyId: actor.id, actorIds: [actor.id], userMessageContent: {
+      userContent: { ...createBuddyUserContent(), body: [{ type: 'paragraph', content: [{ type: 'actor_ref', actorId: actor.id, name: actor.name }, { type: 'text', text: 'Peer task' }] }] },
+      resourceSnapshots: [],
+    } })
+    f.validate.mockRejectedValueOnce(new SkillError('SKILL_CHANGED'))
+    f.continuation.reconcile()
+    await f.continuation.start()
+    await f.service.reconcile(f.scope)
+    expect(f.launched).toEqual(['run-peer'])
+    expect(f.queue.list(f.scope)).toMatchObject([{ id: 'stale', state: 'paused' }, { id: 'tail', state: 'waiting' }])
+    expect(f.runs.findById('run-stale')).toBeNull()
+  })
+
   it('keeps completed work paused after degraded cleanup', async () => {
     const f = fixture()
     f.queue.enqueue(f.input('A'))
@@ -1261,6 +1528,28 @@ describe('public queue control availability', () => {
   })
 })
 
+function saveQueueText(f: ReturnType<typeof fixture>, text: string, now = '2026-09-15T00:00:00.750Z') {
+  const current = f.drafts.findById('draft')!
+  return f.drafts.save({ ...current, expectedRevision: current.revision, content: createBuddyUserContent(text), now })
+}
+
+function recordFailure(f: ReturnType<typeof fixture>, cause: string) {
+  const now = '2026-09-15T00:00:00.500Z'
+  const code = ['legacy', 'started', 'cleanup', 'stop', 'approval'].includes(cause) ? 'SKILL_CHANGED' : cause
+  const status = cause === 'RUN_CANCELLED' ? 'cancelled' : 'failed'
+  f.database.prepare('UPDATE runs SET status = ?, error_code = ?, started_at = ?, completed_at = ? WHERE id = ?').run(status, code, '2026-09-15T00:00:00.000Z', now, 'run-initial')
+  f.database.prepare('UPDATE execution_state SET cleanup_state = ?, cancel_requested_at = ? WHERE run_id = ?').run(cause === 'cleanup' ? 'degraded' : 'clean', cause === 'stop' ? now : null, 'run-initial')
+  const append = f.database.prepare('INSERT INTO run_events (run_id, sequence, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)')
+  if (cause === 'started')
+    append.run('run-initial', 1, 'run.started', '{}', now)
+  append.run('run-initial', cause === 'started' ? 2 : 1, `run.${status}`, JSON.stringify({ errorCode: code, ...(cause !== 'legacy' ? { failureStage: 'input_validation' } : {}) }), now)
+  if (cause === 'approval') {
+    f.database.prepare(`INSERT INTO approvals (id, run_id, tool_call_id, kind, status, summary, payload_json, created_at)
+      VALUES ('approval', 'run-initial', 'tool', 'command', 'pending', 'Review', '{}', ?)`).run(now)
+  }
+  f.releaseSlot()
+}
+
 function commandFixture() {
   const f = fixture(false, undefined, true)
   f.database.exec('UPDATE execution_state SET phase = \'working\'')
@@ -1396,8 +1685,12 @@ function fixture(queuedOnStartup = false, availability?: ChatQueueServiceOptions
   const resolveModel = vi.fn(async (input: { modelId: string, providerId: string }) => model(input.modelId, input.providerId))
   const providers: RuntimeModelProvider = { getDefaultModel: async () => ({ modelId: 'model', providerId: 'provider', reasoning: null, serviceTier: null }), executionModels: { resolveAvailable: resolveModel, getServiceTiers: () => [{ id: 'priority', displayName: 'Priority' }] } }
   const definitions = new BuddyDefinitionResolver({ buddies, members, providers })
+  const noMaterials = { validate: () => {}, commit: async () => {}, rollback: async () => {}, retain: async () => {} }
+  const unavailableDirectoryIds: string[] = []
+  const projector = new InputMaterialProjector({ get: vi.fn(), read: vi.fn(), inspect: vi.fn() })
   const actualTurns = new ChatTurnService({
     definitions,
+    composerResources: { resolveInput: async () => ({ ...noMaterials, inputs: [], unavailableDirectoryIds }) },
     getDefaultBuddyId: () => 'default',
     conversations,
     conversationLifecycle: { isDeleting: () => false },
@@ -1411,8 +1704,8 @@ function fixture(queuedOnStartup = false, availability?: ChatQueueServiceOptions
     inputValidation: { validate: async () => {} },
     attachments: {
       getInputMetadata: () => [],
-      prepareMessageAttachments: async () => { throw new Error('Unused') },
-      preparePrompt: async () => { throw new Error('Unused') },
+      prepareMessageAttachments: async () => ({ ...noMaterials, bindings: [] }),
+      preparePrompt: projector.preparePrompt.bind(projector),
     },
     turnLauncher: { launch: async () => { throw new Error('Unused') } },
     turnRequests: createTurnRequestRepository(database),
@@ -1429,7 +1722,7 @@ function fixture(queuedOnStartup = false, availability?: ChatQueueServiceOptions
   }
   fixtures.push({ database, service, continuation })
   const scope = { conversationId: 'conversation', branchId: 'branch' }
-  return { database, control, drafts, queue, input, service, actualTurns, providers, continuation, settled, settle, committed, eventLog, buddies, members, conversations, setPermissions, enableDefinitions, resolveModel, model, releaseSlot: (cleanup: ExecutionSettled['cleanup'] = 'completed') => {
+  return { database, control, drafts, queue, input, service, actualTurns, definitions, unavailableDirectoryIds, providers, continuation, settled, settle, committed, eventLog, buddies, members, conversations, setPermissions, enableDefinitions, resolveModel, model, releaseSlot: (cleanup: ExecutionSettled['cleanup'] = 'completed') => {
     occupied = false
     cleanupDegraded = cleanup === 'degraded'
   }, scope, target: (id: string) => ({ ...scope, id }), controller: new AbortController(), validate, delivered, launched, runInputs, runs, runner, requests, turns }

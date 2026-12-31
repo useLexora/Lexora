@@ -34,7 +34,14 @@ function fixture() {
     repo.createLease({ runId, invocationId, segmentId: 'segment', claims: [{ kind: 'host' }], lifetime: 'external' }, id ? { toolCallId: id, toolName: name } : undefined)
     return invocationId
   }
-  return { database, repo, lease, event, read: createInterruptedToolEvidenceReader(database) }
+  const dispatch = (invocationId: string) => {
+    const identity = { kind: 'sandbox-dispatch', platform: 'win32', version: 3, requestId: randomUUID(), executionId: randomUUID(), dispatchId: randomUUID() }
+    const processId = JSON.stringify(identity)
+    repo.recordProcess(invocationId, processId, 'pending', { ...identity, launchState: 'prepared' })
+    const reject = () => repo.recordProcess(invocationId, processId, 'released', { ...identity, launchState: 'settled', notStarted: { requestId: identity.requestId, code: 'SANDBOX_DIRECTORY_CHANGED' } })
+    return { identity, processId, reject }
+  }
+  return { database, repo, lease, event, dispatch, read: createInterruptedToolEvidenceReader(database) }
 }
 
 it('retains released and event-only calls, scopes identities to the original run and only exposes whitelisted clues', () => {
@@ -137,6 +144,58 @@ it('keeps a sealed Linux outer dispatch distinct from ordinary release, and decl
   expect(read('run').calls).toMatchObject([{ execution: 'not-started', process: 'release-confirmed' }])
   lease('one')
   expect(read('run').calls).toMatchObject([{ execution: 'unknown' }])
+})
+
+it('separates a proven preparation failure from a started tool error and an unverified error receipt', () => {
+  const { read, lease, event, dispatch } = fixture()
+  event('tool.started', 'rejected', 'powershell')
+  dispatch(lease('rejected', 'powershell')).reject()
+  event('tool.completed', 'rejected', 'powershell', { isError: true })
+  event('tool.phase', 'executed', 'lexora_shell', { timing: { phase: 'executing', executionBasis: 'backend' } })
+  event('tool.completed', 'executed', 'lexora_shell', { isError: true })
+  event('tool.completed', 'unknown', 'bash', { isError: true, notStarted: true, code: 'SANDBOX_DIRECTORY_CHANGED', output: 'private' })
+  const facts = read('run')
+  expect(facts.calls).toEqual([])
+  expect(facts.recorded).toMatchObject([
+    { toolCallId: 'unknown', execution: 'unknown', isError: true },
+    { toolCallId: 'executed', execution: 'backend-started', isError: true },
+    { toolCallId: 'rejected', execution: 'not-started', sandboxCode: 'SANDBOX_DIRECTORY_CHANGED', process: 'release-confirmed', isError: true },
+  ])
+  expect(facts.recorded[0]).not.toHaveProperty('sandboxCode')
+  expect(JSON.stringify(facts)).not.toContain('private')
+})
+
+it('does not extend an earlier rejection to another dispatch or a later occurrence of the same call ID', () => {
+  const { read, repo, lease, event, dispatch } = fixture()
+  event('tool.started', 'shell', 'bash')
+  const id = lease('shell')
+  dispatch(id).reject()
+  expect(read('run').calls).toMatchObject([{ execution: 'not-started' }])
+  const next = dispatch(id)
+  repo.recordProcess(id, next.processId, 'released', { ...next.identity, launchState: 'settled' })
+  expect(read('run').calls).toMatchObject([{ execution: 'unknown', process: 'release-confirmed' }])
+  event('tool.phase', 'shell', 'bash', { timing: { phase: 'executing', executionBasis: 'backend' } })
+  expect(read('run').calls).toMatchObject([{ execution: 'backend-started' }])
+  event('tool.completed', 'shell', 'bash', { isError: true })
+  event('tool.started', 'shell', 'bash')
+  expect(read('run').calls).toMatchObject([{ execution: 'unknown', process: 'none-recorded' }])
+})
+
+it.each(['unrelated process', 'mismatched dispatch', 'unanchored lease', 'execution phase'])('does not project an unbound seal over %s', (condition) => {
+  const { database, read, lease, event, dispatch } = fixture()
+  event('tool.started', 'shell', 'bash')
+  dispatch(lease('shell')).reject()
+  if (condition === 'unrelated process')
+    database.prepare('UPDATE run_mutation_evidence SET process_id = ?').run('other')
+  if (condition === 'mismatched dispatch')
+    database.prepare('UPDATE run_mutation_executions SET dispatch_id = ?').run(randomUUID())
+  if (condition === 'unanchored lease')
+    database.exec('UPDATE run_mutation_leases SET tool_call_sequence = NULL, tool_call_id = NULL, tool_name = NULL')
+  if (condition === 'execution phase')
+    event('tool.phase', 'shell', 'bash', { timing: { phase: 'executing', executionBasis: 'dispatch' } })
+  const [call] = read('run').calls
+  expect(call?.execution).toBe(condition === 'execution phase' ? 'dispatch-observed' : 'unknown')
+  expect(call).not.toHaveProperty('sandboxCode')
 })
 
 it.each([42, 43])('adds nullable call linkage to a v%s database without guessing old identities or rewriting their process/audit evidence', (version) => {
