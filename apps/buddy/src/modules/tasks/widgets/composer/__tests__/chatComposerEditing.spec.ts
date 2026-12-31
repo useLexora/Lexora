@@ -134,11 +134,15 @@ async function mountComposer(options: {
   model?: LocalRuntimeModelOption
   commands?: WorkbenchCommandPort
   mentionMultiSelectShortcut?: string
+  mentionPreviousTabShortcut?: string
+  mentionNextTabShortcut?: string
   ownerDocument?: ShallowRef<Document>
 } = {}) {
   const deepSearch = shallowRef(false)
   const chineseInputTriggers = shallowRef(false)
   const mentionMultiSelectShortcut = shallowRef(options.mentionMultiSelectShortcut ?? 'Mod+Enter')
+  const mentionPreviousTabShortcut = shallowRef(options.mentionPreviousTabShortcut ?? 'Alt+ArrowUp')
+  const mentionNextTabShortcut = shallowRef(options.mentionNextTabShortcut ?? 'Alt+ArrowDown')
   const canSend = shallowRef(true)
   const content = shallowRef(createChatComposerContentFromText(''))
   const draft = shallowRef('')
@@ -161,6 +165,8 @@ async function mountComposer(options: {
         pasteTextAsAttachment: shallowRef(true),
         chineseInputTriggers,
         mentionMultiSelectShortcut,
+        mentionPreviousTabShortcut,
+        mentionNextTabShortcut,
         deepSearch,
         canSend,
         composerContent: content,
@@ -1137,6 +1143,18 @@ describe('chat composer editing', () => {
     flow.keydown('ArrowDown', { altKey: true })
     expect(flow.composer.mentionTab.value).toBe('actors')
     expect(flow.editor.getText()).toBe('@文档')
+  })
+
+  it('switches tabs with custom previous and next shortcuts and ignores the defaults', async () => {
+    const flow = await mountComposer({ mentionPreviousTabShortcut: 'Mod+Alt+P', mentionNextTabShortcut: 'Mod+Alt+N' })
+    flow.editor.view.dom.focus()
+    flow.editor.commands.insertContent('@')
+    expect(flow.keydown('ArrowUp', { altKey: true }).defaultPrevented).toBe(false)
+    expect(flow.composer.mentionTab.value).toBe('all')
+    expect(flow.keydown('P', { ctrlKey: true, altKey: true, code: 'KeyP' }).defaultPrevented).toBe(true)
+    expect(flow.composer.mentionTab.value).toBe('quotes')
+    expect(flow.keydown('N', { ctrlKey: true, altKey: true, code: 'KeyN' }).defaultPrevented).toBe(true)
+    expect(flow.composer.mentionTab.value).toBe('all')
   })
 
   it('does not switch tabs when the mention caret is in the middle of a text node', async () => {

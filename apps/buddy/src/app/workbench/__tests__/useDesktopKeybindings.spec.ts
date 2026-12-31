@@ -1,7 +1,7 @@
 import type { LexoraConfig } from '@buddy-electron/shared/desktopApi'
 import type { ApplicationSettings } from '@/modules/settings/contracts'
 import type { ContributionRegistry } from '@/workbench/services/ContributionRegistry'
-import { COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, COMPOSER_MENTION_NEXT_TAB_SHORTCUT_ID, COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { describe, expect, it, vi } from 'vitest'
 import { effectScope, ref } from 'vue'
 import { useDesktopKeybindings } from '../useDesktopKeybindings'
@@ -56,6 +56,26 @@ describe('useDesktopKeybindings composer multi-select shortcut', () => {
     const { bindings, updateSettings, scope } = setup({ keybindings: { [COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID]: 'Mod+Alt+K' } })
     expect(await bindings.set(COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, null)).toBe(true)
     expect(updateSettings).toHaveBeenCalledWith({ desktop: { keybindings: {} } })
+    scope.stop()
+  })
+
+  it('lists the composer tab switch shortcuts with Alt arrows defaults and saves custom bindings independently', async () => {
+    const { bindings, config, updateSettings, scope } = setup()
+    expect(bindings.entries.value.find(item => item.id === COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID)).toMatchObject({ binding: 'Alt+ArrowUp', defaultBinding: 'Alt+ArrowUp', scope: 'main', modified: false })
+    expect(bindings.entries.value.find(item => item.id === COMPOSER_MENTION_NEXT_TAB_SHORTCUT_ID)).toMatchObject({ binding: 'Alt+ArrowDown', defaultBinding: 'Alt+ArrowDown', scope: 'main', modified: false })
+    expect(bindings.bindings.value[COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID]).toEqual(['Alt+ArrowUp'])
+    expect(bindings.bindings.value[COMPOSER_MENTION_NEXT_TAB_SHORTCUT_ID]).toEqual(['Alt+ArrowDown'])
+
+    expect(await bindings.set(COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID, 'Mod+Alt+P')).toBe(true)
+    expect(updateSettings).toHaveBeenCalledWith({ desktop: { keybindings: { [COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID]: 'Mod+Alt+P' } } })
+    config.value = { desktop: { keybindings: { [COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID]: 'Mod+Alt+P' } } } as unknown as LexoraConfig
+    expect(bindings.entries.value.find(item => item.id === COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID)).toMatchObject({ binding: 'Mod+Alt+P', modified: true })
+
+    updateSettings.mockClear()
+    expect(await bindings.set(COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID, 'Alt+ArrowDown')).toBe(false)
+    expect(await bindings.set(COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID, 'Alt+ArrowLeft')).toBe(false)
+    expect(await bindings.set(COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, 'Alt+ArrowDown')).toBe(false)
+    expect(updateSettings).not.toHaveBeenCalled()
     scope.stop()
   })
 })

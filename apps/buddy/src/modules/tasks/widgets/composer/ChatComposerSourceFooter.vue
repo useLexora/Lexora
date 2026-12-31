@@ -2,6 +2,7 @@
 import type { MentionSelection } from '../../model/composer/composerMentionMultiSelect'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatPromptContextOption } from '@/modules/prompt-input'
+import { composerMentionTabSwitchLabel, DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT, DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { ChevronUp16Regular, Dismiss16Regular, Keyboard20Regular } from '@vicons/fluent'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { NButton } from 'naive-ui'
@@ -23,6 +24,7 @@ const props = defineProps<{
   reediting?: boolean
   selectedMentions?: MentionSelection
   shortcutLabel?: string
+  tabSwitchLabel?: string
 }>()
 const emit = defineEmits<{
   toggleSelection: [option: ChatPromptContextOption]
@@ -30,6 +32,7 @@ const emit = defineEmits<{
   confirmSelection: []
 }>()
 const { t } = useBuddyI18n(() => props.language)
+const switchLabel = computed(() => props.tabSwitchLabel ?? composerMentionTabSwitchLabel(DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT, DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT, 'linux'))
 const reviewButton = useTemplateRef<HTMLButtonElement>('reviewButton')
 const reviewing = shallowRef(false)
 const selecting = computed(() => Boolean(props.selectedMentions?.size))
@@ -104,7 +107,7 @@ useEventListener(() => reviewing.value ? reviewButton.value?.ownerDocument : nul
               <kbd>{{ key }}</kbd><span>{{ action }}</span>
             </template>
             <template v-if="!reediting">
-              <kbd>Alt ↑↓</kbd><span>{{ t('desktop.chat.mentionSwitch') }}</span>
+              <kbd>{{ switchLabel }}</kbd><span>{{ t('desktop.chat.mentionSwitch') }}</span>
             </template>
             <template v-if="selecting">
               <kbd>Enter</kbd><span>{{ confirmation }}</span>

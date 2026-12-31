@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ShortcutEntry } from '@buddy-shared/shortcuts/keybinding'
 import type { BuddyI18nKey } from '@/i18n/buddyI18n'
-import { COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, composerMentionShortcutNotices, isComposerMentionShortcutAllowed } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { composerMentionShortcutRule } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { conflictingShortcuts, formatKeybinding, keybindingFromInput } from '@buddy-shared/shortcuts/keybinding'
 import { ArrowCounterclockwise20Regular } from '@vicons/fluent'
 import { NButton, NInput, NModal, NTag, NTooltip, useMessage } from 'naive-ui'
@@ -31,10 +31,10 @@ const showRestore = computed({ get: () => !!restoring.value, set: (value) => {
     restoring.value = null
 } })
 const conflicts = computed(() => editing.value ? conflictingShortcuts(shortcuts.entries.value, editing.value.id, candidate.value, shortcuts.platform.value) : [])
-const editingFixed = computed(() => editing.value?.id === COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID)
-const invalidCandidate = computed(() => editingFixed.value && !isComposerMentionShortcutAllowed(candidate.value))
+const editingFixed = computed(() => editing.value ? composerMentionShortcutRule(editing.value.id) : undefined)
+const invalidCandidate = computed(() => Boolean(editingFixed.value) && !editingFixed.value!.isAllowed(candidate.value))
 const candidateNote = computed(() => editingFixed.value
-  ? composerMentionShortcutNotices(candidate.value, shortcuts.platform.value).map(code => t(`desktop.shortcuts.composerMentionNotice.${code}` as BuddyI18nKey)).join(' ')
+  ? editingFixed.value.notices(candidate.value, shortcuts.platform.value).map(code => t(`desktop.shortcuts.composerMentionNotice.${code}` as BuddyI18nKey)).join(' ')
   : '')
 const entries = computed(() => {
   const term = query.value.trim().toLocaleLowerCase().replaceAll(' ', '')

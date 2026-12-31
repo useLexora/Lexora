@@ -253,6 +253,8 @@ export default {
   'desktop.shortcuts.scope.main': '任务面板',
   'desktop.shortcuts.scope.context': '上下文',
   'desktop.shortcuts.composerMentionMultiSelect': '「@」列表多选切换',
+  'desktop.shortcuts.composerMentionPreviousTab': '「@」列表上一个分类',
+  'desktop.shortcuts.composerMentionNextTab': '「@」列表下一个分类',
   'desktop.shortcuts.composerMentionInvalid': '请使用组合键或功能键，避开切换分类和返回上一级的快捷键。',
   'desktop.shortcuts.composerMentionNotice.ime-hotkey': 'Ctrl + Space 可能被输入法占用，建议使用 Ctrl + Enter。',
   'desktop.shortcuts.composerMentionNotice.ime-space': '此组合键可能被输入法或系统占用。',

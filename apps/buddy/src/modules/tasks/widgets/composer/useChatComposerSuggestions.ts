@@ -21,7 +21,7 @@ function directoryPrefix(query: string) {
 }
 
 export function useChatComposerSuggestions(
-  options: Pick<UseChatComposerOptions, 'composerContent' | 'deepSearch' | 'draftId' | 'editorKey' | 'isLinuxWorkspace' | 'language' | 'loadContextOptions' | 'mentionMultiSelectShortcut' | 'mentionPlatform' | 'resources'>,
+  options: Pick<UseChatComposerOptions, 'composerContent' | 'deepSearch' | 'draftId' | 'editorKey' | 'isLinuxWorkspace' | 'language' | 'loadContextOptions' | 'mentionMultiSelectShortcut' | 'mentionPreviousTabShortcut' | 'mentionNextTabShortcut' | 'mentionPlatform' | 'resources'>,
   onSelect: (option: ChatPromptContextOption | undefined, action?: 'complete' | 'select') => void,
   getImageLabel: (resourceId: string) => string | undefined,
   onSelectMany: (options: ChatPromptContextOption[]) => void,
@@ -65,6 +65,9 @@ export function useChatComposerSuggestions(
   const picker = useComposerMentionPicker({
     trigger: activeTrigger,
     sessionScope,
+    mentionPreviousTabShortcut: options.mentionPreviousTabShortcut,
+    mentionNextTabShortcut: options.mentionNextTabShortcut,
+    mentionPlatform: options.mentionPlatform,
     getEditor,
     resetNavigation,
     reload: loadContextOptions,

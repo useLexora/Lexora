@@ -8,7 +8,7 @@ import type { DesktopChatComposerProps } from './typing'
 import type { ChatComposerSubmitPayload, ChatPromptContextOption } from '@/modules/prompt-input'
 import type { WorkbenchMenuSelection } from '@/shared/ui/contributions/workbenchUiContext'
 import { getBuddyUserContentActorReferences } from '@buddy-shared/conversation/buddyUserContent'
-import { DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { composerMentionTabSwitchLabel, DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT, DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT, DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { formatKeybinding } from '@buddy-shared/shortcuts/keybinding'
 import { EditorContent } from '@tiptap/vue-3'
 import { useEventListener } from '@vueuse/core'
@@ -58,6 +58,9 @@ const deepSearch = defineModel<boolean>('deepSearch', { required: true })
 const mentionPlatform = computed(() => props.mentionPlatform ?? 'linux')
 const mentionMultiSelectShortcut = computed(() => props.mentionMultiSelectShortcut ?? DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT)
 const mentionShortcutLabel = computed(() => formatKeybinding(mentionMultiSelectShortcut.value, mentionPlatform.value))
+const mentionPreviousTabShortcut = computed(() => props.mentionPreviousTabShortcut ?? DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT)
+const mentionNextTabShortcut = computed(() => props.mentionNextTabShortcut ?? DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT)
+const mentionTabSwitchLabel = computed(() => composerMentionTabSwitchLabel(mentionPreviousTabShortcut.value, mentionNextTabShortcut.value, mentionPlatform.value))
 
 const { t } = useBuddyI18n(() => props.language)
 const resourceStrip = useTemplateRef('resourceStrip')
@@ -124,6 +127,8 @@ const {
   pasteTextAsAttachment: toRef(props, 'pasteTextAsAttachment'),
   chineseInputTriggers: toRef(props, 'chineseInputTriggers'),
   mentionMultiSelectShortcut,
+  mentionPreviousTabShortcut,
+  mentionNextTabShortcut,
   mentionPlatform,
   deepSearch,
   canSend: computed(() => props.canSend && !speech.busy.value),
@@ -337,6 +342,7 @@ function captureDraft(): WorkbenchMenuSelection {
             :selection-slow="selectionSlow"
             :context-load-failed="contextLoadFailed" :deep-search="deepSearch" :session-scope="sessionScope" :can-manage-skills="Boolean(manageSkills)"
             :selected-mentions="selectedMentions" :shortcut-label="mentionShortcutLabel" :session-limit-reached="sessionLimitReached"
+            :previous-tab-shortcut="mentionPreviousTabShortcut" :next-tab-shortcut="mentionNextTabShortcut" :platform="mentionPlatform" :tab-switch-label="mentionTabSwitchLabel"
             :mention-tab="mentionTab" :mention-filter="mentionFilter" :reediting="isReediting" :editing-pending="referenceEditPending"
             @edit-path="updateReferencePath" @edit-keydown="handleEditKeydown" @cancel-edit="cancelReferenceEdit"
             @change-tab="setMentionTab" @change-filter="setMentionFilter"

@@ -9,6 +9,8 @@ export interface DesktopUiContext {
   isDark: Readonly<Ref<boolean>>
   chat: Readonly<Ref<Readonly<DesktopChatPreferences>>>
   mentionMultiSelectShortcut?: Readonly<Ref<string>>
+  mentionPreviousTabShortcut?: Readonly<Ref<string>>
+  mentionNextTabShortcut?: Readonly<Ref<string>>
   platform?: Readonly<Ref<string>>
   appSidebarCollapsed: Readonly<Ref<boolean>>
   userName: Readonly<Ref<string>>

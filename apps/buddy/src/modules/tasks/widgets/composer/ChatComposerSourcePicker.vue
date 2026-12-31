@@ -38,6 +38,7 @@ const props = withDefaults(defineProps<{
   hasMoreSessions?: boolean
   selectedMentions?: MentionSelection
   shortcutLabel?: string
+  tabSwitchLabel?: string
   tab?: MentionTab
   filtered?: boolean
   reediting?: boolean
@@ -311,7 +312,7 @@ function highlight(index: number, fromPointer = false) {
       v-if="showShortcuts || $slots.extra"
       :language="language" :active="options[activeIndex]" :has-options="Boolean(visibleOptions.length)"
       :can-go-back="canGoBack" :reediting="reediting"
-      :selected-mentions="selectedMentions" :shortcut-label="shortcutLabel"
+      :selected-mentions="selectedMentions" :shortcut-label="shortcutLabel" :tab-switch-label="tabSwitchLabel"
       @toggle-selection="emit('toggleSelection', $event)" @clear-selection="emit('clearSelection')"
       @confirm-selection="emit('confirmSelection')"
     >

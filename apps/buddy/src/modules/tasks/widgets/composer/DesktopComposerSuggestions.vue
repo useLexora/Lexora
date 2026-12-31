@@ -27,6 +27,10 @@ const props = defineProps<{
   shortcutLabel: string
   mentionTab: MentionTab
   mentionFilter?: MentionEntryKindFilter
+  previousTabShortcut?: string
+  nextTabShortcut?: string
+  platform?: string
+  tabSwitchLabel?: string
   reediting: boolean
   editingPending: boolean
   selectionSlow: boolean
@@ -117,6 +121,7 @@ const suggestionEmptyLabel = computed(() => {
     :has-more-sessions="contextOptions.hasMoreSessions"
     :selected-mentions="reediting || trigger?.kind === 'mention' ? selectedMentions : undefined"
     :shortcut-label="shortcutLabel" :tab="showTabs ? mentionTab : undefined" :filtered="Boolean(mentionFilter)"
+    :tab-switch-label="tabSwitchLabel"
     @toggle-selection="(option, range) => emit('toggleSelection', option, range)"
     @confirm-selection="emit('confirmSelection')" @clear-selection="emit('clearSelection')"
     @leave-sessions="emit('leaveSessions')"
@@ -149,6 +154,7 @@ const suggestionEmptyLabel = computed(() => {
       </div>
       <ComposerMentionTabs
         v-else :panel-id="panelId" :language="language" :tab="mentionTab" :filter="mentionFilter"
+        :previous-tab-shortcut="previousTabShortcut" :next-tab-shortcut="nextTabShortcut" :platform="platform"
         @change-tab="emit('changeTab', $event)" @change-filter="emit('changeFilter', $event)"
       />
     </template>

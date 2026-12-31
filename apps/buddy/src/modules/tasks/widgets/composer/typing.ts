@@ -18,6 +18,8 @@ export interface UseChatComposerOptions {
   chineseInputTriggers: Readonly<Ref<boolean>>
   deepSearch: Readonly<Ref<boolean>>
   mentionMultiSelectShortcut?: Readonly<Ref<string>>
+  mentionPreviousTabShortcut?: Readonly<Ref<string>>
+  mentionNextTabShortcut?: Readonly<Ref<string>>
   mentionPlatform?: Readonly<Ref<string>>
   canSend: Readonly<Ref<boolean>>
   composerContent: Readonly<Ref<JSONContent>>
@@ -84,6 +86,8 @@ export interface DesktopChatComposerProps {
   pasteTextAsAttachment: boolean
   chineseInputTriggers: boolean
   mentionMultiSelectShortcut?: string
+  mentionPreviousTabShortcut?: string
+  mentionNextTabShortcut?: string
   mentionPlatform?: string
   manageSkills?: () => void
   hasQueuedMessages?: boolean

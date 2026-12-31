@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { MentionEntryKindFilter, MentionTab } from '../../model/composer/mentionTypeFilter'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
+import { composerMentionTabSwitchLabel, DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT, DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { resolvedKeybinding } from '@buddy-shared/shortcuts/keybinding'
 import { Chat20Regular, Filter16Regular, Folder20Regular, Grid20Regular, People20Regular, TextQuote20Regular } from '@vicons/fluent'
 import { useEventListener } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
@@ -14,6 +16,9 @@ const props = defineProps<{
   panelId: string
   tab: MentionTab
   filter?: MentionEntryKindFilter
+  previousTabShortcut?: string
+  nextTabShortcut?: string
+  platform?: string
 }>()
 const emit = defineEmits<{
   changeTab: [tab: MentionTab]
@@ -31,6 +36,11 @@ const filters = computed(() => [
 ] as const)
 const filterIndex = computed(() => filters.value.findIndex(item => item.kind === props.filter))
 const filterLabel = computed(() => filters.value[filterIndex.value]!.label)
+const previousTabShortcut = computed(() => props.previousTabShortcut ?? DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT)
+const nextTabShortcut = computed(() => props.nextTabShortcut ?? DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT)
+const platform = computed(() => props.platform ?? 'linux')
+const switchLabel = computed(() => composerMentionTabSwitchLabel(previousTabShortcut.value, nextTabShortcut.value, platform.value))
+const switchKeys = computed(() => [resolvedKeybinding(previousTabShortcut.value, platform.value), resolvedKeybinding(nextTabShortcut.value, platform.value)].join(' '))
 
 function changeFilter(kind?: MentionEntryKindFilter) {
   menuOpen.value = false
@@ -74,7 +84,7 @@ watch([list, () => props.tab], () => {
       <button
         v-for="item in mentionTabs" :id="`${panelId}-${item}`" :key="item" type="button" role="tab" tabindex="-1"
         :aria-label="t(`desktop.chat.mentionTab.${item}`)"
-        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+        :aria-keyshortcuts="switchKeys"
         :aria-selected="tab === item" :aria-controls="panelId"
         class="mention-tab relative inline-flex flex-none items-center justify-center border-0 bg-transparent cursor-pointer whitespace-nowrap text-muted ui-focus-ring"
         @click="emit('changeTab', item)"
@@ -84,7 +94,7 @@ watch([list, () => props.tab], () => {
           <template #trigger>
             <span class="mention-tab__icon absolute inset-0 items-center justify-center"><DesktopIcon :component="icons[item]" :size="16" /></span>
           </template>
-          {{ t(`desktop.chat.mentionTab.${item}`) }} · Alt ↑↓ {{ t('desktop.chat.mentionSwitch') }}
+          {{ t(`desktop.chat.mentionTab.${item}`) }} · {{ switchLabel }} {{ t('desktop.chat.mentionSwitch') }}
         </ContentWindowTooltip>
       </button>
     </div>
@@ -117,7 +127,7 @@ watch([list, () => props.tab], () => {
       </div>
     </ContentWindowPopover>
     <span class="mention-switch-hint inline-flex flex-none items-center gap-1.5 mb-1 px-1 whitespace-nowrap text-muted text-[11px] leading-[18px]">
-      <kbd class="font-[inherit]">Alt ↑↓</kbd>{{ t('desktop.chat.mentionSwitch') }}
+      <kbd class="font-[inherit]">{{ switchLabel }}</kbd>{{ t('desktop.chat.mentionSwitch') }}
     </span>
   </div>
 </template>

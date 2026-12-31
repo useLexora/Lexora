@@ -2,16 +2,39 @@ import { isKeybinding, resolvedKeybinding } from './keybinding'
 
 export const COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID = 'composer.mentionMultiSelect'
 export const DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT = 'Mod+Enter'
+export const COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID = 'composer.mentionPreviousTab'
+export const DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT = 'Alt+ArrowUp'
+export const COMPOSER_MENTION_NEXT_TAB_SHORTCUT_ID = 'composer.mentionNextTab'
+export const DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT = 'Alt+ArrowDown'
+
+const RESERVED_DIRECTORY_NAVIGATION_SHORTCUTS = ['Alt+ArrowLeft']
 
 export type ComposerMentionShortcutNotice = 'ime-hotkey' | 'ime-space' | 'window-menu' | 'macos-spotlight'
 
 export function isComposerMentionShortcutAllowed(binding: string): boolean {
-  return Boolean(binding) && isKeybinding(binding) && !['Alt+ArrowLeft', 'Alt+ArrowUp', 'Alt+ArrowDown'].includes(binding)
+  return Boolean(binding) && isKeybinding(binding) && !RESERVED_DIRECTORY_NAVIGATION_SHORTCUTS.includes(binding)
+}
+
+export function isComposerMentionTabShortcutAllowed(binding: string): boolean {
+  return Boolean(binding) && isKeybinding(binding) && !RESERVED_DIRECTORY_NAVIGATION_SHORTCUTS.includes(binding)
+}
+
+export function resolveComposerMentionTabShortcuts(keybindings: Readonly<Record<string, string>> | undefined): { previous: string, next: string } {
+  const previous = keybindings?.[COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID]
+  const next = keybindings?.[COMPOSER_MENTION_NEXT_TAB_SHORTCUT_ID]
+  const resolvedPrevious = previous && isComposerMentionTabShortcutAllowed(previous) ? previous : DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT
+  const resolvedNext = next && isComposerMentionTabShortcutAllowed(next) ? next : DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT
+  return resolvedPrevious === resolvedNext
+    ? { previous: DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT, next: DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT }
+    : { previous: resolvedPrevious, next: resolvedNext }
 }
 
 export function resolveComposerMentionShortcut(keybindings: Readonly<Record<string, string>> | undefined): string {
   const configured = keybindings?.[COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID]
-  return configured && isComposerMentionShortcutAllowed(configured) ? configured : DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT
+  if (!configured || !isComposerMentionShortcutAllowed(configured))
+    return DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT
+  const tabs = resolveComposerMentionTabShortcuts(keybindings)
+  return configured === tabs.previous || configured === tabs.next ? DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT : configured
 }
 
 export function composerMentionShortcutNotices(binding: string, platform: string): ComposerMentionShortcutNotice[] {
@@ -34,4 +57,35 @@ export function composerMentionShortcutNotices(binding: string, platform: string
     notices.push('macos-spotlight')
   }
   return notices
+}
+
+export interface ComposerMentionShortcutRule {
+  isAllowed: (binding: string) => boolean
+  notices: (binding: string, platform: string) => ComposerMentionShortcutNotice[]
+}
+
+const COMPOSER_MENTION_SHORTCUT_RULES: Readonly<Record<string, ComposerMentionShortcutRule>> = {
+  [COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID]: { isAllowed: isComposerMentionShortcutAllowed, notices: composerMentionShortcutNotices },
+  [COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT_ID]: { isAllowed: isComposerMentionTabShortcutAllowed, notices: composerMentionShortcutNotices },
+  [COMPOSER_MENTION_NEXT_TAB_SHORTCUT_ID]: { isAllowed: isComposerMentionTabShortcutAllowed, notices: composerMentionShortcutNotices },
+}
+
+export function composerMentionShortcutRule(id: string): ComposerMentionShortcutRule | undefined {
+  return COMPOSER_MENTION_SHORTCUT_RULES[id]
+}
+
+const shortcutSymbols: Readonly<Record<string, string>> = { Meta: '⌘', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' }
+
+function compactKeybinding(binding: string, platform: string): string {
+  return resolvedKeybinding(binding, platform).split('+').map(part => shortcutSymbols[part] ?? part).join(' ')
+}
+
+export function composerMentionTabSwitchLabel(previous: string, next: string, platform: string): string {
+  const previousParts = resolvedKeybinding(previous, platform).split('+')
+  const nextParts = resolvedKeybinding(next, platform).split('+')
+  const previousKey = previousParts.pop()!
+  const nextKey = nextParts.pop()!
+  if (previousParts.join('+') === nextParts.join('+') && shortcutSymbols[previousKey] && shortcutSymbols[nextKey])
+    return [...previousParts.map(part => shortcutSymbols[part] ?? part), `${shortcutSymbols[previousKey]}${shortcutSymbols[nextKey]}`].join(' ')
+  return `${compactKeybinding(previous, platform)} / ${compactKeybinding(next, platform)}`
 }
