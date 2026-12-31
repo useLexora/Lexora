@@ -1,4 +1,5 @@
 import type { LocalServiceLaunchOptions } from '../../../platform/service/launchLocalService'
+import type { ServiceStartupStage } from './desktopServiceFailure'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -10,13 +11,14 @@ import { ensurePrivateDirectoriesSync } from '../../../platform/filesystem/priva
 import { RuntimeRemoteError, RuntimeRequestTimeoutError } from '../../../platform/ipc/runtimeRpcPeer'
 import { resolveBuddyPrivateDirectories } from '../../../platform/native/nativeHost'
 import { prepareLocalServiceLauncher } from '../../../platform/service/launchLocalService'
-import { createPrivateStartupRecord } from '../../../platform/service/privateStartupRecord'
+import { createPrivateStartupRecord, privateStartupRecordPath } from '../../../platform/service/privateStartupRecord'
 import { storageBootstrapRoot } from '../../../platform/storage/StorageLocationStore'
 import { acquireStorageRootLease } from '../../../platform/storage/StorageRootLease'
 import { desktopOpenResultSchema } from '../../../shared/service/localServiceProtocol'
 import { INSTALLER_EXIT_ARGUMENT, resolveDesktopLaunchIntent } from '../startupIntent'
 import { prepareStorageBootstrap, readStorageBootstrap } from '../storage/storageBootstrap'
 import { resolveDesktopRuntimePaths } from './desktopRuntimePaths'
+import { readServiceStartupFailure, serviceStartupFailureText } from './desktopServiceFailure'
 
 export async function startDesktopServiceEntry(allowReady?: () => void): Promise<boolean> {
   const platformHost = process.argv.includes('--lexora-platform-host')
@@ -29,7 +31,8 @@ export async function startDesktopServiceEntry(allowReady?: () => void): Promise
   const installerExit = process.argv.includes(INSTALLER_EXIT_ARGUMENT)
   let foreground = !installerExit && resolveDesktopLaunchIntent(process.argv) === 'foreground'
   let evidence: ReturnType<typeof createPrivateStartupRecord> | undefined
-  let stage: 'connect' | 'storage' | 'service_start' = 'connect'
+  let recordPath: string | undefined
+  let stage: ServiceStartupStage = 'connect'
   try {
     const paths = resolveDesktopRuntimePaths()
     const previousUserData = app.getPath('userData')
@@ -55,6 +58,7 @@ export async function startDesktopServiceEntry(allowReady?: () => void): Promise
     foreground = foreground && !(process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)
     if (foreground && launcher.buildId) {
       evidence = createPrivateStartupRecord(launcherData, 'launcher', launcher.buildId)
+      recordPath = privateStartupRecordPath(launcherData, 'launcher')
       void evidence(stage, 'pending')
     }
     const options: LocalServiceLaunchOptions = {
@@ -113,7 +117,8 @@ export async function startDesktopServiceEntry(allowReady?: () => void): Promise
       }
       else if (foreground) {
         const processes = { corePid: connection.discovery.process.pid }
-        void evidence?.('open_desktop', 'pending', processes)
+        stage = 'open_desktop'
+        void evidence?.(stage, 'pending', processes)
         const { peer, discovery } = connection
         const outcome = await peer.request('service.openDesktop', { expectedServiceInstanceId: discovery.serviceInstanceId, intent: { kind: 'tasks' } }, 145_000)
           .then(desktopOpenOutcome, (error: unknown) => desktopRequestFailure(error, peer.closed))
@@ -129,13 +134,16 @@ export async function startDesktopServiceEntry(allowReady?: () => void): Promise
   }
   catch (error) {
     allowReady?.()
-    const code = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : 'SERVICE_START_FAILED'
-    await evidence?.(stage, code === 'SERVICE_START_TIMEOUT' ? 'timeout' : 'failed')
-    process.stderr.write(`${code}\n`)
+    const failure = readServiceStartupFailure(error, stage)
+    await evidence?.(stage, failure.code === 'SERVICE_START_TIMEOUT' ? 'timeout' : 'failed', undefined, { code: failure.code, ...(failure.causeCode ? { cause: failure.causeCode } : {}) })
+    process.stderr.write(`${failure.code}\n`)
     if (foreground) {
       await app.whenReady()
-      if (!(process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin) && powerMonitor.getSystemIdleState(1) !== 'locked')
-        dialog.showErrorBox('Lexora', `无法启动后台服务。请保留当前数据并重试。\n${code}`)
+      if (!(process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin) && powerMonitor.getSystemIdleState(1) !== 'locked') {
+        const language = app.getLocale().toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US'
+        const text = serviceStartupFailureText(failure, language, recordPath)
+        dialog.showErrorBox('Lexora', `${text.message}\n\n${text.detail}`)
+      }
     }
     app.exit(1)
   }

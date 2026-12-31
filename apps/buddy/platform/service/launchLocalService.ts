@@ -4,7 +4,7 @@ import type { ReleaseFileSystem } from './releaseSet'
 import type { ServiceSession } from './SessionServiceRegistration'
 import { randomUUID } from 'node:crypto'
 import { mkdir, realpath } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { serviceDiscoverySchema, serviceIdentitySchema, serviceLaunchSchema } from '../../shared/service/localServiceProtocol'
@@ -56,7 +56,7 @@ async function launchLocalService(options: LocalServiceLaunchOptions, { release,
   const native = { serviceResourcesRoot: resourcesRoot }
   const launcher = resolveBuddyProcessControl(native)
   if (!launcher)
-    throw new Error('SERVICE_LAUNCHER_UNAVAILABLE')
+    throw serviceLaunchError('SERVICE_LAUNCHER_UNAVAILABLE', { path: resourcesRoot })
   await ensurePrivateDirectories([options.profileRoot], privateDirectoriesExecutable)
   const root = await realpath(options.profileRoot)
   const directory = join(root, '.runtime')
@@ -94,7 +94,19 @@ async function launchLocalService(options: LocalServiceLaunchOptions, { release,
       return connected
     await delay(250)
   }
-  throw new Error('SERVICE_START_TIMEOUT')
+  throw serviceLaunchError('SERVICE_START_TIMEOUT', { waitedMs: 120_000, ...await lastServiceDetails(directory) })
+}
+
+function serviceLaunchError(code: string, details: Record<string, string | number | undefined>) {
+  return Object.assign(new Error(code), { details })
+}
+
+async function lastServiceDetails(directory: string): Promise<Record<string, string | number | undefined>> {
+  const raw = await readPrivateServiceJson(join(directory, 'service.json')).catch(() => null)
+  const parsed = raw === null ? null : serviceDiscoverySchema.safeParse(raw)
+  if (!parsed?.success)
+    return {}
+  return { pid: parsed.data.process.pid, process: basename(parsed.data.process.executable), phase: parsed.data.phase }
 }
 
 async function findLiveService(directory: string, config: ServiceLaunch, helper: string, connectDuringStartup = false) {
@@ -106,9 +118,9 @@ async function findLiveService(directory: string, config: ServiceLaunch, helper:
   if (!actual || actual.startIdentity !== current.process.startIdentity || actual.executable !== current.process.executable)
     return null
   if (current.buildId !== config.buildId || current.sessionId !== config.sessionId || current.userId !== config.userId || actual.executable !== config.nodeExecutable)
-    throw new Error('SERVICE_RUNNING_DIFFERENT_RELEASE_OR_SESSION')
+    throw serviceLaunchError('SERVICE_RUNNING_DIFFERENT_RELEASE_OR_SESSION', { pid: current.process.pid, process: basename(actual.executable), phase: current.phase })
   if (current.phase === 'failed' || current.phase === 'stopping')
-    throw new Error('SERVICE_REQUIRES_RECOVERY')
+    throw serviceLaunchError('SERVICE_REQUIRES_RECOVERY', { pid: current.process.pid, process: basename(actual.executable), phase: current.phase })
   if (current.phase !== 'ready' && !(connectDuringStartup && current.phase === 'starting'))
     return null
   const credentials = z.object({ version: z.literal(1), serviceInstanceId: z.literal(current.serviceInstanceId), managementSecret: z.string().regex(/^[a-f0-9]{64}$/), productSecret: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(await readPrivateServiceJson(join(directory, 'local-client.json')))

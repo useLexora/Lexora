@@ -18,23 +18,31 @@ const recordSchema = z.object({
   hostPid: pid.optional(),
   stage: stageSchema,
   outcome: outcomeSchema,
+  failure: z.object({
+    code: z.string().regex(/^[A-Z][A-Z0-9_]{0,95}$/),
+    cause: z.string().regex(/^[A-Z][A-Z0-9_]{0,95}$/).optional(),
+  }).strict().optional(),
 }).strict()
+
+export function privateStartupRecordPath(directory: string, source: keyof typeof fileNames) {
+  return join(directory, fileNames[source])
+}
 
 export function createPrivateStartupRecord(directory: string, source: keyof typeof fileNames, buildId: string) {
   const startedAt = new Date().toISOString()
   let pending = Promise.resolve()
   let latest = 0
-  return (stage: z.infer<typeof stageSchema>, outcome: z.infer<typeof outcomeSchema>, processes: { corePid?: number, hostPid?: number } = {}) => {
+  return (stage: z.infer<typeof stageSchema>, outcome: z.infer<typeof outcomeSchema>, processes: { corePid?: number, hostPid?: number } = {}, failure?: { code: string, cause?: string }) => {
     const occurredAt = new Date().toISOString()
     const revision = ++latest
     pending = pending.then(async () => {
       if (revision !== latest || !isAbsolute(directory))
         return
-      const record = recordSchema.parse({ version: 1, buildId, startedAt, occurredAt, pid: process.pid, ...processes, stage, outcome })
+      const record = recordSchema.parse({ version: 1, buildId, startedAt, occurredAt, pid: process.pid, ...processes, stage, outcome, ...(failure ? { failure } : {}) })
       const stat = await lstat(directory)
       if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)))
         return
-      await writePrivateServiceJson(join(directory, fileNames[source]), record)
+      await writePrivateServiceJson(privateStartupRecordPath(directory, source), record)
     }).catch(() => {})
     return pending
   }

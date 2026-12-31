@@ -9,7 +9,7 @@ import { startDesktopServiceEntry } from '../desktopServiceEntry'
 
 const f = vi.hoisted(() => ({ root: '', prepare: vi.fn(), connect: vi.fn(), request: vi.fn(), close: vi.fn(), exit: vi.fn(), dialog: vi.fn() }))
 vi.mock('electron', () => ({
-  app: { isPackaged: true, exit: f.exit, setName() {}, setPath() {}, whenReady: async () => {}, getPath: () => f.root, getAppPath: () => f.root, getLoginItemSettings: () => ({ wasOpenedAtLogin: false }), commandLine: { hasSwitch: () => false } },
+  app: { isPackaged: true, exit: f.exit, setName() {}, setPath() {}, whenReady: async () => {}, getPath: () => f.root, getAppPath: () => f.root, getLoginItemSettings: () => ({ wasOpenedAtLogin: false }), getLocale: () => 'zh-CN', commandLine: { hasSwitch: () => false } },
   dialog: { showErrorBox: f.dialog },
   powerMonitor: { getSystemIdleState: () => 'active' },
 }))
@@ -82,6 +82,34 @@ it('distinguishes pre-connection failure and does not replace foreground evidenc
   await startDesktopServiceEntry()
   expect(f.request).not.toHaveBeenCalled()
   expect(await readRecord()).toEqual(previous)
+})
+
+it('explains a failed service launch with its reason, stage and diagnostic record', async () => {
+  f.connect.mockRejectedValueOnce(Object.assign(new Error('SERVICE_REQUIRES_RECOVERY'), { details: { pid: 4321, process: 'node.exe', phase: 'failed' } }))
+  await startDesktopServiceEntry()
+  expect(f.exit).toHaveBeenCalledWith(1)
+  expect(f.dialog).toHaveBeenCalledTimes(1)
+  const [title, message] = f.dialog.mock.calls[0] as [string, string]
+  expect(title).toBe('Lexora')
+  expect(message).toContain('失败状态的旧进程')
+  expect(message).toContain('SERVICE_REQUIRES_RECOVERY')
+  expect(message).toContain('连接后台服务')
+  expect(message).toContain('进程: node.exe (PID 4321)')
+  expect(message).toContain('打开任务管理器')
+  expect(message).toContain(recordFile())
+  expect(await readRecord()).toMatchObject({ stage: 'connect', outcome: 'failed', failure: { code: 'SERVICE_REQUIRES_RECOVERY' } })
+})
+
+it('explains a lower-level failure cause without leaking the raw message', async () => {
+  f.connect.mockRejectedValueOnce(new Error('SERVICE_START_FAILED', { cause: Object.assign(new Error('private-path'), { code: 'EACCES', path: 'C:\\data\\config.toml' }) }))
+  await startDesktopServiceEntry()
+  const [, message] = f.dialog.mock.calls[0] as [string, string]
+  expect(message).toContain('权限')
+  expect(message).toContain('SERVICE_START_FAILED / EACCES')
+  expect(message).toContain('路径: C:\\data\\config.toml')
+  expect(message).toContain('操作建议: 确认当前账户')
+  expect(message).not.toContain('private-path')
+  expect(await readRecord()).toMatchObject({ failure: { code: 'SERVICE_START_FAILED', cause: 'EACCES' } })
 })
 
 it('does not write before installation admission or turn an unwritable record into a launch failure', async () => {
