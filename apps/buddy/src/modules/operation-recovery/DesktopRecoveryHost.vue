@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import type { OperationRecoveryProps } from './useOperationRecovery'
-import { buddyUserContentToText } from '@buddy-shared/conversation/buddyUserContent'
+import { buddyUserContentToText, getBuddyUserContentResourceIds } from '@buddy-shared/conversation/buddyUserContent'
 import { NButton, NDrawer, NDrawerContent, NSpin } from 'naive-ui'
+import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { DesktopDraftConflictDialog } from '@/modules/tasks/ui'
 import { useOperationRecovery } from './useOperationRecovery'
 
 const props = defineProps<OperationRecoveryProps>()
 const { t } = useBuddyI18n(() => props.language)
-const { selectedId, item, description, busy, loading, loadError, actionError, match, reviewing, close, perform, refresh, resolveConflict } = useOperationRecovery(props)
+const { selectedId, item, description, busy, loading, loadError, actionError, match, reviewing, close, perform, resolveConflict } = useOperationRecovery(props)
+const files = computed(() => item.value?.content ? getBuddyUserContentResourceIds(item.value.content).length : 0)
 </script>
 
 <template>
@@ -30,6 +32,7 @@ const { selectedId, item, description, busy, loading, loadError, actionError, ma
         <span v-if="item.sourceTitle || item.sourceKind === 'draft'" class="text-sm text-muted">{{ item.sourceTitle || t('desktop.tasks.newTask') }}</span>
         <time class="text-xs text-muted" :datetime="item.createdAt">{{ new Date(item.createdAt).toLocaleString(language) }}</time>
         <pre v-if="item.content" class="m-0 max-h-60 overflow-auto whitespace-pre-wrap font-inherit text-sm [overflow-wrap:anywhere]">{{ buddyUserContentToText(item.content) }}</pre>
+        <span v-if="files" class="text-sm text-muted">{{ t('desktop.chat.draftRestoration.resources', { count: files }) }}</span>
         <div class="flex flex-wrap gap-2">
           <NButton v-for="action in description.actions" :key="action.kind" size="small" :disabled="busy" @click="perform(action)">
             {{ t(action.label) }}
@@ -39,14 +42,6 @@ const { selectedId, item, description, busy, loading, loadError, actionError, ma
           {{ actionError }}
         </p>
       </section>
-      <p v-else role="status">
-        {{ t('desktop.recovery.unavailable') }}
-      </p>
-      <template #footer>
-        <NButton :disabled="busy || loading" @click="refresh">
-          {{ t('desktop.recovery.refresh') }}
-        </NButton>
-      </template>
     </NDrawerContent>
   </NDrawer>
 </template>

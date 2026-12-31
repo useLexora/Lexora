@@ -62,6 +62,25 @@ describe('desktop durable command delivery', () => {
     await expect(restarted.execute({ ...command, intent: { ...command.intent, expectedRevision: '3' } })).rejects.toThrow('OUTBOX_COMMAND_ID_REUSED')
   })
 
+  it('does not assume a newer revision is different when an accepted legacy submission has no comparable source', async () => {
+    const { client, store } = await fixture()
+    const calls: string[] = []
+    client.attach(connection(async (method) => {
+      calls.push(method)
+      return { receipt }
+    }))
+    const previous = await client.execute(command)
+    const result = await client.execute({
+      ...command,
+      commandId: 'retry',
+      intent: { draftId: 'draft', expectedRevision: '4' },
+      recovery: async () => ({ draftId: 'draft', editSequence: '4', content: createBuddyUserContent('possibly identical') }),
+    })
+    expect(result).toEqual({ state: 'blocked', record: previous.record })
+    expect(await store.list()).toEqual([previous.record])
+    expect(calls).toEqual([command.method])
+  })
+
   it('keeps a lost draft save recoverable across a same-instance retry without advancing its revision', async () => {
     const { client, store } = await fixture()
     const content = createBuddyUserContent('pending input')
@@ -127,23 +146,25 @@ describe('desktop durable command delivery', () => {
     const { store, client } = await fixture()
     const attentionPath = join(store.directory, 'notification-attention.json')
     const inbox = new DesktopNotificationInbox(attentionPath, () => {})
-    const notifications = new ProductRecoveryNotifications(inbox, async () => (await reviewProductRecoveries({ outcomes: await client.recover(), connection: null, assertCurrent() {}, readLocalDraft: async () => null, outbox: store })).map(review => review.item), (error) => {
+    let current = connection(async () => {
+      throw new Error('disconnected')
+    })
+    const notifications = new ProductRecoveryNotifications(inbox, async () => reviewProductRecoveries({ outcomes: await client.recover(), connection: current, assertCurrent() {}, readLocalDraft: async () => null, outbox: store }), (error) => {
       throw error
     })
     try {
-      client.attach(connection(async () => {
-        throw new Error('disconnected')
-      }))
-      const outcome = await client.execute(command)
-      const { record } = outcome
+      client.attach(current)
+      const recovery = { draftId: 'draft', scope: { kind: 'global' as const }, editSequence: '2', content: createBuddyUserContent('unique input'), executionConfig: { approvalPolicy: 'policy' as const, executionProfile: 'workspace_write' as const }, modelSelection: null }
+      const { record } = await client.execute({ ...command, recovery })
       await notifications.reconcile()
-      const [unknown] = await inbox.markAllSeen()
-      expect(unknown).toMatchObject({ revision: 'unknown', attention: 'seen' })
-      client.attach(connection(async () => ({ lookup: 'not_found' }), { serviceInstanceId: 'replacement' }))
-      expect(await inbox.list()).toMatchObject([{ revision: 'unknown', attention: 'seen' }])
+      expect(await inbox.markAllSeen()).toEqual([])
+      current = connection(async method => method === 'commands.get' ? { lookup: 'not_found' } : null, { serviceInstanceId: 'replacement' })
+      client.attach(current)
       await notifications.reconcile()
-      const stale = { notificationId: unknown!.id, revision: unknown!.revision }
-      expect(await inbox.markSeen(stale)).toMatchObject([{ id: unknown!.id, revision: 'not_accepted', attention: 'unseen' }])
+      const [missing] = await inbox.list()
+      expect(missing).toMatchObject({ revision: 'not_accepted', attention: 'unseen' })
+      const stale = { notificationId: missing!.id, revision: 'unknown' }
+      expect(await inbox.markSeen(stale)).toMatchObject([{ id: missing!.id, revision: 'not_accepted', attention: 'unseen' }])
       await writeFile(attentionPath, '{broken')
       expect(await inbox.list()).toMatchObject([{ attention: 'unseen' }])
       expect(await inbox.markAllSeen()).toMatchObject([{ attention: 'seen' }])

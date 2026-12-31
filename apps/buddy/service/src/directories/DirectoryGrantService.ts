@@ -4,11 +4,13 @@ import type {
   ConversationDirectoryGrantRepository,
 } from '../storage/conversationDirectoryGrantRepository'
 import type { ConversationRepository } from '../storage/conversationRepository'
+import type { ReviewedDirectory } from './directoryIdentity'
 import { randomUUID } from 'node:crypto'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
+import { assertReviewedDirectory } from './directoryIdentity'
 
 export interface DirectoryGrantMutation {
   changed: boolean
@@ -24,11 +26,11 @@ export interface DirectoryGrantServiceOptions {
   conversationGrants: ConversationDirectoryGrantRepository
   conversations: Pick<ConversationRepository, 'findById'>
   spaces: {
-    isGrantCurrent: (spaceId: string, grantId: string) => boolean
+    currentGrantIds: (spaceId: string) => ReadonlySet<string>
     grantAdditionalDirectory: (input: {
       root: string
       spaceId: string
-    }) => Promise<DirectoryGrantMutation>
+    }, reviewed?: ReviewedDirectory) => Promise<DirectoryGrantMutation>
   }
   onListenerError?: (error: unknown) => void
 }
@@ -59,26 +61,30 @@ export class DirectoryGrantService {
     this.onDidCommit = this.#changes.event
   }
 
-  grant(input: { owner: GrantOwner, root: string }): Promise<DirectoryGrantMutation> {
+  grant(input: { owner: GrantOwner, root: string }, reviewed?: ReviewedDirectory): Promise<DirectoryGrantMutation> {
     if (this.#disposed || this.#quiescing)
       return Promise.reject(new DirectoryGrantError('DIRECTORY_GRANT_OWNER_INVALID'))
-    const pending = this.#grant(copyEventSnapshot(input)).finally(() => this.#pending.delete(pending))
+    const pending = this.#grant(copyEventSnapshot(input), reviewed && copyEventSnapshot(reviewed)).finally(() => this.#pending.delete(pending))
     this.#pending.add(pending)
     return pending
   }
 
-  async #grant(input: { owner: GrantOwner, root: string }): Promise<DirectoryGrantMutation> {
+  async #grant(input: { owner: GrantOwner, root: string }, reviewed?: ReviewedDirectory): Promise<DirectoryGrantMutation> {
     if (input.owner.kind === 'space') {
       return this.#spaces.grantAdditionalDirectory({
         root: input.root,
         spaceId: input.owner.id,
-      })
+      }, reviewed)
     }
 
     const conversation = this.#conversations.findById(input.owner.id)
     if (!conversation || conversation.deletedAt !== null || conversation.spaceId !== null)
       throw new DirectoryGrantError('DIRECTORY_GRANT_OWNER_INVALID')
-    const root = await resolveDirectory(input.root)
+    if (reviewed)
+      await assertReviewedDirectory(reviewed, input.root)
+    const root = reviewed?.root === input.root ? input.root : await resolveDirectory(input.root)
+    if (reviewed && reviewed.root !== root)
+      await assertReviewedDirectory(reviewed)
     if (this.#disposed)
       throw new DirectoryGrantError('DIRECTORY_GRANT_OWNER_INVALID')
     const result = this.#conversationGrants.grant({
@@ -93,17 +99,13 @@ export class DirectoryGrantService {
     return copyEventSnapshot(toMutation(result))
   }
 
-  assertCurrent(owner: GrantOwner, grantId: string): void {
-    if (owner.kind === 'space') {
-      if (this.#spaces.isGrantCurrent(owner.id, grantId))
-        return
-    }
-    else {
-      const conversation = this.#conversations.findById(owner.id)
-      if (conversation && conversation.deletedAt === null && conversation.spaceId === null && this.#conversationGrants.listActive(owner.id).some(grant => grant.id === grantId))
-        return
-    }
-    throw new DirectoryGrantError('DIRECTORY_GRANT_OWNER_INVALID')
+  currentGrantIds(owner: GrantOwner): ReadonlySet<string> {
+    if (owner.kind === 'space')
+      return this.#spaces.currentGrantIds(owner.id)
+    const conversation = this.#conversations.findById(owner.id)
+    if (!conversation || conversation.deletedAt !== null || conversation.spaceId !== null)
+      return new Set()
+    return new Set(this.#conversationGrants.listActive(owner.id).map(grant => grant.id))
   }
 
   async quiesce(): Promise<void> {

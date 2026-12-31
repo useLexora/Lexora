@@ -64,6 +64,8 @@ describe('composer model capability', () => {
     const input = { isLinuxWorkspace: true, model: text, resources: [{ resource: pdf }], resourceIds: ['pdf'] }
     expect(resolveChatComposerModelInputIssue(input)).toBeNull()
     expect(resolveChatComposerModelInputIssue({ ...input, hasSessionReferences: true })).toBe('reference_tools_unsupported')
+    expect(resolveChatComposerModelInputIssue({ ...input, isLinuxWorkspace: false, hasBrowserReferences: true })).toBe('browser_tools_unsupported')
+    expect(resolveChatComposerModelInputIssue({ ...input, hasBrowserReferences: true, model: { ...text, toolCalling: true } })).toBeNull()
     expect(resolveChatComposerModelInputIssue({ ...input, hasSessionReferences: true, model: { ...text, toolCalling: true } })).toBeNull()
   })
 

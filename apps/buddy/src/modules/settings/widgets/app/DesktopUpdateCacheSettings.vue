@@ -54,7 +54,7 @@ async function openDirectory() {
   }
   catch {
     if (!disposed)
-      message.error(t('desktop.command.failed'))
+      message.error(t('desktop.update.openDirectoryFailed'))
   }
   finally {
     opening.value = false

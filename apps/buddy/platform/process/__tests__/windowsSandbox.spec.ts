@@ -40,6 +40,30 @@ beforeEach(() => {
 })
 
 describe('windows sandbox component compatibility', () => {
+  it('does not start another helper once cancellation arrives during inspection', async () => {
+    const controller = new AbortController()
+    execute.mockImplementationOnce(async () => {
+      controller.abort()
+      return { stdout: JSON.stringify(status) }
+    })
+    await expect(checkWindowsSandbox(bundled, controller.signal)).resolves.toBe('unavailable')
+    await expect(resolveWindowsSandbox(bundled, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not report an interrupted probe as incompatible or ready', async () => {
+    const controller = new AbortController()
+    let received: AbortSignal | undefined
+    probe.mockImplementationOnce(async (_executable, _shell, signal) => {
+      received = signal
+      controller.abort()
+      return false
+    })
+    await expect(checkWindowsSandbox(bundled, controller.signal)).resolves.toBe('unavailable')
+    expect(received).toBe(controller.signal)
+    await expect(checkWindowsSandbox(bundled)).resolves.toBe('available')
+  })
+
   it('reuses the installed component across application builds with the same component version', async () => {
     await expect(checkWindowsSandbox(bundled)).resolves.toBe('available')
     await expect(resolveWindowsSandbox(bundled)).resolves.toBe(installed)

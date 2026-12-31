@@ -180,6 +180,32 @@ fn running_installation_is_blocked_without_terminating_it_and_becomes_ready_afte
 }
 
 #[test]
+fn a_locked_sandbox_image_blocks_only_its_own_installation_until_released() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let helper = root.path().join("lexora-buddy-sandbox.exe");
+    let other = root.path().join("service/lexora-buddy-sandbox.exe");
+    std::fs::create_dir(root.path().join("service")).unwrap();
+    std::fs::copy(process_control(), &helper).unwrap();
+    std::fs::copy(&helper, &other).unwrap();
+    let mut service = start(&other);
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&helper)
+        .unwrap();
+    assert_eq!(probe(&helper).status.code(), Some(32));
+    drop(lock);
+    assert!(probe(&helper).status.success());
+    assert!(service.0.try_wait().unwrap().is_none());
+    assert_eq!(
+        std::fs::read(&helper).unwrap(),
+        std::fs::read(&other).unwrap()
+    );
+}
+
+#[test]
 fn another_installation_with_the_same_executable_name_does_not_block() {
     let root = tempfile::tempdir().unwrap();
     let existing = executable(&root.path().join("existing"));

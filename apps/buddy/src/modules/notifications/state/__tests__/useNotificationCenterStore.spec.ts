@@ -1,3 +1,4 @@
+import type { DesktopRecoveryNotification, DeviceNotificationList } from '@buddy-electron/shared/desktopNotifications'
 import type { DesktopUpdateState } from '@buddy-electron/shared/desktopUpdates'
 import type { LocalNotification, LocalNotificationList } from '@buddy-shared/notifications/notificationApi'
 import { deferred } from '@buddy-tests/deferred'
@@ -11,19 +12,19 @@ function list(seen = false): LocalNotificationList {
   return { items: [item], unseenCount: seen ? 0 : 1 }
 }
 function fixture() {
-  let changed: (event: { revision: number }) => void = () => {}
+  let changed: (event: { revision: number, recoveryChanged?: true }) => void = () => {}
   const api = {
-    notifications: { onChanged: (listener: (event: { revision: number }) => void) => {
+    notifications: { onChanged: (listener: typeof changed) => {
       changed = listener
       return () => {
         changed = () => {}
       }
-    }, list: vi.fn(async () => list()), markSeen: vi.fn(async () => list(true)), markAllSeen: vi.fn(async () => list(true)) },
+    }, list: vi.fn(async (): Promise<DeviceNotificationList> => list()), markSeen: vi.fn(async () => list(true)), markAllSeen: vi.fn(async () => list(true)) },
   }
   const updates = { state: shallowRef<DesktopUpdateState | null>(null), markSeen: vi.fn(async (_version: string) => {}) }
   const store = useNotificationCenterStore(api)
   store.registerSource(updateNotificationSource(updates))
-  return { api, store, updates, changed: () => changed({ revision: 1 }) }
+  return { api, store, updates, changed: () => changed({ revision: 1 }), handoff: () => changed({ revision: 2, recoveryChanged: true }) }
 }
 
 describe('notification state ownership', () => {
@@ -71,6 +72,34 @@ describe('notification state ownership', () => {
     f.updates.state.value = { ...f.updates.state.value, enabled: false, notification: null }
     expect(f.store.items.value).toEqual(list(true).items)
     expect(f.store.unseenCount.value).toBe(0)
+    f.store.dispose()
+  })
+
+  it('counts only recoverable inputs and does not refresh the inbox for a background receipt handoff', async () => {
+    const f = fixture()
+    const recovery = (revision: DesktopRecoveryNotification['revision']): DesktopRecoveryNotification => ({
+      id: revision,
+      revision,
+      kind: 'operation.recovery',
+      attention: 'unseen',
+      lifecycle: 'active',
+      occurredAt: '2026-11-01T00:00:00Z',
+      origin: 'desktop',
+      action: { type: 'review-operation', recoveryId: revision },
+      presentation: { title: 'desktop.recovery.title', description: `desktop.recovery.${revision}`, icon: 'messageRetry' },
+    })
+    f.api.notifications.list.mockResolvedValueOnce({
+      items: [...list().items, recovery('accepted'), recovery('unknown'), recovery('trust_changed'), recovery('not_accepted'), recovery('rejected')],
+      unseenCount: 6,
+    })
+    await f.store.load()
+    f.handoff()
+    expect(f.store.items.value.map(item => item.id).sort()).toEqual(['catalog', 'not_accepted', 'rejected'])
+    expect(f.store.unseenCount.value).toBe(3)
+    expect(f.api.notifications.list).toHaveBeenCalledTimes(1)
+    f.changed()
+    await vi.waitFor(() => expect(f.store.items.value).toEqual(list().items))
+    expect(f.store.unseenCount.value).toBe(1)
     f.store.dispose()
   })
 

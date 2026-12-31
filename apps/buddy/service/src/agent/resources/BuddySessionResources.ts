@@ -37,6 +37,7 @@ export interface ResolveBuddySessionResourcesOptions {
   additionalDirectories: readonly {
     canonicalRoot: string
   }[]
+  unavailableDirectoryCount?: number
   canonicalRoot: string
   cwd: string
   loadContext?: () => Promise<BoundedContextFilesResult>
@@ -133,7 +134,7 @@ function createActorPrompt(actor: BuddyExecutionDefinition | undefined, executio
   ].join('\n')
 }
 
-function createDirectoryContext({ cwd, primaryDirectory, additionalDirectories, linux }: ResolveBuddySessionResourcesOptions): string {
+function createDirectoryContext({ cwd, primaryDirectory, additionalDirectories, unavailableDirectoryCount, linux }: ResolveBuddySessionResourcesOptions): string {
   const directories = linux
     ? []
     : [
@@ -152,5 +153,7 @@ function createDirectoryContext({ cwd, primaryDirectory, additionalDirectories, 
   else if (!linux) {
     directories.push('Additional authorized directories: none.')
   }
+  if (unavailableDirectoryCount)
+    directories.push(`Unavailable additional directories this turn: ${unavailableDirectoryCount}. Excluded from grants and context.`)
   return directories.join('\n')
 }

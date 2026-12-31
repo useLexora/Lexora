@@ -220,6 +220,8 @@ export const extensionManifestSchema = extensionMetadataSchema.extend({
     if (new Set(contributions.map(contribution => contribution.id)).size !== contributions.length)
       context.addIssue({ code: 'custom', path: ['contributes', field], message: `${field} IDs must be unique within their contribution kind` })
   }
+  if (manifest.apiVersion < 5 && mcpConnectors.some(connector => connector.transport === 'stdio'))
+    issue('Bundled MCP executables require API 5')
   const connectorIds = new Set(mcpConnectors.map(connector => connector.id))
   const skillIds = new Set(skills.map(skill => skill.id))
   for (const [index, subagent] of subagents.entries()) {

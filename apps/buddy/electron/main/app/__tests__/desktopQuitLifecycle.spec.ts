@@ -1,8 +1,44 @@
+import { setImmediate } from 'node:timers/promises'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it } from 'vitest'
-import { createDesktopQuitLifecycle } from '../desktopQuitLifecycle'
+import { createDesktopQuitLifecycle, createInstallerQuitHandler } from '../desktopQuitLifecycle'
 
 describe('desktop quit lifecycle', () => {
+  it('acknowledges one authenticated installer request before confirmation and rejects conflicts without triggering an exit', async () => {
+    const operations: string[] = []
+    const confirm = deferred<boolean>()
+    const lifecycle = createDesktopQuitLifecycle({
+      confirm: async ({ reason }) => {
+        operations.push(`confirm:${reason}`)
+        return confirm.promise
+      },
+      dispose: async () => { operations.push('dispose') },
+      quit: () => { operations.push('quit') },
+      exit: () => { operations.push('forced') },
+    })
+    let busy = true
+    const handle = createInstallerQuitHandler(() => !busy && !lifecycle.pending, () => {
+      void lifecycle.request({ reason: 'installation' })
+    })
+    expect(() => handle({ force: true })).toThrow()
+    expect(handle({})).toEqual({ accepted: false })
+    busy = false
+    expect(handle({})).toEqual({ accepted: true })
+    expect(handle({})).toEqual({ accepted: false })
+    expect(operations).toEqual([])
+    busy = true
+    await setImmediate()
+    expect(operations).toEqual([])
+    busy = false
+    expect(handle({})).toEqual({ accepted: true })
+    await setImmediate()
+    expect(handle({})).toEqual({ accepted: false })
+    confirm.resolve(false)
+    await setImmediate()
+    expect(operations).toEqual(['confirm:installation'])
+    expect(lifecycle.pending).toBe(false)
+  })
+
   it('captures the committed exit preference once and keeps Core alive when only Desktop exits', async () => {
     const saving = deferred<boolean>()
     const operations: string[] = []
@@ -144,6 +180,66 @@ describe('desktop quit lifecycle', () => {
     expect(operations).toEqual([])
     expect(lifecycle.quitting).toBe(false)
   })
+  it('does not launch the installer until confirmation and sandbox cleanup succeed, and rolls back on launch failure', async () => {
+    const operations: string[] = []
+    let confirmed = false
+    let ready = false
+    const lifecycle = createDesktopQuitLifecycle({
+      confirm: async () => confirmed,
+      pauseForRestart: async () => {
+        operations.push('pause')
+        return ready ? () => operations.push('resume') : undefined
+      },
+      dispose: async () => { operations.push('dispose') },
+      quit: () => { operations.push('quit') },
+      exit: () => { operations.push('forced') },
+    })
+    const install = () => lifecycle.request({ reason: 'installation' }, async () => {
+      operations.push('prepare')
+      throw new Error('Launch failed')
+    })
+    await install()
+    expect(operations).toEqual([])
+    confirmed = true
+    await install()
+    expect(operations).toEqual(['pause'])
+    expect(lifecycle.quitting).toBe(false)
+    ready = true
+    await expect(install()).rejects.toThrow('Launch failed')
+    expect(operations).toEqual(['pause', 'pause', 'prepare', 'resume'])
+    expect(lifecycle.pending).toBe(false)
+    await lifecycle.request()
+    expect(operations.slice(4)).toEqual(['dispose', 'quit'])
+  })
+
+  it('resumes after a rejected restart handoff but keeps admission closed once Core accepts', async () => {
+    let paused = false
+    let accepted = false
+    const lifecycle = createDesktopQuitLifecycle({
+      confirm: async () => true,
+      pauseForRestart: async () => {
+        paused = true
+        return () => {
+          paused = false
+        }
+      },
+      restartDesktop: async () => {
+        expect(paused).toBe(true)
+        if (!accepted)
+          throw new Error('SERVICE_NOT_READY')
+      },
+      dispose: async () => { throw new Error('Core owns cleanup') },
+      quit: () => { throw new Error('Core owns relaunch') },
+      exit: () => { throw new Error('Unexpected forced exit') },
+    })
+    await expect(lifecycle.request({ restart: true })).rejects.toThrow('SERVICE_NOT_READY')
+    expect(paused).toBe(false)
+    accepted = true
+    await lifecycle.request({ restart: true })
+    expect(paused).toBe(true)
+    expect(lifecycle.committed).toBe(true)
+  })
+
   it('completes native installation after resources have been closed', async () => {
     const operations: string[] = []
     const lifecycle = createDesktopQuitLifecycle({

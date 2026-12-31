@@ -1,7 +1,11 @@
 use std::{
     fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::fd::AsFd,
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -61,6 +65,8 @@ struct Installation {
     sha256: String,
     size: u64,
     parent: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    core: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +114,84 @@ pub fn installation_active() -> io::Result<bool> {
     }
 }
 
+pub fn launch_supervisor() -> io::Result<()> {
+    if geteuid().is_root() {
+        return Err(invalid());
+    }
+    let mut command = supervisor_command(&std::env::current_exe()?);
+    // The systemd-run client stays alive until the update finishes. Inheriting Chromium's
+    // crash handler socket here would keep Core's host output pipes open until then too.
+    close_inherited_on_exec()?;
+    Err(command.exec())
+}
+
+fn supervisor_command(helper: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/systemd-run");
+    command
+        .args([
+            "--user",
+            "--pipe",
+            "--wait",
+            "--collect",
+            "--quiet",
+            "--property=Type=exec",
+        ])
+        .arg(format!("--unit=lexora-update-{}", uuid::Uuid::new_v4()))
+        .args(["--", "/usr/bin/env", "-i"]);
+    // These assignments are visible in the unit command line. In particular, do not
+    // forward inherited proxy URLs, arbitrary user variables, or loader flags.
+    for key in [
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "USER",
+        "LOGNAME",
+        "PATH",
+        "TZ",
+        "TMPDIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_SESSION_ID",
+        "XDG_SESSION_TYPE",
+        "XDG_CURRENT_DESKTOP",
+        "KDE_SESSION_VERSION",
+        "DESKTOP_SESSION",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "LEXORA_HOME",
+        "LEXORA_BUDDY_PROFILE",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            let mut assignment = std::ffi::OsString::from(format!("{key}="));
+            assignment.push(value);
+            command.arg(assignment);
+        }
+    }
+    command.arg(helper).arg("--supervise-linux-update");
+    command
+}
+
+fn close_inherited_on_exec() -> io::Result<()> {
+    for entry in fs::read_dir("/proc/self/fd")? {
+        let fd: i32 = entry?
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(invalid)?;
+        if fd > 2 {
+            // SAFETY: this single-threaded launcher is about to exec. F_SETFD takes an integer;
+            // descriptors remain valid in this process, including the directory being iterated.
+            if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn supervise() -> io::Result<()> {
     if geteuid().is_root() {
         return Err(invalid());
@@ -145,9 +229,6 @@ pub fn supervise() -> io::Result<()> {
     if !ready {
         drop(child_input);
         let cancelled = child.wait()?.code() == Some(126);
-        if !cancelled {
-            let _ = write_receipt(&handoff, "failed");
-        }
         return send(
             &mut io::stdout().lock(),
             if cancelled { "cancelled" } else { "failed" },
@@ -161,28 +242,85 @@ pub fn supervise() -> io::Result<()> {
     }
     send(&mut child_input, "commit")?;
     drop(child_input);
-    let success = child.wait()?.success();
-    let receipt = write_receipt(&handoff, if success { "installed" } else { "failed" });
-    if poll(
-        &mut [PollFd::new(&parent_fd, PollFlags::IN)],
-        Some(&Timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        }),
-    )? != 0
-    {
-        Command::new(EXECUTABLE)
-            .args(&handoff.arguments)
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
+    let failure = if child.wait()?.success() {
+        None
+    } else {
+        Some(installation_error(&mut output))
+    };
+    // Publish before the next Host reads the receipt. A failed installation should still
+    // return the user to the old application; a failed reopen must not trigger a reinstall.
+    let receipt = write_receipt(&handoff, failure, false);
+    if exited(&parent_fd, 0)? {
+        let mut launcher = Command::new(EXECUTABLE);
+        launcher.args(&handoff.arguments).current_dir("/");
+        if !reopen(&mut launcher) {
+            let updated = write_receipt(&handoff, failure, true);
+            notify_reopen_failure(failure.is_none());
+            updated?;
+            return Err(io::Error::other("UPDATE_REOPEN_FAILED"));
+        }
     }
     receipt
 }
 
-fn write_receipt(handoff: &Handoff, outcome: &str) -> io::Result<()> {
+fn installation_error(output: &mut impl BufRead) -> &'static str {
+    match read_line(output).as_deref() {
+        Ok("application-running\n") => "application-running",
+        Ok("exit-timeout\n") => "exit-timeout",
+        Ok("package-manager\n") => "package-manager",
+        _ => "unknown",
+    }
+}
+
+fn exited(fd: &impl AsFd, seconds: i64) -> io::Result<bool> {
+    let mut fds = [PollFd::new(fd, PollFlags::IN)];
+    poll(
+        &mut fds,
+        Some(&Timespec {
+            tv_sec: seconds,
+            tv_nsec: 0,
+        }),
+    )?;
+    Ok(fds[0].revents().contains(PollFlags::IN))
+}
+
+fn reopen(launcher: &mut Command) -> bool {
+    launcher
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn notify_reopen_failure(installed: bool) {
+    let chinese = std::env::var("LC_ALL")
+        .or_else(|_| std::env::var("LANG"))
+        .is_ok_and(|locale| locale.starts_with("zh"));
+    let message = match (installed, chinese) {
+        (true, true) => {
+            "系统已完成安装，但未能自动打开应用。请手动打开 Lexora Buddy，在“设置 → 关于”确认版本。"
+        }
+        (false, true) => {
+            "更新未完成，应用也未能自动打开。请手动打开 Lexora Buddy，在“设置 → 关于”查看更新。"
+        }
+        (true, false) => {
+            "Installation finished, but the app did not reopen. Open Lexora Buddy and check the version in Settings → About."
+        }
+        (false, false) => {
+            "The update did not finish and the app did not reopen. Open Lexora Buddy and review the update in Settings → About."
+        }
+    };
+    // The desktop may be unavailable. Keep the receipt even if no notification daemon exists.
+    let _ = Command::new("/usr/bin/notify-send")
+        .args(["Lexora Buddy", message])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn write_receipt(handoff: &Handoff, failure: Option<&str>, reopen_failed: bool) -> io::Result<()> {
     let temporary = handoff.receipt.with_extension("tmp");
     let mut file = OpenOptions::new()
         .write(true)
@@ -191,10 +329,18 @@ fn write_receipt(handoff: &Handoff, outcome: &str) -> io::Result<()> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&temporary)?;
-    serde_json::to_writer(
-        &mut file,
-        &serde_json::json!({ "version": handoff.version, "outcome": outcome }),
-    )?;
+    let mut receipt = serde_json::json!({
+        "version": handoff.version,
+        "outcome": if failure.is_some() { "failed" } else { "installed" },
+        "unread": true,
+    });
+    if let Some(reason) = failure {
+        receipt["reason"] = reason.into();
+    }
+    if reopen_failed {
+        receipt["reopenFailed"] = true.into();
+    }
+    serde_json::to_writer(&mut file, &receipt)?;
     file.sync_all()?;
     fs::rename(temporary, &handoff.receipt)
 }
@@ -212,17 +358,11 @@ pub fn install() -> io::Result<()> {
     }
     let mut input = io::stdin().lock();
     let installation: Installation = serde_json::from_str(&read_line(&mut input)?)?;
-    let parent = i32::try_from(installation.parent)
-        .ok()
-        .and_then(Pid::from_raw)
-        .ok_or_else(invalid)?;
-    let parent_fd = pidfd_open(parent, PidfdFlags::empty())?;
-    let proc = PathBuf::from(format!("/proc/{}", installation.parent));
-    if fs::metadata(&proc)?.uid() != uid
-        || fs::read_link(proc.join("exe"))? != Path::new(EXECUTABLE)
-    {
-        return Err(invalid());
-    }
+    let parent_fd = application_fd(installation.parent, uid, EXECUTABLE)?;
+    let core_fd = installation
+        .core
+        .map(|pid| application_fd(pid, uid, CORE_EXECUTABLE))
+        .transpose()?;
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -239,21 +379,13 @@ pub fn install() -> io::Result<()> {
         return Err(invalid());
     }
     eprintln!("UPDATE_INSTALL_COMMITTED");
-    let mut fds = [PollFd::new(&parent_fd, PollFlags::IN)];
-    if poll(
-        &mut fds,
-        Some(&Timespec {
-            tv_sec: 120,
-            tv_nsec: 0,
-        }),
-    )? == 0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "UPDATE_EXIT_TIMEOUT",
-        ));
+    wait_for_exit(&parent_fd, 120)?;
+    if let Some(core) = core_fd {
+        wait_for_exit(&core, 45)?;
     }
+    // Never replace a package still in use by another session or a utility process.
     ensure_application_stopped()?;
+    let _ = send(&mut io::stdout().lock(), "package-manager");
     eprintln!("UPDATE_PACKAGE_MANAGER_STARTED");
     let status = Command::new(installation.format.manager())
         .args(installation.format.arguments())
@@ -273,12 +405,38 @@ pub fn install() -> io::Result<()> {
     Ok(())
 }
 
-use std::os::fd::AsFd;
+fn application_fd(pid: u32, uid: u32, executable: &str) -> io::Result<std::os::fd::OwnedFd> {
+    let process = i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(invalid)?;
+    let fd = pidfd_open(process, PidfdFlags::empty())?;
+    let proc = PathBuf::from(format!("/proc/{pid}"));
+    if fs::metadata(&proc)?.uid() != uid
+        || fs::read_link(proc.join("exe"))? != Path::new(executable)
+        || exited(&fd, 0)?
+    {
+        return Err(invalid());
+    }
+    Ok(fd)
+}
+
+fn wait_for_exit(fd: &impl AsFd, seconds: i64) -> io::Result<()> {
+    if exited(fd, seconds)? {
+        return Ok(());
+    }
+    let _ = send(&mut io::stdout().lock(), "exit-timeout");
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "UPDATE_EXIT_TIMEOUT",
+    ))
+}
 
 fn ensure_application_stopped() -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(15);
     while application_running()? {
         if Instant::now() >= deadline {
+            let _ = send(&mut io::stdout().lock(), "application-running");
             return Err(io::Error::other("UPDATE_APPLICATION_RUNNING"));
         }
         std::thread::sleep(Duration::from_millis(100));

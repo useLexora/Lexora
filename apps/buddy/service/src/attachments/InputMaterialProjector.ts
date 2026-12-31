@@ -23,7 +23,7 @@ export class InputMaterialProjector {
     content: string,
     conversationId: string | null = null,
     draftId: string | null = null,
-    composer?: { content: BuddyUserContentV1, resourceIds: readonly string[], resources?: readonly BuddyUserMessageResourceSnapshot[], resolveDirective?: (directive: BuddyPromptDirective) => string, sourceMessageId?: string, quoteReadAvailable?: boolean, inlineBytes?: number },
+    composer?: { content: BuddyUserContentV1, resourceIds: readonly string[], resources?: readonly BuddyUserMessageResourceSnapshot[], unavailableDirectoryIds?: readonly string[], resolveDirective?: (directive: BuddyPromptDirective) => string, sourceMessageId?: string, quoteReadAvailable?: boolean, inlineBytes?: number },
     legacyResourceDraftId?: string,
   ): Promise<{ documentReferences: AttachmentDocumentReference[], imageReferences: AttachmentImageReference[], prompt: string, records: AttachmentRecord[], materialProjection?: InputMaterialProjectionState }> {
     const records = ids.map(id => this.#reader.get(id, { conversationId, draftId, legacyResourceDraftId }))
@@ -72,6 +72,8 @@ export class InputMaterialProjector {
     try {
       projected = composer
         ? projectBuddyUserContent(composer.content, (resourceId) => {
+            if (composer.unavailableDirectoryIds?.includes(resourceId))
+              return { kind: 'unavailable_directory' }
             const resource = composer.resources?.find(item => item.resourceId === resourceId)
             if (resource?.workspaceReference)
               return { kind: 'workspace', name: resource.workspaceReference.name, workspaceReference: resource.workspaceReference }

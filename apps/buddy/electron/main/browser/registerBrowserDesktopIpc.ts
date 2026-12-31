@@ -14,6 +14,7 @@ import {
   browserCaptureScreenshotInputSchema,
   browserCertificateResponseSchema,
   browserChooseHtmlInputSchema,
+  browserDiscoverForUserInputSchema,
   browserEnsureSessionInputSchema,
   browserFindInputSchema,
   browserManualTabTaskInputSchema,
@@ -22,8 +23,10 @@ import {
   browserOpenArtifactInputSchema,
   browserOpenFileInputSchema,
   browserPageIdentitySchema,
+  browserPageReferencesSchema,
   browserPasswordResponseSchema,
   browserPresentationInputSchema,
+  browserReferenceIdsInputSchema,
   browserReturnControlInputSchema,
   browserSessionInputSchema,
   browserSetDevToolsOpenInputSchema,
@@ -36,11 +39,13 @@ import {
 import { browserDownloadActionSchema, browserDownloadAttachmentInputSchema, browserDownloadDirectoryActionSchema, browserDownloadListInputSchema, browserDownloadsSchema } from '../../../shared/browser/browserDownloads'
 import { passwordCommandSchema } from '../../../shared/browser/browserPasswords'
 import { browserLocateElementInputSchema, browserPickInputSchema, browserPickResultSchema } from '../../../shared/browser/browserSelection'
+import { browserSourceSchema } from '../../../shared/browser/session'
 import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from '../../../shared/conversation/attachmentPolicy'
 import { inferFileMimeType } from '../../../shared/files/fileMimeTypes'
 import { DESKTOP_IPC_CHANNELS } from '../../shared/desktopApi'
 import { assertTrustedSender } from '../ipc'
 import { writableDownloadDirectory } from './browserDownloadDestination'
+import { BrowserHostError } from './BrowserHostError'
 
 export interface RegisterBrowserDesktopIpcOptions {
   passwords?: BrowserIntegration['passwords']
@@ -100,6 +105,39 @@ export function registerBrowserDesktopIpc(
     if (!window || !options.presentation)
       throw new Error('DESKTOP_REQUIRED')
     options.presentation.movePresentation(window, browserMovePresentationInputSchema.parse(raw))
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserDiscoverForUser, async (host, input, event) => {
+    const { source, conversationId } = browserDiscoverForUserInputSchema.parse(input)
+    try {
+      const pages = browserPageReferencesSchema.parse(await host.runtime.discoverForUser(source, conversationId))
+      assertTrustedSender(event, options.getWindow())
+      if (pages.some(page => page.browser.source !== source))
+        throw new Error('BROWSER_SOURCE_MISMATCH')
+      return pages
+    }
+    catch (error) {
+      if (error instanceof BrowserHostError) {
+        switch (error.code) {
+          case 'BROWSER_TARGET_UNAUTHORIZED': return 'denied'
+          case 'BROWSER_TARGET_AMBIGUOUS': return 'ambiguous'
+          case 'BROWSER_IN_USE': return 'busy'
+          case 'BROWSER_TARGET_NOT_FOUND': return []
+        }
+      }
+      throw new Error('BROWSER_REFERENCE_UNAVAILABLE')
+    }
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserCheckReferences, (host, input) => {
+    const { conversationId, referenceIds } = browserReferenceIdsInputSchema.parse(input)
+    return referenceIds.every(id => host.runtime.isReferenceCurrent(id, conversationId))
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserDiscardReferences, (host, input) => {
+    const { conversationId, referenceIds } = browserReferenceIdsInputSchema.parse(input)
+    return host.runtime.discardReferences(conversationId, referenceIds)
+  })
+  handle(DESKTOP_IPC_CHANNELS.browserRevokeSource, async (host, input) => {
+    const source = browserSourceSchema.parse(input)
+    await host.runtime.revokeSource(source)
   })
   handle(DESKTOP_IPC_CHANNELS.browserPickElement, async (host, input, event) => {
     if (event.senderFrame !== event.sender.mainFrame)
@@ -200,7 +238,7 @@ export function registerBrowserDesktopIpc(
   })
   handle(DESKTOP_IPC_CHANNELS.browserSetZoomFactor, async (host, input) => {
     const { sessionId, zoomFactor } = browserSetZoomFactorInputSchema.parse(input)
-    takeHumanControl(host, sessionId)
+    requireWorkbenchSurface(sessionId)
     return desktopBrowserStateSchema.parse(await host.setZoomFactor(sessionId, zoomFactor))
   })
   handle(DESKTOP_IPC_CHANNELS.browserEnsureSession, (host, input) => {

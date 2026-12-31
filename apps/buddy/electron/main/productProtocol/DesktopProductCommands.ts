@@ -12,6 +12,7 @@ export interface DesktopProductConnection {
 export interface DesktopReconciliationOutcome {
   state: 'decided' | 'not_accepted' | 'unknown' | 'trust_changed' | 'connection_replaced'
   record: ProductOutboxRecord
+  errorCode?: string
 }
 
 export type DesktopCommandOutcome = DesktopReconciliationOutcome | { state: 'blocked', record: ProductOutboxRecord }
@@ -69,7 +70,7 @@ export class DesktopProductCommands {
       const prior = await this.reconcile(record)
       if (this.#connection !== connection)
         return { state: 'connection_replaced', record: prior.record }
-      if (prior.state !== 'not_accepted' && prior.record.receipt?.decision !== 'rejected' && prior.record.envelope)
+      if (prior.state !== 'not_accepted' && prior.state !== 'decided' && prior.record.envelope)
         return { state: 'blocked', record: prior.record }
       admission = await admit()
     }
@@ -92,7 +93,10 @@ export class DesktopProductCommands {
         observed = await this.outbox.confirmAbsent(uncertain)
       else if (error instanceof ProductResponseError)
         observed = await this.outbox.observeDispatch(uncertain)
-      return this.#connection === connection ? this.#reconcile(observed) : { state: 'connection_replaced', record: observed }
+      if (this.#connection !== connection)
+        return { state: 'connection_replaced', record: observed }
+      const outcome = await this.#reconcile(observed)
+      return outcome.state === 'not_accepted' && error instanceof ProductResponseError && error.acceptance === 'not_accepted' ? { ...outcome, errorCode: error.code } : outcome
     }
   }
 
@@ -137,13 +141,18 @@ export class DesktopProductCommands {
 
   async recover(records?: ProductOutboxRecord[]): Promise<DesktopReconciliationOutcome[]> {
     const outcomes: DesktopReconciliationOutcome[] = []
+    const connection = this.#connection
     for (const record of records ?? await this.outbox.list()) {
+      if (connection !== this.#connection)
+        break
       if (!record.envelope && !record.recovery)
         continue
       const outcome = await this.reconcile(record)
+      if (connection !== this.#connection)
+        break
       if (!outcome.record.envelope && !outcome.record.recovery)
         continue
-      if (outcome.state === 'decided' && isStaleReadReceipt(outcome.record))
+      if (isBusinessFailure(outcome))
         await this.outbox.archive(outcome.record)
       else
         outcomes.push(outcome)
@@ -152,9 +161,47 @@ export class DesktopProductCommands {
   }
 }
 
-export function isStaleReadReceipt(record: ProductOutboxRecord): boolean {
-  return (record.method === 'taskMarks.setRead' || record.method === 'taskMarks.acknowledgeRunResult') && record.receipt?.decision === 'rejected'
-    && record.receipt.errorCode === 'SOURCE_CHANGED' && !record.recovery
+// These operations report errors to their own editor/control, not the composer.
+// Never use this shortcut for a retained input or an unrecognized legacy method.
+const businessMethods = new Set<ProductCommandMethod>([
+  'approvals.resolve',
+  'chat.regenerateAssistant',
+  'chat.cancel',
+  'chat.queue.cancel',
+  'chat.queue.continue',
+  'chat.queue.steer',
+  'composerDrafts.discard',
+  'composerDrafts.copy',
+  'questions.answer',
+  'questions.cancel',
+  'questions.retry',
+  'desktop.open',
+  'conversations.rename',
+  'conversations.delete',
+  'conversations.archive',
+  'conversations.restoreArchive',
+  'conversations.deleteArchived',
+  'conversations.deleteLegacyRemoved',
+  'conversations.setArchivePolicy',
+  'conversations.forkBranch',
+  'conversations.activateBranch',
+  'conversations.setPermissionSettings',
+  'conversations.setBuddy',
+  'conversations.addMember',
+  'conversations.removeMember',
+  'conversations.moveToSpace',
+  'conversations.setModelSelection',
+  'taskMarks.create',
+  'taskMarks.update',
+  'taskMarks.delete',
+  'taskMarks.assign',
+  'taskMarks.acknowledgeRunResult',
+  'taskMarks.setRead',
+  'taskMarks.clear',
+])
+export function isBusinessFailure({ state, record }: DesktopReconciliationOutcome): boolean {
+  return (state === 'not_accepted' || (state === 'decided' && record.receipt?.decision === 'rejected'))
+    && !record.recovery && businessMethods.has(record.method as ProductCommandMethod)
 }
 
 function commandKey(owner: Pick<ProductIdentity, 'serviceId' | 'profileId' | 'dataGeneration' | 'deviceId'>, commandId: string): string {

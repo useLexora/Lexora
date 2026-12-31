@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createToolPolicyExtension } from '../../agent/extensions/toolPolicyExtension'
 import { ApprovalCancelledError } from '../../approvals/ApprovalService'
+import { directoryIdentityFromStats } from '../../directories/directoryIdentity'
 import { PermissionEngine } from '../../permissions/PermissionEngine'
 import { createSensitivePathMatcher } from '../../permissions/sensitivePaths'
 import { ToolAuthorizationService } from '../../permissions/ToolAuthorizationService'
@@ -116,8 +117,7 @@ describe('run-scoped shell directory permissions', () => {
     expect(harness.permissions.get(harness.run)).toEqual([{
       path: outside,
       access: 'read',
-      device: expect.any(String),
-      inode: expect.any(String),
+      ...directoryIdentityFromStats(await stat(outside, { bigint: true })),
     }])
     expect(harness.permissions.getWriteGrants(harness.run)).toEqual([])
     expect(harness.persisted).toEqual([])
@@ -208,6 +208,40 @@ describe('run-scoped shell directory permissions', () => {
     expect(harness.permissions.getWriteGrants(nextRun)).toEqual([])
     await harness.permissions.grant(nextRun, harness.permissions.get(harness.run)[0]!)
     expect(harness.permissions.getWriteGrants(nextRun)).toEqual(harness.permissions.getWriteGrants(harness.run))
+  })
+
+  it.each(['read', 'write'] as const)('evicts stale %s identities for the run without reviving a replaced directory or losing its peers', async (access) => {
+    const harness = createHarness()
+    const valid = join(root, 'valid')
+    await mkdir(valid)
+    await harness.invoke({ path: outside, access, reason: 'Read the reference' })
+    await harness.invoke({ path: valid, access: 'write', reason: 'Write the result' })
+    const before = harness.permissions.getWriteGrants(harness.run)
+    const prior = harness.permissions.get(harness.run)[0]!
+    await rename(outside, `${outside}-old`)
+    await harness.permissions.refresh(harness.run, harness.run.signal)
+    await mkdir(outside)
+    await harness.permissions.refresh(harness.run, harness.run.signal)
+    expect(harness.permissions.get(harness.run).map(grant => grant.path)).toEqual([valid])
+    expect(harness.permissions.getWriteGrants(harness.run).map(grant => grant.root)).toEqual([valid])
+    expect(before.map(grant => grant.root)).toEqual(access === 'write' ? [outside, valid] : [valid])
+    await rm(outside, { recursive: true })
+    await rename(`${outside}-old`, outside)
+    await expect(harness.permissions.grant(harness.run, prior)).rejects.toThrow('DIRECTORY_GRANT_CHANGED')
+    expect(harness.persisted).toEqual([])
+    harness.controller.abort()
+    expect(harness.permissions.get(harness.run)).toEqual([])
+  })
+
+  it('does not retain a late grant when the permission lifetime ends during identity verification', async () => {
+    const harness = createHarness()
+    const lifetime = new AbortController()
+    await harness.invoke()
+    const grant = harness.permissions.get(harness.run)[0]!
+    const pending = harness.permissions.grant(harness.run, { ...grant, access: 'write' }, lifetime.signal)
+    lifetime.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(harness.permissions.getWriteGrants(harness.run)).toEqual([])
   })
 
   it('does not grant when an approval is cancelled', async () => {

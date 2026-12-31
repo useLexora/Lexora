@@ -49,7 +49,7 @@ export interface TurnModelSelection extends Omit<InteractiveModelSelection, 'rea
 
 export interface PrepareTurnMaterializationInput {
   actorId: string
-  composer?: { content: BuddyUserContentV1, resourceIds: readonly string[], resources?: readonly BuddyUserMessageResourceSnapshot[], sourceMessageId?: string, quoteReadAvailable?: boolean }
+  composer?: { content: BuddyUserContentV1, resourceIds: readonly string[], resources?: readonly BuddyUserMessageResourceSnapshot[], unavailableDirectoryIds?: readonly string[], sourceMessageId?: string, quoteReadAvailable?: boolean }
   attachmentIds: readonly string[]
   content: string
   contextItems: readonly ChatContextItem[]

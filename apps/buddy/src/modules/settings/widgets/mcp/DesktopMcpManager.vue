@@ -8,6 +8,7 @@ import { NAlert, NButton, NDropdown, NEmpty } from 'naive-ui'
 import { computed, onMounted, shallowRef } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
+import { connectorErrorKey } from '../../model/desktopConnectorManaged'
 import { useMcpConnectionActions } from '../../state/useMcpConnectionActions'
 import DesktopMcpConnectionCard from './DesktopMcpConnectionCard.vue'
 import DesktopMcpConnectionEditor from './DesktopMcpConnectionEditor.vue'
@@ -23,7 +24,7 @@ const importing = shallowRef(false)
 const addMenuOpen = shallowRef(false)
 const toolList = shallowRef<{ id: string, tools: readonly ConnectorToolSummary[] } | null>(null)
 const toolConnector = computed(() => connectors.value.find(connector => connector.id === toolList.value?.id))
-const { executionConfirmation, testResult, clearTestResult, cancelExecution, confirmExecution, test, toggle } = useMcpConnectionActions(mcp)
+const { executionConfirmation, executionChanged, testResult, clearTestResult, cancelExecution, confirmExecution, test, toggle } = useMcpConnectionActions(mcp)
 
 const addOptions = computed(() => [
   { key: 'stdio', label: t('desktop.mcp.addStdio') },
@@ -95,7 +96,7 @@ async function showTools(connector: LocalConnector) {
         {{ error }}
       </NAlert>
       <NAlert v-if="testResult" :type="testResult.state.status === 'ready' ? 'success' : 'warning'" :show-icon="false" closable @close="clearTestResult">
-        {{ testResult.name }} · {{ testResult.state.errorCode ? t(`desktop.mcp.error.${testResult.state.errorCode}`) : t(testResult.enabled ? 'desktop.mcp.testPassed' : 'desktop.mcp.testPassedDisabled') }}
+        {{ testResult.connector.name }} · {{ testResult.state.errorCode ? t(connectorErrorKey(testResult.connector, testResult.state.errorCode)) : t(testResult.connector.enabled ? 'desktop.mcp.testPassed' : 'desktop.mcp.testPassedDisabled') }}
       </NAlert>
       <NEmpty v-if="loaded && !connectors.length" :description="t('desktop.mcp.empty')" class="mcp-settings__empty">
         <template #extra>
@@ -110,7 +111,7 @@ async function showTools(connector: LocalConnector) {
     </section>
     <DesktopMcpConnectionEditor v-if="editor" :connector="editor.connector" :initial-transport="editor.initialTransport" :language="language" :busy="!!busyId" :error="error" :codemode-enabled="codemodeEnabled" @close="editor = null" @save="save" />
     <DesktopMcpImportDialog v-if="importing" :language="language" :save="mcp.save" :error="error" @close="importing = false" />
-    <DesktopMcpExecutionDialog v-if="executionConfirmation" :connector="executionConfirmation.connector" :language="language" :busy="!!busyId" @close="cancelExecution" @confirm="confirmExecution" />
+    <DesktopMcpExecutionDialog v-if="executionConfirmation" :connector="executionConfirmation.connector" :changed="executionChanged" :language="language" :busy="!!busyId" @close="cancelExecution" @confirm="confirmExecution" />
     <DesktopMcpToolsDialog v-if="toolList && toolConnector" :connector="toolConnector" :tools="toolList.tools" :language="language" @close="toolList = null" />
   </div>
 </template>

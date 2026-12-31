@@ -1,5 +1,6 @@
 import type { BrowserPresentationSource } from '../../../shared/context-panel/contextPanel'
-import type { ExtensionCapabilityDescriptor, ExtensionCapabilityImpact } from '../../../shared/extensions/extensionCapabilities'
+import type { ExtensionCapabilityDescriptor, ExtensionCapabilityImpact, ExtensionMcpHandler, ExtensionMcpViewResult, ExtensionMcpViewTarget } from '../../../shared/extensions/extensionCapabilities'
+import type { PrepareMcpLaunch } from '../../../shared/extensions/extensionMcpLaunch'
 import type { ExtensionSkillDescriptor } from '../../../shared/extensions/extensionSkills'
 import type { ImagePreferences } from '../../../shared/images/imagePreferences'
 import type { MessageChannelPort } from '../../../shared/messageChannels/messageChannelApi'
@@ -42,6 +43,7 @@ export interface RuntimePlatform {
   privateNetworkSecrets?: { read: (id: string) => Promise<unknown | null>, write: (id: string, value: unknown) => Promise<void> }
   createCredentials: () => Pick<HostCredentialStore, keyof HostCredentialStore>
   connectorSecrets: ConnectorSecretStore
+  prepareMcpLaunch?: PrepareMcpLaunch
   messageChannels: MessageChannelPort
   webSecrets: WebSecretStore
   browser: BrowserCapabilityHost
@@ -60,7 +62,13 @@ export interface RuntimePlatform {
   capabilities: {
     list: () => Promise<ExtensionCapabilityDescriptor[]>
     subscribe: (changed: () => void) => () => void
-    bind: (handlers: { impact: (extensionId: string) => Promise<ExtensionCapabilityImpact>, apply: (descriptors: ExtensionCapabilityDescriptor[], clearExtensionId: string | undefined, signal?: AbortSignal) => Promise<void> }) => () => void
+    bind: (handlers: {
+      impact: (extensionId: string) => Promise<ExtensionCapabilityImpact>
+      apply: (descriptors: ExtensionCapabilityDescriptor[], clearExtensionId: string | undefined, signal?: AbortSignal) => Promise<void>
+      mcpStatus?: ExtensionMcpHandler
+      stopMcp?: ExtensionMcpHandler
+      mcpView?: (input: ExtensionMcpViewTarget, signal?: AbortSignal) => Promise<ExtensionMcpViewResult>
+    }) => () => void
   }
   subscribeShellChanges: (changed: () => void) => () => void
   subscribeSandboxReady: (ready: () => void) => () => void

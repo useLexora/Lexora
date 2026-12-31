@@ -32,6 +32,7 @@ export interface FinalizeRunInput {
   completedAt: string
   errorCode: string | null
   errorMessage?: string
+  failureStage?: 'input_validation'
   launchFailure?: ModelLaunchFailureRecord
   precedingEvents?: readonly AppendBuddyRunEventInput[]
   runId: string
@@ -125,6 +126,7 @@ export class RunLifecycleService {
       payload: {
         ...(errorCode ? { errorCode } : {}),
         ...(input.errorMessage ? { errorMessage: input.errorMessage } : {}),
+        ...(status === 'failed' && input.failureStage ? { failureStage: input.failureStage } : {}),
         ...(status === 'failed' && input.launchFailure ? { launchFailure: input.launchFailure } : {}),
       },
       runId: input.runId,

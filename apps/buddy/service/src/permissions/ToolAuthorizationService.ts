@@ -8,12 +8,16 @@ import type { SandboxDirectoryGrant, SandboxNetworkTarget } from '../../../share
 import type { BuddyExtensionRunContext } from '../agent/extensions/BuddyExtensionRunContext'
 import type { ApprovalRequest, ApprovalService } from '../approvals/ApprovalService'
 import type { BuddyToolClassification, ToolExecutionTarget } from '../approvals/toolClassification'
+import type { ReviewedDirectory } from '../directories/directoryIdentity'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
+import type { SandboxDirectoryScope } from '../sandbox/SandboxDirectoryPermissions'
+import type { PathClassification } from './classifyPath'
 import type { NetworkPermissionsStore } from './NetworkPermissionsClient'
 import type { GrantOwner, GrantProposal, PermissionDecision } from './permissionContract'
 import type { ToolExecutionPermissions } from './ToolExecutionPermissions'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { normalizeNetworkHost, resolveNetworkPermission } from '../../../shared/permissions/networkPermissions'
+import { assertReviewedDirectory, reviewDirectory } from '../directories/directoryIdentity'
 import { validateSandboxDirectory } from '../sandbox/SandboxDirectoryPermissions'
 import { PathClassificationError } from './classifyPath'
 import { PermissionEngine } from './PermissionEngine'
@@ -28,9 +32,11 @@ export interface ToolAuthorizationOptions {
   cwd: string
   owner: GrantOwner
   getGrants: () => readonly DirectoryGrant[]
+  validateDirectoryAccess?: (paths: readonly PathClassification[], run: BuddyExtensionRunContext, toolName: string, signal: AbortSignal) => Promise<void>
   getSandboxDirectories?: (run: BuddyExtensionRunContext) => readonly SandboxDirectoryGrant[]
-  applyGrant?: (grant: GrantProposal) => Promise<void> | void
-  applySandboxDirectory?: (run: BuddyExtensionRunContext, grant: SandboxDirectoryGrant) => Promise<void>
+  prepareSandbox?: (run: BuddyExtensionRunContext, requested: SandboxDirectoryScope, options: { afterApproval: boolean, readOnly: boolean, signal: AbortSignal }) => Promise<SandboxDirectoryScope>
+  applyGrant?: (grant: GrantProposal, reviewed?: ReviewedDirectory) => Promise<void> | void
+  applySandboxDirectory?: (run: BuddyExtensionRunContext, grant: SandboxDirectoryGrant, signal: AbortSignal) => Promise<void>
   executionPermissions?: ToolExecutionPermissions
   engine?: PermissionEngine
   fileAccessLimit?: BuddySettings['limits']['fileAccess']
@@ -48,6 +54,7 @@ export interface ToolExecutionPermit {
   readonly classification: BuddyToolClassification
   readonly executionProfile: BuddyExecutionProfile
   readonly grants: readonly DirectoryGrant[]
+  readonly sandboxScope?: SandboxDirectoryScope
   readonly inputFiles?: readonly string[]
   readonly lifetime: AbortSignal
 }
@@ -86,10 +93,17 @@ export class ToolAuthorizationService {
   }
 
   assertShellDispatch(run: BuddyExtensionRunContext, toolCallId: string, toolName: string): ToolExecutionTarget {
+    return this.requireShellPermit(run, toolCallId, toolName).classification.executionTarget ?? 'desktop'
+  }
+
+  requireShellPermit(run: BuddyExtensionRunContext, toolCallId: string, toolName: string): ToolExecutionPermit {
     const permit = this.#permits.get(run)?.get(toolCallId)
-    if (!permit || permit.call.toolName !== toolName || !this.isPermitCurrent(permit, run))
-      throw new Error('TOOL_AUTHORIZATION_EXPIRED')
-    return permit.classification.executionTarget ?? 'desktop'
+    if (!permit || permit.call.toolName !== toolName || !this.isPermitCurrent(permit, run)) {
+      throw new Error(permit?.classification.shellBoundary === 'sandbox'
+        ? 'TOOL_AUTHORIZATION_EXPIRED: The command did not start. Recheck the current permissions and directory bindings before making another request.'
+        : 'TOOL_AUTHORIZATION_EXPIRED')
+    }
+    return permit
   }
 
   isPermitCurrent(permit: ToolExecutionPermit, run: BuddyExtensionRunContext): boolean {
@@ -181,6 +195,7 @@ export class ToolAuthorizationService {
         fileAccessLimit: options.fileAccessLimit,
         toolName: event.toolName,
       }
+      const sandboxDirectories = options.getSandboxDirectories?.(run)
       const { decision, paths: targets } = await this.#engine.decideWithPaths({
         ...request,
         access: declared.access,
@@ -191,13 +206,21 @@ export class ToolAuthorizationService {
         requireApproval: declared.requireApproval,
         shellBoundary: declared.shellBoundary,
         shellDialect: declared.shellDialect,
-        sandboxDirectories: options.getSandboxDirectories?.(run),
+        sandboxDirectories,
         paths: declared.paths,
       })
       signal.throwIfAborted()
       if (decision.type === 'deny')
         return decision.code
 
+      const validateAccess = !resource.network && options.validateDirectoryAccess
+      const accessPaths = [...targets]
+      if (validateAccess && targets.length)
+        await validateAccess(targets, run, event.toolName, signal)
+      const reviewed = decision.type === 'ask' && decision.grant && !options.linuxTarget
+        ? await reviewDirectory(decision.grant.root)
+        : undefined
+      let prompted = decision.type === 'ask'
       let inputFiles = declared.access === 'read' && declared.paths?.length ? targets.map(target => target.canonicalPath) : undefined
       if (!resource.network && declared.readPaths?.length) {
         const { decision: read, paths } = await this.#engine.decideWithPaths({
@@ -210,10 +233,15 @@ export class ToolAuthorizationService {
           return read.code
         if (paths.length !== declared.readPaths.length || paths.some(path => !path.isFile))
           return 'INVALID_PATH'
+        if (validateAccess) {
+          await validateAccess(paths, run, event.toolName, signal)
+          accessPaths.push(...paths)
+        }
         inputFiles = paths.map(path => path.canonicalPath)
         if (new Set(inputFiles).size !== inputFiles.length)
           return 'VALIDATION_FAILED'
         if (read.type === 'ask') {
+          prompted = true
           const approval = await options.approvalService.request({
             linuxTarget: declared.executionTarget === 'desktop' ? undefined : options.linuxTarget,
             arguments: event.input,
@@ -241,8 +269,12 @@ export class ToolAuthorizationService {
             signal.throwIfAborted()
             if (decision.sandboxDirectory)
               await validateSandboxDirectory(decision.sandboxDirectory)
+            else if (reviewed)
+              await assertReviewedDirectory(reviewed, persistentDirectory.root)
             signal.throwIfAborted()
-            await options.applyGrant!(persistentDirectory)
+            await options.applyGrant!(persistentDirectory, decision.sandboxDirectory
+              ? { root: decision.sandboxDirectory.path, identity: decision.sandboxDirectory }
+              : reviewed)
           }
           : networkHost && options.networkPermissions
             ? () => {
@@ -287,7 +319,16 @@ export class ToolAuthorizationService {
           return 'APPROVAL_DENIED'
       }
       signal.throwIfAborted()
-      const validation = await declared.validateBeforeExecution?.()
+      const validateBeforeExecution = reviewed || (validateAccess && accessPaths.length)
+        ? async () => {
+          if (reviewed)
+            await assertReviewedDirectory(reviewed)
+          if (validateAccess)
+            await validateAccess(accessPaths, run, event.toolName, signal)
+          return await declared.validateBeforeExecution?.() ?? null
+        }
+        : declared.validateBeforeExecution
+      const validation = await (prompted ? validateBeforeExecution : declared.validateBeforeExecution)?.()
       signal.throwIfAborted()
       if (validation)
         return validation.reason
@@ -302,7 +343,7 @@ export class ToolAuthorizationService {
             grants: options.getGrants(),
             paths: executionPaths,
             profile: settings.executionProfile,
-            reviewedPaths: decision.type === 'ask' ? decision.paths : undefined,
+            reviewedPaths: decision.type === 'ask' && decision.paths ? decision.paths : targets.map(target => ({ path: target.canonicalPath })),
           }, this.#engine)
         }
         catch (error) {
@@ -315,7 +356,7 @@ export class ToolAuthorizationService {
         if (!options.applySandboxDirectory)
           return 'DIRECTORY_GRANT_FAILED'
         try {
-          await options.applySandboxDirectory(run, decision.sandboxDirectory)
+          await options.applySandboxDirectory(run, decision.sandboxDirectory, signal)
         }
         catch {
           signal.throwIfAborted()
@@ -336,14 +377,23 @@ export class ToolAuthorizationService {
         this.#networkPermits.set(run, calls)
       }
       signal.throwIfAborted()
+      const sandboxScope = !resource.network && declared.shellBoundary === 'sandbox' && declared.access === 'execute'
+        ? await options.prepareSandbox?.(run, { grants: request.grants, additionalDirectories: sandboxDirectories ?? [] }, {
+            afterApproval: prompted,
+            readOnly: settings.executionProfile === 'read_only' || options.fileAccessLimit === 'read_only' || declared.shellReadOnly === true,
+            signal,
+          })
+        : undefined
+      signal.throwIfAborted()
       authorized = true
       if (!resource.network) {
         const permits = this.#permits.get(run) ?? new Map<string, ToolExecutionPermit>()
         permits.set(event.toolCallId, {
           call: copyEventSnapshot({ input: event.input, toolCallId: event.toolCallId, toolName: event.toolName }),
-          classification: { ...declared, paths: declared.paths ? copyEventSnapshot(declared.paths) : undefined },
+          classification: { ...declared, validateBeforeExecution, paths: declared.paths ? copyEventSnapshot(declared.paths) : undefined },
           executionProfile: options.fileAccessLimit === 'read_only' ? 'read_only' : settings.executionProfile,
           grants: copyEventSnapshot(options.getGrants()),
+          sandboxScope,
           inputFiles,
           lifetime,
         })

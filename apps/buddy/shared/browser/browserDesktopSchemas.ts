@@ -1,11 +1,11 @@
-import type { DesktopBrowserAttachGuestInput, DesktopBrowserEnsureSessionInput, DesktopBrowserGuestDescriptor, DesktopBrowserMovePresentationInput, DesktopBrowserNavigateInput, DesktopBrowserOpenArtifactInput, DesktopBrowserSecurityState, DesktopBrowserSessionInput, DesktopBrowserSetProfileModeInput, DesktopBrowserSetSurfaceInput, DesktopBrowserState } from './browserDesktopApi'
+import type { DesktopBrowserAttachGuestInput, DesktopBrowserEnsureSessionInput, DesktopBrowserGuestDescriptor, DesktopBrowserMovePresentationInput, DesktopBrowserNavigateInput, DesktopBrowserOpenArtifactInput, DesktopBrowserPageReference, DesktopBrowserSecurityState, DesktopBrowserSessionInput, DesktopBrowserSetProfileModeInput, DesktopBrowserSetSurfaceInput, DesktopBrowserState } from './browserDesktopApi'
 import { z } from 'zod'
 import { taskFileTargetSchema } from '../files/taskFileApi'
 import { DESKTOP_BROWSER_ERROR_CODES, DESKTOP_BROWSER_PROFILE_MODES, DESKTOP_BROWSER_SECURITY_KINDS } from './browserDesktopApi'
 import { browserCertificateInteractionSchema, browserPasswordOptionsSchema } from './browserInteraction'
 import { browserZoomFactorSchema, screenshotDestinationSchema } from './browserPreferences'
 import { BROWSER_FAILURE_REASONS, BROWSER_NOTICE_KINDS } from './primitives'
-import { browserPageOwnerSchema } from './session'
+import { browserDescriptorSchema, browserPageOwnerSchema, browserReferenceIdSchema, browserSourceSchema, browserTabIdSchema } from './session'
 
 const browserConversationIdSchema = z.string().trim().min(1).max(128)
 const browserSessionIdSchema = z.uuid()
@@ -39,6 +39,24 @@ const browserOriginSchema = z.string().min(1).max(4_096).refine((value) => {
     return false
   }
 })
+
+export const browserDiscoverForUserInputSchema = z.object({
+  source: browserSourceSchema,
+  conversationId: browserConversationIdSchema,
+}).strict()
+
+export const browserReferenceIdsInputSchema = z.object({
+  conversationId: browserConversationIdSchema,
+  referenceIds: z.array(browserReferenceIdSchema).min(1).max(64),
+}).strict()
+
+export const browserPageReferencesSchema: z.ZodType<DesktopBrowserPageReference[]> = z.array(z.object({
+  browser: browserDescriptorSchema.refine(browser => !browser.ephemeral),
+  referenceId: browserReferenceIdSchema,
+  tabId: browserTabIdSchema,
+  title: z.string().max(512),
+  origin: browserOriginSchema.refine(origin => origin !== 'file://').optional(),
+}).strict()).max(64)
 
 export const browserEnsureSessionInputSchema: z.ZodType<DesktopBrowserEnsureSessionInput>
   = z.object({ manualTaskId: browserConversationIdSchema.optional(), conversationId: browserConversationIdSchema.nullable(), tabId: z.string().trim().min(1).max(134).optional() }).strict().refine(input => input.conversationId !== null || Boolean(input.tabId && input.tabId !== 'default'))

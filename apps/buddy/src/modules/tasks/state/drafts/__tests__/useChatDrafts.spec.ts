@@ -1,10 +1,12 @@
 import type { LocalComposerDraft } from '@buddy-shared/conversation/composerApi'
 import type { BuddyPermissionMode } from '@buddy-shared/permissions/permissionMode'
 
+import { createBrowserTabQuote } from '@buddy-shared/browser/browserTabReference'
+import { appendBuddyResourceQuote, createBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
+import { projectProductContent, restoreProductContent } from '@buddy-shared/productProtocol/content'
 import { describe, expect, it, vi } from 'vitest'
 import { computed, ref } from 'vue'
 import { createChatComposerContentFromText } from '@/modules/prompt-input'
-import { createBuddyUserContent } from '../../../../../../shared/conversation/buddyUserContent'
 import { useChatDrafts } from '../useChatDrafts'
 
 describe('useChatDrafts', () => {
@@ -43,29 +45,18 @@ describe('useChatDrafts', () => {
     expect(drafts.snapshot('space:space-1').content).toEqual(createBuddyUserContent('space text'))
   })
 
-  it('opens the saved edit at its exact parent without overwriting branch input or newer edits', () => {
-    const { drafts, targetKey } = createFixture()
-    const remote = runtimeDraft({
-      scope: { kind: 'message_edit', conversationId: 'task', branchId: 'parent', userMessageId: 'source' },
-      draftId: 'saved-edit',
-      revision: 3,
-      content: { ...createBuddyUserContent('Revised input'), panelResourceIds: ['image-1'] },
-    })
-    targetKey.value = 'conversation:task:sibling'
-    expect(drafts.openSavedEdit(remote)).toBe(false)
-    targetKey.value = 'conversation:task:parent'
-    drafts.updateComposerContent('Other unsent input', null)
-    const ordinary = drafts.snapshot(targetKey.value)
-    expect(drafts.openSavedEdit(remote)).toBe(true)
-    const editor = drafts.editorKey.value
-    expect(drafts.targetKey.value).toBe('message-edit:task:parent:source')
-    expect(drafts.content.value).toEqual(remote.content)
-    expect(drafts.openSavedEdit(remote)).toBe(true)
-    expect(drafts.editorKey.value).toBe(editor)
-    drafts.updateComposerContent('Newer local change', null)
-    expect(drafts.openSavedEdit(remote)).toBe(false)
-    expect(drafts.draft.value).toBe('Newer local change')
-    expect(drafts.snapshot(targetKey.value)).toEqual(ordinary)
+  it('keeps a later edit even if the user types the submitted text again', () => {
+    const { drafts } = createFixture()
+    drafts.updateComposerContent('sent', null)
+    const initial = drafts.snapshot('global')
+    drafts.confirmOpen(initial, runtimeDraft({ ...initial, revision: 2 }))
+    const submitted = drafts.snapshot('global')
+    drafts.updateComposerContent('different', null)
+    drafts.updateComposerContent('sent', null)
+    drafts.acknowledgeSend({ draftId: submitted.draftId, sourceRevision: 2, committedRevision: 3 }, 'global', submitted)
+    expect(drafts.draft.value).toBe('sent')
+    expect(drafts.snapshot('global').revision).toBe(3)
+    expect(drafts.isPersisted(drafts.snapshot('global'))).toBe(false)
   })
 
   it('clears and retargets exactly the persisted snapshot acknowledged by Runtime', () => {
@@ -129,6 +120,54 @@ describe('useChatDrafts', () => {
     })
 
     expect(drafts.isPersisted(drafts.snapshot('global'))).toBe(true)
+  })
+
+  it('confirms a browser tab after product persistence reorders its target keys, but not a different tab or document', () => {
+    const { drafts, targetKey } = createFixture()
+    targetKey.value = 'conversation:task:branch'
+    const browser = { generation: 0, instanceId: 'session', source: 'chromium' } as const
+    const target = { browser, referenceId: 'document', tabId: 't111122223333' }
+    const quote = createBrowserTabQuote({ ...target, browser: { ...browser, capabilities: ['read'] }, title: 'Example' }, 'Example', 'Original tab')
+    const { content } = appendBuddyResourceQuote(createBuddyUserContent('Read'), quote)
+    drafts.setUserContent(content)
+    const submitted = drafts.snapshot(targetKey.value)
+    const projected = projectProductContent(submitted.content, () => ({ resourceId: 'page', title: 'Example' }))
+    const restored = restoreProductContent(projected, () => ({ ...quote, source: { ...quote.source, target } }))
+    expect(restored).toEqual(content)
+    drafts.confirmSave(submitted, runtimeDraft({
+      content: restored,
+      draftId: submitted.draftId,
+      revision: 1,
+      scope: { kind: 'conversation_branch', conversationId: 'task', branchId: 'branch' },
+    }))
+    expect(drafts.isPersisted(drafts.snapshot(targetKey.value))).toBe(true)
+    for (const replacement of [
+      { ...target, referenceId: 'new-document' },
+      { ...target, tabId: 't444455556666' },
+      { ...target, browser: { ...browser, generation: 3 } },
+    ]) {
+      drafts.setUserContent(restoreProductContent(projected, () => ({ ...quote, source: { ...quote.source, target: replacement } })))
+      expect(drafts.isPersisted(drafts.snapshot(targetKey.value))).toBe(false)
+    }
+  })
+
+  it('ignores object key order inside a view locator, not the order of its coordinates', () => {
+    const { drafts } = createFixture()
+    const input = (points: { x: number, y: number }[], page: number | null = 0) => appendBuddyResourceQuote(createBuddyUserContent(), {
+      id: 'view',
+      text: 'Selection',
+      source: { kind: 'view', provider: 'extension:example', title: 'View', target: { document: { page, preview: false } } },
+      locator: { version: 1, data: { points } },
+    }).content
+    const points = [{ x: 0, y: 1 }, { x: 4, y: 3 }]
+    drafts.setUserContent(input([{ y: 1, x: 0 }, { y: 3, x: 4 }]))
+    const submitted = drafts.snapshot('global')
+    drafts.confirmSave(submitted, runtimeDraft({ content: input(points), draftId: submitted.draftId, revision: 1 }))
+    expect(drafts.isPersisted(drafts.snapshot('global'))).toBe(true)
+    drafts.setUserContent(input(points, null))
+    expect(drafts.isPersisted(drafts.snapshot('global'))).toBe(false)
+    drafts.setUserContent(input(points.toReversed()))
+    expect(drafts.isPersisted(drafts.snapshot('global'))).toBe(false)
   })
 
   it.each(['model', 'provider', 'reasoning', 'serviceTier', 'content', 'resourceOrder'] as const)(

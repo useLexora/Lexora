@@ -1,11 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { SpaceCommit } from '../SpaceService'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Emitter } from '../../../../shared/events/Emitter'
 import { BuddySessionRegistry } from '../../agent/sessions/BuddySessionRegistry'
+import { reviewDirectory } from '../../directories/directoryIdentity'
 import { prepareTestTurnRequest } from '../../storage/__tests__/composerDraftTestFixture'
 import { MIGRATION_TEST_TIMEOUT, openMigrationFixtureDatabase } from '../../storage/__tests__/migrationFixture'
 import { openBuddyDatabase } from '../../storage/database'
@@ -46,7 +47,7 @@ describe('spaceService', () => {
     const removing = f.service.update({ ...input, additionalDirectoryChanges: { add: [], remove: [directory.id] } })
     const [grant, removed] = await Promise.all([concurrent, removing])
     expect(removed.additionalDirectories.map(directory => directory.id)).toEqual([grant.grant.id])
-    expect(f.service.isGrantCurrent(created.id, directory.id)).toBe(false)
+    expect(f.service.currentGrantIds(created.id).has(directory.id)).toBe(false)
     expect(f.database.prepare('SELECT revoked_at, revision FROM space_directory_bindings WHERE id = ?').get(directory.id)).toMatchObject({ revoked_at: expect.any(String), revision: 2 })
     expect(await readFile(join(extra, 'keep.txt'), 'utf8')).toBe('keep')
     expect(await f.service.searchFiles(created.id, `${extra}/`)).toEqual([])
@@ -280,6 +281,18 @@ describe('spaceService', () => {
       .toMatchObject({ changed: false, grant: { id: expanded.grant.id } })
   })
 
+  it('refuses to persist a Space grant when the reviewed root was replaced', async () => {
+    const f = await createFixture()
+    const space = await f.service.create(spaceInput('Space', f.directory))
+    const root = join(f.root, 'outside')
+    await mkdir(root)
+    const reviewed = await reviewDirectory(root)
+    await rename(root, join(f.root, 'old'))
+    await mkdir(root)
+    await expect(f.service.grantAdditionalDirectory({ root, spaceId: space.id }, reviewed)).rejects.toThrow('DIRECTORY_GRANT_CHANGED')
+    expect(f.service.list()[0]!.additionalDirectories).toEqual([])
+  })
+
   it('creates an approved additional directory that does not exist yet', async () => {
     const fixture = await createFixture()
     const approvedRoot = join(fixture.root, 'new', 'output')
@@ -288,7 +301,7 @@ describe('spaceService', () => {
     await expect(fixture.service.grantAdditionalDirectory({
       root: approvedRoot,
       spaceId: space.id,
-    })).resolves.toMatchObject({
+    }, await reviewDirectory(approvedRoot))).resolves.toMatchObject({
       changed: true,
       grant: { canonicalRoot: approvedRoot, root: approvedRoot },
     })

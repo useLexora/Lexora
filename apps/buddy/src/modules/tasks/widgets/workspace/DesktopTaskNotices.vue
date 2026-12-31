@@ -3,9 +3,8 @@ import type { TaskNoticesProps } from './typing'
 import type { DesktopSettingsCategory } from '@/shared/navigation/desktopRoutes'
 import { Dismiss16Regular } from '@vicons/fluent'
 import { NAlert, NButton } from 'naive-ui'
-import { computed, inject } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { reviewOperationKey } from '@/shared/navigation/reviewOperation'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
 import DesktopChatStatus from './DesktopChatStatus.vue'
 
@@ -20,8 +19,30 @@ const canRestartRuntime = computed(() => props.status.canRestartRuntime.value)
 const runtimeError = computed(() => props.status.runtimeError.value)
 const runtimeState = computed(() => props.status.runtimeState.value)
 const editingMessageId = computed(() => props.execution.editingMessageId.value)
-const editRecovery = computed(() => props.execution.editRecovery.value)
-const reviewOperation = inject(reviewOperationKey, null)
+const checkingSubmission = computed(() => props.execution.checkingSubmission.value)
+const blocked = computed(() => props.execution.blockedSubmission.value)
+const opening = shallowRef<AbortController>()
+const openFailed = shallowRef(false)
+function reset() {
+  opening.value?.abort()
+  opening.value = undefined
+  openFailed.value = false
+}
+watch(blocked, reset)
+onScopeDispose(reset)
+
+async function viewTask() {
+  const open = blocked.value?.openTask
+  if (!open || opening.value)
+    return
+  openFailed.value = false
+  const controller = opening.value = new AbortController()
+  const opened = await open(controller.signal).catch(() => false)
+  if (!controller.signal.aborted) {
+    openFailed.value = !opened
+    opening.value = undefined
+  }
+}
 </script>
 
 <template>
@@ -37,11 +58,15 @@ const reviewOperation = inject(reviewOperationKey, null)
     @select-model="emit('selectModel')"
   />
 
-  <NAlert v-if="editRecovery" type="warning" :bordered="false" role="alert">
-    {{ editRecovery.message }}
-    <NButton v-if="reviewOperation" size="small" class="mt-2 block" @click="reviewOperation(editRecovery.recoveryId)">
-      {{ t('desktop.recovery.reviewEdit') }}
+  <NAlert v-if="blocked" type="warning" :bordered="false" role="status">
+    {{ t('desktop.recovery.submittedInput') }}
+    <NButton v-if="blocked.openTask" text type="primary" :loading="!!opening" @click="viewTask">
+      {{ t('desktop.recovery.openTask') }}
     </NButton>
+    <span v-if="openFailed" role="alert">{{ t('desktop.recovery.openFailed') }}</span>
+  </NAlert>
+  <NAlert v-else-if="checkingSubmission" type="warning" :bordered="false" role="status">
+    {{ t(editingMessageId ? 'desktop.recovery.editUnknown' : 'desktop.chat.commandResultUnknown') }}
   </NAlert>
   <article v-if="editingMessageId" class="desktop-chat-page__editing grid min-h-11 grid-cols-[auto_minmax(0,_1fr)_auto] items-center gap-[0.55rem] border-1 border-solid border-accent-border rounded-[0.625rem] bg-accent-surface text-accent-on-surface pt-[0.4rem] pr-[0.45rem] pb-[0.4rem] pl-[0.65rem]" role="status">
     <DesktopIcon class="desktop-chat-page__editing-icon" name="edit" />

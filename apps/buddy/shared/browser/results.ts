@@ -3,7 +3,7 @@ import { browserWaitOutcomeSchema } from './actions'
 import { browserObservationSchema, browserScreenshotImageSchema } from './observation'
 import { BROWSER_BATCH_MAX_ACTIONS, BROWSER_NOTICE_KINDS, BROWSER_UPLOAD_MAX_FILES, browserActionKindSchema, browserErrorCodeSchema, browserErrorSchema, browserPathSchema } from './primitives'
 import { browserReadContentSchema } from './reading'
-import { browserClaimTargetSchema, browserControlLeaseSchema, browserStateSnapshotSchema, browserTabIdSchema } from './session'
+import { browserClaimTargetSchema, browserControlLeaseSchema, browserDescriptorSchema, browserStateSnapshotSchema, browserTabIdSchema } from './session'
 
 export const browserFailureResultSchema = z.object({
   error: browserErrorSchema,
@@ -11,6 +11,7 @@ export const browserFailureResultSchema = z.object({
 }).strict()
 
 const taskTab = z.object({
+  browser: browserDescriptorSchema.optional(),
   tabId: browserTabIdSchema,
   visible: z.boolean(),
   workState: z.enum(['idle', 'working', 'user_controlled']),
@@ -33,7 +34,7 @@ const browserTabSummarySchema = z.union([
     canControl: z.literal(false),
     reason: z.enum(['user_controlled', 'other_owner', 'unavailable', 'busy']),
   }),
-])
+]).refine(tab => !tab.browser?.ephemeral || (!('target' in tab) && !(tab.canControl && tab.userTab)))
 export type BrowserTabSummary = z.infer<typeof browserTabSummarySchema>
 
 export const browserTabsResultSchema = z.discriminatedUnion('ok', [

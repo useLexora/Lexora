@@ -154,6 +154,25 @@ describe('browserAdapterServer', () => {
     finishAction?.()
   })
 
+  it('rechecks the adapter capability after asynchronous validation before obtaining control', async () => {
+    const fixture = await createFixture()
+    fixture.server.issueLease({ conversationId })
+    const pending = Promise.withResolvers<void>()
+    fixture.host.validateAction.mockImplementationOnce(() => pending.promise)
+    const reply = sendRequest(fixture.socketPath, request('action', {
+      action: { kind: 'reload' },
+      documentRevision: 1,
+      observationId,
+      pageId,
+    }, token))
+    await vi.waitFor(() => expect(fixture.host.validateAction).toHaveBeenCalledOnce())
+    fixture.server.revokeSession(sessionId)
+    pending.resolve()
+    expect(await reply).toMatchObject({ ok: false, error: { code: 'BROWSER_ADAPTER_AUTH_FAILED' } })
+    expect(fixture.host.acquireControl).not.toHaveBeenCalled()
+    expect(fixture.host.act).not.toHaveBeenCalled()
+  })
+
   it('fails closed before acquiring control for commit-like activation', async () => {
     const fixture = await createFixture()
     fixture.server.issueLease({ conversationId })

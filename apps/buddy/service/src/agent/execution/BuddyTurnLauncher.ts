@@ -22,11 +22,14 @@ export class BuddyTurnLauncher {
   async launch(runId: string, signal?: AbortSignal): Promise<BuddyTurnHandle> {
     this.#options.assertStorageAvailable?.()
     let preparation: ReturnType<ExecutionCoordinator['prepare']> | undefined
+    let planning = false
     try {
       this.#options.assertServiceAccepting?.()
       preparation = this.#options.executions.prepare(runId, signal)
       preparation.signal.throwIfAborted()
+      planning = true
       const plan = await this.#options.planner.resolve(runId)
+      planning = false
       this.#options.assertStorageAvailable?.()
       preparation.signal.throwIfAborted()
       this.#options.assertServiceAccepting?.()
@@ -43,9 +46,7 @@ export class BuddyTurnLauncher {
     }
     catch (error) {
       this.#options.assertStorageAvailable?.()
-      const failed = await this.#options.executions.failBeforeStart(runId, error)
-      if (!failed)
-        throw error
+      const failed = await this.#options.executions.failBeforeStart(runId, error, { planning, signal: preparation?.signal ?? signal })
       return { completion: Promise.resolve(failed), runId }
     }
     finally {

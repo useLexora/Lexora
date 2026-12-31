@@ -6,6 +6,7 @@ import type {
   BrowserCapabilityActParams,
   BrowserCapabilityActToolInput,
   BrowserCloseResult,
+  BrowserDescriptor,
   BrowserErrorCode,
   BrowserObservation,
   BrowserObservedElement,
@@ -20,7 +21,9 @@ import type {
   BrowserReleaseControlResult,
   BrowserScreenshotReadParams,
   BrowserScreenshotReadResult,
+  BrowserSelector,
   BrowserStateResult,
+  BrowserStateSnapshot,
   BrowserValidateActionParams,
   BrowserValidateActionResult,
   BrowserWaitSpec,
@@ -44,8 +47,10 @@ import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { classifyBrowserAction } from '../approvals/browser/classifyBrowserAction'
 import { prepareBrowserFileTransfer } from './browserFileTransfer'
+import { isExternalBrowser, matchesBrowser } from './browserTarget'
 
 export type BrowserCapabilityOpenTarget = {
+  browser?: BrowserSelector
   kind: 'url'
   until?: BrowserWaitSpec
   url: string
@@ -142,6 +147,8 @@ export class BrowserCapabilityService {
   readonly #conversationId: string
   readonly #getGrants?: () => readonly DirectoryGrant[]
   readonly #host: BrowserCapabilityHost
+  #browser?: BrowserDescriptor
+  readonly #claimed?: { sessionId: string, pageId: string }
   #policyObservation: BrowserPolicyObservation | null = null
   #sessionId: string | null = null
   readonly #getOwner: () => BrowserPageOwner
@@ -149,7 +156,9 @@ export class BrowserCapabilityService {
   #operationTail: Promise<unknown> = Promise.resolve()
   #cancellation: { owner: BrowserPageOwner, pending: Promise<void> } | null = null
 
-  constructor(options: BrowserCapabilityServiceOptions) {
+  constructor(options: BrowserCapabilityServiceOptions, browser?: BrowserDescriptor, claimed?: { sessionId: string, pageId: string }) {
+    this.#browser = browser
+    this.#claimed = claimed
     this.#conversationId = options.conversationId
     this.#getOwner = options.getOwner
     this.#getGrants = options.linuxWorkspace ? undefined : options.getGrants
@@ -175,6 +184,7 @@ export class BrowserCapabilityService {
       ? await this.#host.openUrl({
           conversationId: this.#conversationId,
           owner: this.#owner!,
+          ...(target.browser && { browser: target.browser }),
           ...(target.until ? { until: target.until } : {}),
           url: target.url,
         })
@@ -189,10 +199,17 @@ export class BrowserCapabilityService {
       this.#clearUnavailableBinding(result.error.code)
       return result
     }
+    const requested = target.kind === 'url' ? target.browser : undefined
     if (result.state.conversationId !== this.#conversationId || !sameOwner(result.state.owner, this.#owner)) {
       this.#setBinding(null)
       return sessionNotFound()
     }
+    if (!matchesBrowser(result.state.browser, requested ?? { source: 'builtin' })
+      || (requested?.source === 'chromium' && !result.state.browser?.ephemeral)) {
+      this.#setBinding(null)
+      return targetStale()
+    }
+    this.#browser = result.state.browser
     this.#setBinding(result.state.sessionId)
     return result
   }
@@ -455,7 +472,7 @@ export class BrowserCapabilityService {
         return result
       }
       if (
-        result.state.conversationId !== this.#conversationId
+        !this.#matchesBinding(result.state)
         || result.state.sessionId !== lease.sessionId
         || result.observation.sessionId !== lease.sessionId
       ) {
@@ -479,6 +496,15 @@ export class BrowserCapabilityService {
 
   getState(): Promise<BrowserStateResult> { return this.#queue(() => this.#getState()) }
 
+  #matchesBinding(state: BrowserStateSnapshot) {
+    return state.conversationId === this.#conversationId && sameOwner(state.owner, this.#owner)
+      && matchesBrowser(state.browser, this.#browser ?? { source: 'builtin' })
+      && state.browser?.ephemeral === this.#browser?.ephemeral
+      && (!this.#claimed || (state.sessionId === this.#claimed.sessionId && state.pageId === this.#claimed.pageId))
+      && (!isExternalBrowser(state.browser) || /^https?:/.test(state.url))
+      && (!!this.#getGrants || !state.url.startsWith('file:'))
+  }
+
   async #getState(): Promise<BrowserStateResult> {
     let sessionId = this.#sessionId
     if (!sessionId) {
@@ -487,12 +513,8 @@ export class BrowserCapabilityService {
       const recovered = await this.#host.findSession(this.#conversationId, this.#owner)
       if (!recovered.ok)
         return recovered
-      if (
-        recovered.state.conversationId !== this.#conversationId
-        || !sameOwner(recovered.state.owner, this.#owner)
-      ) {
-        return sessionNotFound()
-      }
+      if (!this.#matchesBinding(recovered.state))
+        return targetStale()
       sessionId = recovered.state.sessionId
       this.#setBinding(sessionId)
       return recovered
@@ -502,11 +524,7 @@ export class BrowserCapabilityService {
       this.#clearUnavailableBinding(result.error.code)
       return result
     }
-    if (
-      result.state.conversationId !== this.#conversationId
-      || !sameOwner(result.state.owner, this.#owner)
-      || result.state.sessionId !== sessionId
-    ) {
+    if (!this.#matchesBinding(result.state) || result.state.sessionId !== sessionId) {
       this.#setBinding(null)
       return sessionNotFound()
     }
@@ -724,6 +742,9 @@ function cloneGrant(grant: DirectoryGrant): DirectoryGrant {
 function isUnavailable(code: BrowserErrorCode): boolean {
   return code === 'BROWSER_SESSION_EVICTED'
     || code === 'BROWSER_SESSION_NOT_FOUND'
+    || code === 'BROWSER_TARGET_UNAUTHORIZED'
+    || code === 'BROWSER_SOURCE_UNAVAILABLE'
+    || code === 'BROWSER_TAB_GONE'
 }
 
 function sessionNotFound(): BrowserFailure {

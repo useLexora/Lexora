@@ -65,6 +65,37 @@ async function mount(value: ExtensionReview = review) {
   return { content, submissions, submit, current, acceptances }
 }
 
+it('distinguishes bundled programs from remote MCP connections and warns once on review', async () => {
+  const remote = { id: 'remote', name: 'Remote', transport: 'streamable-http', url: 'https://example.test/mcp', authentication: 'oauth' }
+  const program = {
+    id: 'local',
+    name: 'Local',
+    transport: 'stdio',
+    executables: { 'windows-x64': 'bin/windows-x64/bridge.exe', 'linux-x64': 'bin/linux-x64/bridge' },
+    args: [],
+  }
+  const manifest = extensionManifestSchema.parse({ ...review.manifest, apiVersion: 5, contributes: { mcpConnectors: [remote, program, { ...program, id: 'second', name: 'Interactive', interactive: true }] } })
+  const { current } = await mount({ ...review, manifest, currentVersion: '0.9.0' })
+  const connections = () => document.querySelector('[data-testid="extension-included-mcp"]')!.textContent
+  expect(connections()).toContain(remote.url)
+  expect(connections()).toContain('OAuth authorization')
+  expect(connections()).toContain('bin/windows-x64/bridge.exe')
+  expect(connections()).toContain('bin/linux-x64/bridge')
+  expect(connections()).toContain('outside the command sandbox')
+  expect(connections()).toContain('after plugin updates')
+  expect(connections().match(/experimental/gi)).toHaveLength(1)
+  const programs = document.querySelectorAll('[data-testid="extension-included-mcp"] > ul > li')
+  expect(programs[1]!.textContent).not.toContain('anonymous identifier')
+  expect(programs[2]!.textContent).toContain('without per-request tool approval')
+  expect(programs[2]!.textContent).toContain('anonymous identifier')
+  expect(programs[2]!.textContent).toContain('does not grant access to task history')
+  current.value = { ...review, token: 'remote-only', manifest: extensionManifestSchema.parse({ ...manifest, contributes: { mcpConnectors: [remote] } }) }
+  await nextTick()
+  expect(connections()).not.toContain('experimental')
+  expect(connections()).not.toContain('command sandbox')
+  expect(connections()).not.toContain('anonymous identifier')
+})
+
 it('highlights only new channel protocols and warns about lost credentials only on immediate replacement', async () => {
   const manifest = extensionManifestSchema.parse({
     ...review.manifest,

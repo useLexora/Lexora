@@ -2,10 +2,11 @@
 import type { BuddyActorReference, BuddyMessageQuote } from '@buddy-shared/conversation/buddyUserContent'
 import type { TaskComposerHostProps } from './typing'
 import type { ChatComposerSubmitPayload } from '@/modules/prompt-input'
-import { useTemplateRef } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import { useDesktopUi } from '@/shared/ui/desktopUiContext'
+import { useTaskEnvironment } from '../../taskContext'
 import ChatMessageQueue from '../composer/ChatMessageQueue.vue'
 import DesktopChatComposer from '../composer/DesktopChatComposer.vue'
 import { useComposerSubmissionFocus } from './useComposerSubmissionFocus'
@@ -15,6 +16,13 @@ const props = defineProps<TaskComposerHostProps>()
 defineSlots<{ leadingContext?: () => unknown, decoration?: () => unknown }>()
 const router = useRouter()
 const { chat, mentionMultiSelectShortcut, mentionPreviousTabShortcut, mentionNextTabShortcut, mentionBackShortcut, platform } = useDesktopUi()
+const { browser, preferredBrowserSource } = useTaskEnvironment()
+const browserMentions = computed(() => {
+  const target = props.composer.target.value
+  return 'conversationId' in target
+    ? { api: browser, conversationId: target.conversationId, preferredSource: preferredBrowserSource?.value ?? 'builtin' as const }
+    : undefined
+})
 const composerRef = useTemplateRef<InstanceType<typeof DesktopChatComposer>>('composerRef')
 defineExpose({
   focus: () => composerRef.value?.focus(),
@@ -52,6 +60,7 @@ function manageSkills() {
   <DesktopChatComposer
     ref="composerRef"
     v-bind="bindings"
+    :browser-mentions="browserMentions"
     :speech-enabled="focusReady"
     :paste-text-as-attachment="chat.pasteTextAsAttachment"
     :chinese-input-triggers="chat.chineseInputTriggers"

@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { app, dialog, powerMonitor } from 'electron'
 import originalFs from 'original-fs'
+import { z } from 'zod'
 import { ensurePrivateDirectoriesSync } from '../../../platform/filesystem/privateDirectories'
 import { RuntimeRemoteError, RuntimeRequestTimeoutError } from '../../../platform/ipc/runtimeRpcPeer'
 import { resolveBuddyPrivateDirectories } from '../../../platform/native/nativeHost'
@@ -99,7 +100,14 @@ export async function startDesktopServiceEntry(allowReady?: () => void): Promise
     }
     let exitCode = 0
     try {
-      if (installerExit) {
+      if (installerExit && process.platform === 'win32') {
+        const reply = await connection.peer.request('service.quitForInstall', { expectedServiceInstanceId: connection.discovery.serviceInstanceId }, 10000)
+        // NSIS independently checks the processes. Don't keep this launcher in the
+        // install directory while a user decides whether to cancel the request.
+        if (!z.object({ accepted: z.literal(true) }).strict().safeParse(reply).success)
+          exitCode = 1
+      }
+      else if (installerExit) {
         await connection.peer.request('service.stop', { expectedServiceInstanceId: connection.discovery.serviceInstanceId, commandId: randomUUID(), reason: 'maintenance' })
         await connection.waitForExit()
       }

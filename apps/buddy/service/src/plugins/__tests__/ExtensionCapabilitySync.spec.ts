@@ -1,5 +1,5 @@
 import type { ExtensionCapabilityDescriptor } from '../../../../shared/extensions/extensionCapabilities'
-import type { ExtensionMcpConnectorContribution } from '../../../../shared/extensions/extensionMcpConnectors'
+import type { ExtensionMcpRemote } from '../../../../shared/extensions/extensionMcpConnectors'
 import type { McpServerRecord } from '../../storage/connectorRepository'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buddySettingsSchema } from '../../../../shared/buddies/buddySettings'
@@ -70,7 +70,7 @@ function fixture() {
           failInstall = false
           throw new Error('MCP_INSTALL_FAILED')
         }
-        const definition = source.definition as ExtensionMcpConnectorContribution
+        const definition = source.definition as ExtensionMcpRemote
         const old = records.get(source.id)
         records.set(source.id, { id: source.id, name: definition.name, transport: 'streamable-http', url: definition.url, command: null, args: null, cwd: null, credentialRef: old?.credentialRef ?? null, toolNamespace: source.id.replaceAll('-', '_').slice(0, 32), toolExposure: old?.toolExposure ?? 'deferred', enabled: false, executionConfirmedAt: null, createdAt: old?.createdAt ?? 'now', updatedAt: 'now' })
       },

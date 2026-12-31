@@ -12,6 +12,7 @@ import { validateThemeFiles } from '../themes/themeAssets'
 import { completeExtensionCompilation, prepareExtensionCompilation } from './extensionCompilation'
 import { EXTENSION_ARCHIVE_LIMIT, readExtensionDirectory, readExtensionFile, sha256, unpackExtension, validateExtensionFiles } from './extensionFiles'
 import { extensionIconUrl } from './extensionIcon'
+import { validateExtensionMcpFiles } from './extensionMcpAssets'
 import { validateExtensionSkillFiles } from './extensionSkillAssets'
 
 export interface ReviewedExtensionPackage {
@@ -27,7 +28,7 @@ export interface ExtensionPackageRequests {
   unpack: { kind: 'unpack', bytes: Uint8Array, appVersion: string }
   inspect: { kind: 'inspect', files: Map<string, Uint8Array>, appVersion: string }
   verify: { kind: 'verify', files: Map<string, Uint8Array>, hashes: Record<string, string> }
-  stage: { kind: 'stage', files: Map<string, Uint8Array>, hashes: Record<string, string>, directory: string }
+  stage: { kind: 'stage', files: Map<string, Uint8Array>, hashes: Record<string, string>, directory: string, executables: string[] }
   existing: { kind: 'existing', directory: string, package: ExtensionPackage }
   compile: { kind: 'compile', files: Map<string, Uint8Array>, manifest: ExtensionManifest }
   hash: { kind: 'hash', bytes: Uint8Array }
@@ -79,6 +80,7 @@ function inspect(files: Map<string, Uint8Array>, appVersion: string): ReviewedEx
   }
   if (manifest.format === 'compiled' && manifest.styles?.uno && !files.has(EXTENSION_UNO_STYLESHEET))
     throw new Error('EXTENSION_STYLES_MISSING')
+  validateExtensionMcpFiles(files, manifest.contributes.mcpConnectors)
   validateThemeFiles(files, manifest.contributes.themes)
   validateFileIconThemeFiles(files, manifest.contributes.iconThemes)
   validateExtensionSkillFiles(files, manifest.contributes.skills)
@@ -114,7 +116,7 @@ async function processPackage(request: ExtensionPackageRequests[ExtensionPackage
           throw new Error('EXTENSION_PACKAGE_CHANGED')
         const path = join(request.directory, name)
         await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-        await writeFile(path, bytes, { flag: 'wx', mode: 0o600, flush: true })
+        await writeFile(path, bytes, { flag: 'wx', mode: request.executables.includes(name) ? 0o700 : 0o600, flush: true })
       }
       return
     }

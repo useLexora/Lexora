@@ -25,7 +25,7 @@ export function registerMcpConnectorRpc(
     return ok()
   }))
   disposers.push(registerRuntimeRequest(rpc, connectorsRpc.confirmExecution, async (input) => {
-    await service.confirmExecution(input.connectorId)
+    await service.confirmExecution(input.connectorId, input.expectedRevision)
     return ok()
   }))
   disposers.push(registerRuntimeRequest(rpc, connectorsRpc.saveCredential, async (input) => {

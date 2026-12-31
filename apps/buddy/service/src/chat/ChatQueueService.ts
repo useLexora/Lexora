@@ -16,13 +16,17 @@ import type { PrepareTurnRequestInput, TurnRequestRepository } from '../storage/
 import type { ChatTurnService, PreparedStartTurnInput } from './ChatTurnService'
 import { createHash, randomUUID } from 'node:crypto'
 import { isAttachmentImageMimeType, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
+import { readBuddyUserMessageContent } from '../../../shared/conversation/buddyUserContent'
 import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
+import { isExecutionTextInput } from '../../../shared/executions/executionComposerInput'
 import { createBuddyInputReference } from '../agent/context/BuddyInputReference'
 import { getAttachmentLabels } from '../attachments/attachmentLabels'
 import { buddyExecutionFingerprint } from '../buddies/BuddyExecutionDefinition'
 import { RunEventCorruptionError } from '../events/RunEventFailure'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
+import { isInputResourceErrorCode } from '../runs/runError'
+import { isInputResourceFailure } from '../runs/runInputFailure'
 import { PreparedResourceSettlement } from './PreparedResourceSettlement'
 
 export interface ChatQueueServiceOptions {
@@ -45,6 +49,18 @@ export type ChatQueueChange = EventSnapshot<{
   scope: LocalChatQueueScope
   committed?: { commitId: string, requestId: string, queueId: string, runId?: string, messageId?: string, draftReceipt?: LocalChatQueueReceipt['draftReceipt'], attachmentOwnership?: { kind: 'queue' | 'message', attachmentIds: readonly string[] } }
 }>
+
+function isFreshIdleInput(input: QueuedTurnRequestInput, rejectedRunId: string, completedAt: string): boolean {
+  // Only a new draft explicitly addressed to an idle actor. Never infer intent from prompt text.
+  if (input.verifiedTextAfterRunId !== rejectedRunId || input.delivery?.mode !== 'current' || input.delivery.target !== null
+    || input.delivery.actorId !== input.buddyId || !input.draft || input.followup || input.actorIds?.some(id => id !== input.buddyId)
+    || !(Date.parse(input.createdAt) > Date.parse(completedAt)) || input.runExecutionProfile
+    || input.attachmentBindings.length || input.runInput.attachmentIds.length || input.runInput.contextItems.length) {
+    return false
+  }
+  const message = readBuddyUserMessageContent(input.userMessageContent)
+  return !!message && !message.questionReply && !message.materialProjection && !message.resourceSnapshots.length && isExecutionTextInput(message.userContent)
+}
 
 export class ChatQueueService {
   readonly #options: ChatQueueServiceOptions
@@ -278,9 +294,11 @@ export class ChatQueueService {
 
   publishEnqueued(prepared: PrepareTurnRequestInput, result: LocalChatQueueReceipt): void {
     const latest = this.#options.queue.latestRun(result, prepared.buddyId)
-    if (this.#isCancelling(result, prepared.buddyId) || latest?.status === 'cancelled' || latest?.status === 'failed')
-      this.pause(result, prepared.buddyId)
+    const queued = latest?.status === 'failed' ? this.#options.queue.pending(result) : null
+    const paused = this.#pauseForTerminal(result, queued ?? prepared, latest)
     this.#changed('enqueued', result, { commitId: randomUUID(), requestId: prepared.requestId, queueId: result.id, draftReceipt: result.draftReceipt, ...(prepared.attachmentBindings.length ? { attachmentOwnership: { kind: 'queue', attachmentIds: prepared.attachmentBindings.map(binding => binding.id) } } : {}) })
+    if (paused)
+      return
     if (prepared.delivery?.mode === 'current' && prepared.delivery.target) {
       void this.steer(result).then((status) => {
         if (status !== 'accepted')
@@ -364,6 +382,8 @@ export class ChatQueueService {
     this.#assertContinueReady(prepared)
     const { input } = prepared
     const request = this.#options.requests.prepare({ ...input, createdAt: new Date().toISOString() })
+    if (!request.created)
+      throw new BuddyServiceError('INPUT_DELIVERY_TARGET_UNAVAILABLE')
     return { request, notify: async () => {
       this.#changed('dispatched', input)
       const turn = await this.#options.launcher.launch(request.runId, this.#stopping.signal)
@@ -496,6 +516,24 @@ export class ChatQueueService {
       this.#changed('paused', target)
   }
 
+  #pauseForTerminal(target: LocalChatQueueTarget, input: QueuedTurnRequestInput, latest: ReturnType<ChatQueueRepository['latestRun']>): boolean {
+    if (this.#isCancelling(target, input.buddyId) || latest?.status === 'cancelled') {
+      this.pause(target, input.buddyId)
+      return true
+    }
+    if (latest?.status !== 'failed')
+      return false
+    const rejected = this.#options.queue.rejectedInput(latest.id)
+    if (!rejected || !isInputResourceErrorCode(rejected.errorCode)) {
+      this.pause(target, input.buddyId)
+      return true
+    }
+    if (isFreshIdleInput(input, latest.id, rejected.completedAt))
+      return false
+    this.#pauseItem(target)
+    return true
+  }
+
   #canFollowUp(run: RunRecord, input: PrepareTurnRequestInput) {
     if (input.delivery && (input.delivery.mode !== 'current' || input.delivery.target?.runId !== run.id
       || input.delivery.target.rootRunId !== run.rootRunId || input.delivery.actorId !== run.buddyId)) {
@@ -562,7 +600,7 @@ export class ChatQueueService {
             if (!pending)
               continue
             const source = this.#options.queue.validateDelivery(pending)
-            if (source?.cleanupState === 'degraded') {
+            if (source && (source.cleanupState === 'degraded' || source.cancelRequestedAt || source.run.status === 'failed' || source.run.status === 'cancelled')) {
               this.#pauseItem(next)
               continue
             }
@@ -576,15 +614,6 @@ export class ChatQueueService {
           if (next.delivery.mode === 'current')
             continue
         }
-        const latest = this.#options.queue.latestRun(current, next.buddyId)
-        if (latest?.status === 'failed' || latest?.status === 'cancelled') {
-          this.pause(current, next.buddyId)
-          continue
-        }
-        if (!next.delivery && latest?.cleanupState === 'degraded') {
-          this.#pauseItem(next)
-          continue
-        }
         dispatched = await this.#dispatch(next) || dispatched
       }
       return dispatched
@@ -594,16 +623,45 @@ export class ChatQueueService {
   async #dispatch(target: LocalChatQueueTarget, allowPaused = false) {
     const condition = this.#options.control?.queueTarget(target)
     const pending = this.#options.queue.pending(target)
-    if (!pending || !this.#canDispatch(pending))
+    if (!pending)
       return false
-    const input = await this.#options.turns.refreshQueuedInput(pending)
-    await this.#options.turns.validatePreparedInput(input)
+    const latest = allowPaused ? undefined : this.#options.queue.latestRun(target, pending.buddyId)
+    if (!allowPaused && this.#pauseForTerminal(target, pending, latest))
+      return false
+    if (!pending.delivery && latest?.cleanupState === 'degraded') {
+      this.#pauseItem(target)
+      return false
+    }
+    if (!this.#canDispatch(pending))
+      return false
+    let input: QueuedTurnRequestInput
+    try {
+      input = await this.#options.turns.refreshQueuedInput(pending)
+      await this.#options.turns.validatePreparedInput(input)
+    }
+    catch (error) {
+      if (allowPaused || !isInputResourceFailure(error))
+        throw error
+      this.#pauseItem(target)
+      return false
+    }
     if (!this.#canDispatch(input) || !this.#options.queue.pending(target) || !this.#options.queue.isCurrentInput(input))
       return false
-    const head = this.#options.queue.headForActor(target, input.buddyId)
-    if (!allowPaused && (head?.id !== target.id || head.state !== 'waiting'))
-      return false
+    if (!allowPaused) {
+      const head = this.#options.queue.headForActor(target, input.buddyId)
+      if (head?.id !== target.id || head.state !== 'waiting')
+        return false
+      const current = this.#options.queue.latestRun(target, input.buddyId)
+      if (this.#pauseForTerminal(target, input, current) || current?.id !== latest?.id)
+        return false
+      if (current?.status === 'failed')
+        this.#options.availability?.assertRunExecutable(current.id)
+    }
     const prepared = this.#commitQueue(condition, () => this.#options.requests.prepare({ ...input, createdAt: new Date().toISOString() }))
+    if (!prepared.created) {
+      this.#pauseItem(target)
+      return false
+    }
     this.#changed('dispatched', target)
     const turn = await this.#options.launcher.launch(prepared.runId, this.#stopping.signal)
     void turn.completion.catch(() => {})
@@ -621,6 +679,7 @@ export class ChatQueueService {
       return false
     }
     return !this.#disposed && !this.#isCancelling(scope, scope.buddyId) && !this.#options.runner.isStopping && this.#options.eventLog.state === 'open'
+      && !this.#options.runner.hasDegradedCleanup(scope.conversationId, scope.branchId)
       && this.#options.queue.canDispatchDelivery(scope)
       && !this.#options.queue.activeRun(scope, scope.buddyId)
       && (scope.queueRouting?.mode === 'actor' || !this.#options.queue.activeRun(scope))

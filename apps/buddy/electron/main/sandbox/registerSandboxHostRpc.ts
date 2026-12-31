@@ -32,18 +32,18 @@ export interface SandboxHostOptions {
   processControl?: string
 }
 
-export function registerSandboxHostRpc(peer: RuntimeRpcPeerContract, options: SandboxHostOptions) {
+export function registerSandboxHostRpc(peer: RuntimeRpcPeerContract, options: SandboxHostOptions, paused = false) {
   const changes = new Emitter<Readonly<{ requestId: string, kind: 'spawned' | 'exited' | 'cleanup_requested' | 'resources_released' | 'cleanup_failed', pid?: number, exitCode?: number }>>(() => console.error('SANDBOX_HOST_OBSERVER_FAILED'))
   const publish = (event: Parameters<typeof changes.fire>[0]) => changes.fire(Object.freeze(event))
-  const preparation = isWindows(process.platform) ? new WindowsSandboxPreparation({ ...options, protectedRoots: options.protectedRoots ?? [dirname(options.buddyHome)] }) : undefined
+  const preparation = isWindows(process.platform) ? new WindowsSandboxPreparation({ ...options, protectedRoots: options.protectedRoots ?? [dirname(options.buddyHome)] }, paused) : undefined
   const active = new Map<string, AbortController>()
   const accepted = new Set<string>()
-  const finishing = new Map<string, Promise<void>>()
+  const finishing = new Map<string, Promise<boolean>>()
   let disposed = false
   const disposers = [
     peer.onRequest('host.sandbox.prepare', async (params) => {
       const { roots } = sandboxPreparationSchema.parse(params)
-      if (disposed)
+      if (disposed || paused)
         throw new Error('SANDBOX_UNAVAILABLE')
       await preparation?.prepare(roots)
       return { ok: true }
@@ -61,16 +61,15 @@ export function registerSandboxHostRpc(peer: RuntimeRpcPeerContract, options: Sa
         return { ok: false, code: 'SANDBOX_UNAVAILABLE', notStarted: true }
       if (accepted.has(input.requestId))
         return { ok: false, code: 'SANDBOX_BUSY' }
-      if (disposed || active.size >= 8)
+      if (disposed || paused || active.size >= 8)
         return { ok: false, code: 'SANDBOX_BUSY', notStarted: true }
       accepted.add(input.requestId)
       preparation?.start()
       const controller = new AbortController()
       active.set(input.requestId, controller)
-      let finished!: () => void
-      finishing.set(input.requestId, new Promise<void>((resolve) => {
-        finished = resolve
-      }))
+      const finished = Promise.withResolvers<boolean>()
+      finishing.set(input.requestId, finished.promise)
+      let cleanupFailed = false
       let dispatched = false
       let responded = false
       let directory: string | undefined
@@ -111,28 +110,29 @@ export function registerSandboxHostRpc(peer: RuntimeRpcPeerContract, options: Sa
           childPeer?.close(new Error('Sandbox command finished'))
           if (directory)
             await rm(directory, { recursive: true, force: true })
-          publish({ requestId: input.requestId, kind: 'resources_released', pid })
+          publish({ requestId: input.requestId, kind: cleanupFailed ? 'cleanup_failed' : 'resources_released', pid })
         }
         catch (error) {
+          cleanupFailed = true
           publish({ requestId: input.requestId, kind: 'cleanup_failed', pid })
           throw error
         }
         finally {
           active.delete(input.requestId)
           finishing.delete(input.requestId)
-          finished()
+          finished.resolve(!cleanupFailed)
           if (disposed && !active.size)
             changes.dispose()
         }
       }
       const settle = async (params: unknown) => {
         const record = sandboxSettlementSchema.parse(params)
-        if ((disposed && record.launchState !== 'settled') || record.requestId !== input.requestId || record.executionId !== input.executionId || record.dispatchId !== input.dispatchId
-          || (record.launchState === 'authorized' && controller.signal.aborted)) {
+        if (active.get(input.requestId) !== controller || record.requestId !== input.requestId || record.executionId !== input.executionId || record.dispatchId !== input.dispatchId
+          || (record.launchState !== 'settled' && (disposed || controller.signal.aborted))) {
           throw new Error('SANDBOX_CANCELLED')
         }
         const result = sandboxSettlementAckSchema.parse(await peer.request('sandbox.settlement', record, 60_000))
-        if (record.launchState === 'authorized' && (disposed || controller.signal.aborted))
+        if (record.launchState !== 'settled' && (disposed || controller.signal.aborted || active.get(input.requestId) !== controller))
           throw new Error('SANDBOX_CANCELLED')
         return result
       }
@@ -144,7 +144,8 @@ export function registerSandboxHostRpc(peer: RuntimeRpcPeerContract, options: Sa
       }
       controller.signal.addEventListener('abort', cancel, { once: true })
       try {
-        const windowsSandbox = isWindows(process.platform) ? await resolveWindowsSandbox(options.windowsSandbox) : undefined
+        const windowsSandbox = isWindows(process.platform) ? await resolveWindowsSandbox(options.windowsSandbox, controller.signal) : undefined
+        controller.signal.throwIfAborted()
         const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT
         if (isWindows(process.platform) && (!windowsSandbox || !options.windowsShell || !systemRoot))
           return { ok: false, code: 'SANDBOX_UNAVAILABLE', notStarted: true }
@@ -179,6 +180,8 @@ export function registerSandboxHostRpc(peer: RuntimeRpcPeerContract, options: Sa
               await settle({ ...record, requestId: input.requestId })
             },
             onLifecycle(event) {
+              if (event.snapshot.process?.phase === 'cleanup_failed')
+                cleanupFailed = true
               if (!disposed)
                 peer.notify('host.sandbox.lifecycle', { ...event, requestId: input.requestId })
             },
@@ -238,7 +241,9 @@ export function registerSandboxHostRpc(peer: RuntimeRpcPeerContract, options: Sa
         return result
       }
       catch {
-        return { ok: false, code: controller.signal.aborted ? 'SANDBOX_CANCELLED' : 'SANDBOX_UNAVAILABLE', ...(!dispatched ? { notStarted: true } : {}) }
+        if (controller.signal.aborted)
+          return { ok: false, code: 'SANDBOX_CANCELLED' }
+        return { ok: false, code: 'SANDBOX_UNAVAILABLE', ...(!dispatched && !child ? { notStarted: true } : {}) }
       }
       finally {
         controller.signal.removeEventListener('abort', cancel)
@@ -248,15 +253,33 @@ export function registerSandboxHostRpc(peer: RuntimeRpcPeerContract, options: Sa
       }
     }),
   ]
+  const pause = async () => {
+    paused = true
+    for (const controller of active.values())
+      controller.abort()
+    const [, ...released] = await Promise.all([preparation?.pause(), ...finishing.values()])
+    if (released.includes(false))
+      throw new Error('SANDBOX_CLEANUP_FAILED')
+  }
+  const resume = () => {
+    if (!disposed && paused) {
+      paused = false
+      preparation?.resume()
+    }
+  }
   const dispose = async () => {
     disposed = true
     disposers.forEach(dispose => dispose())
-    for (const controller of active.values())
-      controller.abort()
     if (!active.size)
       changes.dispose()
-    await Promise.all(finishing.values())
-    await preparation?.dispose()
+    await pause()
   }
-  return { dispose, prepare: () => preparation?.start(), onDidChange: changes.event }
+  return {
+    get active() { return active.size > 0 },
+    pause,
+    resume,
+    dispose,
+    prepare: () => preparation?.start(),
+    onDidChange: changes.event,
+  }
 }

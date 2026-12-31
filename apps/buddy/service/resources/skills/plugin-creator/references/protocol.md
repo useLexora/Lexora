@@ -38,7 +38,7 @@
 | `fileHandlers` | API 4；数组，每项必填 `id`、`title`、`extensions`；`preview`、`open` 至少提供一个，各含 `view` 和可选 `requestDefault`（默认 `true`）；见 [文件关联](resources.md#文件关联与独立入口) |
 | `launchers` | API 4；数组，每项必填 `id`、`title`、`view`，提供无需文件的独立入口 |
 | `skills` | API 4；数组，每项为 `{id,path}`，path 指向包内 `SKILL.md`；可独立提供，无需 entry 或额外权限，见 [插件 Skills](skills.md) |
-| `mcpConnectors` | API 4 增量；数组，每项必填 `id`、`name`、`transport`、`url`、`authentication`；可独立提供，无需 entry 或额外插件权限，见 [MCP 连接](mcp-connectors.md) |
+| `mcpConnectors` | API 4 远端 HTTPS；API 5 增加实验性随包原生 stdio。数组，每项必填 `id`、`name`、`transport` 和对应传输字段；可独立提供，无需 entry 或额外插件权限，见 [MCP 连接](mcp-connectors.md) |
 | `subagents` | API 4 增量；数组，每项必填 `id`、`name`、`instructions`、`fileAccess`；可独立提供 NPC，无需 entry 或额外插件权限，见 [伙伴：NPC](buddies.md) |
 | `agent` | API 3；指令、工具、任务动作和可选的 enabledWhen，见 [Agent 工具与动作](agent.md) |
 | `settings` | API 3；声明 modules/groups/items，由宿主渲染并保存，见 [声明式设置](settings.md) |
@@ -131,6 +131,6 @@ export function formatMessage({ protocol, text }) {
 | 原生设置与生效条件 | [设置](settings.md)、[条件](conditions.md) |
 | 主题、样式与装饰 | [样式](styles.md)、[主题](themes.md)、[文件图标](file-icon-themes.md) |
 | Worker、WASM、插件 Skills、命令解释器 | [计算](workers.md)、[Skills](skills.md)、[Shell](shells.md) |
-| 随插件提供远端 MCP 连接 | [MCP 连接](mcp-connectors.md) |
+| 随插件提供远端或本机 MCP 连接 | [MCP 连接](mcp-connectors.md) |
 | 随插件提供专业 NPC | [伙伴：NPC](buddies.md) |
 | 权限声明与审核 | [权限](permissions.md) |

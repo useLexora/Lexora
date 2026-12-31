@@ -1,11 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { McpConnectionEvent } from '../mcpEvents'
+import process from 'node:process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createConnectorRepository } from '../../../storage/connectorRepository'
 import { openBuddyDatabase } from '../../../storage/database'
+import { createManagedCapabilityRepository } from '../../../storage/managedCapabilityRepository'
 import { createMcpTools } from '../createMcpTools'
 import { McpClientSession } from '../McpClientSession'
 import { McpConnectionManager } from '../McpConnectionManager'
+import { McpConnectorService } from '../McpConnectorService'
 
 const databases: DatabaseSync[] = []
 const managers: McpConnectionManager[] = []
@@ -73,6 +76,54 @@ describe('mcpConnectionEvents', () => {
     await fixture.manager.refresh('fixture')
     expect(fixture.events.filter(event => event.type === 'catalog')).toHaveLength(1)
     expect(fixture.observerFailures).toHaveLength(1)
+  })
+
+  it('shares cleanup failures with concurrent resets and blocks replacement until cleanup settles', async () => {
+    const { manager, events, listTools } = createFixture()
+    await manager.refresh('fixture')
+    const closing = Promise.withResolvers<void>()
+    vi.mocked(McpClientSession.prototype.close).mockReturnValueOnce(closing.promise)
+    const first = manager.reset('fixture')
+    const second = manager.reset('fixture')
+    const refresh = manager.refresh('fixture')
+    expect(manager.available('fixture', manager.generation('fixture'))).toBe(false)
+    expect(listTools).toHaveBeenCalledTimes(1)
+    const error = new Error('failed to close')
+    closing.reject(error)
+    const results = await Promise.allSettled([first, second, refresh])
+    expect(results).toEqual(Array.from({ length: 3 }, () => ({ status: 'rejected', reason: error })))
+    expect(events.filter(event => event.type === 'cleanup')).toEqual([expect.objectContaining({ status: 'degraded' })])
+    expect(listTools).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps failed native cleanup visible to status polling and subsequent stop attempts', async () => {
+    const database = openBuddyDatabase({ databasePath: ':memory:' })
+    databases.push(database)
+    const managed = createManagedCapabilityRepository(database)
+    const target = { extensionId: 'tests.native', contributionId: 'program', revision: 'v1' }
+    const platform = `${process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux'}-${process.arch}`
+    const command = `bin/${platform}/fixture${process.platform === 'win32' ? '.exe' : ''}`
+    const source = managed.upsertSource({
+      ...target,
+      kind: 'mcp',
+      extensionName: 'Native',
+      state: 'enabled',
+      definition: { id: target.contributionId, name: 'Native', transport: 'stdio', executables: { [platform]: command }, args: [] },
+    })
+    const service = new McpConnectorService({ connectors: createConnectorRepository(database), managed, secrets: { read: async () => null, write: async () => {}, delete: async () => {} } })
+    const failure = new Error('Exit unconfirmed')
+    vi.spyOn(McpClientSession.prototype, 'listTools').mockResolvedValue(tools)
+    vi.spyOn(McpClientSession.prototype, 'close').mockRejectedValueOnce(failure)
+    await service.applyManaged(source)
+    await service.confirmExecution(source.id, target.revision)
+    await service.setEnabled(source.id, true)
+    await vi.waitUntil(() => service.state(source.id).status === 'ready')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(service.stopManaged(target)).rejects.toBe(failure)
+      expect(service.list()[0]).toMatchObject({ enabled: false, executionConfirmedAt: null })
+      await expect(service.managedStatus(target)).rejects.toMatchObject({ code: 'MCP_SERVER_UNAVAILABLE' })
+    }
+    await expect(service.close()).rejects.toMatchObject({ errors: [failure] })
   })
 
   it('does not accept a catalog produced by a reset connection generation', async () => {

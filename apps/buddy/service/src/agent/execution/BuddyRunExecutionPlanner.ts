@@ -12,7 +12,9 @@ import type {
   StartBuddyTurnInput,
 } from './turnTypes'
 import { createHash } from 'node:crypto'
-import { BuddyAgentRunError } from '../../runs/runError'
+import { AttachmentError } from '../../attachments/AttachmentError'
+import { BuddyAgentRunError, isInputResourceErrorCode } from '../../runs/runError'
+import { RejectedRunInput } from '../../runs/runInputFailure'
 import { SkillError } from '../../skills/skillFiles'
 import { hasFrozenSkillPrompt } from '../../skills/SkillService'
 import { createBuddyInputReference } from '../context/BuddyInputReference'
@@ -104,17 +106,20 @@ export class BuddyRunExecutionPlanner {
       throw new BuddyAgentRunError('RUN_INPUT_NOT_FOUND')
     const selections = input.contextItems.flatMap(item => item.kind === 'skill' ? [item.skill ?? item.value] : [])
     const available = session.resources.availableSkillReferences ?? session.resources.skillReferences
+    const changedSkill = (id: string) => actor?.settings.requiredSkills?.includes(id)
+      ? new SkillError('SKILL_CHANGED')
+      : new RejectedRunInput('SKILL_CHANGED')
     for (const selection of selections) {
       if (typeof selection !== 'string' && !available.some(skill => skill.id === selection.id && skill.name === selection.name))
-        throw new SkillError('SKILL_CHANGED')
+        throw changedSkill(selection.id)
     }
     const selectedSkills = await this.#options.skills.materializeForSpace(conversation.spaceId, selections, session.linuxWorkspace?.environment ?? null)
     for (const skill of selectedSkills) {
       const selected = skill.reference
       if (session.linuxWorkspace && !hasFrozenSkillPrompt(input.prompt, skill))
-        throw new SkillError('SKILL_CHANGED')
+        throw changedSkill(selected.id)
       if (!available.some(item => item.id === selected.id && item.name === selected.name && item.revision === selected.revision))
-        throw new SkillError('SKILL_CHANGED')
+        throw changedSkill(selected.id)
     }
     const manual = session.resources.manualDesktopSkills?.filter(skill => selectedSkills.some(({ reference }) => reference.id === skill.id && reference.revision === skill.revision))
     if (manual?.length) {
@@ -128,7 +133,11 @@ export class BuddyRunExecutionPlanner {
       input.attachmentIds,
       run.conversationId,
       input.prompt,
-    )
+    ).catch((error: unknown) => {
+      if (input.attachmentIds.length && error instanceof AttachmentError && error.code.startsWith('ATTACHMENT_') && isInputResourceErrorCode(error.code))
+        throw new RejectedRunInput(error.code)
+      throw error
+    })
     const effectiveModel = this.#options.runs.findById(run.id)?.modelOverride ?? actor?.model
     const changedModel = effectiveModel && (effectiveModel.providerId !== run.provider || effectiveModel.modelId !== run.model)
     await this.#options.models.resolveAvailable({

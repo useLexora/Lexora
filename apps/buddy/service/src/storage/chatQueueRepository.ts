@@ -5,7 +5,8 @@ import type { BuddyExecutionProfile } from '../../../shared/permissions/executio
 import type { BuddyPermissionSettings } from '../../../shared/permissions/permissionMode'
 import type { PrepareTurnRequestInput } from './turnRequestRepository'
 import { isDeepStrictEqual } from 'node:util'
-import { buddyUserMessageContentV1Schema, getBuddyUserContentActorReferences } from '../../../shared/conversation/buddyUserContent'
+import { buddyUserContentV1Schema, buddyUserMessageContentV1Schema, getBuddyUserContentActorReferences } from '../../../shared/conversation/buddyUserContent'
+import { isExecutionTextInput } from '../../../shared/executions/executionComposerInput'
 import { buddyExecutionDefinitionSchema, buddyExecutionFingerprint } from '../buddies/BuddyExecutionDefinition'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { createAttachmentRepository } from './attachmentRepository'
@@ -36,6 +37,7 @@ interface SchedulingRow extends Pick<QueueRow, 'id' | 'prepared_json'> {
 export type ChatQueueRepository = ReturnType<typeof createChatQueueRepository>
 
 export interface QueuedTurnRequestInput extends PrepareTurnRequestInput {
+  verifiedTextAfterRunId?: string
   queueRouting?: { mode: 'current_actor' } | { mode: 'actor', actorId: string }
   queueActorBinding?: { currentBuddyId?: string, modelSelectionJson: string | null, updatedAt?: string }
 }
@@ -110,6 +112,27 @@ export function createChatQueueRepository(database: DatabaseSync) {
     const input = decode(row)
     return { id: row.id, conversationId: row.conversation_id, branchId: row.branch_id, draftReceipt: input.draft ? { draftId: input.draft.draftId, sourceRevision: input.draft.expectedRevision, committedRevision: input.draft.expectedRevision + 1 } : null }
   }
+  const latestRun = (scope: LocalChatQueueScope, actorId?: string) => database.prepare(`SELECT r.id, r.status, r.completed_at AS completedAt, e.cleanup_state AS cleanupState FROM runs r
+    LEFT JOIN execution_state e ON e.run_id = r.id WHERE r.conversation_id = ? AND r.branch_id = ?
+    AND ((? IS NOT NULL AND r.buddy_id = ?) OR (? IS NULL AND r.scheduling_lane = 'conversation' AND r.execution_kind IN ('root', 'maintenance')))
+    ORDER BY r.rowid DESC LIMIT 1`).get(scope.conversationId, scope.branchId, actorId ?? null, actorId ?? null, actorId ?? null) as { id: string, status: string, completedAt: string | null, cleanupState: string | null } | undefined
+  const verifiedTextAfterRunId = (input: PrepareTurnRequestInput) => {
+    if (!input.draft || input.delivery?.mode !== 'current' || input.delivery.target !== null || input.delivery.actorId !== input.buddyId)
+      return undefined
+    const previous = latestRun(input, input.buddyId)
+    if (previous?.status !== 'failed' || !previous.completedAt)
+      return undefined
+    // History may already contain a text placeholder for a missing directory. Check the source before commitDraft clears it.
+    const draft = database.prepare(`SELECT content_json, updated_at FROM composer_drafts WHERE id = ? AND revision = ?
+      AND scope_kind = 'conversation_branch' AND conversation_id = ? AND branch_id = ?`)
+      .get(input.draft.draftId, input.draft.expectedRevision, input.conversationId, input.branchId) as { content_json: string, updated_at: string } | undefined
+    if (!draft || !(Date.parse(draft.updated_at) > Date.parse(previous.completedAt)))
+      return undefined
+    const original = buddyUserContentV1Schema.parse(JSON.parse(draft.content_json))
+    return isExecutionTextInput(original) && isDeepStrictEqual(original.body, buddyUserMessageContentV1Schema.parse(input.userMessageContent).userContent.body)
+      ? previous.id
+      : undefined
+  }
   const assertScope = (scope: LocalChatQueueScope) => {
     if (!database.prepare('SELECT c.id FROM conversations c JOIN conversation_branches b ON b.conversation_id = c.id WHERE c.id = ? AND b.id = ? AND c.deleted_at IS NULL').get(scope.conversationId, scope.branchId))
       throw new BuddyServiceError('VALIDATION_FAILED')
@@ -151,6 +174,7 @@ export function createChatQueueRepository(database: DatabaseSync) {
           executionContext,
           actorSnapshot: undefined,
           queueRouting: routing(input),
+          verifiedTextAfterRunId: verifiedTextAfterRunId(input),
           buddyId: input.buddyId ?? (database.prepare('SELECT buddy_id FROM conversations WHERE id = ?').get(input.conversationId) as { buddy_id: string }).buddy_id,
           queuedMessageId: id,
           attachmentBindings: input.attachmentBindings.map(binding => ({ ...binding, sourceDraftId: id, sourceAttachmentId: binding.id })),
@@ -198,11 +222,20 @@ export function createChatQueueRepository(database: DatabaseSync) {
       return database.prepare(`SELECT q.conversation_id AS conversationId, q.branch_id AS branchId FROM chat_queue q JOIN conversations c ON c.id = q.conversation_id
         WHERE q.conversation_id = ? AND q.branch_id = ? AND c.deleted_at IS NULL AND q.state IN ('waiting', 'paused') LIMIT 1`).get(scope.conversationId, scope.branchId) as LocalChatQueueScope | undefined ?? null
     },
-    latestRun(scope: LocalChatQueueScope, actorId?: string) {
-      return database.prepare(`SELECT r.id, r.status, e.cleanup_state AS cleanupState FROM runs r
-        LEFT JOIN execution_state e ON e.run_id = r.id WHERE r.conversation_id = ? AND r.branch_id = ?
-        AND ((? IS NOT NULL AND r.buddy_id = ?) OR (? IS NULL AND r.scheduling_lane = 'conversation' AND r.execution_kind IN ('root', 'maintenance')))
-        ORDER BY r.rowid DESC LIMIT 1`).get(scope.conversationId, scope.branchId, actorId ?? null, actorId ?? null, actorId ?? null) as { id: string, status: string, cleanupState: string | null } | undefined
+    latestRun,
+    rejectedInput(runId: string) {
+      // SQLite records admission first; legacy logs can begin directly with the planning failure.
+      return database.prepare(`SELECT r.error_code AS errorCode, r.completed_at AS completedAt
+        FROM runs r JOIN execution_state e ON e.run_id = r.id JOIN run_events f ON f.run_id = r.id AND f.sequence IN (1, 2)
+        WHERE r.id = ? AND r.purpose = 'chat' AND r.execution_kind = 'root' AND r.status = 'failed'
+          AND e.phase = 'closed' AND e.cleanup_state = 'clean' AND e.cancel_requested_at IS NULL
+          AND f.event_type = 'run.failed' AND f.created_at = r.completed_at
+          AND CASE WHEN json_valid(f.payload_json) THEN json_extract(f.payload_json, '$.failureStage') = 'input_validation'
+            AND json_extract(f.payload_json, '$.errorCode') = r.error_code END
+          AND (f.sequence = 1 OR EXISTS (SELECT 1 FROM run_events WHERE run_id = r.id AND sequence = 1 AND event_type = 'run.queued'))
+          AND NOT EXISTS (SELECT 1 FROM run_events WHERE run_id = r.id AND sequence > f.sequence)
+          AND NOT EXISTS (SELECT 1 FROM approvals WHERE run_id = r.id)`)
+        .get(runId) as { errorCode: string, completedAt: string } | undefined
     },
     pending(target: LocalChatQueueTarget) {
       assertScope(target)

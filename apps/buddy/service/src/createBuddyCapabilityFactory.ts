@@ -29,6 +29,7 @@ import { createBrowserCapability } from './browser/browserExtension'
 import { createBuddiesCapability } from './buddies/buddiesExtension'
 import { createMcpCapability } from './connectors/mcp/mcpExtension'
 import { createMcpResultWriter } from './connectors/mcp/McpResultStore'
+import { mcpToolOwner } from './connectors/mcp/mcpToolOwner'
 import { sessionMcpScope } from './connectors/mcp/mcpToolScope'
 import { createReferenceSnapshotCapability } from './conversations/referenceSnapshotExtension'
 import { createSessionReferenceCapability } from './conversations/sessionReferenceExtension'
@@ -104,6 +105,8 @@ export function createBuddyCapabilityFactory(
       createMcpCapability(getSessionMcpTools(context, services), context.isCodemodeEnabled ?? (() => false)),
       ...context.toolResults ? [createToolResultCapability(context, context.toolResults)] : [],
       createBrowserCapability({
+        hostPlatform: platform.id,
+        assertExecutionPermit: context.assertExecutionPermit,
         linuxWorkspace: context.linuxWorkspace,
         getExecutionProfile: () => context.executionProfile,
         authorizeNetwork,
@@ -221,8 +224,9 @@ export function createBuddyCapabilityFactory(
 
 function getSessionMcpTools(context: BuddyCapabilityContext, services: BuddyCapabilityServices) {
   const scope = sessionMcpScope(!!context.linuxWorkspace, context.sessionMode)
+  const getOwner = (connectorId: string) => mcpToolOwner(connectorId, context, services.executions)
   if (scope !== 'all')
-    return services.connectorService.getTools(context.signal, undefined, scope, context.toolResults)
+    return services.connectorService.getTools(context.signal, undefined, scope, context.toolResults, getOwner)
   const writeResult = createMcpResultWriter({
     ...context,
     get grants() { return context.grants },
@@ -230,7 +234,7 @@ function getSessionMcpTools(context: BuddyCapabilityContext, services: BuddyCapa
   })
   return services.connectorService.getTools(context.signal, (bytes, mimeType, signal) => context.executionProfile === 'read_only'
     ? Promise.reject(new Error('EXECUTION_PROFILE_READ_ONLY'))
-    : writeResult(bytes, mimeType, signal))
+    : writeResult(bytes, mimeType, signal), scope, undefined, getOwner)
 }
 
 function createImageCapability(context: BuddyCapabilityContext, services: BuddyCapabilityServices, referenceAccess: ImageReferenceAccess): BuddyCapability {

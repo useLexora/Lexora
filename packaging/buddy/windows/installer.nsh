@@ -5,6 +5,25 @@ Var /GLOBAL BuddyInstallMutex
 !include "FileFunc.nsh"
 !include "WordFunc.nsh"
 
+!macro BuddyProbe Component RelativePath
+  StrCpy $5 "${Component}"
+  nsExec::ExecToStack /TIMEOUT=30000 '"$PLUGINSDIR\buddy-process-control.exe" --check-running "$INSTDIR\${RelativePath}"'
+  Pop $0
+  Pop $1
+  DetailPrint "$5 check: $0 $1"
+  ClearErrors
+  FileOpen $2 "$TEMP\Lexora-Buddy-installer.log" a
+  ${IfNot} ${Errors}
+    FileSeek $2 0 END
+    FileWrite $2 "$5: $0 $1$\r$\n"
+    FileClose $2
+  ${EndIf}
+  StrCmp $0 "32" buddy_running
+  StrCmp $0 "timeout" buddy_probe_timeout
+  StrCmp $0 "0" +2
+    Goto buddy_probe_failed
+!macroend
+
 !macro customHeader
   !ifdef BUILD_UNINSTALLER
     Function un.BuddyCheckAppRunning
@@ -16,6 +35,7 @@ Var /GLOBAL BuddyInstallMutex
     Push $2
     Push $3
     Push $4
+    Push $5
     InitPluginsDir
     ClearErrors
     File /oname=$PLUGINSDIR\buddy-process-control.exe "$%LEXORA_INSTALLER_PROCESS_HELPER%"
@@ -26,40 +46,21 @@ Var /GLOBAL BuddyInstallMutex
 
     buddy_retry:
       DetailPrint "正在检查应用状态 / Checking application state..."
-      nsExec::ExecToStack /TIMEOUT=30000 '"$PLUGINSDIR\buddy-process-control.exe" --check-running "$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
-      Pop $0
-      Pop $1
-      DetailPrint "Process check: $0 $1"
-      ClearErrors
-      FileOpen $2 "$TEMP\Lexora-Buddy-installer.log" a
-      IfErrors buddy_probe_logged
-      FileWrite $2 "$INSTDIR\${APP_EXECUTABLE_FILENAME}: $0 $1$\r$\n"
-      FileClose $2
-    buddy_probe_logged:
-      StrCmp $0 "0" buddy_check_core
-      StrCmp $0 "32" buddy_running
-      StrCmp $0 "timeout" buddy_probe_timeout
-
-      Goto buddy_probe_failed
-
-    buddy_check_core:
-      IfFileExists "$INSTDIR\resources\lexora-runtime\node.exe" 0 buddy_ready
-      nsExec::ExecToStack /TIMEOUT=30000 '"$PLUGINSDIR\buddy-process-control.exe" --check-running "$INSTDIR\resources\lexora-runtime\node.exe"'
-      Pop $0
-      Pop $1
-      DetailPrint "Core process check: $0 $1"
-      StrCmp $0 "0" buddy_ready
-      StrCmp $0 "32" buddy_running
-      StrCmp $0 "timeout" buddy_probe_timeout
+      !insertmacro BuddyProbe "Desktop" "${APP_EXECUTABLE_FILENAME}"
+      !insertmacro BuddyProbe "Core" "resources\lexora-runtime\node.exe"
+      !insertmacro BuddyProbe "Sandbox" "resources\lexora-service\resources\native-host\lexora-buddy-sandbox.exe"
+      !insertmacro BuddyProbe "Runtime guard" "resources\lexora-service\resources\native-host\lexora-buddy-runtime-guard.exe"
+      !insertmacro BuddyProbe "Core launcher" "resources\lexora-service\resources\native-host\lexora-buddy-process-control.exe"
+      Goto buddy_ready
 
     buddy_probe_failed:
       SetErrorLevel 1603
-      StrCpy $1 "无法确认此安装中的 Buddy 是否已退出，操作已停止。请检查系统状态后重试，或取消。$\r$\n$\r$\nUnable to check whether this installation is running. Retry after checking your system, or cancel."
+      StrCpy $1 "无法确认 Lexora Buddy 是否已完全退出。请先从系统托盘退出应用，再选择“重试”。$\r$\n$\r$\nCould not confirm that Lexora Buddy has quit. Quit the app from the system tray, then select Retry."
       Goto buddy_blocked
 
     buddy_probe_timeout:
       SetErrorLevel 1460
-      StrCpy $1 "检查 Buddy 运行状态超时，操作已停止。请重试，或取消。$\r$\n$\r$\nChecking whether Buddy is running timed out. Retry or cancel."
+      StrCpy $1 "检查 Lexora Buddy 运行状态时超时。请选择“重试”重新检查。$\r$\n$\r$\nThe check for running copies of Lexora Buddy timed out. Select Retry to check again."
       Goto buddy_blocked
 
     buddy_running:
@@ -69,6 +70,17 @@ Var /GLOBAL BuddyInstallMutex
         Goto buddy_retry
       ${EndIf}
       SetErrorLevel 32
+      ${If} $5 == "Sandbox"
+        ${If} ${isUpdated}
+        ${AndIf} $4 == 0
+          StrCpy $4 1
+          StrCpy $3 30
+          Goto buddy_wait_updated
+        ${EndIf}
+        SetErrorLevel 33
+        StrCpy $1 "Windows 沙盒仍在使用中。请等沙盒中的命令或沙盒维护操作结束后再选择“重试”。$\r$\n$\r$\nThe Windows sandbox is in use. Wait for sandbox commands, setup or repairs to finish, then select Retry."
+        Goto buddy_blocked
+      ${EndIf}
       StrCmp $4 "1" buddy_manual_exit
       ClearErrors
       ${GetFileVersion} "$INSTDIR\${APP_EXECUTABLE_FILENAME}" $0
@@ -81,7 +93,7 @@ Var /GLOBAL BuddyInstallMutex
         Goto buddy_wait_updated
       ${EndIf}
       IfSilent buddy_blocked
-      MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "安装需要退出此安装中的 Lexora。选择是以关闭应用并继续，选择否后从托盘手动退出，或取消安装。$\r$\n$\r$\nLexora must exit before installation can continue. Choose Yes to close it and continue, No to quit manually from the tray, or Cancel." IDYES buddy_request_exit IDNO buddy_manual_exit
+      MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "需要先退出 Lexora Buddy 才能继续。是否现在退出？$\r$\n选择“是”请求应用退出，选择“否”从系统托盘手动退出。$\r$\n$\r$\nLexora Buddy must quit before you can continue. Quit now?$\r$\nSelect Yes to ask the app to quit, or No to quit manually from the system tray." IDYES buddy_request_exit IDNO buddy_manual_exit
       SetErrorLevel 1602
       Quit
 
@@ -98,7 +110,7 @@ Var /GLOBAL BuddyInstallMutex
 
     buddy_manual_exit:
       StrCpy $4 0
-      StrCpy $1 "Lexora 仍在运行。请从系统托盘选择退出，等待退出完成后重试。$\r$\n$\r$\nLexora is still running. Quit from the system tray, then retry after it exits."
+      StrCpy $1 "Lexora Buddy 的组件仍被占用（$5）。请从系统托盘退出应用，等应用完全退出后再选择“重试”。$\r$\n$\r$\nA Lexora Buddy component is still in use ($5). Quit the app from the system tray. Once it has closed, select Retry."
 
     buddy_blocked:
       IfSilent 0 +2
@@ -109,6 +121,7 @@ Var /GLOBAL BuddyInstallMutex
 
     buddy_ready:
       SetErrorLevel 0
+      Pop $5
       Pop $4
       Pop $3
       Pop $2
@@ -224,7 +237,18 @@ Var /GLOBAL BuddyInstallMutex
   ${If} $0 == "verified"
   ${AndIf} ${Silent}
   ${AndIf} ${isUpdated}
-    Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --updated'
+    ; A supervised update must let its caller record the result before reopening.
+    ; Older clients still rely on the installer to launch the application.
+    ReadEnvStr $0 LEXORA_BUDDY_SUPERVISED_UPDATE
+    ${If} $0 == ""
+      Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --updated'
+    ${Else}
+      System::Call 'kernel32::OpenEventW(i 0x0002, i 0, w r0) p.r0'
+      ${If} $0 != 0
+        System::Call 'kernel32::SetEvent(p r0)'
+        System::Call 'kernel32::CloseHandle(p r0)'
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
   Pop $0
 !macroend

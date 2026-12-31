@@ -3,7 +3,7 @@ import type { MentionEntryKindFilter, MentionTab } from '../../model/composer/me
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { composerMentionTabSwitchLabel, DEFAULT_COMPOSER_MENTION_NEXT_TAB_SHORTCUT, DEFAULT_COMPOSER_MENTION_PREVIOUS_TAB_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { resolvedKeybinding } from '@buddy-shared/shortcuts/keybinding'
-import { Chat20Regular, Filter16Regular, Folder20Regular, Grid20Regular, People20Regular, TextQuote20Regular } from '@vicons/fluent'
+import { Chat20Regular, Filter16Regular, Folder20Regular, Globe20Regular, Grid20Regular, People20Regular, TextQuote20Regular } from '@vicons/fluent'
 import { useEventListener } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
@@ -25,7 +25,7 @@ const emit = defineEmits<{
   changeFilter: [kind?: MentionEntryKindFilter]
 }>()
 const { t } = useBuddyI18n(() => props.language)
-const icons = { all: Grid20Regular, files: Folder20Regular, actors: People20Regular, sessions: Chat20Regular, quotes: TextQuote20Regular }
+const icons = { all: Grid20Regular, files: Folder20Regular, actors: People20Regular, sessions: Chat20Regular, pages: Globe20Regular, quotes: TextQuote20Regular }
 const list = useTemplateRef<HTMLElement>('list')
 const menuOpen = shallowRef(false)
 const highlightedFilter = shallowRef(0)

@@ -10,11 +10,11 @@ import type {
   PermissionRequest,
 } from './permissionContract'
 import type { SensitivePathMatcher } from './sensitivePaths'
-import { stat } from 'node:fs/promises'
 import process from 'node:process'
 import { containsCanonicalPath } from '../../../platform/filesystem/filePaths'
 import { sandboxDirectoryRequestSchema } from '../../../shared/permissions/shellSandbox'
 import { ShellPolicy } from '../approvals/ShellPolicy'
+import { DirectoryAccessError, readDirectoryIdentity } from '../directories/directoryIdentity'
 import { validateSandboxDirectory } from '../sandbox/SandboxDirectoryPermissions'
 import { classifyPath, PathClassificationError, toGrantRoot } from './classifyPath'
 import { lookupPermissionOutcome } from './decisionTable'
@@ -101,7 +101,7 @@ export class PermissionEngine {
       return deny('READ_ONLY_PROFILE', 'profile')
     }
     if (request.shellBoundary === 'sandbox' && request.toolName === 'lexora_authorize_directory')
-      return this.#decideSandboxDirectory(request)
+      return this.#decideSandboxDirectory(request, classifications)
     if (request.toolName === 'lexora_host_shell' || request.toolName === 'lexora_desktop_shell') {
       if (request.profile === 'read_only')
         return deny('READ_ONLY_PROFILE', 'profile')
@@ -156,7 +156,7 @@ export class PermissionEngine {
     )
   }
 
-  async #decideSandboxDirectory(request: PermissionRequest): Promise<PermissionDecision> {
+  async #decideSandboxDirectory(request: PermissionRequest, classifications: PathClassification[]): Promise<PermissionDecision> {
     if (request.fileAccessLimit === 'read_only')
       request = { ...request, profile: 'read_only' }
     const parsed = sandboxDirectoryRequestSchema.safeParse(request.arguments)
@@ -170,10 +170,13 @@ export class PermissionEngine {
       return deny('SENSITIVE_PATH', 'sensitive')
     if (!path.isDirectory)
       return deny('INVALID_PATH', 'invalid')
+    classifications.push(path)
     if (request.profile === 'full_access')
       return allow()
-    const metadata = await stat(path.canonicalPath, { bigint: true })
-    const directory = { access: input.access, path: path.canonicalPath, device: String(metadata.dev), inode: String(metadata.ino) }
+    const identity = await readDirectoryIdentity(path.canonicalPath)
+    if (!identity)
+      throw new DirectoryAccessError()
+    const directory = { access: input.access, path: path.canonicalPath, ...identity }
     if (!request.forceAsk) {
       if (path.zone === 'workspace' || path.zone === 'granted')
         return allow()

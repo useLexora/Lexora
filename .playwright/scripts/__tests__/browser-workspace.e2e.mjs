@@ -388,8 +388,9 @@ test('browser follows explicit tabs across turns, fits the viewport below page c
         const [guest] = await window.lexoraDesktop.browser.listGuests()
         await window.lexoraDesktop.browser.setZoomFactor(guest.sessionId, factor)
       }, factor)
-      await page.getByTestId('browser-return-control').click()
       await expect.poll(() => guest('devicePixelRatio')).toBeCloseTo(initialScale * factor)
+      await expect(page.getByTestId('browser-take-control')).toBeVisible()
+      await expect(page.getByTestId('browser-return-control')).toBeHidden()
     }
     await zoom(1.25)
     expect((await call('snapshot', {})).pageId).toBe(first.pageId)
@@ -502,7 +503,7 @@ test('browser follows explicit tabs across turns, fits the viewport below page c
     const mixed = await call('task_tabs', { action: 'list' })
     expect(mixed.tabs).toHaveLength(2)
     const manual = mixed.tabs.find(tab => !tab.canControl)
-    expect(manual).toEqual({ tabId: expect.stringMatching(/^t[0-9a-f]{12}$/), canControl: false, canClaim: true, reason: 'user_tab', visible: true, workState: 'idle', status: 'ready', title: 'Draft /personal', url: 'http://browser.example.test/personal' })
+    expect(manual).toEqual({ tabId: expect.stringMatching(/^t[0-9a-f]{12}$/), canControl: false, canClaim: true, original: true, visible: true, workState: 'idle', status: 'ready', title: 'Draft /personal', url: 'http://browser.example.test/personal' })
     for (const action of ['show', 'close'])
       expect(await call('task_tabs', { action, tabId: manual.tabId })).toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED', recovery: 'list_tabs' })
     expect(await call('read', { tabId: manual.tabId })).toMatchObject({ code: 'BROWSER_CONTROL_REQUIRED', recovery: 'list_tabs' })
@@ -543,10 +544,15 @@ test('browser follows explicit tabs across turns, fits the viewport below page c
     expect((await call('task_tabs', { action: 'close', tabId: second.tabId })).action).toBe('close')
     expect((await call('read', { tabId: second.tabId })).code).toBe('BROWSER_TAB_GONE')
     const claimed = await call('task_tabs', { action: 'claim', tabId: manual.tabId })
-    expect(claimed).toMatchObject({ tabId: manual.tabId, canControl: true, userTab: true, visible: false })
+    expect(claimed).toMatchObject({ tabId: manual.tabId, original: true, browser: { source: 'builtin' }, observation: { title: manual.title, url: manual.url } })
+    const { pageId, sessionId } = claimed.observation
+    const controlled = { tabId: manual.tabId, canControl: true, userTab: true }
+    expect((await call('task_tabs', { action: 'list' })).tabs).toContainEqual(expect.objectContaining({ ...controlled, visible: false }))
     expect(await call('read', { tabId: manual.tabId, mode: 'console', filter: 'fixture loaded' })).toMatchObject({ items: [] })
-    expect((await call('task_tabs', { action: 'close', tabId: manual.tabId })).code).toBe('BROWSER_CONTROL_REQUIRED')
-    expect((await call('snapshot', { tabId: manual.tabId })).elements).toContainEqual(expect.objectContaining({ name: 'Draft' }))
+    expect((await call('task_tabs', { action: 'close', tabId: manual.tabId })).code).toBe('BROWSER_CAPABILITY_UNAVAILABLE')
+    const personal = await call('snapshot', { tabId: manual.tabId })
+    expect(personal).toMatchObject({ pageId, sessionId })
+    expect(personal.elements).toContainEqual(expect.objectContaining({ name: 'Draft' }))
     expect((await call('task_tabs', { action: 'show', tabId: manual.tabId })).tabId).toBe(manual.tabId)
     await expect(address).toHaveValue(manual.url)
     await page.getByTestId('browser-take-control').click()
@@ -562,16 +568,23 @@ test('browser follows explicit tabs across turns, fits the viewport below page c
       await send('Use my existing draft tab.')
       expect((await call('task_tabs', { action: 'list' })).tabs).toContainEqual(manual)
       const approve = async () => {
-        if (mode === '智能审批')
-          return
         const card = page.locator('.desktop-approval-card:visible')
-        await expect(card).toContainText('接管用户打开的页签')
-        await expect(card).toContainText('Draft /personal')
-        if (mode === '本机只读') {
-          await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find(page => page.getURL() === url).executeJavaScript('history.pushState(null, "", "?draft=other")'), manual.url)
-          await expect(address).toHaveValue(`${manual.url}?draft=other`)
+        const once = card.getByRole('button', { name: '允许一次', exact: true })
+        if (mode !== '智能审批') {
+          await expect(card).toContainText('接管用户打开的页签')
+          await expect(card).toContainText('Draft /personal')
+          if (mode === '本机只读') {
+            await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find(page => page.getURL() === url).executeJavaScript('history.pushState(null, "", "?draft=other")'), manual.url)
+            await expect(address).toHaveValue(`${manual.url}?draft=other`)
+          }
+          await once.click()
         }
-        await card.getByRole('button', { name: '允许一次', exact: true }).click()
+        // A successful claim now includes the initial observation, with a separate website permission.
+        if (mode !== '本机只读') {
+          await expect(card).toContainText('访问网站')
+          await expect(card).toContainText('browser.example.test · 80')
+          await once.click()
+        }
       }
       const [result] = await Promise.all([call('task_tabs', { action: 'claim', tabId: manual.tabId }), approve()])
       if (mode === '本机只读') {
@@ -579,7 +592,8 @@ test('browser follows explicit tabs across turns, fits the viewport below page c
         await expect(bar).toBeHidden()
       }
       else {
-        expect(result).toMatchObject({ tabId: manual.tabId, canControl: true })
+        expect(result).toMatchObject({ tabId: manual.tabId, original: true, observation: { pageId, sessionId } })
+        expect((await call('task_tabs', { action: 'list' })).tabs).toContainEqual(expect.objectContaining(controlled))
       }
       await finish(++turn)
     }

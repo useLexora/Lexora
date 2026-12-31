@@ -12,16 +12,13 @@ import type {
   ConversationDirectoryGrantRepository,
 } from '../../storage/conversationDirectoryGrantRepository'
 import type { ExecutionKind } from '../../storage/runRecord'
-import type {
-  SpaceAdditionalDirectoryBindingRecord,
-  SpacePrimaryDirectoryBindingRecord,
-  SpaceRecord,
-  SpaceRepository,
-} from '../../storage/spaceRepository'
+import type { SpaceAdditionalDirectoryBindingRecord, SpaceRecord, SpaceRepository } from '../../storage/spaceRepository'
 import type { BuddySessionBlueprint } from './BuddySessionBlueprint'
 import { createHash } from 'node:crypto'
-import { mkdir, realpath, stat } from 'node:fs/promises'
+import { lstat, mkdir, realpath } from 'node:fs/promises'
+import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import { linuxWorkspaceOf } from '../../../../shared/spaces/linuxWorkspace'
+import { directoryIdentityFromStats } from '../../directories/directoryIdentity'
 import { PathClassificationError } from '../../permissions/classifyPath'
 import { BuddyAgentRunError } from '../../runs/runError'
 import { LinuxSessionWorkspace } from '../../spaces/LinuxSessionWorkspace'
@@ -119,38 +116,27 @@ export class BuddySessionBlueprintService {
         throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
       linuxWorkspace = new LinuxSessionWorkspace(space, this.#options.files)
     }
-    const directories = space
-      ? await resolveSpaceDirectories(space, linuxWorkspace)
-      : {
-          additionalDirectories: await resolveConversationDirectories(
-            input.conversationDirectories,
-          ),
-          primaryDirectory: null,
-        }
-    const primaryDirectory = directories.primaryDirectory
-    const scratchRoot = await resolveOwnedRoot(input.ownedRoot)
+    // Admission checks the saved binding above. Only this turn's usable roots can reach execution.
+    const activeSpace = space && await resolveSpaceDirectories(space, linuxWorkspace)
+    const primaryDirectory = activeSpace?.primaryDirectory ?? null
+    const additionalDirectories = activeSpace?.additionalDirectories ?? await resolveConversationDirectories(input.conversationDirectories)
+    const activeIds = new Set(additionalDirectories.map(directory => directory.id))
+    const unavailable = (space?.additionalDirectories ?? input.conversationDirectories).filter(directory => !activeIds.has(directory.id))
+    const ownedGrant = await resolveOwnedDirectoryGrant(input.ownedRoot, space?.id ?? input.conversationId)
+    const scratchRoot = ownedGrant.canonicalRoot
     const canonicalRoot = linuxWorkspace ? scratchRoot : primaryDirectory?.canonicalRoot ?? scratchRoot
-    const workingGrants = linuxWorkspace
-      ? [toOwnedDirectoryGrant(scratchRoot, space!.id)]
-      : primaryDirectory
-        ? [
-            toPrimaryDirectoryGrant(primaryDirectory),
-            ...directories.additionalDirectories.map(toDirectoryGrant),
-          ]
-        : [
-            toOwnedDirectoryGrant(canonicalRoot, space?.id ?? input.conversationId),
-            ...directories.additionalDirectories.map(toDirectoryGrant),
-          ]
-    const grants = canonicalRoot === scratchRoot
-      ? workingGrants
+    const grants = linuxWorkspace
+      ? [ownedGrant]
       : [
-          ...workingGrants,
-          toOwnedDirectoryGrant(scratchRoot, space?.id ?? input.conversationId),
+          primaryDirectory ? toPrimaryDirectoryGrant(primaryDirectory) : ownedGrant,
+          ...additionalDirectories.map(toDirectoryGrant),
+          ...canonicalRoot === scratchRoot ? [] : [ownedGrant],
         ]
     const resources = await resolveBuddySessionResources({
       contextMode: input.contextMode,
       actor: input.actor,
-      additionalDirectories: directories.additionalDirectories,
+      additionalDirectories,
+      unavailableDirectoryCount: unavailable.length,
       executionKind: input.executionKind,
       canonicalRoot,
       cwd: linuxWorkspace?.cwd ?? canonicalRoot,
@@ -162,11 +148,12 @@ export class BuddySessionBlueprintService {
       spaceId: space?.id ?? null,
     })
     const grantRevision = createGrantRevision(linuxWorkspace
-      ? [...grants, toPrimaryDirectoryGrant(primaryDirectory!), ...directories.additionalDirectories.map(toDirectoryGrant)]
+      ? [...grants, toPrimaryDirectoryGrant(primaryDirectory!), ...additionalDirectories.map(toDirectoryGrant)]
       : grants, [
       ...(primaryDirectory ? [primaryDirectory] : []),
-      ...directories.additionalDirectories,
-    ])
+      ...additionalDirectories,
+    ], unavailable)
+    const executionContext = activeSpace && createSpaceExecutionContext(activeSpace)
 
     return {
       linuxWorkspace,
@@ -179,19 +166,17 @@ export class BuddySessionBlueprintService {
       executionProfile: input.executionProfile,
       grantRevision,
       grants,
+      ...(unavailable.length ? { unavailableDirectories: unavailable.map(({ root, canonicalRoot }) => ({ root, canonicalRoot })) } : {}),
       resources,
       scratchRoot,
       sessionMode: input.sessionMode,
-      space: space
-        ? (() => {
-            const executionContext = createSpaceExecutionContext(space)
-            return {
-              additionalDirectoryBindings: executionContext.additionalDirectoryBindings,
-              id: space.id,
-              memoryScope: space.memoryScope,
-              primaryDirectoryBinding: executionContext.primaryDirectoryBinding,
-            }
-          })()
+      space: activeSpace && executionContext
+        ? {
+            additionalDirectoryBindings: executionContext.additionalDirectoryBindings,
+            id: activeSpace.id,
+            memoryScope: activeSpace.memoryScope,
+            primaryDirectoryBinding: executionContext.primaryDirectoryBinding,
+          }
         : null,
     }
   }
@@ -200,31 +185,28 @@ export class BuddySessionBlueprintService {
 async function resolveSpaceDirectories(
   space: SpaceRecord,
   linuxWorkspace?: LinuxSessionWorkspace,
-): Promise<{
-  additionalDirectories: SpaceAdditionalDirectoryBindingRecord[]
-  primaryDirectory: SpacePrimaryDirectoryBindingRecord | null
-}> {
+): Promise<SpaceRecord> {
   try {
-    const resolveDirectory = async <Directory extends SpaceAdditionalDirectoryBindingRecord>(
-      directory: Directory,
-    ): Promise<Directory> => {
+    const resolveDirectory = async <Directory extends SpaceAdditionalDirectoryBindingRecord>(directory: Directory) => {
       if (linuxWorkspace) {
         await linuxWorkspace.checkDirectory(directory.canonicalRoot, directory.id)
         return directory
       }
-      const canonicalRoot = await realpath(directory.root)
-      const metadata = await stat(canonicalRoot)
-      if (canonicalRoot !== directory.canonicalRoot || !metadata.isDirectory())
-        throw new Error('Space directory identity changed')
-      return directory
+      if (directory.revokedAt || directory.spaceId !== space.id)
+        throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+      return resolveLocalDirectory(directory)
     }
-    const [primaryDirectory, additionalDirectories] = await Promise.all([
+    const [primaryDirectory, additional] = await Promise.all([
       space.primaryDirectory ? resolveDirectory(space.primaryDirectory) : null,
       Promise.all(space.additionalDirectories.map(resolveDirectory)),
     ])
-    return { additionalDirectories, primaryDirectory }
+    if (space.primaryDirectory && !primaryDirectory)
+      throw new BuddyAgentRunError('WORKSPACE_DIRECTORY_UNAVAILABLE')
+    return { ...space, primaryDirectory, additionalDirectories: additional.filter(directory => directory !== null) }
   }
   catch (error) {
+    if (error instanceof BuddyAgentRunError)
+      throw error
     if (!linuxWorkspace)
       throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
     if (error instanceof PathClassificationError)
@@ -236,39 +218,81 @@ async function resolveSpaceDirectories(
   }
 }
 
-async function resolveOwnedRoot(root: string): Promise<string> {
-  await mkdir(root, { mode: 0o700, recursive: true })
-  return realpath(root)
+interface SessionDirectory extends Pick<DirectoryGrant, 'canonicalRoot' | 'identity' | 'root'> {
+  id: string
+  revision?: number
 }
 
-function toDirectoryGrant(directory: {
-  canonicalRoot: string
-  id: string
-  root: string
-}): DirectoryGrant {
+async function resolveLocalDirectory<Directory extends SessionDirectory>(directory: Directory) {
+  const { root, canonicalRoot } = directory
+  if (!isAbsolute(root) || !isAbsolute(canonicalRoot))
+    throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+  try {
+    if (await realpath(root) !== canonicalRoot)
+      throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+    const metadata = await lstat(canonicalRoot, { bigint: true })
+    if (metadata.isSymbolicLink())
+      throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+    if (!metadata.isDirectory())
+      return null
+    return { ...directory, identity: directoryIdentityFromStats(metadata) }
+  }
+  catch (error) {
+    if (isMissingPath(error) && await matchesMissingRoot(resolve(root), canonicalRoot))
+      return null
+    throw error
+  }
+}
+
+// realpath also reports ENOENT for a dangling link or a redirected parent with a missing leaf.
+async function matchesMissingRoot(root: string, canonicalRoot: string): Promise<boolean> {
+  let cursor = root
+  while (true) {
+    try {
+      await lstat(cursor)
+      break
+    }
+    catch (error) {
+      const parent = dirname(cursor)
+      if (!isMissingPath(error) || parent === cursor)
+        return false
+      cursor = parent
+    }
+  }
+  return cursor !== root && resolve(await realpath(cursor), relative(cursor, root)) === canonicalRoot
+}
+
+function isMissingPath(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+async function resolveOwnedDirectoryGrant(root: string, ownerId: string): Promise<DirectoryGrant> {
+  await mkdir(root, { mode: 0o700, recursive: true })
+  const [canonicalRoot, metadata] = await Promise.all([realpath(root), lstat(root, { bigint: true })])
+  if (!metadata.isDirectory())
+    throw new BuddyAgentRunError('DIRECTORY_NOT_AUTHORIZED')
+  return { canonicalRoot, grantId: ownerId, identity: directoryIdentityFromStats(metadata), kind: 'workspace', root: canonicalRoot }
+}
+
+function toDirectoryGrant(directory: SessionDirectory): DirectoryGrant {
   return {
     canonicalRoot: directory.canonicalRoot,
     grantId: directory.id,
+    ...(directory.identity ? { identity: directory.identity } : {}),
     kind: 'granted',
     root: directory.root,
   }
 }
 
-function toPrimaryDirectoryGrant(directory: {
-  canonicalRoot: string
-  id: string
-  root: string
-}): DirectoryGrant {
+function toPrimaryDirectoryGrant(directory: SessionDirectory): DirectoryGrant {
   return { ...toDirectoryGrant(directory), kind: 'workspace' }
-}
-
-function toOwnedDirectoryGrant(root: string, ownerId: string): DirectoryGrant {
-  return { canonicalRoot: root, grantId: ownerId, kind: 'workspace', root }
 }
 
 function createGrantRevision(
   grants: readonly DirectoryGrant[],
-  directories: readonly { id: string, revision?: number }[],
+  directories: readonly SessionDirectory[],
+  unavailable: readonly SessionDirectory[],
 ): string {
   const revisions = new Map(directories.map(directory => [directory.id, directory.revision]))
   const hash = createHash('sha256')
@@ -279,7 +303,14 @@ function createGrantRevision(
     hash.update('\0')
     hash.update(String(revisions.get(grant.grantId) ?? 1))
     hash.update('\0')
+    if (grant.identity) {
+      hash.update(JSON.stringify(grant.identity))
+      hash.update('\0')
+    }
   }
+  // Different excluded roots cannot reuse a session with the old exclusion policy.
+  for (const directory of unavailable)
+    hash.update(`excluded\0${directory.id}\0${directory.revision ?? 1}\0${directory.root}\0${directory.canonicalRoot}\0`)
   return hash.digest('hex')
 }
 
@@ -288,17 +319,11 @@ async function resolveConversationDirectories(
 ): Promise<ConversationDirectoryGrantRecord[]> {
   const resolved = await Promise.all(directories.map(async (directory) => {
     try {
-      const canonicalRoot = await realpath(directory.root)
-      const metadata = await stat(canonicalRoot)
-      return canonicalRoot === directory.canonicalRoot && metadata.isDirectory()
-        ? directory
-        : null
+      return directory.revokedAt ? null : await resolveLocalDirectory(directory)
     }
     catch {
       return null
     }
   }))
-  return resolved.filter((directory): directory is ConversationDirectoryGrantRecord => (
-    directory !== null
-  ))
+  return resolved.filter(directory => directory !== null)
 }

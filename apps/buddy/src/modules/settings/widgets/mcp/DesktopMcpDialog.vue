@@ -21,7 +21,7 @@ const message = useMessage()
 const router = useRouter()
 const { busyId, error, loaded } = mcp
 const actions = useMcpConnectionActions(mcp)
-const { executionConfirmation } = actions
+const { executionConfirmation, executionChanged } = actions
 const toolList = shallowRef<{ id: string, tools: readonly ConnectorToolSummary[] } | null>(null)
 const toolConnector = computed(() => mcp.connectors.value.find(connector => connector.id === toolList.value?.id))
 const connectors = computed(() => [...mcp.connectors.value].sort((a, b) => Number(b.enabled && !!b.runtime.errorCode) - Number(a.enabled && !!a.runtime.errorCode) || Number(b.enabled) - Number(a.enabled)))
@@ -92,7 +92,7 @@ async function openSettings(category: 'mcp' | 'runtime') {
       />
     </NScrollbar>
   </ContentWindowModal>
-  <DesktopMcpExecutionDialog v-if="executionConfirmation" :connector="executionConfirmation.connector" :language="language" :busy="!!busyId" @close="actions.cancelExecution" @confirm="perform(actions.confirmExecution)" />
+  <DesktopMcpExecutionDialog v-if="executionConfirmation" :connector="executionConfirmation.connector" :changed="executionChanged" :language="language" :busy="!!busyId" @close="actions.cancelExecution" @confirm="perform(actions.confirmExecution)" />
   <DesktopMcpToolsDialog v-if="toolList && toolConnector" :connector="toolConnector" :tools="toolList.tools" :language="language" @close="toolList = null" />
 </template>
 

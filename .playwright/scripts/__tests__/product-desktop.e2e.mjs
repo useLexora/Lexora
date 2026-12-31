@@ -85,18 +85,22 @@ test('candidate Desktop persists inputs and recovers stale saves through the pro
   await page.screenshot({ path: test.info().outputPath('recovery-notification.png'), animations: 'disabled' })
   await recoveryEntries().first().click()
   await expect(page.getByText('Second unconfirmed input', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '已核对，移除此恢复项' }).click()
+  await page.getByRole('button', { name: '另存为新任务草稿', exact: true }).click()
+  await expect(page.locator('.tiptap:visible').filter({ hasText: 'Second unconfirmed input' })).toBeVisible()
+  await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.localChat.notifications.list()).items.filter(item => item.kind === 'operation.recovery').map(item => item.presentation.preview))).toEqual(['Recover unconfirmed desktop input'])
   await notificationButton().click()
   await expect(recoveryEntries()).toHaveCount(1)
   await recoveryEntries().click()
   await expect(page.getByText('Recover unconfirmed desktop input', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '保存为新草稿', exact: true }).click()
+  await page.getByRole('button', { name: '另存为新任务草稿', exact: true }).click()
   await expect(page.locator('.tiptap:visible').filter({ hasText: 'Recover unconfirmed desktop input' })).toBeVisible()
   const result = await page.evaluate(async () => {
     const api = window.lexoraDesktop.localChat
     return { drafts: (await api.composerDrafts.list()).map(draft => ({ draftId: draft.draftId, content: draft.content })), recovery: await api.runtime.listRecovery() }
   })
   expect(result.recovery).toEqual([])
+  for (const text of ['Second unconfirmed input', 'Recover unconfirmed desktop input'])
+    expect(result.drafts.filter(draft => draft.content.body[0]?.content[0]?.text === text)).toHaveLength(1)
   await notificationButton().click()
   await expect(page.locator('.desktop-notification-center')).toBeVisible()
   await expect(recoveryEntries()).toHaveCount(0)
@@ -439,7 +443,7 @@ test('the existing version arrows reach an edited input from a branch ending at 
   finally { check.close() }
 })
 
-test('edit recovery opens the accepted branch despite the remembered tab, resumes the exact editor and copies without overwriting it', async ({ buddy }, testInfo) => {
+test('edit recovery settles accepted and saved edits without moving focus and preserves a separate unsaved copy', async ({ buddy }, testInfo) => {
   const instance = await buddy.createInstance('edit-recovery')
   const { ProductOutboxStore } = await prepareProfile(instance.home)
   const conversationId = 'edit-recovery-task'
@@ -450,6 +454,7 @@ test('edit recovery opens the accepted branch despite the remembered tab, resume
   const accepted = '已受理分支：这是第二版。'
   const unsent = '等待恢复的修订：第三版，尚未提交。'
   const newer = '打开原编辑器后保存的第四版。'
+  const unique = '未保存的独立修订，不能覆盖当前编辑。'
   const at = new Date().toISOString()
   const db = new DatabaseSync(path.join(instance.home, 'buddy/buddy.sqlite3'))
   try {
@@ -486,15 +491,15 @@ test('edit recovery opens the accepted branch despite the remembered tab, resume
   // Only the historical messages and lost edit submissions are synthetic; nothing is sent to a model.
   const store = new ProductOutboxStore(path.join(instance.home, 'device/product-outbox'))
   const identity = { ...owner, serviceInstanceId: 'previous-instance', clientSessionId: 'previous-session', connectionId: 'previous-connection' }
-  for (const decision of ['accepted', 'uncertain']) {
+  for (const decision of ['accepted', 'uncertain', 'unsaved']) {
     const method = 'chat.editUserMessage'
     const commandId = `fixture-edit-${decision}`
-    const draftId = decision === 'accepted' ? 'consumed-edit-draft' : draft.draftId
+    const draftId = decision === 'accepted' ? 'consumed-edit-draft' : decision === 'unsaved' ? 'missing-edit-draft' : draft.draftId
     const intent = { draftId, expectedRevision: String(draft.revision), conversationId, userMessageId }
-    const content = decision === 'accepted' ? { ...draft.content, body: [{ type: 'paragraph', content: [{ type: 'text', text: accepted }] }] } : draft.content
+    const content = decision === 'uncertain' ? draft.content : { ...draft.content, body: [{ type: 'paragraph', content: [{ type: 'text', text: decision === 'accepted' ? accepted : unique }] }] }
     const { record } = await store.create({ identity, method, envelope: { commandId, expectedServiceInstanceId: identity.serviceInstanceId, dataGeneration: owner.dataGeneration, intent }, recovery: { draftId, scope: draft.scope, editSequence: intent.expectedRevision, content, modelSelection: draft.modelSelection, executionConfig: draft.executionConfig } })
     if (decision === 'accepted')
-      await store.decide(record, { method, commandId, dataGeneration: owner.dataGeneration, decision, decidedAt: at, target: { conversationId, branchId: child }, result: {} })
+      await store.decide(record, { method, commandId, dataGeneration: owner.dataGeneration, decision, decidedAt: at, target: { conversationId, branchId: child, runId: 'accepted-run' }, result: { draftReceipt: { draftId, committedRevision: String(draft.revision + 1) } } })
     else
       await store.markUncertain(record)
   }
@@ -505,21 +510,21 @@ test('edit recovery opens the accepted branch despite the remembered tab, resume
     await page.screenshot({ path, animations: 'disabled' })
     await testInfo.attach(name, { path, contentType: 'image/png' })
   }
-  const review = async (state) => {
-    await page.locator('.desktop-app-sidebar__notification-trigger:visible').click()
-    await page.locator('.desktop-notification-center').getByRole('button', { name: new RegExp(state) }).click()
-    await expect(page.getByText('历史消息编辑', { exact: true })).toBeVisible()
-  }
-  await review('已确认受理')
-  await page.getByRole('button', { name: '打开已受理的编辑分支' }).click()
+  const reminders = () => page.evaluate(async () => (await window.lexoraDesktop.localChat.notifications.list()).items.filter(item => item.kind === 'operation.recovery').map(item => item.presentation.preview))
+  await expect.poll(reminders).toEqual([unique])
+  await expect.poll(async () => (await store.list()).map(record => record.commandId)).toEqual(['fixture-edit-unsaved'])
+  const source = taskView(parent)
+  const originalMessage = source.locator(`[data-message-id="${userMessageId}"]`)
+  await expect(originalMessage).toContainText(original)
+  await originalMessage.hover()
+  await source.getByRole('group', { name: '分支 1 / 2' }).getByRole('button', { name: '下一条分支' }).click()
   await expect(taskView(child).locator('[data-message-id="accepted-question"]')).toContainText(accepted)
   await expect(taskView(child).locator(`[data-message-id="${userMessageId}"]`)).toHaveCount(0)
-  await expect(page.getByText('历史消息编辑', { exact: true })).toHaveCount(0)
   await capture('01-accepted-branch')
-
-  await review('已确认未受理')
-  await page.getByRole('button', { name: '打开编辑草稿' }).click()
-  const source = taskView(parent)
+  await taskView(child).getByText(accepted, { exact: true }).hover()
+  await taskView(child).getByRole('button', { name: '上一条分支' }).click()
+  await originalMessage.hover()
+  await originalMessage.getByRole('button', { name: '编辑输入' }).click()
   await expect(source.locator(`[data-message-id="${userMessageId}"]`)).toContainText('正在编辑此消息')
   await expect(editor(source)).toHaveText(unsent)
   await capture('02-original-edit-draft')
@@ -529,15 +534,23 @@ test('edit recovery opens the accepted branch despite the remembered tab, resume
   const saved = await readEdit()
   expect(saved.revision).toBeGreaterThan(draft.revision)
 
-  await review('已确认未受理')
-  await expect(page.getByRole('button', { name: '打开编辑草稿' })).toHaveCount(0)
-  await page.getByRole('button', { name: '打开恢复草稿' }).click()
-  const copy = page.locator('.workbench__view:visible').filter({ has: page.locator('.desktop-chat-composer__prosemirror', { hasText: unsent }) })
-  await expect(editor(copy)).toHaveText(unsent)
+  await page.locator('.desktop-app-sidebar__notification-trigger:visible').click()
+  await page.locator('.desktop-notification-center').getByRole('button').filter({ hasText: unique }).click()
+  await expect(page.getByText('历史消息编辑', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '另存为新任务草稿' }).click()
+  const copy = page.locator('.workbench__view:visible').filter({ has: page.locator('.desktop-chat-composer__prosemirror', { hasText: unique }) })
+  await expect(editor(copy)).toHaveText(unique)
   const copiedId = await copy.getAttribute('data-resource-id')
   expect(copiedId).not.toBe(draft.draftId)
-  await expect.poll(() => page.evaluate(async () => (await window.lexoraDesktop.localChat.notifications.list()).items.filter(item => item.kind === 'operation.recovery').map(item => item.revision))).toEqual(['accepted'])
-  expect(await page.evaluate(id => window.lexoraDesktop.localChat.composerDrafts.get(id), copiedId)).toMatchObject({ scope: { kind: 'task', draftId: copiedId }, content: draft.content })
+  await expect.poll(reminders).toEqual([])
+  expect(await page.evaluate(id => window.lexoraDesktop.localChat.composerDrafts.get(id), copiedId)).toMatchObject({ scope: { kind: 'task', draftId: copiedId }, content: { body: [{ type: 'paragraph', content: [{ type: 'text', text: unique }] }] } })
+  await expect.poll(async () => (await store.list()).map(record => record.commandId)).toEqual([])
+  const check = new DatabaseSync(path.join(instance.home, 'buddy/buddy.sqlite3'), { readOnly: true })
+  try {
+    for (const [table, count] of [['conversation_branches', 2], ['messages', 3], ['runs', 0]])
+      expect(check.prepare(`SELECT count(*) AS n FROM ${table} WHERE conversation_id = ?`).get(conversationId).n).toBe(count)
+  }
+  finally { check.close() }
   expect(await readEdit()).toEqual(saved)
   await expect(editor(source)).toHaveText(newer)
   await capture('03-recovered-copy-and-source')

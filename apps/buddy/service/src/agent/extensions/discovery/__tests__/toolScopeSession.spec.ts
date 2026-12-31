@@ -5,7 +5,7 @@ import type { CodemodeMode } from '../../../../../../shared/runtime/runtimePrefe
 import type { BuddyCapability, BuddyCapabilityContext } from '../../BuddyCapability'
 import type { BuddySessionExtensionServices } from '../../createBuddySessionExtensions'
 import { Buffer } from 'node:buffer'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -19,6 +19,7 @@ import { readBuddyToolOptions } from '../../../../buddies/readBuddyToolOptions'
 import { MutationCoordinator } from '../../../../changes/MutationCoordinator'
 import { FileResourceCoordinator } from '../../../../files/FileResourceCoordinator'
 import { NativeFileEngine } from '../../../../files/NativeFileEngine'
+import { createSandboxFilesystemPolicy } from '../../../../sandbox/sandboxFilesystemPolicy'
 import { ShellSelection } from '../../../../sandbox/ShellSelection'
 import { CodemodeWorkerPool } from '../../../execution/CodemodeWorkerPool'
 import { createIsolatedBuddySession } from '../../../sessions/__tests__/isolatedBuddySession'
@@ -142,6 +143,171 @@ describe('role tool scope in real Pi sessions', () => {
     await invoke(resumed, 'write', { path: sensitivePath, content: 'must stay blocked' })
     expect(resumed.lastResult()).toContain('SENSITIVE_PATH')
     expect(await readFile(sensitivePath, 'utf8')).toBe('after restart')
+  })
+
+  it.each(['workspace_write', 'read_only', 'full_access'] as const)('keeps independent calls usable after an additional root disappears in %s', async (executionProfile) => {
+    const extra = await realpath(await mkdtemp(join(tmpdir(), 'buddy-extra-root-')))
+    cleanups.push(() => rm(extra, { recursive: true, force: true }))
+    const f = await fixture({ executionProfile, codemode: 'off', extra: [extra] })
+    await rm(extra, { recursive: true })
+    await f.turn({ name: 'read', arguments: { path: f.document } })
+    expect(f.lastResult()).toContain('original document')
+    expect(f.checked).toEqual([])
+    const shell = getPiShellToolName(process.platform)
+    await f.turn({ name: shell, arguments: { command: 'echo independent' } })
+    if (executionProfile === 'full_access') {
+      expect(f.lastResult()).toContain('independent')
+      expect(f.dispatched).toEqual([])
+    }
+    else {
+      expect(f.lastResult()).toContain(`READ_ONLY_DISPATCH:${executionProfile === 'read_only'}`)
+      expect(f.dispatched).toEqual([[f.root]])
+      expect(f.extensions.isDirectorySnapshotCurrent?.()).toBe(false)
+      expect(f.captureRoots).toEqual(executionProfile === 'read_only' ? [] : [[f.root]])
+    }
+    await mkdir(extra)
+    const target = join(extra, 'file.txt')
+    await writeFile(target, 'replacement')
+    await f.turn({ name: 'read', arguments: { path: target } })
+    expect(f.lastResult()).toContain('DIRECTORY_GRANT_CHANGED')
+    if (executionProfile !== 'read_only') {
+      await f.turn({ name: 'write', arguments: { path: target, content: 'must not write' } })
+      expect(f.lastResult()).toContain('DIRECTORY_GRANT_CHANGED')
+      await f.turn({ name: 'write', arguments: { path: f.document, content: 'independent edit' } })
+      expect(await readFile(f.document, 'utf8')).toBe('independent edit')
+    }
+    expect(await readFile(target, 'utf8')).toBe('replacement')
+    expect(f.approved).toEqual([])
+  })
+
+  it('does not grant replaced or revoked roots, and keeps the remaining sandbox and capture set in sync', async () => {
+    const parent = await realpath(await mkdtemp(join(tmpdir(), 'buddy-grant-state-')))
+    cleanups.push(() => rm(parent, { recursive: true, force: true }))
+    const replaced = join(parent, 'replaced')
+    const revoked = join(parent, 'revoked')
+    const active = join(parent, 'active')
+    await Promise.all([replaced, revoked, active].map(path => mkdir(path)))
+    const f = await fixture({ executionProfile: 'workspace_write', extra: [replaced, revoked, active], codemode: 'off' })
+    await rename(replaced, `${replaced}-old`)
+    await mkdir(replaced)
+    f.revoked.add(revoked)
+    const shell = getPiShellToolName(process.platform)
+    await f.turn({ name: shell, arguments: { command: 'pwd' } })
+    expect(f.dispatched).toEqual([[f.root, active]])
+    expect(f.captureRoots).toEqual(f.dispatched)
+    expect(f.checked).toHaveLength(2)
+    for (const path of [replaced, revoked]) {
+      await f.turn({ name: 'lexora_authorize_directory', arguments: { path, access: 'write', reason: 'write the output' } })
+      expect(f.lastResult()).toContain('DIRECTORY_GRANT_CHANGED')
+    }
+    await f.turn({ name: 'write', arguments: { path: join(active, 'ok'), content: 'still writable' } })
+    expect(await readFile(join(active, 'ok'), 'utf8')).toBe('still writable')
+    expect(f.approved).toEqual([])
+  })
+
+  it.each(['missing', 'replaced', 'revoked'] as const)('rechecks %s additional roots after manual approval before capture and dispatch', async (state) => {
+    const parent = await realpath(await mkdtemp(join(tmpdir(), 'buddy-approval-roots-')))
+    cleanups.push(() => rm(parent, { recursive: true, force: true }))
+    const extra = join(parent, 'extra')
+    await mkdir(extra)
+    const entered = Promise.withResolvers<void>()
+    const approved = Promise.withResolvers<void>()
+    const f = await fixture({ executionProfile: 'workspace_write', extra: [extra], codemode: 'off', onApproval: async () => {
+      entered.resolve()
+      await approved.promise
+    } })
+    f.extensions.updatePermissionSettings({ executionProfile: 'workspace_write', approvalPolicy: 'manual' })
+    const shell = { name: getPiShellToolName(process.platform), arguments: { command: 'pwd' } }
+    const pending = f.turn(shell)
+    await entered.promise
+    if (state === 'revoked') {
+      f.revoked.add(extra)
+    }
+    else {
+      await rename(extra, join(parent, 'old'))
+      if (state === 'replaced')
+        await mkdir(extra)
+    }
+    approved.resolve()
+    await pending
+    expect(f.approved).toEqual([shell.name])
+    if (state === 'missing') {
+      expect(f.dispatched).toEqual([[f.root]])
+      expect(f.lastResult()).toContain('READ_ONLY_DISPATCH:false')
+    }
+    else {
+      expect(f.dispatched).toEqual([])
+      expect(f.lastResult()).toContain('command did not start')
+    }
+    expect(f.captureRoots).toEqual(f.dispatched)
+    f.extensions.updatePermissionSettings({ executionProfile: 'workspace_write', approvalPolicy: 'policy' })
+    await f.turn(shell)
+    expect(f.dispatched.at(-1)).toEqual([f.root])
+    expect(f.lastResult()).toContain('READ_ONLY_DISPATCH:false')
+  })
+
+  it.each(['missing', 'replaced'] as const)('limits overlapping temporary writers to safe roots after a child is %s', async (state) => {
+    const parent = await realpath(await mkdtemp(join(tmpdir(), 'buddy-run-overlap-')))
+    cleanups.push(() => rm(parent, { recursive: true, force: true }))
+    const child = join(parent, 'child')
+    await mkdir(child)
+    const f = await fixture({ executionProfile: 'workspace_write', extra: [child], onApproval: async () => {
+      await rename(child, join(parent, 'old'))
+      if (state === 'replaced')
+        await mkdir(child)
+    } })
+    const args = JSON.stringify({ path: parent, access: 'write', reason: 'Use a temporary output directory' })
+    const code = `await tools.lexora_authorize_directory(${args}); text(await tools.${getPiShellToolName(process.platform)}({ command: 'pwd' }))`
+    await f.turn({ name: 'codemode', arguments: { code } })
+    expect(f.approved).toEqual(['lexora_authorize_directory'])
+    expect(f.lastResult()).toContain('READ_ONLY_DISPATCH:false')
+    expect(f.dispatched).toEqual([state === 'replaced' ? [f.root] : [f.root, parent]])
+    expect(f.captureRoots).toEqual(f.dispatched)
+  })
+
+  it('stops before dispatch on unknown owner errors or mid-capture revocation, without poisoning the next command', async () => {
+    const extra = await realpath(await mkdtemp(join(tmpdir(), 'buddy-grant-race-')))
+    cleanups.push(() => rm(extra, { recursive: true, force: true }))
+    let failing = true
+    const f = await fixture({ executionProfile: 'workspace_write', extra: [extra], codemode: 'off', beforeGrantCheck() {
+      if (failing)
+        throw new Error(`EIO private diagnostic ${extra}`)
+    }, onCapture() { f.revoked.add(extra) } })
+    const shell = { name: getPiShellToolName(process.platform), arguments: { command: 'pwd' } }
+    await f.turn(shell)
+    expect(f.lastResult()).toContain('DIRECTORY_GRANT_UNVERIFIED')
+    expect(f.lastResult()).not.toContain('private diagnostic')
+    expect(f.lastResult()).not.toContain(extra)
+    expect(f.captureRoots).toEqual([])
+    failing = false
+    await f.turn(shell)
+    expect(f.lastResult()).toContain('TOOL_AUTHORIZATION_EXPIRED')
+    expect(f.captureRoots).toEqual([[f.root, extra]])
+    expect(f.dispatched).toEqual([])
+    await f.turn(shell)
+    expect(f.dispatched).toEqual([[f.root]])
+    expect(f.captureRoots).toEqual([[f.root, extra], [f.root]])
+    expect(f.approved).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('distinguishes a missing nested root from a redirect under the writable workspace', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'buddy-nested-root-')))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const child = join(root, 'child')
+    await mkdir(child)
+    const f = await fixture({ root, executionProfile: 'workspace_write', extra: [child], codemode: 'off' })
+    await rm(child, { recursive: true })
+    await f.turn({ name: 'bash', arguments: { command: 'pwd' } })
+    expect(f.dispatched).toEqual([[root]])
+    await f.turn({ name: 'write', arguments: { path: join(child, 'new'), content: 'blocked' } })
+    expect(f.lastResult()).toContain('DIRECTORY_GRANT_CHANGED')
+    await symlink(root, child)
+    await f.turn({ name: 'bash', arguments: { command: 'echo blocked' } })
+    expect(f.lastResult()).toContain('DIRECTORY_GRANT_CHANGED')
+    expect(f.dispatched).toHaveLength(1)
+    await f.turn({ name: 'bash', arguments: { command: 'pwd', readOnly: true } })
+    expect(f.lastResult()).toContain('READ_ONLY_DISPATCH:true')
+    expect(f.approved).toEqual([])
   })
 
   it('does not grant the local host shell when a role selects WSL / SSH Bash in settings', async () => {
@@ -275,7 +441,7 @@ describe('role tool scope in real Pi sessions', () => {
   })
 })
 
-async function fixture(options: { tools?: BuddySettings['tools'], fileAccessLimit?: BuddySettings['limits']['fileAccess'], executionProfile?: BuddyExecutionProfile, root?: string, piSessionFile?: string, codemode?: CodemodeMode, shells?: boolean, network?: boolean } = {}) {
+async function fixture(options: { tools?: BuddySettings['tools'], fileAccessLimit?: BuddySettings['limits']['fileAccess'], executionProfile?: BuddyExecutionProfile, root?: string, piSessionFile?: string, codemode?: CodemodeMode, shells?: boolean, network?: boolean, extra?: string[], beforeGrantCheck?: () => void, onCapture?: () => void, onApproval?: () => Promise<void> } = {}) {
   const root = options.root ?? await realpath(await mkdtemp(join(tmpdir(), 'buddy-tool-scope-')))
   if (!options.root)
     cleanups.push(() => rm(root, { recursive: true, force: true }))
@@ -287,6 +453,10 @@ async function fixture(options: { tools?: BuddySettings['tools'], fileAccessLimi
   const model = runtime.getModels().find(model => model.provider === 'anthropic')!
   await runtime.setRuntimeApiKey(model.provider, 'offline-test-only')
   const approved: string[] = []
+  const captureRoots: string[][] = []
+  const dispatched: string[][] = []
+  const checked: string[] = []
+  const revoked = new Set<string>()
   const networkSettings = structuredClone(DEFAULT_NETWORK_PERMISSIONS)
   let capabilityContext: BuddyCapabilityContext
   let afterToolResult: (() => void) | undefined
@@ -368,26 +538,37 @@ async function fixture(options: { tools?: BuddySettings['tools'], fileAccessLimi
     shells: options.shells ? { snapshot: async () => new ShellSelection(descriptors, async () => descriptors) } : undefined,
     approvalService: { request: async (input) => {
       approved.push(input.toolName)
+      await options.onApproval?.()
       return { approvalId: `approval-${approved.length}`, decision: 'approved_once' }
     } },
     attachmentService: {} as BuddySessionExtensionServices['attachmentService'],
     fileResources,
     mutations,
-    changeCaptureService: { beginInvocation: async input => ({ invocationId: input.invocationId, runId: input.runId }), finishInvocation: async () => ({ complete: true }), markPartial: async () => {} },
+    changeCaptureService: { beginInvocation: async (input) => {
+      captureRoots.push(input.grants.map(grant => grant.canonicalRoot))
+      options.onCapture?.()
+      return { invocationId: input.invocationId, runId: input.runId }
+    }, finishInvocation: async () => ({ complete: true }), markPartial: async () => {} },
     createCapabilities: async (context) => {
       capabilityContext = context
       return [custom]
     },
     networkPermissions: options.network ? { get: async () => networkSettings, allow: async () => { throw new Error('Unexpected persistent rule') } } : undefined,
-    shellSandbox: options.network
+    shellSandbox: options.network || options.extra
       ? { exec: async (input, options) => {
+          await createSandboxFilesystemPolicy({ ...input, home: root, backend: { kind: 'linux-srt', sandboxDirectory: root }, sensitiveRoots: [], protectedRoots: [] }, options.signal ?? new AbortController().signal)
+          dispatched.push([...input.roots, ...input.additionalDirectories.map(grant => grant.path)])
           options.onData(Buffer.from(`READ_ONLY_DISPATCH:${input.readOnly}`))
           return { exitCode: 0 }
         } }
       : undefined,
-    directoryGrants: { assertCurrent() {}, grant: async () => { throw new Error('Unexpected directory grant') } },
+    directoryGrants: { currentGrantIds(owner) {
+      checked.push(owner.id)
+      options.beforeGrantCheck?.()
+      return new Set(options.extra?.filter(path => !revoked.has(path)))
+    }, grant: async () => { throw new Error('Unexpected directory grant') } },
   }
-  const extensions = await createBuddySessionExtensions({ canonicalRoot: root, conversationId: 'scope-conversation', approvalPolicy: 'policy', executionProfile, grants: [{ canonicalRoot: root, root, grantId: 'scope-workspace', kind: 'workspace' }], services, sessionMode: 'interactive', signal: new AbortController().signal, spaceId: null, toolScope: options.tools, fileAccessLimit: options.fileAccessLimit })
+  const extensions = await createBuddySessionExtensions({ canonicalRoot: root, conversationId: 'scope-conversation', approvalPolicy: 'policy', executionProfile, grants: [{ canonicalRoot: root, root, grantId: 'scope-workspace', kind: 'workspace' }, ...options.extra?.map(path => ({ root: path, canonicalRoot: path, grantId: path, kind: 'granted' as const })) ?? []], services, sessionMode: 'interactive', signal: new AbortController().signal, spaceId: null, toolScope: options.tools, fileAccessLimit: options.fileAccessLimit })
   cleanups.push(() => extensions.dispose())
   extensions.setCodemodeMode(options.codemode ?? 'on')
   const created = await createIsolatedBuddySession({
@@ -425,6 +606,10 @@ async function fixture(options: { tools?: BuddySettings['tools'], fileAccessLimi
     root,
     document,
     approved,
+    captureRoots,
+    checked,
+    revoked,
+    dispatched,
     networkSettings,
     extensions,
     requests,

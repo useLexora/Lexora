@@ -217,7 +217,7 @@ test('update settings persist independent preferences, confirm cache clearing an
   await expect(settings()).toContainText(directory)
   await settings().getByRole('button', { name: '打开下载位置', exact: true }).click()
   await expect(desktop.page.locator('.n-message')).toHaveCount(1)
-  await expect(desktop.page.locator('.n-message')).toContainText('操作失败')
+  await expect(desktop.page.locator('.n-message')).toContainText('无法打开下载位置')
   await expect(desktop.page.locator('body')).not.toContainText('fixture-private-directory')
   await expect(settings()).toContainText('1 MB')
   async function openClear() {
@@ -269,10 +269,10 @@ test('explicit reminder deferrals survive relaunch and are consumed only after t
   await desktop.page.evaluate(() => window.lexoraDesktop.settings.update({ desktop: { updateNotificationsEnabled: false } }))
   await about(desktop.page)
   await desktop.page.locator('.desktop-about-settings').getByRole('button', { name: '查看更新', exact: true }).click()
-  await expect(dialog()).toContainText('已安排')
+  await expect(dialog()).toContainText('提醒时间：')
   await dialog().getByRole('button', { name: '稍后', exact: true }).click()
-  await desktop.page.getByRole('menuitem', { name: '取消延期提醒', exact: true }).click()
-  await expect(dialog()).not.toContainText('已安排')
+  await desktop.page.getByRole('menuitem', { name: '取消定时提醒', exact: true }).click()
+  await expect(dialog()).not.toContainText('提醒时间：')
   await expect.poll(() => decisions(instance)).toMatchObject({ snoozedReminder: null })
   expect((await desktop.page.evaluate(() => window.lexoraDesktop.app.updates.getState())).enabled).toBe(false)
   expect(desktop.diagnostics.console.filter(entry => entry.type === 'pageerror')).toEqual([])
@@ -288,15 +288,95 @@ test('failed real update checks retain the last successful time and describe the
   const checked = await tag.textContent()
   await desktop.page.evaluate(() => window.lexoraDesktop.settings.update({ proxy: { mode: 'custom', server: 'http://127.0.0.1:9' } }))
   await desktop.page.locator('.desktop-about-settings').getByRole('button', { name: '检查更新', exact: true }).click()
-  await expect(desktop.page.locator('.n-message')).toContainText('暂时无法检查更新')
+  const dialog = desktop.page.locator('.desktop-update-dialog')
+  await expect(dialog.getByTestId('update-check-failure')).toContainText('上次检查更新时无法连接到 GitHub')
+  await expect(dialog.getByTestId('update-check-failure')).toContainText('请检查网络')
+  await expect(desktop.page.locator('.n-message')).toHaveCount(0)
+  await desktop.page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
   const after = await desktop.page.evaluate(() => window.lexoraDesktop.app.updates.getState())
   expect(after.checkFailed).toBe(true)
   expect(after.lastSuccessfulCheckAt).toBe(before.lastSuccessfulCheckAt)
   expect(after.result).toEqual(before.result)
   await expect(tag).toHaveText(checked)
-  await expect(desktop.page.locator('.desktop-update-settings')).toContainText('本次检查未完成，显示上次结果')
-  await expect(desktop.page.getByRole('button', { name: '重试检查', exact: true })).toBeVisible()
+  await expect(desktop.page.locator('.desktop-update-settings')).toContainText('上次检查更新时无法连接到 GitHub')
+  await expect(desktop.page.getByRole('button', { name: '重新检查', exact: true })).toBeVisible()
   expect(desktop.diagnostics.console.filter(entry => entry.type === 'pageerror')).toEqual([])
+})
+
+test('installation feedback waits for the foreground, preserves retry, and distinguishes a successful install on manual reopen', async ({ buddy }, testInfo) => {
+  const instance = await buddy.createInstance('update-install-result')
+  await seedUpdate(instance, false)
+  const { app, page, diagnostics } = await instance.launch()
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false })
+  await app.evaluate(async ({ BrowserWindow }) => {
+    const other = globalThis.updateFocusWindow = new BrowserWindow({ width: 320, height: 200, show: false, webPreferences: { sandbox: true } })
+    await other.loadURL('about:blank')
+    other.show()
+    other.focus()
+  })
+  await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false)
+  const state = await page.evaluate(() => window.lexoraDesktop.app.updates.getState())
+  await app.evaluate(({ ipcMain, BrowserWindow }, { state, version }) => {
+    const host = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().startsWith('lexora-app:'))
+    state.revision += 100
+    state.installation = { version, outcome: 'failed', reason: 'application-running', unread: true }
+    state.delivery = { mode: 'restart', reason: 'system-package', status: 'ready', version, progressPercent: 100 }
+    const fixture = globalThis.installResult = { state, seen: [], publish() {
+      state.revision++
+      host.webContents.send('lexora:app:updates:changed', state)
+    } }
+    ipcMain.removeHandler('lexora:app:updates:state')
+    ipcMain.handle('lexora:app:updates:state', () => state)
+    ipcMain.removeHandler('lexora:app:updates:acknowledge')
+    ipcMain.handle('lexora:app:updates:acknowledge', (_event, input) => {
+      if (input.action === 'installation-seen' && input.version === state.installation.version) {
+        fixture.seen.push(input.version)
+        state.installation.unread = false
+        fixture.publish()
+      }
+      return state
+    })
+    fixture.publish()
+  }, { state, version })
+  const notice = page.getByTestId('update-installation-result')
+  await expect(notice).toHaveCount(0)
+  expect(await app.evaluate(() => globalThis.installResult.seen)).toEqual([])
+  await app.evaluate(() => globalThis.updateFocusWindow.destroy())
+  await focus(app)
+  await expect(notice).toContainText('安装未完成')
+  await expect(notice).toContainText('安装包已保留')
+  await expect.poll(() => app.evaluate(() => globalThis.installResult.seen)).toEqual([version])
+  await notice.getByRole('button', { name: '查看更新', exact: true }).click()
+  const dialog = page.locator('.desktop-update-dialog')
+  await expect(dialog.getByTestId('update-installation-failure')).toContainText(/尚未完全退出.*请确认没有其他 Lexora 在运行，再点击「安装并重启」/)
+  await expect(dialog.getByRole('button', { name: '安装并重启', exact: true })).toBeEnabled()
+  await testInfo.attach('retry-after-exit-failure', { body: await page.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
+  await app.evaluate(() => {
+    const { state, publish } = globalThis.installResult
+    state.installation = { ...state.installation, reason: 'sandbox-busy', unread: true }
+    state.delivery = { ...state.delivery, reason: null }
+    publish()
+  })
+  await expect(dialog.getByTestId('update-installation-failure')).toContainText(/Windows 沙盒仍被占用.*请等.*点击「安装并重启」/)
+  await expect(dialog.getByRole('button', { name: '安装并重启', exact: true })).toBeEnabled()
+  await expect.poll(() => app.evaluate(() => globalThis.installResult.seen)).toEqual([version, version])
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(notice).toHaveCount(0)
+  await app.evaluate(() => {
+    const { state, publish } = globalThis.installResult
+    state.installation = { version: state.result.currentVersion, outcome: 'installed', reopenFailed: true, unread: true }
+    state.delivery = undefined
+    state.result = null
+    publish()
+  })
+  await expect(notice).toContainText('已更新至')
+  await expect(notice).toContainText('新版已在运行，无需重新安装')
+  await expect(notice.getByRole('button', { name: '查看更新' })).toHaveCount(0)
+  await expect.poll(() => app.evaluate(() => globalThis.installResult.seen)).toEqual([version, version, state.result.currentVersion])
+  expect(diagnostics.console.filter(entry => entry.type === 'pageerror')).toEqual([])
 })
 
 test('updates defer for running and queued tasks with live approvals, then notify when the window is idle', async ({ buddy }) => {
@@ -386,13 +466,13 @@ test('update delivery waits for verification and requires review of changed vers
       window.webContents.send('lexora:app:updates:changed', state)
   })
   await expect(dialog).toContainText(`Lexora Buddy ${version}`)
-  await expect(dialog).toContainText('发现更新的版本 v999.2.0')
+  await expect(dialog).toContainText('发现新版本 v999.2.0')
   await expect(dialog.getByRole('button', { name: '跳过此版本', exact: true })).toBeDisabled()
-  await expect(dialog.getByRole('button', { name: '重启并安装更新', exact: true })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: '安装并重启', exact: true })).toHaveCount(0)
   await dialog.getByRole('button', { name: '查看新版本', exact: true }).click()
   await expect(dialog).toContainText('Lexora Buddy 999.2.0')
   await expect(dialog).toContainText('新版本的更新说明')
-  await expect(dialog.getByRole('button', { name: '重启并安装更新', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '安装并重启', exact: true })).toBeVisible()
   await app.evaluate(({ BrowserWindow }) => {
     const state = globalThis.updateDeliveryFixture
     state.revision++
@@ -401,8 +481,8 @@ test('update delivery waits for verification and requires review of changed vers
     for (const window of BrowserWindow.getAllWindows())
       window.webContents.send('lexora:app:updates:changed', state)
   })
-  await dialog.getByRole('button', { name: '查看检查结果', exact: true }).click()
-  await expect(dialog).toContainText('当前通道暂无更新')
+  await dialog.getByRole('button', { name: '查看最新结果', exact: true }).click()
+  await expect(dialog).toContainText('稳定版通道暂无更新')
   await expect(dialog.getByRole('button', { name: '跳过此版本', exact: true })).toHaveCount(0)
   expect(diagnostics.console.filter(entry => entry.type === 'pageerror')).toEqual([])
 })

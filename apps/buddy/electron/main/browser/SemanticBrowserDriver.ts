@@ -14,6 +14,7 @@ import type { BrowserPasswordAnswer } from '../../../shared/browser/browserPassw
 import type { BrowserActionReceipt } from '../../../shared/browser/results'
 import type { BrowserInputPage } from './browserActionInput'
 import type { BrowserActionContext } from './browserActionTarget'
+import type { BrowserDebuggerPort } from './BrowserDebugger'
 import type { BrowserObservationHeader, SemanticBrowserTarget } from './browserObservationProjection'
 import type { BrowserPageDiagnostics } from './BrowserPageDiagnostics'
 import type { BrowserCursorPoint, BrowserPageFeedback } from './BrowserPageFeedback'
@@ -29,14 +30,17 @@ import { supportsBrowserTargetAction } from '../../../shared/browser/actions'
 import { executeKeyboardAction, executeScrollAction, executeSelectAction, validateBrowserPress } from './browserActionInput'
 import { executePointerAction } from './browserActionPointer'
 import { withBrowserTarget } from './browserActionTarget'
-import { cdpAxTreeSchema, cdpBoxModelSchema, cdpDocumentSchema, cdpDomSnapshotSchema, cdpIsolatedWorldSchema, cdpLayoutMetricsSchema, cdpResolveNodeSchema, cdpRuntimeResultSchema } from './browserCdpSchemas'
+import { cdpBoxModelSchema, cdpDocumentSchema, cdpDomSnapshotSchema, cdpIsolatedWorldSchema, cdpLayoutMetricsSchema, cdpResolveNodeSchema, cdpRuntimeResultSchema } from './browserCdpSchemas'
+import { captureChromiumViewport } from './browserChromiumScreenshot'
 import { BrowserContentReader } from './BrowserContentReader'
 import { BrowserDebugger } from './BrowserDebugger'
 import { collectBrowserRegionNodes, resolveBrowserRegion } from './browserDomRegion'
 import { uploadBrowserFiles } from './browserFileTransfer'
+import { BrowserFrameCoordinates } from './BrowserFrameCoordinates'
+import { BrowserFrameRegistry } from './BrowserFrameRegistry'
 import { captureBrowserFullPage } from './browserFullPageScreenshot'
 import { BrowserHostError } from './BrowserHostError'
-import { collectDomFieldEntries, collectFrameIds, collectViewportNodeIds, containsVisibleSensitiveFieldMetadata, createScreenshotRef, createTruncation, deduplicateAccessibilityNodes, hasPngSignature, MAX_OBSERVED_FRAMES, normalizeElementLimit, projectElements, scopeAccessibilityNodes } from './browserObservationProjection'
+import { browserNodeKey, collectFrameIds, collectViewportNodeIds, containsVisibleSensitiveFieldMetadata, createScreenshotRef, createTruncation, hasPngSignature, normalizeElementLimit, projectElements } from './browserObservationProjection'
 import { BrowserObservationStore } from './BrowserObservationStore'
 import { fillBrowserPassword } from './browserPassword'
 import { redactBrowserRuntimeUrl } from './browserPrivacy'
@@ -46,28 +50,18 @@ interface SemanticBrowserPage extends BrowserInputPage {
     getSize: () => { height: number, width: number }
     toPNG: () => Uint8Array
   }>
-  debugger: {
-    attach: (protocolVersion?: string) => void
-    detach: () => void
-    isAttached: () => boolean
-    sendCommand: (
-      method: string,
-      commandParams?: Record<string, unknown>,
-    ) => Promise<unknown>
-  }
+  debugger: BrowserDebuggerPort
 }
 
-interface SemanticBrowserDriverOptions {
+type SemanticBrowserDriverOptions = {
   feedback?: BrowserPageFeedback
   cursorVisible?: () => boolean
-  connection?: BrowserDebugger
   createId?: () => string
   createScreenshotId?: () => string
   maxObservations?: number
   now?: () => number
   observationTtlMs?: number
-  page: SemanticBrowserPage
-}
+} & ({ page: SemanticBrowserPage, connection?: BrowserDebugger } | { connection: BrowserDebugger, page?: undefined })
 
 export interface SemanticBrowserObservationInput {
   actionTargetRef?: string
@@ -180,11 +174,12 @@ export class SemanticBrowserDriver {
   readonly #createScreenshotId: () => string
   readonly #now: () => number
   readonly #observations: BrowserObservationStore
-  readonly #passwordFields = new Set<number>()
+  readonly #passwordFields = new Set<string>()
+  readonly #frames: BrowserFrameRegistry
   #sensitiveInputs = true
   readonly #observationTtlMs: number
   readonly #contentReader: BrowserContentReader
-  readonly #page: SemanticBrowserPage
+  readonly #page?: SemanticBrowserPage
   #documentRevision = 0
   #disposed = false
   readonly #connection: BrowserDebugger
@@ -200,13 +195,22 @@ export class SemanticBrowserDriver {
     this.#contentReader = new BrowserContentReader(this.#now, this.#observationTtlMs)
     this.#observations = new BrowserObservationStore({ now: this.#now, ttlMs: this.#observationTtlMs, maxObservations: options.maxObservations })
     this.#page = options.page
-    this.#connection = options.connection ?? new BrowserDebugger(options.page.debugger)
+    this.#connection = options.connection ?? new BrowserDebugger(options.page!.debugger)
+    this.#frames = new BrowserFrameRegistry(this.#connection, () => this.invalidateChildFrames())
     this.#ownsConnection = !options.connection
+  }
+
+  async watchFrames(): Promise<boolean> {
+    this.#assertActive()
+    await this.#connection.ensureAttached()
+    const ready = await this.#frames.watch()
+    this.#assertActive()
+    return ready
   }
 
   async waitForObservationReady(): Promise<void> {
     this.#assertActive()
-    this.#ensureDebugger()
+    await this.#connection.ensureAttached()
     const revision = this.#documentRevision
     const tree = await this.#connection.sendCommand('Page.getFrameTree')
     const frameId = collectFrameIds(tree).frameIds[0]
@@ -235,7 +239,7 @@ export class SemanticBrowserDriver {
   async observe(input: SemanticBrowserObservationInput): Promise<BrowserObservation> {
     try {
       this.#assertActive()
-      this.#ensureDebugger()
+      await this.#connection.ensureAttached()
       const revision = this.#documentRevision
       const documentTask = this.#connection.sendCommand('DOM.getDocument', { depth: 0, pierce: true })
         .then(value => cdpDocumentSchema.safeParse(value).data, () => undefined)
@@ -247,51 +251,15 @@ export class SemanticBrowserDriver {
         await this.#connection.sendCommand('DOM.scrollIntoViewIfNeeded', { backendNodeId: regionBackendNodeId }).catch(() => {})
       const frameAvailable = input.mode !== 'screenshot' || !this.#feedback
         || await this.#feedback.waitForPaint().then(() => true, () => false)
-      const [
-        frameTreeResult,
-        domSnapshotResult,
-        layoutMetricsResult,
-      ] = await Promise.allSettled([
-        this.#connection.sendCommand('Page.getFrameTree'),
-        this.#connection.sendCommand('DOMSnapshot.captureSnapshot', {
-          computedStyles: [],
-        }),
-        this.#connection.sendCommand('Page.getLayoutMetrics'),
-      ])
       const document = await documentTask
-      const domResult = domSnapshotResult.status === 'fulfilled' ? cdpDomSnapshotSchema.safeParse(domSnapshotResult.value) : undefined
-      const domSnapshot = domResult?.success ? domResult.data : undefined
+      const [capture, layoutMetrics] = await Promise.all([
+        this.#frames.capture(document?.root.frameId),
+        this.#connection.sendCommand('Page.getLayoutMetrics').then(result => cdpLayoutMetricsSchema.safeParse(result).data, () => undefined),
+      ])
+      const { mainFrameId, semanticUnavailable, dom: domSnapshot, nodes: accessibilityNodes, fields, frames } = capture
+      const incomplete = capture.unavailable || capture.truncated
       if (!domSnapshot && input.mode !== 'screenshot')
         throw new SemanticBrowserDriverError()
-      const metricsResult = layoutMetricsResult.status === 'fulfilled' ? cdpLayoutMetricsSchema.safeParse(layoutMetricsResult.value) : undefined
-      const layoutMetrics = metricsResult?.success ? metricsResult.data : undefined
-      const frameTree = frameTreeResult.status === 'fulfilled'
-        ? collectFrameIds(frameTreeResult.value)
-        : { frameIds: [], truncated: false }
-      const mainFrameId = document?.root.frameId ?? frameTree.frameIds[0]
-      const observedFrameIds = mainFrameId
-        ? [mainFrameId, ...frameTree.frameIds.filter(frameId => frameId !== mainFrameId)].slice(0, MAX_OBSERVED_FRAMES)
-        : []
-      const accessibilityResults = await Promise.allSettled(observedFrameIds.map(async (frameId) => {
-        const result = await this.#connection.sendCommand(
-          'Accessibility.getFullAXTree',
-          { frameId },
-        )
-        return scopeAccessibilityNodes(
-          cdpAxTreeSchema.parse(result).nodes,
-          frameId,
-        )
-      }))
-      const mainFrameAccessibility = accessibilityResults[0]
-      const semanticUnavailable = !mainFrameAccessibility || mainFrameAccessibility.status === 'rejected'
-      const unavailableFrameCount = accessibilityResults.filter(
-        result => result.status === 'rejected',
-      ).length
-      const accessibilityNodes = deduplicateAccessibilityNodes(
-        accessibilityResults.flatMap(result => (
-          result.status === 'fulfilled' ? result.value : []
-        )),
-      )
       const viewport = layoutMetrics
         ? {
             height: layoutMetrics.cssVisualViewport.clientHeight,
@@ -303,8 +271,7 @@ export class SemanticBrowserDriver {
       const viewportNodeIds = domSnapshot && viewport && mainFrameId
         ? collectViewportNodeIds(domSnapshot, mainFrameId, viewport)
         : new Set<number>()
-      const fieldEntries = domSnapshot ? collectDomFieldEntries(domSnapshot) : new Map()
-      const fieldMetadata = new Map([...fieldEntries.entries()].map(([id, entry]) => [id, entry.attributes]))
+      const fieldEntries = (mainFrameId && fields.get(mainFrameId)) || new Map()
 
       const observationHeader: BrowserObservationHeader = {
         documentRevision: revision,
@@ -327,7 +294,7 @@ export class SemanticBrowserDriver {
         maxElements,
         observationHeader,
         viewportNodeIds,
-        fieldMetadata,
+        new Map(),
         {
           actionTargetRef: input.actionTargetRef,
           screenshotOnly: input.mode === 'screenshot',
@@ -335,28 +302,28 @@ export class SemanticBrowserDriver {
           includeDiff: input.includeDiff,
           previous: this.#observations.latestSemantic(),
           nextRef: () => this.#observations.nextRef(),
-          frameTree: frameTreeResult.status === 'fulfilled' ? frameTreeResult.value : undefined,
+          frameTree: capture.tree,
           domSnapshot,
           fieldEntries,
+          frameFields: fields,
+          allowPrivateActions: Boolean(this.#page),
           viewport,
           query: input.query,
           passwordFields: this.#passwordFields,
-          ...(region ? { region: { frameId: mainFrameId, nodes: region } } : {}),
+          ...(region && mainFrameId ? { region: { frameId: mainFrameId, nodes: region } } : {}),
         },
       )
       const truncationReasons = new Set<BrowserObservationTruncation['reasons'][number]>()
-      if (
-        frameTree.truncated
-        || frameTree.frameIds.some(frameId => !observedFrameIds.includes(frameId))
-      ) {
+      if (capture.truncated)
         truncationReasons.add('frame-limit')
-      }
-      if (unavailableFrameCount > 0 || semanticUnavailable || !domSnapshot)
+      if (capture.unavailable || semanticUnavailable)
         truncationReasons.add('frame-unavailable')
       if (projected.truncationReason)
         truncationReasons.add(projected.truncationReason)
-      if (input.mode === 'screenshot')
-        truncationReasons.clear()
+      if (incomplete && projected.semantic)
+        projected.semantic.partial = true
+      if (incomplete && projected.diff)
+        projected.diff.partial = true
 
       const screenshotReasons: BrowserScreenshotRef['reasons'] = input.mode === 'screenshot' ? ['explicit-request'] : []
       let screenshotIssue: BrowserObservation['screenshotIssue']
@@ -371,34 +338,35 @@ export class SemanticBrowserDriver {
             feedback: this.#feedback,
             screenshotId: this.#createScreenshotId(),
             mainFrameId,
-            frameTree: frameTreeResult.status === 'fulfilled' ? frameTreeResult.value : undefined,
+            frameTree: capture.tree,
             domSnapshot,
             layoutMetrics,
-            privacyUnavailable: semanticUnavailable || unavailableFrameCount > 0 || !!input.selector,
+            privacyUnavailable: incomplete || semanticUnavailable || !!input.selector || frames.size !== 1,
             sensitive: projected.containsSensitiveInputs || this.#passwordFields.size > 0,
           })
           screenshot = full.screenshot
           screenshotIssue = full.screenshotIssue
         }
-        else if (!domSnapshot || !domSnapshot.documents.some(document => domSnapshot.strings[document.frameId] === mainFrameId)) {
+        else if (capture.privacyUnavailable || !mainFrameId || !domSnapshot || !fields.has(mainFrameId) || (!viewport && (!this.#page || input.selector))) {
           screenshotIssue = 'privacy-unavailable'
         }
         else if (projected.containsVisibleSensitiveValues || containsVisibleSensitiveFieldMetadata(fieldEntries, viewportNodeIds, region)
-          || [...this.#passwordFields].some(id => viewportNodeIds.has(id) && (!region || region.has(id)))) {
+          || [...fields].some(([frameId, entries]) => frameId !== mainFrameId && containsVisibleSensitiveFieldMetadata(entries, new Set()))
+          || this.#passwordFields.size > 0) {
           screenshotIssue = 'sensitive-input'
         }
         else {
           try {
-            const clip = regionBackendNodeId !== undefined
-              ? await this.#resolveClipRect(regionBackendNodeId, viewport, layoutMetrics?.cssVisualViewport.zoom ?? 1)
+            const clip = regionBackendNodeId !== undefined && viewport
+              ? await this.#resolveClipRect(regionBackendNodeId, viewport)
               : undefined
-            screenshot = await this.#captureScreenshot(clip)
+            screenshot = await this.#captureScreenshot(mainFrameId, viewport, layoutMetrics?.cssVisualViewport.zoom ?? 1, clip)
           }
           catch { screenshotIssue = 'capture-failed' }
         }
       }
       this.#assertActive()
-      if (revision !== this.#documentRevision)
+      if (revision !== this.#documentRevision || capture.revision !== this.#frames.revision)
         throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE', 'DOCUMENT_CHANGED')
       let observation: BrowserObservation
 
@@ -442,11 +410,13 @@ export class SemanticBrowserDriver {
       }
 
       this.#assertActive()
-      this.#sensitiveInputs = semanticUnavailable || unavailableFrameCount > 0 || !domSnapshot || projected.containsSensitiveInputs
+      this.#sensitiveInputs = incomplete || semanticUnavailable || !domSnapshot || projected.containsSensitiveInputs
       this.#observations.store(observation.observationId, {
         documentRevision: revision,
         mainFrameId,
-        containsSensitiveInputs: projected.containsSensitiveInputs,
+        frames,
+        complete: !incomplete,
+        containsSensitiveInputs: this.#sensitiveInputs,
         targets: input.mode === 'screenshot' ? new Map() : projected.targets,
         semantic: input.mode === 'screenshot' ? undefined : projected.semantic,
         screenshot: screenshot && observation.screenshot
@@ -464,13 +434,22 @@ export class SemanticBrowserDriver {
 
   async read(input: BrowserReadOptions & Omit<SemanticBrowserObservationInput, 'mode'>, diagnostics: BrowserPageDiagnostics): Promise<BrowserReadContent> {
     this.#assertActive()
-    this.#ensureDebugger()
+    await this.#connection.ensureAttached()
     const revision = this.#documentRevision
+    if (input.target) {
+      const target = this.resolveTarget(input.target)
+      const frame = this.#observations.get(input.target.observationId)?.frames.get(target.frameId)
+      if (!frame || frame.id !== input.target.frameId)
+        throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
+      await this.#frames.assertDocument(frame)
+    }
     return this.#contentReader.read(input, {
       assertCurrent: () => {
         this.#assertActive()
         if (revision !== this.#documentRevision)
           throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
+        if (input.target)
+          this.resolveTarget(input.target)
       },
       connection: this.#connection,
       diagnostics,
@@ -493,11 +472,18 @@ export class SemanticBrowserDriver {
       throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
     const mode = target.inputMode === 'otp' ? 'otp' : username ? 'login' : 'password'
     const revision = input.documentRevision
+    const frame = this.#observations.get(input.observationId)?.frames.get(target.frameId)
+    if (!frame || frame.sessionId)
+      throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
+    const frameRevision = this.#frames.revision
     const assertCurrent = () => {
       assertControl()
       this.assertDocumentRevision(revision)
+      if (frame.parentId && frameRevision !== this.#frames.revision)
+        throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE', 'DOCUMENT_CHANGED')
     }
-    this.#ensureDebugger()
+    await this.#connection.ensureAttached()
+    await this.#frames.assertDocument(frame)
     try {
       return await fillBrowserPassword(this.#connection, target, origin, () => request(mode), assertCurrent, {
         mode,
@@ -512,9 +498,9 @@ export class SemanticBrowserDriver {
           if (phase !== 'filling')
             return
           assertCurrent()
-          this.#passwordFields.add(target.backendDOMNodeId)
+          this.#passwordFields.add(browserNodeKey(target.frameId, target.backendDOMNodeId))
           if (username)
-            this.#passwordFields.add(username.backendDOMNodeId)
+            this.#passwordFields.add(browserNodeKey(username.frameId, username.backendDOMNodeId))
           onDispatch?.()
           assertCurrent()
         },
@@ -538,7 +524,7 @@ export class SemanticBrowserDriver {
     const target = this.validateAction(input)
     if (!target || input.action.kind !== 'upload')
       throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
-    this.#ensureDebugger()
+    await this.#connection.ensureAttached()
     const assertCurrent = () => {
       assertControl()
       this.assertObservation(input)
@@ -558,7 +544,7 @@ export class SemanticBrowserDriver {
     try {
       assertControl()
       const { action, documentRevision, observationId } = input
-      const { target, destination } = this.#validateAction(input)
+      const { target: observedTarget, destination } = this.#validateAction(input)
       const observation = this.#observations.get(observationId)
       if (!observation)
         throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
@@ -566,12 +552,23 @@ export class SemanticBrowserDriver {
       const assertCurrent = () => {
         assertControl()
         this.assertDocumentRevision(documentRevision)
-        if (target && target.frameId !== mainFrameId && this.#observations.get(observationId) !== observation)
+        if ((action.kind === 'clickAt' || (observedTarget && observedTarget.frameId !== mainFrameId)) && this.#observations.get(observationId) !== observation)
           throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE', 'DOCUMENT_CHANGED')
       }
+      await this.#connection.ensureAttached()
+      const coordinates = new BrowserFrameCoordinates(this.#connection, observation.frames, assertCurrent)
+      const target = action.kind === 'clickAt' && mainFrameId ? await coordinates.hit(mainFrameId, action) : observedTarget
+      const frameId = target?.frameId ?? mainFrameId
+      const frame = frameId && observation.frames.get(frameId)
+      if (!frame || !frameId)
+        throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
+      await this.#frames.assertDocument(frame)
+      assertCurrent()
       let dispatched = false
       const context: BrowserActionContext = {
         connection: this.#connection,
+        session: this.#connection.session(frame.sessionId),
+        coordinates,
         mainFrameId,
         assertCurrent,
         dispatch: () => {
@@ -582,23 +579,19 @@ export class SemanticBrowserDriver {
             assertCurrent()
           }
         },
-        isProtected: id => this.#passwordFields.has(id) || [...observation.targets.values()].some(node =>
-          node.backendDOMNodeId === id && (node.inputMode || node.actions.includes('upload'))),
+        isProtected: id => this.#passwordFields.has(browserNodeKey(frameId, id)) || [...observation.targets.values()].some(node =>
+          node.frameId === frameId && node.backendDOMNodeId === id && (node.inputMode || node.actions.includes('upload'))),
         showCursor: point => this.#showCursor(point),
       }
-      this.#ensureDebugger()
       if (action.kind === 'scroll') {
         await this.#feedback?.waitForPaint()
         assertCurrent()
         if (!target)
           return await executeScrollAction(context, action)
       }
-      const frameId = target?.frameId ?? mainFrameId
-      if (!frameId)
-        throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
       return await withBrowserTarget(context, target ?? undefined, frameId, action, async (live) => {
         if (['fill', 'type', 'press', 'select', 'scroll'].includes(action.kind))
-          await this.#showTarget(live, action.kind === 'scroll' ? 'scroll' : 'input')
+          await this.#showTarget(context, live, action.kind === 'scroll' ? 'scroll' : 'input')
         switch (action.kind) {
           case 'click':
           case 'clickAt':
@@ -614,7 +607,7 @@ export class SemanticBrowserDriver {
           case 'fill':
           case 'type':
           case 'press':
-            return executeKeyboardAction(context, this.#page, live, action)
+            return executeKeyboardAction(context, frame.sessionId ? undefined : this.#page, live, action)
           case 'select':
             return executeSelectAction(context, live, action)
           case 'scroll':
@@ -644,7 +637,11 @@ export class SemanticBrowserDriver {
       validateBrowserPress(action)
     const ref = getBrowserActionRef(action)
     const observation = this.#observations.get(observationId)
+    if (!this.#page && ['authenticate', 'fillPassword', 'download', 'upload'].includes(action.kind))
+      throw new BrowserHostError('BROWSER_CAPABILITY_UNAVAILABLE', 'Browser operation requires an integrated page')
     if (!ref) {
+      if (action.kind === 'clickAt' && !observation?.complete)
+        throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE', 'DOCUMENT_CHANGED')
       if (input.frameId)
         throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
       if (action.kind === 'press' && (observation?.containsSensitiveInputs || this.hasProtectedPassword))
@@ -713,12 +710,10 @@ export class SemanticBrowserDriver {
     this.assertObservation(reference)
     const observation = this.#observations.get(reference.observationId)
     const target = observation?.targets.get(reference.ref)
-    if (
-      !target
-    ) {
+    const frame = target && observation?.frames.get(target.frameId)
+    if (!target || !frame)
       throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
-    }
-    return { ...target, actions: [...target.actions] }
+    return { ...target, ...(frame.sessionId ? { sessionId: frame.sessionId } : {}), actions: [...target.actions] }
   }
 
   resolveScreenshot(
@@ -764,6 +759,8 @@ export class SemanticBrowserDriver {
 
   invalidateChildFrames(): void {
     this.#assertActive()
+    this.#sensitiveInputs = true
+    this.#contentReader.clear()
     this.#observations.invalidateChildFrames()
   }
 
@@ -787,11 +784,16 @@ export class SemanticBrowserDriver {
 
   async isTargetVisible(reference: SemanticBrowserTargetReference): Promise<boolean> {
     const target = this.resolveTarget(reference)
-    this.#ensureDebugger()
+    await this.#connection.ensureAttached()
+    const connection = this.#connection.session(target.sessionId)
+    const frame = this.#observations.get(reference.observationId)?.frames.get(target.frameId)
+    if (!frame)
+      throw new SemanticBrowserDriverError('BROWSER_TARGET_STALE')
+    await this.#frames.assertDocument(frame)
     let objectId: string
     try {
       const resolved = cdpResolveNodeSchema.parse(
-        await this.#connection.sendCommand('DOM.resolveNode', {
+        await connection.sendCommand('DOM.resolveNode', {
           backendNodeId: target.backendDOMNodeId,
           objectGroup: BROWSER_ACTION_OBJECT_GROUP,
         }),
@@ -803,18 +805,19 @@ export class SemanticBrowserDriver {
     }
     try {
       const { model } = cdpBoxModelSchema.parse(
-        await this.#connection.sendCommand('DOM.getBoxModel', {
+        await connection.sendCommand('DOM.getBoxModel', {
           backendNodeId: target.backendDOMNodeId,
         }),
       )
       const { height, width } = quadSize(model.border)
+      this.resolveTarget(reference)
       return width > 0 && height > 0
     }
     catch {
       return false
     }
     finally {
-      await this.#connection.sendCommand(
+      await connection.sendCommand(
         'Runtime.releaseObject',
         { objectId },
       ).catch(() => {})
@@ -837,7 +840,7 @@ export class SemanticBrowserDriver {
 
   async #captureDomSnapshot(): Promise<z.infer<typeof cdpDomSnapshotSchema>> {
     this.#assertActive()
-    this.#ensureDebugger()
+    await this.#connection.ensureAttached()
     try {
       return cdpDomSnapshotSchema.parse(
         await this.#connection.sendCommand('DOMSnapshot.captureSnapshot', {
@@ -855,6 +858,7 @@ export class SemanticBrowserDriver {
       return
     this.#disposed = true
     this.#contentReader.clear()
+    this.#frames.dispose()
     this.#observations.dispose()
     if (this.#ownsConnection)
       this.#connection.dispose()
@@ -870,43 +874,41 @@ export class SemanticBrowserDriver {
       this.#feedback?.showCursor(point)
   }
 
-  async #showTarget(target: SemanticBrowserTarget, kind: 'input' | 'scroll') {
+  async #showTarget(context: BrowserActionContext, target: SemanticBrowserTarget, kind: 'input' | 'scroll') {
     if (!this.#cursorVisible?.())
       return
     try {
       const { model } = cdpBoxModelSchema.parse(
-        await this.#connection.sendCommand('DOM.getBoxModel', { backendNodeId: target.backendDOMNodeId }),
+        await context.session.sendCommand('DOM.getBoxModel', { backendNodeId: target.backendDOMNodeId }),
       )
-      this.#showCursor({ ...quadCenter(model.content), kind })
+      const point = await context.coordinates.sessionToViewport(target.frameId, quadCenter(model.content))
+      this.#showCursor({ ...point, kind })
     }
     catch {}
   }
 
-  #ensureDebugger(): void {
-    this.#connection.ensureAttached()
-  }
-
   async #resolveClipRect(
     backendNodeId: number,
-    viewport: { height: number, width: number, x: number, y: number } | undefined,
-    zoom: number,
+    viewport: { height: number, width: number, x: number, y: number },
   ): Promise<{ height: number, width: number, x: number, y: number }> {
     const { model } = cdpBoxModelSchema.parse(
       await this.#connection.sendCommand('DOM.getBoxModel', { backendNodeId }),
     )
     const xs = [model.border[0], model.border[2], model.border[4], model.border[6]]
     const ys = [model.border[1], model.border[3], model.border[5], model.border[7]]
-    // DOM boxes use CSS pixels. capturePage takes window-relative DIP.
-    const rawX = Math.max(0, Math.floor(Math.min(...xs) * zoom))
-    const rawY = Math.max(0, Math.floor(Math.min(...ys) * zoom))
-    const width = Math.ceil(Math.min(Math.max(...xs), viewport?.width ?? Infinity) * zoom) - rawX
-    const height = Math.ceil(Math.min(Math.max(...ys), viewport?.height ?? Infinity) * zoom) - rawY
+    const rawX = Math.max(0, Math.floor(Math.min(...xs)))
+    const rawY = Math.max(0, Math.floor(Math.min(...ys)))
+    const width = Math.ceil(Math.min(Math.max(...xs), viewport.width)) - rawX
+    const height = Math.ceil(Math.min(Math.max(...ys), viewport.height)) - rawY
     if (width < 1 || height < 1)
       throw new SemanticBrowserDriverError('BROWSER_PAGE_FAILED', null, 'Screenshot target region is outside the viewport')
     return { height, width, x: rawX, y: rawY }
   }
 
   async #captureScreenshot(
+    frameId: string,
+    viewport: { height: number, width: number, x: number, y: number } | undefined,
+    zoom: number,
     clip?: { height: number, width: number, x: number, y: number },
   ): Promise<{
     bytes: Uint8Array
@@ -915,23 +917,30 @@ export class SemanticBrowserDriver {
     screenshotId: string
     width: number
   }> {
-    const read = () => clip ? this.#page.capturePage(clip) : this.#page.capturePage()
-    const image = await (this.#feedback ? this.#feedback.capture(read) : read())
-    const { height, width } = image.getSize()
-    const bytes = Uint8Array.from(image.toPNG())
-    if (
-      !Number.isInteger(height)
-      || !Number.isInteger(width)
-      || height < 1
-      || height > 32_768
-      || width < 1
-      || width > 32_768
-      || bytes.byteLength < 8
-      || bytes.byteLength > BROWSER_MAX_SCREENSHOT_BYTES
-      || !hasPngSignature(bytes)
-    ) {
-      throw new SemanticBrowserDriverError()
+    const page = this.#page
+    const read = async () => {
+      if (page) {
+        const dip = clip && {
+          x: Math.floor(clip.x * zoom),
+          y: Math.floor(clip.y * zoom),
+          height: Math.ceil((clip.y + clip.height) * zoom) - Math.floor(clip.y * zoom),
+          width: Math.ceil((clip.x + clip.width) * zoom) - Math.floor(clip.x * zoom),
+        }
+        const image = await (dip ? page.capturePage(dip) : page.capturePage()).catch(() => undefined)
+        if (image) {
+          const { height, width } = image.getSize()
+          const bytes = Uint8Array.from(image.toPNG())
+          if (Number.isInteger(height) && Number.isInteger(width) && height > 0 && height <= 32_768 && width > 0 && width <= 32_768
+            && bytes.byteLength <= BROWSER_MAX_SCREENSHOT_BYTES && hasPngSignature(bytes)) {
+            return { height, width, bytes }
+          }
+        }
+      }
+      if (!viewport)
+        throw new SemanticBrowserDriverError()
+      return captureChromiumViewport(this.#connection, frameId, viewport, clip)
     }
+    const { bytes, height, width } = await (this.#feedback ? this.#feedback.capture(read) : read())
     return {
       bytes,
       ...(clip ? { clipped: true } : {}),

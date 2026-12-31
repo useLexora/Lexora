@@ -1,4 +1,4 @@
-import type { DesktopUpdateChannel } from '../../shared/desktopUpdates'
+import type { DesktopUpdateChannel, DesktopUpdateInstallation } from '../../shared/desktopUpdates'
 import type { DesktopRuntimeHost } from '../app/DesktopRuntimeHost'
 import type { DesktopWindowHost } from '../app/DesktopWindowHost'
 import type { DesktopEnvironment } from '../app/typing'
@@ -20,8 +20,9 @@ import { readDesktopUpdateFailure } from './DesktopUpdateFailure'
 import { DesktopUpdatePolicy, readDesktopDistribution } from './DesktopUpdatePolicy'
 import { DesktopUpdates } from './DesktopUpdates'
 import { DesktopUpdateStore } from './DesktopUpdateStore'
-import { isLinuxPackageFormat, linuxInstallerAvailable, linuxManualInstallation, prepareLinuxInstaller, readLinuxInstallationFailure } from './linuxInstaller'
+import { isLinuxPackageFormat, linuxInstallerAvailable, linuxManualInstallation, manualRecoveryVersion, prepareLinuxInstaller } from './linuxInstaller'
 import { MacUpdateInstaller } from './MacUpdateInstaller'
+import { acknowledgeInstallation, installationResult, readInstallationReceipt } from './updateInstallation'
 import { launchWindowsUpdateInstaller } from './windowsInstaller'
 
 export function registerDesktopUpdates(environment: DesktopEnvironment, runtime: DesktopRuntimeHost, windows: DesktopWindowHost, requestInstall: (prepare: () => Promise<(() => void) | void>) => Promise<boolean>) {
@@ -33,15 +34,13 @@ export function registerDesktopUpdates(environment: DesktopEnvironment, runtime:
   const policy = new DesktopUpdatePolicy(readDesktopDistribution(metadata?.desktopDistribution, process.platform, process.arch))
   const directory = policy.capabilities.download ? join(environment.paths.lexoraHome, 'cache', 'updates') : null
   const downloadDirectory = directory ? join(directory, 'pending') : null
-  const linuxFormat = policy.distribution?.format
+  const format = policy.distribution?.format
   const linuxHelper = process.platform === 'linux' && app.isPackaged ? resolveBuddyProcessControl({ appPath: app.getAppPath(), isPackaged: true, resourcesPath: process.resourcesPath }) : undefined
-  if (isLinuxPackageFormat(linuxFormat) && directory)
-    policy.linuxInstallation = { available: linuxInstallerAvailable(linuxHelper, linuxFormat), failedVersion: readLinuxInstallationFailure(directory) }
+  const projectReceipt = (receipt: DesktopUpdateInstallation | null) => ({ receipt, result: installationResult(receipt, buddyVersion.version, format === 'nsis') })
+  let installation = projectReceipt((isLinuxPackageFormat(format) || format === 'nsis') && directory ? readInstallationReceipt(directory) : null)
+  if (isLinuxPackageFormat(format) && directory)
+    policy.linuxInstallation = { available: linuxInstallerAvailable(linuxHelper, format), failedVersion: manualRecoveryVersion(installation.result) }
   const macInstaller = new MacUpdateInstaller(runtime.network.authenticateProxy)
-  const installers = {
-    nsis: (path: string) => launchWindowsUpdateInstaller(path),
-    dmg: (path: string, update: import('./DesktopUpdatePackage').DesktopUpdatePackage) => macInstaller.prepare(path, update, directory!),
-  }
   const delivery = new DesktopUpdateDelivery({
     directory,
     cache: directory ? new DesktopUpdateCache(directory, policy, buddyVersion.version) : undefined,
@@ -50,27 +49,40 @@ export function registerDesktopUpdates(environment: DesktopEnvironment, runtime:
     isIncrementalEnabled: () => runtime.config?.desktop.incrementalUpdates ?? true,
     requestInstall,
     launchInstaller: async (path, update) => {
-      const format = policy.distribution?.format
-      if (isLinuxPackageFormat(format) && linuxHelper && directory) {
+      if (!directory)
+        throw new Error('UPDATE_INSTALL_UNAVAILABLE')
+      if (format === 'dmg')
+        return macInstaller.prepare(path, update, directory)
+      const corePid = environment.platformHost ? runtime.service.state.pid : null
+      if (format === 'nsis') {
+        if (environment.platformHost && !corePid)
+          throw new Error('UPDATE_INSTALL_UNAVAILABLE')
+        return launchWindowsUpdateInstaller(path, update, directory, corePid)
+      }
+      if (isLinuxPackageFormat(format) && linuxHelper) {
         try {
-          return await prepareLinuxInstaller({ helper: linuxHelper, format, directory, path, update, quit: () => app.quit() })
+          return await prepareLinuxInstaller({ helper: linuxHelper, format, directory, path, update, corePid, quit: () => app.quit() })
         }
         catch (error) {
-          if (!(error instanceof Error && error.message === 'UPDATE_INSTALL_CANCELLED'))
+          if (!(error instanceof Error && error.message === 'UPDATE_INSTALL_CANCELLED')) {
+            installation = projectReceipt({ version: update.version, outcome: 'failed', reason: 'preparation', unread: false })
             policy.linuxInstallation.failedVersion = update.version
+          }
           throw error
         }
       }
-      const installer = format && Object.hasOwn(installers, format) ? installers[format as keyof typeof installers] : null
-      if (!installer)
-        throw new Error('UPDATE_INSTALL_UNAVAILABLE')
-      return installer(path, update)
+      throw new Error('UPDATE_INSTALL_UNAVAILABLE')
     },
     openPackage: async (path) => {
       if (await shell.openPath(path))
         throw new Error('UPDATE_PACKAGE_OPEN_FAILED')
     },
-    reportFailure: error => environment.diagnostics.record({ scope: 'desktop', component: 'desktop.updates', event: 'update.download.failed', level: 'warn', error, errorCode: readDesktopUpdateFailure(error).code }),
+    reportFailure: (error, stage) => {
+      if (stage === 'install')
+        environment.events.publish({ component: 'desktop.updates', event: 'update.install.failed', level: 'warn', errorCode: 'UPDATE_INSTALL_UNAVAILABLE' })
+      else
+        environment.diagnostics.record({ scope: 'desktop', component: 'desktop.updates', event: 'update.download.failed', level: 'warn', error, errorCode: readDesktopUpdateFailure(error).code })
+    },
   })
   const service = runtime.service
   const updates = new DesktopUpdates({
@@ -94,17 +106,29 @@ export function registerDesktopUpdates(environment: DesktopEnvironment, runtime:
       const busy = runsRpc.isBusy.response.parse(await service.request(runsRpc.isBusy.method, {}, { timeoutMs: 5_000 }))
       return !busy && service.state.status === 'ready' && revision === activityRevision
     },
-    reportFailure: () => environment.events.publish({ component: 'desktop.updates', event: 'update.background.failed', level: 'warn', errorCode: 'UPDATE_CHECK_FAILED' }),
+    reportFailure: failure => environment.events.publish({
+      component: 'desktop.updates',
+      event: failure ? 'update.check.failed' : 'update.background.failed',
+      level: 'warn',
+      errorCode: 'UPDATE_CHECK_FAILED',
+      errorType: failure?.kind.replaceAll('-', '_'),
+    }),
   })
-  const snapshot = () => ({
-    ...updates.state,
-    revision,
-    delivery: delivery.state,
-    downloadDirectory,
-    manualInstallation: policy.distribution && delivery.state.version && downloadDirectory && ['ready', 'installing'].includes(delivery.state.status)
-      ? linuxManualInstallation(policy.distribution, delivery.state.version, downloadDirectory)
-      : undefined,
-  })
+  const snapshot = () => {
+    const state = updates.state
+    const current = delivery.state
+    const { result } = installation
+    return {
+      ...state,
+      revision,
+      delivery: current,
+      installation: result && isDesktopVersionAllowed(result.version, state.channel) ? result : null,
+      downloadDirectory,
+      manualInstallation: policy.distribution && current.version && downloadDirectory && ['ready', 'installing'].includes(current.status)
+        ? linuxManualInstallation(policy.distribution, current.version, downloadDirectory)
+        : undefined,
+    }
+  }
   const publish = () => {
     revision++
     const window = windows.window
@@ -145,11 +169,32 @@ export function registerDesktopUpdates(environment: DesktopEnvironment, runtime:
   ipcMain.handle(channels[0]!, async (event) => {
     assertTrustedSender(event, windows.window)
     await initialization
+    // A locked desktop can leave the Host alive without a renderer. The supervisor
+    // only knows that reopening failed after the foreground launcher has returned.
+    const { receipt } = installation
+    if (directory && receipt?.unread && !receipt.reopenFailed) {
+      const latest = readInstallationReceipt(directory)
+      if (latest?.reopenFailed && latest.version === receipt.version && latest.outcome === receipt.outcome) {
+        installation = projectReceipt(latest)
+        publish()
+      }
+    }
     return snapshot()
   })
   ipcMain.handle(channels[1]!, async (event, input: unknown) => {
     assertTrustedSender(event, windows.window)
     const action = desktopUpdateActionSchema.parse(input)
+    if (action.action === 'installation-seen') {
+      const { receipt, result } = installation
+      if (directory && receipt && result?.unread && result.version === action.version && isDesktopVersionAllowed(action.version, updates.state.channel)) {
+        const seen = await acknowledgeInstallation(directory, receipt)
+        if (installation.receipt === receipt) {
+          installation = projectReceipt(seen)
+          publish()
+        }
+      }
+      return snapshot()
+    }
     const ignoredVersion = updates.state.ignoredVersion
     await updates.acknowledge(action)
     if (action.action === 'ignore' && updates.state.ignoredVersion === action.version && delivery.state.version === action.version)

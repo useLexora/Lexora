@@ -4,7 +4,8 @@ import { createWindowsSandboxPolicy } from '../../../service/src/sandbox/backend
 import { sandboxCommandSchema, sandboxProcessInputSchema } from '../../../shared/permissions/shellSandbox'
 import { SHELL_SANDBOX_BACKEND } from '../../../shared/platform/identifiers'
 
-const failures = vi.hoisted(() => ({ realpath: new Map<string, string>(), stat: new Map<string, string>() }))
+const failures = vi.hoisted(() => ({ realpath: new Map<string, string>(), lstat: new Map<string, string>() }))
+const replacements = vi.hoisted(() => new Map<string, 'file' | 'symlink'>())
 
 vi.mock('../../currentPlatform', async () => {
   const { resolveBuddyPlatform } = await import('../../../shared/platform')
@@ -21,11 +22,18 @@ vi.mock('node:fs/promises', () => ({
       throw Object.assign(new Error(code), { code })
     return path === 'Z:\\MappedTools' ? '\\\\server\\tools' : path
   },
-  stat: async (path: string) => {
-    const code = failures.stat.get(path)
+  lstat: async (path: string) => {
+    const code = failures.lstat.get(path)
     if (code)
       throw Object.assign(new Error(code), { code })
-    return { isDirectory: () => true, dev: 1n, ino: 2n }
+    const replacement = replacements.get(path)
+    return {
+      isDirectory: () => !replacement,
+      isSymbolicLink: () => replacement === 'symlink',
+      dev: 1n,
+      ino: 2n,
+      birthtimeNs: 1700000000000000001n,
+    }
   },
 }))
 
@@ -48,10 +56,48 @@ const input = {
   path: '',
 }
 
+const workspace = { path: input.cwd, access: 'write' as const, device: '1', inode: '2', birthtimeNs: '1700000000000000001' }
+
 describe('windows sandbox policy assembly', () => {
   beforeEach(() => {
     failures.realpath.clear()
-    failures.stat.clear()
+    failures.lstat.clear()
+    replacements.clear()
+  })
+
+  it('grants a matching workspace identity without widening a temporary read grant', async () => {
+    const extra = { ...workspace, path: 'D:\\Extra', access: 'read' as const }
+    const policy = await createWindowsSandboxPolicy({ ...input, rootIdentities: [workspace], additionalDirectories: [extra] }, new AbortController().signal)
+    expect(policy.grants.filter(grant => grant.path === input.cwd || grant.path === extra.path)).toEqual([
+      expect.objectContaining({ path: input.cwd, access: 'write', device: '1', inode: '2' }),
+      expect.objectContaining({ path: extra.path, access: 'read', device: '1', inode: '2' }),
+    ])
+  })
+
+  it.each([
+    { reason: 'missing identity', rootIdentities: [] },
+    { reason: 'extra root', rootIdentities: [workspace, { ...workspace, path: 'D:\\Extra' }] },
+    { reason: 'read-only grant for a writable root', rootIdentities: [{ ...workspace, access: 'read' as const }] },
+    { reason: 'reused inode with a different creation time', rootIdentities: [{ ...workspace, birthtimeNs: '1700000000000000002' }] },
+    { reason: 'conflicting temporary identity', rootIdentities: [workspace], additionalDirectories: [{ ...workspace, inode: '9' }] },
+  ])('rejects a dispatched $reason', async ({ rootIdentities, additionalDirectories = [] }) => {
+    await expect(createWindowsSandboxPolicy({ ...input, rootIdentities, additionalDirectories }, new AbortController().signal))
+      .rejects
+      .toMatchObject({ code: 'SANDBOX_DIRECTORY_CHANGED' })
+  })
+
+  it.each(['file', 'symlink'] as const)('rejects a directory replaced by a %s after canonicalization', async (kind) => {
+    replacements.set(input.cwd, kind)
+    await expect(createWindowsSandboxPolicy({ ...input, rootIdentities: [workspace] }, new AbortController().signal))
+      .rejects
+      .toMatchObject({ code: 'SANDBOX_DIRECTORY_CHANGED' })
+  })
+
+  it.each(['realpath', 'lstat'] as const)('does not silently drop a dispatched root missing during %s', async (operation) => {
+    failures[operation].set(input.cwd, 'ENOENT')
+    await expect(createWindowsSandboxPolicy({ ...input, rootIdentities: [workspace] }, new AbortController().signal))
+      .rejects
+      .toMatchObject({ code: 'SANDBOX_DIRECTORY_CHANGED' })
   })
 
   it('retains local PATH tools without turning UNC or device paths into mandatory grants', async () => {
@@ -64,8 +110,8 @@ describe('windows sandbox policy assembly', () => {
   it.each([
     ['realpath', 'EPERM'],
     ['realpath', 'EACCES'],
-    ['stat', 'EPERM'],
-    ['stat', 'EACCES'],
+    ['lstat', 'EPERM'],
+    ['lstat', 'EACCES'],
   ] as const)('skips inaccessible optional PATH entries during %s (%s)', async (operation, code) => {
     failures[operation].set('D:\\Locked', code)
     const policy = await createWindowsSandboxPolicy({ ...input, path: 'D:\\Locked;D:\\Tools;D:\\Tools' }, new AbortController().signal)
@@ -74,7 +120,7 @@ describe('windows sandbox policy assembly', () => {
     expect(policy.grants.some(grant => grant.path === 'D:\\Locked')).toBe(false)
   })
 
-  it.each(['realpath', 'stat'] as const)('retains required directory failures during %s', async (operation) => {
+  it.each(['realpath', 'lstat'] as const)('retains required directory failures during %s', async (operation) => {
     const required = ['C:\\workspace', 'C:\\PowerShell', 'C:\\Windows\\System32', 'C:\\search', 'D:\\Roaming\\gcloud', 'C:\\protected']
     for (const path of required) {
       failures[operation].set(path, 'EPERM')
@@ -85,7 +131,7 @@ describe('windows sandbox policy assembly', () => {
     }
   })
 
-  it.each(['realpath', 'stat'] as const)('does not swallow unexpected PATH IO errors during %s', async (operation) => {
+  it.each(['realpath', 'lstat'] as const)('does not swallow unexpected PATH IO errors during %s', async (operation) => {
     failures[operation].set('D:\\Broken', 'EIO')
     await expect(createWindowsSandboxPolicy({ ...input, path: 'D:\\Broken;D:\\Tools' }, new AbortController().signal))
       .rejects

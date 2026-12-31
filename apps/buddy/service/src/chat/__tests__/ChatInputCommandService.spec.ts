@@ -1,10 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { PreparedTurnAttachments } from '../persistPreparedTurn'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BoundedFileReadError } from '../../../../platform/filesystem/boundedFileError'
 import { createBuddyUserContent } from '../../../../shared/conversation/buddyUserContent'
+import { FileReadError } from '../../../../shared/files/fileReadError'
+import { AttachmentError } from '../../attachments/AttachmentError'
 import { CommandAdmissionService, createLocalCommandPrincipal } from '../../commands/CommandAdmissionService'
+import { GrantedPathError } from '../../directories/resolveGrantedPath'
 import { projectCommandReceipt } from '../../productProtocol/projectCommandReceipt'
 import { BuddyServiceError } from '../../rpc/runtimeRequest'
+import { SkillError } from '../../skills/skillFiles'
 import { createComposerDraftRepository } from '../../storage/composerDraftRepository'
 import { createConversationRepository } from '../../storage/conversationRepository'
 import { openBuddyMigrationCandidate } from '../../storage/database'
@@ -27,7 +32,8 @@ function fixture() {
   const repository = createComposerDraftRepository(database)
   repository.open({ draftId: 'draft', initialContent: createBuddyUserContent('Keep this input'), initialExecutionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' }, initialModelSelection: null, now, scope: { kind: 'global' } })
   const drafts = new ComposerDraftService(repository, async () => {})
-  const admission = new CommandAdmissionService({ database, principal: createLocalCommandPrincipal(database), sourceInstanceId: 'instance' })
+  const principal = createLocalCommandPrincipal(database)
+  const admission = new CommandAdmissionService({ database, principal, sourceInstanceId: 'instance' })
   const preparedRuns = new PreparedRunCommandService({ database, sourceInstanceId: 'instance' })
   const input = {
     dataGeneration: String(database.prepare('SELECT data_generation FROM storage_profile').get()!.data_generation),
@@ -66,6 +72,7 @@ function fixture() {
   const errors: unknown[] = []
   const service = new ChatInputCommandService({
     database,
+    actorId: principal.actorId,
     admission,
     drafts,
     preparedRuns,
@@ -187,6 +194,60 @@ describe('chat input command admission', () => {
     f.database.prepare('UPDATE conversations SET deleted_at = NULL WHERE id = ?').run('conversation')
     expect(await f.service.execute(method, input)).toEqual({ created: false, receipt: result.receipt })
     expect(f.launched).toEqual(['run'])
+  })
+
+  it.each([
+    ['chat.startTurn', new AttachmentError('ATTACHMENT_NOT_FOUND', { cause: new Error('private-source') })],
+    ['chat.startTurn', new GrantedPathError('PATH_NOT_FOUND', { cause: new Error('private-source') })],
+    ['chat.startTurn', new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')],
+    ['chat.startTurn', new SkillError('SKILL_CHANGED')],
+    ['chat.submitInput', new AttachmentError('ATTACHMENT_NOT_FOUND')],
+    ['chat.submitInput', new AttachmentError('ATTACHMENT_INVALID')],
+    ['chat.submitInput', new GrantedPathError('PATH_OUTSIDE_GRANTED_DIRECTORY')],
+    ['chat.submitInput', new BuddyServiceError('RESOURCE_UNAVAILABLE')],
+    ['chat.submitInput', new FileReadError('FILE_NOT_FOUND')],
+    ['chat.submitInput', new BoundedFileReadError('BOUNDED_FILE_READ_FAILED')],
+  ] as const)('decides a safe, replayable rejection for %s without consuming the draft (case %#)', async (method, error) => {
+    const f = fixture()
+    const before = f.repository.findById('draft')!
+    const input = {
+      inputId: 'submission',
+      scope: before.scope,
+      content: before.content,
+      executionConfig: before.executionConfig,
+      modelSelection: before.modelSelection,
+      legacyResourceDraftId: before.draftId,
+    }
+    const submission = method === 'chat.startTurn' ? f.input : { ...f.input, intent: { operation: 'start', input } }
+    const gate = Promise.withResolvers<void>()
+    f.hold(gate.promise)
+    const result = f.service.execute(method, submission)
+    await vi.waitFor(() => expect(f.prepareCount()).toBe(1))
+    gate.reject(error)
+    const { receipt } = await result
+    expect(projectCommandReceipt(receipt)).toMatchObject({ decision: 'rejected', errorCode: 'RESOURCE_UNAVAILABLE', result: {}, target: {} })
+    expect(JSON.stringify(receipt)).not.toContain('private-source')
+    expect(f.service.lookup({ dataGeneration: f.input.dataGeneration, commandId: f.input.commandId })).toEqual({ lookup: 'decided', receipt })
+    expect(await f.service.execute(method, submission)).toEqual({ created: false, receipt })
+    expect(f.prepareCount()).toBe(1)
+    expect(f.repository.findById('draft')).toEqual(before)
+    expect(f.database.prepare('SELECT COUNT(*) AS count FROM runs').get()).toEqual({ count: 0 })
+    expect(f.launched).toEqual([])
+    const edited = await f.drafts.save({ ...before, content: createBuddyUserContent('Corrected input'), expectedRevision: before.revision })
+    expect(edited.revision).toBe(before.revision + 1)
+  })
+
+  it('does not infer a durable rejection from a look-alike error code', async () => {
+    const f = fixture()
+    const error = Object.assign(new Error('Opaque failure'), { code: 'ATTACHMENT_NOT_FOUND' })
+    const gate = Promise.withResolvers<void>()
+    f.hold(gate.promise)
+    const result = f.service.execute('chat.startTurn', f.input)
+    await vi.waitFor(() => expect(f.prepareCount()).toBe(1))
+    gate.reject(error)
+    await expect(result).rejects.toBe(error)
+    expect(f.service.lookup({ dataGeneration: f.input.dataGeneration, commandId: f.input.commandId })).toEqual({ lookup: 'not_found' })
+    expect(f.repository.findById('draft')?.revision).toBe(0)
   })
 
   it('records preflight validation failure without consuming the draft or leaving command acceptance unknown', async () => {

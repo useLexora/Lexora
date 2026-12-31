@@ -1,30 +1,37 @@
 <script setup lang="ts">
-import type { BuddyLocale } from '@/i18n/buddyI18n'
+import type { BuddyI18nKey, BuddyLocale } from '@/i18n/buddyMessages'
 import { useDocumentVisibility, useWindowFocus } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
 import { computed, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
+import { describeUpdateCheckFailure } from '../model/updateFeedback'
+import { useUpdateInstallation } from '../state/useUpdateInstallation'
 import { useUpdateReminder } from '../state/useUpdateReminder'
 import { useDesktopUpdatesContext } from '../updatesContext'
 import DesktopUpdateDialog from './DesktopUpdateDialog.vue'
+import DesktopUpdateInstallationResult from './DesktopUpdateInstallationResult.vue'
 import DesktopUpdateInstallDialog from './DesktopUpdateInstallDialog.vue'
 import DesktopUpdateReminder from './DesktopUpdateReminder.vue'
 
 const props = defineProps<{ language: BuddyLocale }>()
 const api = requireDesktopApi()
 const updates = useDesktopUpdatesContext()
-const { details, state } = updates
+const { available, checking, checkFailure, details, state } = updates
 const windowFocused = useWindowFocus()
 const visibility = useDocumentVisibility()
 const focused = computed(() => windowFocused.value && visibility.value === 'visible')
-const { reminder, dismiss } = useUpdateReminder(updates, focused, api.localChat)
 const { t } = useBuddyI18n(() => props.language)
 const message = useMessage()
 const pending = shallowRef(false)
-const checkingPackage = computed(() => state.value?.checking === true && state.value.delivery?.reason === 'metadata-required')
 const installationVisible = shallowRef(false)
-const manualInstallation = computed(() => state.value?.manualInstallation?.version === details.value?.latestVersion ? state.value?.manualInstallation : undefined)
+const { notice, failure, dismiss: dismissInstallation, allowReminder } = useUpdateInstallation(updates, focused, installationVisible)
+const noticeMatches = computed(() => !!notice.value && notice.value.version === available.value?.latestVersion)
+const { reminder, dismiss } = useUpdateReminder(updates, computed(() => focused.value && allowReminder.value), api.localChat)
+const manualInstallation = computed(() => {
+  const installation = state.value?.manualInstallation
+  return installation && installation.version === details.value?.latestVersion && installation.version === available.value?.latestVersion ? installation : undefined
+})
 watch([() => details.value?.latestVersion, () => !!manualInstallation.value], () => installationVisible.value = false)
 const downloadingVersion = shallowRef<string | null>(null)
 const delivery = computed(() => {
@@ -34,16 +41,25 @@ const delivery = computed(() => {
   return current
 })
 
+async function runCheck(check: () => Promise<void>) {
+  try {
+    await check()
+  }
+  catch {
+    message.error(describeUpdateCheckFailure(checkFailure.value, props.language))
+  }
+}
+
 async function download() {
   const version = details.value?.latestVersion
-  if (!version || pending.value || downloadingVersion.value)
+  if (!version || available.value?.latestVersion !== version || state.value?.delivery?.version !== version || pending.value || downloadingVersion.value === version)
     return
   downloadingVersion.value = version
   try {
     await api.app.updates.download(version)
   }
   catch {
-    if (state.value?.result?.latestVersion === version)
+    if (available.value?.latestVersion === version && details.value?.latestVersion === version)
       message.error(t(state.value?.delivery?.failure === 'verification' ? 'desktop.update.verificationFailed' : 'desktop.update.downloadFailed'))
   }
   finally {
@@ -52,34 +68,62 @@ async function download() {
   }
 }
 
-async function action(operation: () => Promise<unknown>) {
+async function action(operation: () => Promise<unknown>, failure: BuddyI18nKey = 'desktop.command.failed') {
   if (pending.value)
     return
+  const channel = state.value?.channel
+  const version = details.value?.latestVersion
   pending.value = true
   try {
     await operation()
   }
   catch {
-    message.error(t('desktop.command.failed'))
+    if (channel === state.value?.channel && (!version || details.value?.latestVersion === version))
+      message.error(t(failure))
   }
   finally {
     pending.value = false
   }
 }
 
-function versionedAction(operation: (version: string) => Promise<unknown>) {
+function versionedAction(operation: (version: string) => Promise<unknown>, failure?: BuddyI18nKey) {
   const version = details.value?.latestVersion
-  if (version)
-    return action(() => operation(version))
+  if (!version || available.value?.latestVersion !== version || state.value?.delivery?.version !== version)
+    return
+  return action(async () => {
+    try {
+      await operation(version)
+    }
+    catch (error) {
+      // A failed integrity check already has its own warning and download actions.
+      const current = state.value?.delivery
+      if (current?.version !== version || current.status !== 'error')
+        throw error
+    }
+  }, failure)
+}
+
+function openDownloadDirectory() {
+  return action(api.app.updates.openDownloadDirectory, 'desktop.update.openDirectoryFailed')
 }
 </script>
 
 <template>
+  <DesktopUpdateInstallationResult
+    v-if="notice && focused && !details"
+    :installation="notice"
+    :delivery="delivery"
+    :matching="noticeMatches"
+    :language="language"
+    :pending="pending || (checking && !noticeMatches)"
+    @dismiss="dismissInstallation"
+    @open="noticeMatches ? action(updates.openDetails) : runCheck(updates.checkOrOpen)"
+  />
   <DesktopUpdateReminder
-    v-if="reminder && focused"
+    v-else-if="reminder && focused"
     :result="reminder"
     :language="language"
-    :pending="pending || checkingPackage"
+    :pending="pending"
     @dismiss="dismiss"
     @open="action(updates.openDetails)"
     @ignore="version => action(() => updates.ignore(version))"
@@ -91,27 +135,29 @@ function versionedAction(operation: (version: string) => Promise<unknown>) {
     :delivery="delivery"
     :channel="state?.channel"
     :ignored="state?.ignoredVersion === details?.latestVersion"
-    :check-failed="state?.checkFailed"
+    :checking="checking"
+    :check-failure="checkFailure"
+    :installation-failure="failure"
     :reminder-deferred-until="state?.result?.latestVersion === details?.latestVersion ? state?.reminderDeferredUntil : null"
     :latest-version="state?.result?.latestVersion"
     :language="language"
-    :pending="pending || checkingPackage"
+    :pending="pending"
     :manual-installation="!!manualInstallation"
     :write-clipboard-text="api.clipboard.writeText"
     @update:show="!$event && updates.closeDetails()"
-    @open-release="url => action(() => api.app.openReleasePage(url))"
+    @open-release="url => action(() => api.app.openReleasePage(url), 'desktop.update.openReleaseFailed')"
     @ignore="version => action(() => updates.ignore(version))"
     @restore="version => action(() => updates.restore(version))"
     @cancel-snooze="version => action(() => updates.cancelSnooze(version))"
     @snooze="(version, delay) => action(() => updates.snooze(version, delay))"
     @show-latest="action(updates.openDetails)"
-    @check="action(updates.check)"
+    @check="runCheck(updates.check)"
     @download="download"
     @cancel-download="versionedAction(api.app.updates.cancelDownload)"
-    @install="versionedAction(api.app.updates.install)"
+    @install="versionedAction(api.app.updates.install, 'desktop.update.startInstallFailed')"
     @show-installation="installationVisible = true"
-    @open-package="versionedAction(api.app.updates.openPackage)"
-    @open-download-directory="action(api.app.updates.openDownloadDirectory)"
+    @open-package="versionedAction(api.app.updates.openPackage, 'desktop.update.openPackageFailed')"
+    @open-download-directory="openDownloadDirectory"
   />
   <DesktopUpdateInstallDialog
     v-if="manualInstallation"
@@ -122,7 +168,7 @@ function versionedAction(operation: (version: string) => Promise<unknown>) {
     :pending="pending"
     :write-clipboard-text="api.clipboard.writeText"
     @update:show="installationVisible = $event"
-    @open-directory="action(api.app.updates.openDownloadDirectory)"
+    @open-directory="openDownloadDirectory"
     @quit="action(() => api.commands.execute('app.quit'))"
   />
 </template>

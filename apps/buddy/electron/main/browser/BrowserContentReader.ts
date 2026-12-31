@@ -122,28 +122,31 @@ export class BrowserContentReader {
 }
 
 async function readDocument(input: ReadInput, context: ReadContext, readId: string) {
-  const { connection } = context
+  const target = input.target ? context.resolveTarget(input.target) : null
+  if (target && target.frameId !== input.target?.frameId)
+    throw readFailure('BROWSER_TARGET_STALE')
+  const connection = context.connection.session(target?.sessionId)
   const inspection = isBrowserInspectionMode(input.mode)
   const recordingSince = inspection ? context.diagnostics.recordingSince : undefined
   const objectGroup = `lexora-browser-read-${readId}`
   try {
-    const target = input.target ? context.resolveTarget(input.target) : null
-    if (target && target.frameId !== input.target?.frameId)
-      throw readFailure('BROWSER_TARGET_STALE')
-    const [documentResult, frameResult] = await Promise.all([
-      connection.sendCommand('DOM.getDocument', { depth: 0, pierce: true }),
-      connection.sendCommand('Page.getFrameTree'),
-    ])
-    const document = cdpDocumentSchema.parse(documentResult)
-    const frameId = target?.frameId ?? document.root.frameId ?? collectFrameIds(frameResult).frameIds[0]
-    if (!frameId)
+    let frameId = target?.frameId
+    let backendNodeId = target?.backendDOMNodeId
+    if (!target) {
+      const document = cdpDocumentSchema.parse(await connection.sendCommand('DOM.getDocument', { depth: 0, pierce: true }))
+      backendNodeId = document.root.backendNodeId
+      frameId = document.root.frameId ?? collectFrameIds(await connection.sendCommand('Page.getFrameTree')).frameIds[0]
+    }
+    if (!frameId || !backendNodeId)
       throw readFailure('BROWSER_PAGE_FAILED')
+    context.assertCurrent()
     const world = cdpIsolatedWorldSchema.parse(await connection.sendCommand('Page.createIsolatedWorld', { frameId, worldName: 'lexora-browser-read' }))
     const resolved = cdpResolveNodeSchema.parse(await connection.sendCommand('DOM.resolveNode', {
-      backendNodeId: target?.backendDOMNodeId ?? document.root.backendNodeId,
+      backendNodeId,
       executionContextId: world.executionContextId,
       objectGroup,
     }))
+    context.assertCurrent()
     const result = cdpRuntimeResultSchema.parse(await connection.sendCommand('Runtime.callFunctionOn', {
       arguments: [{ value: input.mode ?? 'text' }, { value: input.selector ?? null }, ...inspection ? [{ value: recordingSince }] : []],
       functionDeclaration: inspection ? BROWSER_INSPECTION_FUNCTION : BROWSER_READ_FUNCTION,
@@ -178,7 +181,8 @@ async function readDocument(input: ReadInput, context: ReadContext, readId: stri
       const url = redactBrowserRuntimeUrl(item.url)
       return { ...item, url, ...(url !== item.url ? { urlRedacted: true } : {}) }
     })
-    return { frameId, items, sourceTruncated: source.sourceTruncated, url: redactBrowserRuntimeUrl(source.url) }
+    const url = source.url === 'about:srcdoc' ? 'about:blank' : redactBrowserRuntimeUrl(source.url)
+    return { frameId, items, sourceTruncated: source.sourceTruncated, url }
   }
   finally {
     await connection.sendCommand('Runtime.releaseObjectGroup', { objectGroup }).catch(() => {})

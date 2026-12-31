@@ -3,8 +3,10 @@ import type { McpToolExposure } from '../../../shared/connectors/mcpToolExposure
 import type { ManagedCapabilitySource } from '../../../shared/extensions/managedCapability'
 import type { ManagedCapabilityRecord } from './managedCapabilityRepository'
 import { createHash } from 'node:crypto'
+import process from 'node:process'
 import { managedMcpCredentialTarget } from '../../../shared/connectors/managedMcp'
 import { mcpNamespaceBase } from '../../../shared/connectors/mcpToolExposure'
+import { extensionMcpExecutable } from '../../../shared/extensions/extensionMcpConnectors'
 import { isManagedCapabilityEnabled } from '../../../shared/extensions/managedCapability'
 import { createManagedCapabilityRepository, toManagedCapabilitySource } from './managedCapabilityRepository'
 
@@ -61,18 +63,44 @@ interface McpServerRow {
   updated_at: string
 }
 
+// Stored command is a package-relative identity, never a launchable host command.
+export function managedProgramTarget(revision: string, command: string): string {
+  return `${revision}/${command}`
+}
+
 export function createConnectorRepository(database: DatabaseSync): ConnectorRepository {
   const managed = createManagedCapabilityRepository(database)
   function project(record: McpServerRecord, source = managed.get(record.id)): McpServerRecord {
-    if (!source || source.kind !== 'mcp' || !('authentication' in source.definition))
+    if (!source || source.kind !== 'mcp')
       return record
     const definition = source.definition
     const metadata = toManagedCapabilitySource(source)
+    if (definition.transport === 'stdio') {
+      const command = extensionMcpExecutable(definition, process.platform, process.arch)
+      if (!command)
+        metadata.unavailableReason = 'dependency_unavailable'
+      else if (record.transport !== 'stdio' || record.command !== managedProgramTarget(source.revision, command) || record.args?.length !== 0 || record.cwd !== null)
+        metadata.unavailableReason = 'target_changed'
+      const executionConfirmedAt = metadata.unavailableReason ? null : record.executionConfirmedAt
+      return {
+        ...record,
+        name: definition.name,
+        transport: 'stdio',
+        url: null,
+        command: command ?? Object.values(definition.executables)[0]!,
+        args: [],
+        cwd: null,
+        credentialRef: null,
+        executionConfirmedAt,
+        managed: metadata,
+        enabled: !!executionConfirmedAt && isManagedCapabilityEnabled(metadata),
+      }
+    }
     if (((source.credentialTarget !== null || record.credentialRef !== null) && source.credentialTarget !== managedMcpCredentialTarget(definition)) || record.url !== definition.url)
       metadata.unavailableReason = 'target_changed'
     else if (!metadata.unavailableReason && definition.authentication !== 'none' && !record.credentialRef)
       metadata.unavailableReason = 'authentication_required'
-    return { ...record, name: definition.name, transport: definition.transport, url: definition.url, command: null, args: null, cwd: null, managed: metadata, enabled: isManagedCapabilityEnabled(metadata) }
+    return { ...record, name: definition.name, transport: definition.transport, url: definition.url, command: null, args: null, cwd: null, executionConfirmedAt: null, managed: metadata, enabled: isManagedCapabilityEnabled(metadata) }
   }
   const namespaceOwner = database.prepare('SELECT id FROM mcp_servers WHERE tool_namespace = ?')
   function allocateNamespace(name: string, id: string): string {

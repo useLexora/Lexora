@@ -11,11 +11,16 @@ import { historySearchRpc } from '../../../shared/conversation/historySearchApi'
 import { LOCAL_WORKSPACE_STATE_KEY, workspaceRequestSchemas, workspaceStateRpc } from '../../../shared/conversation/workspaceApi'
 import { readRunEventWindow } from '../../../shared/runs/readRunEventWindow'
 import { runsRequestSchemas, runsRpc } from '../../../shared/runs/runApi'
+import { productRecoveryTargetSchema } from '../../../shared/runtime/productRecovery'
 import { LOCAL_CHAT_IPC_CHANNELS } from '../../shared/localChatApi'
 
 export function registerConversationIpc(context: LocalChatIpcContext): void {
   const { handle, request } = context
-  handle(LOCAL_CHAT_IPC_CHANNELS.chatQueueEnqueue, (_event, input) => request(chatQueueRpc.enqueue, chatQueueRpc.enqueue.input.parse(input)))
+  // Only Desktop submissions need a local journal handoff; the Core response stays unchanged.
+  const handoff = { recoveryId: productRecoveryTargetSchema.shape.id.optional() }
+  const turn = chatRpc.startTurn.response.extend(handoff)
+  const enqueue = { ...chatQueueRpc.enqueue, response: chatQueueRpc.enqueue.response.extend(handoff) }
+  handle(LOCAL_CHAT_IPC_CHANNELS.chatQueueEnqueue, (_event, input) => request(enqueue, enqueue.input.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.chatQueueList, (_event, input) => request(chatQueueRpc.list, chatQueueRpc.list.input.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.chatQueueCancel, (_event, input) => request(chatQueueRpc.cancel, chatQueueRpc.cancel.input.parse(input)))
   handle(LOCAL_CHAT_IPC_CHANNELS.chatQueueSteer, (_event, input) => request(chatQueueRpc.steer, chatQueueRpc.steer.input.parse(input)))
@@ -97,11 +102,11 @@ export function registerConversationIpc(context: LocalChatIpcContext): void {
       context.options.adoptDraftTerminals?.(turn.draftReceipt.draftId, turn.conversationId)
     return turn
   }
-  handle(LOCAL_CHAT_IPC_CHANNELS.chatStartTurn, (_event, input) => request(chatRpc.startTurn, chatRequestSchemas.startTurn.parse(input)).then(adoptDraft))
+  handle(LOCAL_CHAT_IPC_CHANNELS.chatStartTurn, (_event, input) => request({ ...chatRpc.startTurn, response: turn }, chatRequestSchemas.startTurn.parse(input)).then(adoptDraft))
 
-  handle(LOCAL_CHAT_IPC_CHANNELS.chatEditUserMessage, (_event, input) => request(chatRpc.editUserMessage, chatRequestSchemas.editUserMessage.parse(input)))
+  handle(LOCAL_CHAT_IPC_CHANNELS.chatEditUserMessage, (_event, input) => request({ ...chatRpc.editUserMessage, response: turn }, chatRequestSchemas.editUserMessage.parse(input)))
 
-  handle(LOCAL_CHAT_IPC_CHANNELS.chatExecuteCommand, (_event, input) => request(chatRpc.executeCommand, chatRequestSchemas.chatCommand.parse(input)).then(adoptDraft))
+  handle(LOCAL_CHAT_IPC_CHANNELS.chatExecuteCommand, (_event, input) => request({ ...chatRpc.executeCommand, response: turn }, chatRequestSchemas.chatCommand.parse(input)).then(adoptDraft))
 
   handle(LOCAL_CHAT_IPC_CHANNELS.chatRegenerateAssistant, (_event, input) => request(chatRpc.regenerateAssistant, chatRequestSchemas.regenerateAssistant.parse(input)))
 

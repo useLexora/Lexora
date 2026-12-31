@@ -3,6 +3,7 @@ import type { LinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import type { SpaceAdditionalDirectoryChanges, SpaceWorkspace } from '../../../shared/spaces/spaceApi'
 import type { SpaceIcon, SpaceIconColor } from '../../../shared/spaces/spaceAppearance'
 import type { DirectoryGrantMutation } from '../directories/DirectoryGrantService'
+import type { ReviewedDirectory } from '../directories/directoryIdentity'
 import type {
   PersistedSpaceAdditionalDirectoryInput,
   PersistedSpacePrimaryDirectoryInput,
@@ -21,6 +22,7 @@ import { Emitter } from '../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../shared/events/eventSnapshot'
 import { linuxWorkspaceOf, parseWslNetworkPath, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import { spaceWorkspaceSchema } from '../../../shared/spaces/spaceApi'
+import { assertReviewedDirectory } from '../directories/directoryIdentity'
 import { parseDirectorySearch, searchDirectoryEntries } from '../directories/searchDirectoryEntries'
 import { createSensitivePathMatcher } from '../permissions/sensitivePaths'
 import { requireActiveSpace } from './requireActiveSpace'
@@ -202,15 +204,22 @@ export class SpaceService {
   grantAdditionalDirectory(input: {
     root: string
     spaceId: string
-  }): Promise<DirectoryGrantMutation> {
+  }, reviewed?: ReviewedDirectory): Promise<DirectoryGrantMutation> {
     const request = copyEventSnapshot(input)
-    return this.#serialize(request.spaceId, () => this.#grantAdditionalDirectory(request))
+    const expected = reviewed && copyEventSnapshot(reviewed)
+    return this.#serialize(request.spaceId, () => this.#grantAdditionalDirectory(request, expected))
   }
 
-  async #grantAdditionalDirectory(input: { root: string, spaceId: string }): Promise<DirectoryGrantMutation> {
+  async #grantAdditionalDirectory(input: { root: string, spaceId: string }, reviewed?: ReviewedDirectory): Promise<DirectoryGrantMutation> {
     if (linuxWorkspaceOf(requireActiveSpace(this.#spaces.findById(input.spaceId))))
       throw new SpaceDirectoryError()
-    const resolved = await resolveSpaceDirectory(input.root, { create: true })
+    if (reviewed)
+      await assertReviewedDirectory(reviewed, input.root)
+    const resolved = reviewed?.root === input.root
+      ? { root: input.root, canonicalRoot: input.root }
+      : await resolveSpaceDirectory(input.root, { create: true })
+    if (reviewed && reviewed.root !== resolved.canonicalRoot)
+      await assertReviewedDirectory(reviewed)
     this.#requireOpen()
     const space = requireActiveSpace(this.#spaces.findById(input.spaceId))
     if (linuxWorkspaceOf(space))
@@ -387,9 +396,11 @@ export class SpaceService {
     return this.#spaces.list()
   }
 
-  isGrantCurrent(spaceId: string, grantId: string): boolean {
+  currentGrantIds(spaceId: string): ReadonlySet<string> {
     const space = this.#spaces.findById(spaceId)
-    return Boolean(space && !space.revokedAt && getSpaceDirectories(space).some(directory => directory.id === grantId && !directory.revokedAt))
+    if (!space || space.revokedAt)
+      return new Set()
+    return new Set(getSpaceDirectories(space).filter(directory => !directory.revokedAt).map(directory => directory.id))
   }
 
   async searchFiles(spaceId: string, query: string, deepSearch = false): Promise<SpaceFileSearchResult[]> {

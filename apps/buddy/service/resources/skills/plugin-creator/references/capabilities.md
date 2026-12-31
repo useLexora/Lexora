@@ -36,7 +36,7 @@
 | 提供飞书、钉钉、Telegram、微信消息渠道 | `contributes.messageChannels`，只格式化本次授权文本 | [消息渠道](protocol.md#消息渠道) |
 | 提供本地或 API 对话、语音和图像模型 | `contributes.inference`，管理页面归插件 | [后台推理](inference.md) |
 | 提供可搜索的工作方法与配套资源 | `contributes.skills` | [Skills](skills.md) |
-| 提供由宿主管理认证与启用的远端连接 | `contributes.mcpConnectors`，可独立声明 | [MCP 连接](mcp-connectors.md) |
+| 提供宿主管理的远端 MCP 连接或随包本机程序（实验性） | `contributes.mcpConnectors`，可独立声明；本机程序可用 `interactive: true` 开放同包 `context.mcp.view` | [MCP 连接](mcp-connectors.md) |
 | 提供可由伙伴调用的专业 NPC | `contributes.subagents`，可独立声明 | [伙伴：NPC](buddies.md) |
 | 自定义设置页标题按钮 | `settings.header-actions`、`ViewContext.setSettingsHeaderActions/onSettingsHeaderAction` | [设置](settings.md#设置页标题动作) |
 | 插件中心和原生设置的中英文文案 | 清单顶层 `localizations` | [清单](protocol.md#多语言文案)、[设置](settings.md#设置译文) |

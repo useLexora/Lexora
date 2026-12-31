@@ -1,3 +1,4 @@
+import type { BuddyResourceQuote } from '@buddy-shared/conversation/buddyUserContent'
 import type { JSONContent } from '@tiptap/core'
 import type { ChatComposerEditorOptions } from './typing'
 import type { useComposerResourceReedit } from './useComposerResourceReedit'
@@ -153,9 +154,10 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit
         },
       },
     },
-    onBlur: () => {
+    onBlur: ({ event }) => {
       isComposing.value = false
-      if (!reedit.current)
+      // A native browser authorization dialog can temporarily take window focus.
+      if (!reedit.current && (!options.browserPickerPending.value || event.relatedTarget))
         options.onTrigger(null)
     },
     onTransaction: ({ transaction }) => {
@@ -331,30 +333,30 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit
     return true
   }
 
+  function addResourceQuote(reference: BuddyResourceQuote, range?: { from: number, to: number }) {
+    const current = editor.value
+    if (!current || current.isDestroyed || !current.isEditable || options.isSending.value)
+      return false
+    const appended = appendBuddyResourceQuote(chatComposerDocumentToUserContent(current.getJSON()), reference)
+    if (appended.result !== 'added') {
+      if (appended.result === 'limit')
+        pasteIssue.value = 'desktop.chat.quoteLimit'
+      return appended.result
+    }
+    const transaction = current.state.tr.setDocAttribute('resourceQuotes', appended.content.resourceQuotes)
+    const node = current.schema.nodes.chatQuoteReference!.create({ quoteId: reference.id, quoteKind: 'resource' })
+    const change = range ? transaction.replaceWith(range.from, range.to, node) : transaction.replaceSelectionWith(node)
+    return dispatchComposerEdit(current, change) ? 'added' : false
+  }
+
   function handleEditorPaste(event: ClipboardEvent) {
     pasteIssue.value = null
     if (editor.value && historyPaste.handle(editor.value, event))
       return true
     const reference = readReferenceClipboard(event.clipboardData?.getData('text/html') ?? '')
-    if (reference && editor.value && !editor.value.isDestroyed && editor.value.isEditable) {
-      const content = chatComposerDocumentToUserContent(editor.value.getJSON())
-      const appended = appendBuddyResourceQuote(content, reference)
-      if (appended.result === 'added') {
-        event.preventDefault()
-        dispatchComposerEdit(editor.value, editor.value.state.tr
-          .setDocAttribute('resourceQuotes', appended.content.resourceQuotes)
-          .replaceSelectionWith(editor.value.schema.nodes.chatQuoteReference!.create({ quoteId: reference.id, quoteKind: 'resource' })))
-        return true
-      }
-      if (appended.result === 'limit') {
-        event.preventDefault()
-        pasteIssue.value = 'desktop.chat.quoteLimit'
-        return true
-      }
-      if (appended.result === 'duplicate') {
-        event.preventDefault()
-        return true
-      }
+    if (reference && addResourceQuote(reference)) {
+      event.preventDefault()
+      return true
     }
     const clipboardText = event.clipboardData?.getData('text/plain')
     if (clipboardText) {
@@ -402,11 +404,11 @@ export function useChatComposerEditor(options: ChatComposerEditorOptions, reedit
     ))
   }
 
-  function showAttachmentIssue(issue: 'desktop.chat.attachmentLimit' | 'desktop.chat.attachmentImportFailed' | 'desktop.chat.mentionSessionLimit' | 'desktop.chat.mentionUnavailable') {
+  function showAttachmentIssue(issue: 'desktop.chat.attachmentLimit' | 'desktop.chat.attachmentImportFailed' | 'desktop.chat.mentionSessionLimit' | 'desktop.chat.mentionUnavailable' | 'desktop.chat.browserExpired') {
     pasteIssue.value = issue
   }
 
-  return { contentJSON, editor, imageLabels, isComposing, serializedContent, pasteIssueMessage, showAttachmentIssue, historyPastePending: historyPaste.pending }
+  return { contentJSON, editor, imageLabels, isComposing, serializedContent, pasteIssueMessage, showAttachmentIssue, addResourceQuote, historyPastePending: historyPaste.pending }
 }
 
 function resolveComposerContent(

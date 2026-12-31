@@ -65,7 +65,8 @@ export class ChatInputValidationService {
         continue
       }
       const ids = reference.attachmentIds ?? [...reference.images, ...reference.documents ?? []].map(file => file.attachmentId)
-      const records = this.#options.attachments.getInputMetadata(ids, input.conversationId)
+      const purpose = context.requiredInputIds?.has(reference.messageId) ? 'input' : 'history'
+      const records = this.#options.attachments.getInputMetadata(ids, input.conversationId, null, purpose)
       bytes += Buffer.byteLength(JSON.stringify(reference.prompt), 'utf8') + records.length * 1024
     }
     try {
@@ -76,7 +77,7 @@ export class ChatInputValidationService {
     }
   }
 
-  async #readContext(input: ChatInputValidationInput): Promise<{ messages: AgentSession['messages'] }> {
+  async #readContext(input: ChatInputValidationInput): Promise<{ messages: AgentSession['messages'], requiredInputIds?: ReadonlySet<string> }> {
     const point = input.point ?? { kind: 'branch_head' }
     if (point.kind === 'empty')
       return { messages: [] }

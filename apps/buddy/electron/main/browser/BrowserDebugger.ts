@@ -2,10 +2,21 @@ import { BrowserHostError } from './BrowserHostError'
 
 export const BROWSER_OPERATION_TIMEOUT_MS = 30_000
 
+export type BrowserDebuggerListener = (method: string, params: Record<string, unknown>, sessionId?: string) => void
+
+type ElectronMessageListener = (event: unknown, ...args: Parameters<BrowserDebuggerListener>) => void
+
 export interface BrowserDebuggerPort {
-  attach: (protocolVersion?: string) => void
-  detach: () => void
+  attach: (protocolVersion?: string) => void | Promise<void>
+  detach: () => void | Promise<void>
   isAttached: () => boolean
+  sendCommand: (method: string, params?: Record<string, unknown>, sessionId?: string) => Promise<unknown>
+  subscribe?: (listener: BrowserDebuggerListener) => () => void
+  on?: (event: 'message', listener: ElectronMessageListener) => unknown
+  off?: (event: 'message', listener: ElectronMessageListener) => unknown
+}
+
+export interface BrowserCdpSession {
   sendCommand: (method: string, params?: Record<string, unknown>) => Promise<unknown>
 }
 
@@ -24,6 +35,7 @@ export class BrowserDebugger {
   readonly #options: BrowserDebuggerOptions
   readonly #pending = new Set<PendingOperation>()
   #ownsAttachment = false
+  #attaching?: Promise<void>
   #mouseInputs = 0
   #keyInputs = 0
   #abortReason: Error | null = null
@@ -42,17 +54,42 @@ export class BrowserDebugger {
     return this.#pending.size > 0
   }
 
-  ensureAttached(): void {
+  ensureAttached(): void | Promise<void> {
     if (this.#abortReason)
       throw this.#abortReason
+    if (this.#attaching)
+      return this.#attaching
     if (this.#port.isAttached())
       return
-    this.#port.attach('1.3')
+    const attaching = this.#port.attach('1.3')
     this.#ownsAttachment = true
+    if (attaching) {
+      this.#attaching = this.run(() => attaching.then(async () => {
+        if (this.#abortReason && this.#port.isAttached())
+          await this.#port.detach()
+        if (!this.#port.isAttached())
+          throw new BrowserHostError('BROWSER_PAGE_FAILED', 'Browser debugger attachment could not be confirmed')
+      })).finally(() => { this.#attaching = undefined })
+      return this.#attaching
+    }
   }
 
-  get sendingMouseInput() { return this.#mouseInputs > 0 }
-  get sendingKeyInput() { return this.#keyInputs > 0 }
+  session(sessionId?: string): BrowserCdpSession {
+    return sessionId ? { sendCommand: (method, params) => this.sendCommand(method, params, sessionId) } : this
+  }
+
+  subscribe(listener: BrowserDebuggerListener): (() => void) | undefined {
+    if (this.#port.subscribe)
+      return this.#port.subscribe(listener)
+    if (!this.#port.on || !this.#port.off)
+      return
+    const onMessage: ElectronMessageListener = (_event, method, params, sessionId) => listener(method, params, sessionId || undefined)
+    this.#port.on('message', onMessage)
+    return () => this.#port.off?.('message', onMessage)
+  }
+
+  get sendingMouseInput() { return !this.disposed && this.#mouseInputs > 0 }
+  get sendingKeyInput() { return !this.disposed && this.#keyInputs > 0 }
 
   sendKeyInput(send: () => void) {
     this.#keyInputs++
@@ -66,7 +103,7 @@ export class BrowserDebugger {
 
   sendCommand(...args: Parameters<BrowserDebuggerPort['sendCommand']>): Promise<unknown> {
     const command = args[0]
-    if (command !== 'Input.dispatchMouseEvent' && command !== 'Input.dispatchKeyEvent')
+    if (command !== 'Input.dispatchMouseEvent' && command !== 'Input.dispatchKeyEvent' && command !== 'Input.insertText')
       return this.run(() => this.#port.sendCommand(...args))
     return this.run(async () => {
       const mouse = command === 'Input.dispatchMouseEvent'
@@ -139,34 +176,27 @@ export class BrowserDebugger {
       resolve = resolveCleanup
       reject = rejectCleanup
     })
-    let detachError: unknown
-    try {
-      if ((this.#ownsAttachment || this.hasPendingOperations) && this.#port.isAttached()) {
-        this.#port.detach()
-        if (this.#port.isAttached())
-          throw new BrowserHostError('BROWSER_PAGE_UNRESPONSIVE', 'Browser debugger detachment could not be confirmed')
+    const cleanup = async () => {
+      try {
+        if ((this.#ownsAttachment || this.hasPendingOperations) && (this.#port.isAttached() || this.#attaching)) {
+          const detaching = this.#port.detach()
+          if (detaching)
+            await detaching
+          if (this.#port.isAttached())
+            throw new BrowserHostError('BROWSER_PAGE_UNRESPONSIVE', 'Browser debugger detachment could not be confirmed')
+        }
+        this.#ownsAttachment = false
       }
-      this.#ownsAttachment = false
+      catch (error) {
+        if (!this.#options.onAbort)
+          throw error
+      }
+      await this.#options.onAbort?.(reason)
+      for (const pending of this.#pending)
+        pending.reject(reason)
+      this.#pending.clear()
     }
-    catch (error) {
-      detachError = error
-    }
-    try {
-      const cleanup = this.#options.onAbort
-        ? this.#options.onAbort(reason)
-        : detachError
-          ? Promise.reject(detachError)
-          : Promise.resolve()
-      void cleanup.then(() => {
-        for (const pending of this.#pending)
-          pending.reject(reason)
-        this.#pending.clear()
-        resolve()
-      }, reject)
-    }
-    catch (error) {
-      reject(error)
-    }
+    void cleanup().then(resolve, reject)
     return this.#cleanup
   }
 

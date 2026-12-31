@@ -2,7 +2,7 @@ import type { ExecutionMailboxDraft, ExecutionMailboxReceipt } from '../../../..
 import type { ToolExecutionTarget } from '../../approvals/toolClassification'
 import type { MutationCoordinator } from '../../changes/MutationCoordinator'
 import type { RunEventAvailability, RunEventObservation, RunEventWriter } from '../../events/RunEventPorts'
-import type { RunLifecycleService } from '../../runs/RunLifecycleService'
+import type { FinalizeRunInput, RunLifecycleService } from '../../runs/RunLifecycleService'
 import type { AdmitChildExecutionInput, ExecutionRepository, ExecutionStateRecord } from '../../storage/executionRepository'
 import type { MailboxRepository } from '../../storage/mailboxRepository'
 import type { RunRecord } from '../../storage/runRecord'
@@ -14,8 +14,11 @@ import { Emitter } from '../../../../shared/events/Emitter'
 import { isExecutionProgress } from '../../../../shared/executions/executionApi'
 import { RunEventCorruptionError, RunEventLogUnavailableError } from '../../events/RunEventFailure'
 import { readStableRunErrorCode } from '../../runs/runError'
+import { RejectedRunInput } from '../../runs/runInputFailure'
 import { ExecutionAdmissionError, executionFence } from '../../storage/executionRepository'
 import { previewExecutionResult } from './readExecutionResult'
+
+type FinalizeExecutionInput = Parameters<ExecutionLifecyclePort['finalize']>[0] & Pick<FinalizeRunInput, 'failureStage'>
 
 interface Preparation {
   controller: AbortController
@@ -81,14 +84,11 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
     signal?.throwIfAborted()
     this.#options.assertRunAdmission?.(runId)
     const current = this.#require(runId)
-    if (this.#stopped || current.cancelRequestedAt || this.#preparations.has(runId))
+    if (this.#stopped || current.cancelRequestedAt || current.phase !== 'queued')
       throw new ExecutionAdmissionError('stale')
     if (this.#options.getFileAccessCeiling?.(runId) === 'read_only')
       this.#options.executions.setFileAccessCeiling(runId)
-    if (current.phase === 'queued')
-      this.#options.executions.beginPreparing(this.#fence(current))
-    else if (current.phase !== 'preparing')
-      throw new ExecutionAdmissionError('stale')
+    this.#options.executions.beginPreparing(this.#fence(current))
     const controller = new AbortController()
     const settled = Promise.withResolvers<void>()
     const cancel = () => controller.abort(signal?.reason)
@@ -449,7 +449,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
     return true
   }
 
-  async failBeforeStart(runId: string, error: unknown): Promise<RunRecord> {
+  async failBeforeStart(runId: string, error: unknown, launch?: { planning: boolean, signal?: AbortSignal }): Promise<RunRecord> {
     if (error instanceof RunEventLogUnavailableError && (!(error instanceof RunEventCorruptionError) || error.runId !== runId))
       throw error
     const current = this.#options.executions.find(runId)
@@ -457,15 +457,19 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       throw new ExecutionAdmissionError('stale')
     if (current.phase === 'closed')
       return current.run
-    const cancelled = current.cancelRequestedAt || (error instanceof Error && error.name === 'AbortError')
+    // A rejected duplicate launcher must not close the run owned by another preparation or runner.
+    if (launch && current.phase !== 'queued' && (current.phase !== 'preparing' || !launch.signal || this.#preparations.get(runId)?.controller.signal !== launch.signal))
+      throw error
+    const cancelled = current.cancelRequestedAt || launch?.signal?.aborted
     return this.finalize({
       runId,
       cleanup: 'completed',
+      ...(!cancelled && launch?.planning && error instanceof RejectedRunInput ? { failureStage: 'input_validation' } : {}),
       outcome: cancelled ? { status: 'cancelled', errorCode: 'RUN_CANCELLED' } : { status: 'failed', errorCode: readStableRunErrorCode(error) },
     })
   }
 
-  async finalize(input: Parameters<ExecutionLifecyclePort['finalize']>[0]): Promise<RunRecord> {
+  async finalize(input: FinalizeExecutionInput): Promise<RunRecord> {
     try {
       return await this.#finalize(input)
     }
@@ -511,7 +515,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
     }
   }
 
-  async #finalize(input: Parameters<ExecutionLifecyclePort['finalize']>[0]): Promise<RunRecord> {
+  async #finalize(input: FinalizeExecutionInput): Promise<RunRecord> {
     const initial = this.#require(input.runId)
     if (initial.phase === 'closed')
       return initial.run
@@ -548,7 +552,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
         runId: input.runId,
         status: outcome.status,
         errorCode,
-        ...(outcome.status === 'failed' ? { errorMessage: outcome.errorMessage, launchFailure: outcome.launchFailure } : {}),
+        ...(outcome.status === 'failed' ? { errorMessage: outcome.errorMessage, launchFailure: outcome.launchFailure, failureStage: input.failureStage } : {}),
         completedAt: new Date().toISOString(),
         precedingEvents,
       })

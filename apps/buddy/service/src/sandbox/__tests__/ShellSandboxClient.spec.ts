@@ -1,6 +1,6 @@
 import type { SandboxCommand } from '../../../../shared/permissions/shellSandbox'
 import type { RuntimeRpcPeerContract } from '../../../../shared/runtime/rpcPeer'
-import type { SandboxClientEvent } from '../ShellSandboxClient'
+import type { SandboxClientEvent, SandboxClientSettlement } from '../ShellSandboxClient'
 import { deferred } from '@buddy-tests/deferred'
 import { describe, expect, it } from 'vitest'
 import { diagnosticContext } from '../../diagnostics/diagnosticContext'
@@ -44,8 +44,8 @@ function fixture() {
   const events: SandboxClientEvent[] = []
   client.onDidChange(event => events.push(event))
   const execute = (supervision?: Parameters<ShellSandboxClient['exec']>[3]) => client.exec({ command: 'private command text', cwd: '/workspace', roots: ['/workspace'], workspaceRoots: [], resourceReadRoots: [], additionalDirectories: [], readOnly: true }, { onData: () => {}, signal: controller.signal }, async () => false, supervision)
-  return { client, controller, events, execute, notifications, response, requested: requested.promise, record(processId: string, settlement: 'pending' | 'released' | 'unknown') {
-    return handlers.get('sandbox.settlement')!({ requestId, executionId, dispatchId, processId, settlement, launchState: settlement === 'pending' ? 'authorized' : 'settled' })
+  return { client, controller, events, execute, notifications, response, requested: requested.promise, record(processId: string, settlement: 'pending' | 'released' | 'unknown', overrides: Record<string, unknown> = {}) {
+    return handlers.get('sandbox.settlement')!({ requestId, executionId, dispatchId, processId, settlement, launchState: settlement === 'pending' ? 'authorized' : 'settled', ...overrides })
   }, backend(revision: number, kind: string, result?: unknown, process?: unknown) {
     for (const listener of listeners) listener('host.sandbox.lifecycle', { requestId, revision, kind, snapshot: { phase: kind === 'settled' ? 'finished' : 'running', started: true, waiting: 0, cancellation: 'none', ...result ? { result } : {}, ...process ? { process } : {} } })
   } }
@@ -113,6 +113,75 @@ describe('sandbox client facts', () => {
       expect([...states.values()]).toEqual([notStarted ? 'released' : 'unknown'])
       await f.client.dispose()
     }
+  })
+
+  it.each(['SANDBOX_TIMEOUT', 'SANDBOX_CANCELLED', 'SANDBOX_FAILED'])('never accepts a contradictory not-started flag for %s', async (code) => {
+    const f = fixture()
+    const records: SandboxClientSettlement[] = []
+    const pending = f.execute({ onSettlement(record) {
+      records.push(record)
+    } })
+    await f.requested
+    f.response.resolve({ ok: false, code, notStarted: true })
+    await expect(pending).rejects.toThrow('The command outcome is unknown')
+    expect(records.at(-1)).toMatchObject({ settlement: 'unknown', launchState: 'settled' })
+    expect(records.some(record => record.notStarted)).toBe(false)
+    await f.client.dispose()
+  })
+
+  it.each(['started', 'pending', 'released', 'cancelled', 'transport'] as const)('does not seal a rejection over %s evidence', async (kind) => {
+    const f = fixture()
+    const records: SandboxClientSettlement[] = []
+    const pending = f.execute({ onSettlement(record) {
+      records.push(record)
+    } })
+    await f.requested
+    const rejection = { ok: false, code: 'SANDBOX_DIRECTORY_CHANGED', notStarted: true }
+    if (kind === 'started')
+      f.backend(1, 'started')
+    if (kind === 'pending' || kind === 'released')
+      await f.record('native-identity', 'pending')
+    if (kind === 'released')
+      await f.record('native-identity', 'released')
+    if (kind === 'cancelled')
+      f.controller.abort()
+    if (kind === 'transport') {
+      f.backend(1, 'settled', rejection)
+      f.response.reject(new Error('private transport detail'))
+    }
+    else {
+      f.response.resolve(rejection)
+    }
+    await expect(pending).rejects.toThrow(kind === 'cancelled' ? /abort/i : /The command outcome is unknown/)
+    expect(records.at(-1)).toMatchObject({ settlement: kind === 'released' ? 'released' : 'unknown', launchState: 'settled' })
+    expect(records.some(record => record.notStarted)).toBe(false)
+    await f.client.dispose()
+  })
+
+  it('rejects stale bindings and prevents in-flight or late startup acknowledgements from crossing the response', async () => {
+    const f = fixture()
+    const persisted = deferred<void>()
+    const records: SandboxClientSettlement[] = []
+    const pending = f.execute({ async onSettlement(record) {
+      records.push(record)
+      if (record.launchState === 'authorized')
+        await persisted.promise
+    } })
+    await f.requested
+    for (const key of ['requestId', 'executionId', 'dispatchId'])
+      await expect(f.record('wrong', 'pending', { [key]: '00000000-0000-4000-8000-000000000001' })).rejects.toThrow('SANDBOX_CANCELLED')
+    await expect(f.record('forged', 'released', { notStarted: true })).rejects.toThrow()
+    await expect(f.record(JSON.stringify({ kind: 'sandbox-dispatch' }), 'released')).rejects.toThrow('SANDBOX_FAILED')
+    await expect(f.record(JSON.stringify({ kind: 'sandbox-job', executionId: 'other' }), 'pending')).rejects.toThrow('SANDBOX_FAILED')
+    const ack = f.record('native-identity', 'pending')
+    f.response.resolve({ ok: false, code: 'SANDBOX_UNAVAILABLE', notStarted: true })
+    await expect(pending).rejects.toThrow('The command outcome is unknown')
+    persisted.resolve()
+    await expect(ack).rejects.toThrow('SANDBOX_CANCELLED')
+    await expect(f.record('late', 'pending')).rejects.toThrow('SANDBOX_CANCELLED')
+    expect(records.at(-1)).toMatchObject({ settlement: 'unknown', launchState: 'settled' })
+    expect(records.some(record => record.notStarted || ['late', 'wrong', 'forged'].includes(record.processId))).toBe(false)
+    await f.client.dispose()
   })
 
   it('requires a trusted tree release receipt even when the backend returns success', async () => {

@@ -13,6 +13,7 @@ import { readDiagnosticErrorCode } from '../../../shared/diagnostics/application
 import { ServiceHost } from '../../../shared/lifecycle/ServiceHost'
 import { ServiceLifecycleSource } from '../../../shared/lifecycle/ServiceLifecycleSource'
 import { observeLifecycleDiagnostics } from '../../../shared/observability/lifecycleDiagnostics'
+import { isWindows } from '../../../shared/platform/identifiers'
 import { runsRpc } from '../../../shared/runs/runApi'
 import { BrowserIntegration } from '../browser/BrowserIntegration'
 import { connectPlatformHost } from '../runtime/platformHostBootstrap'
@@ -23,10 +24,10 @@ import { showStorageMigration } from '../storage/StorageMigrationWindow'
 import { showStorageUnavailable, StorageUnavailableError } from '../storage/storageUnavailable'
 import { isDesktopInstallationActive } from '../updates/desktopInstallationGate'
 import { closeDesktopDiagnostics } from './closeDesktopDiagnostics'
-import { confirmDesktopQuit, showBackgroundCloseNotice, showDesktopStartupFailure, showLegacyPowerShellNotice } from './desktopDialogs'
+import { confirmDesktopQuit, showBackgroundCloseNotice, showDesktopStartupFailure, showLegacyPowerShellNotice, showRestartFailure, showSandboxExitBlocked } from './desktopDialogs'
 import { DesktopIntegrations } from './DesktopIntegrations'
 import { describeProcessExit } from './desktopProcessDiagnostics'
-import { createDesktopQuitLifecycle } from './desktopQuitLifecycle'
+import { createDesktopQuitLifecycle, createInstallerQuitHandler } from './desktopQuitLifecycle'
 import { readPreviousLaunchId, recoveryRelaunchArgs } from './desktopRecovery'
 import { showDesktopRendererRecovery } from './desktopRendererRecovery'
 import { DesktopRuntimeHost } from './DesktopRuntimeHost'
@@ -67,11 +68,22 @@ class DesktopApplication {
       endpoint: localTransports[currentPlatform.transport](environment.paths.browserAdapterSocket, { ownsProfileLease: () => true }),
       getLanguage: () => this.#runtime.language,
       getPreferences: () => this.#runtime.config?.browser ?? DEFAULT_BROWSER_PREFERENCES,
+      networkGet: (url, init) => this.#runtime.network.get(url, init),
       notificationsEnabled: () => this.#runtime.config?.desktop.notificationsEnabled ?? true,
       testBrokerSocketPath: environment.paths.profile === 'test' ? process.env.LEXORA_BUDDY_BROWSER_ADAPTER_TEST_BROKER_SOCKET : undefined,
     })
     this.#runtime = new DesktopRuntimeHost(environment, this.#browser)
     this.#runtime.openDesktop = (intent, signal) => this.#openDesktopTarget(intent, signal)
+    const windowsSandbox = isWindows(currentPlatform.id) ? this.#runtime.sandbox : undefined
+    const quitHost = {
+      getWindow: () => this.#windows.window,
+      getLanguage: () => this.#runtime.language,
+      isBusy: async () => {
+        if (this.#runtime.service.state.status !== 'ready')
+          return false
+        return runsRpc.isBusy.response.parse(await this.#runtime.service.request(runsRpc.isBusy.method, {}, { timeoutMs: 5_000 }))
+      },
+    }
     this.#quit = createDesktopQuitLifecycle({
       events: environment.events,
       ...(environment.platformHost
@@ -85,15 +97,16 @@ class DesktopApplication {
             },
           }
         : {}),
-      confirm: options => confirmDesktopQuit({
-        getWindow: () => this.#windows.window,
-        getLanguage: () => this.#runtime.language,
-        isBusy: async () => {
-          if (this.#runtime.service.state.status !== 'ready')
-            return false
-          return runsRpc.isBusy.response.parse(await this.#runtime.service.request(runsRpc.isBusy.method, {}, { timeoutMs: 5_000 }))
-        },
-      }, options),
+      confirm: options => confirmDesktopQuit(quitHost, options, windowsSandbox),
+      pauseForRestart: windowsSandbox
+        ? async () => {
+          const result = await windowsSandbox.pauseForRestart()
+          if (typeof result === 'function')
+            return result
+          await showSandboxExitBlocked(quitHost, result)
+          return undefined
+        }
+        : undefined,
       dispose: async () => {
         try {
           if (this.#runtime.service instanceof RemoteServiceClient)
@@ -144,12 +157,14 @@ class DesktopApplication {
       event.preventDefault()
       this.#requestQuit()
     })
+    const reportInstallationFailure = (error: unknown) => this.#environment.events.publish({ level: 'error', event: 'app.installation_quit_failed', errorCode: readDiagnosticErrorCode(error) })
+    const requestInstallationExit = () => {
+      void this.#quit.request({ reason: 'installation' }).catch(reportInstallationFailure)
+    }
     app.on('second-instance', (_event, argv, _directory, data) => {
       this.#environment.events.publish({ level: 'info', event: 'app.second_instance' })
       if (process.platform === 'win32' && isInstallerExitRequest(argv, data, process.execPath)) {
-        void this.#quit.request({ reason: 'installation' }).catch((error) => {
-          this.#environment.events.publish({ level: 'error', event: 'app.installation_quit_failed', errorCode: readDiagnosticErrorCode(error) })
-        })
+        requestInstallationExit()
         return
       }
       if (resolveDesktopLaunchIntent(argv) === 'foreground')
@@ -169,6 +184,16 @@ class DesktopApplication {
     })
     const platformHost = this.#environment.platformHost
     if (platformHost) {
+      if (isWindows(currentPlatform.id)) {
+        platformHost.peer.onRequest('host.quitForInstall', createInstallerQuitHandler(() => {
+          if (this.#quit.pending || this.#disposePromise || this.#closingDesktop || !this.#runtime.canRequestInstallationExit)
+            return false
+          if (!this.#runtime.sandbox.maintaining)
+            return true
+          void showSandboxExitBlocked({ getWindow: () => this.#windows.window, getLanguage: () => this.#runtime.language }, 'maintenance').catch(reportInstallationFailure)
+          return false
+        }, requestInstallationExit))
+      }
       platformHost.peer.onRequest('host.stop', async (raw) => {
         schema.object({}).strict().parse(raw)
         await this.#dispose()
@@ -341,8 +366,11 @@ class DesktopApplication {
 
   #requestRestart(): void {
     void this.#quit.request({ restart: true }).catch((error) => {
-      if (!this.#quit.quitting)
-        this.#environment.events.publish({ level: 'error', event: 'app.restart_failed', errorCode: readDiagnosticErrorCode(error) })
+      if (this.#quit.quitting)
+        return
+      this.#environment.events.publish({ level: 'error', event: 'app.restart_failed', errorCode: readDiagnosticErrorCode(error) })
+      if (isWindows(currentPlatform.id))
+        void showRestartFailure({ getWindow: () => this.#windows.window, getLanguage: () => this.#runtime.language }).catch(() => {})
     })
   }
 

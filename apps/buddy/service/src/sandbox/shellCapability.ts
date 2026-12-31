@@ -1,26 +1,28 @@
 import type { BashOperations } from '@earendil-works/pi-coding-agent'
-import type { OwnedProcessSettlement } from '../../../platform/process/supervisedShellProcess'
 import type { SandboxNetworkTarget } from '../../../shared/permissions/shellSandbox'
 import type { BuddyCapability } from '../agent/extensions/BuddyCapability'
 import type { BuddyExtensionRunContext } from '../agent/extensions/BuddyExtensionRunContext'
 import type { MutationCoordinator } from '../changes/MutationCoordinator'
 import type { DirectoryGrant } from '../directories/resolveGrantedPath'
 import type { ToolAuthorizationService } from '../permissions/ToolAuthorizationService'
-import type { SandboxDirectoryPermissions } from './SandboxDirectoryPermissions'
+import type { SandboxDirectoryPermissions, SandboxDirectoryScope } from './SandboxDirectoryPermissions'
 import type { ShellExecution } from './shellExecution'
-import type { ShellSandboxClient } from './ShellSandboxClient'
+import type { SandboxClientSettlement, ShellSandboxClient } from './ShellSandboxClient'
 import type { SelectedShell, ShellSelection } from './ShellSelection'
 import { Buffer } from 'node:buffer'
 import { createBashToolDefinition, createPowerShellToolDefinition, defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { currentPlatform } from '../../../platform/currentPlatform'
+import { filePaths } from '../../../platform/filesystem/filePaths'
 import { resolveWindowsConsoleEncoding, wrapShellOutputCallback } from '../../../platform/process/windowsOutputEncoding'
 import { ShellSandboxError } from '../../../shared/permissions/shellSandbox'
 import { OPERATING_SYSTEM } from '../../../shared/platform/identifiers'
 import { toPiToolGroup } from '../agent/extensions/piToolGroup'
 import { ApprovalCancelledError, ApprovalExpiredError } from '../approvals/ApprovalService'
+import { DirectoryAccessError } from '../directories/directoryIdentity'
 import { runNativeShell } from './runNativeShell'
+import { narrowWritableScope } from './SandboxDirectoryPermissions'
 import { resolveShellCallExecution, WINDOWS_SANDBOX_FILESYSTEM_LIMITS } from './shellExecution'
 import { SHELL_COMMAND_DISCLOSURE, SHELL_COMMAND_TOOL_NAME, SYSTEM_SHELL_ID } from './ShellSelection'
 
@@ -35,6 +37,9 @@ export function createShellCapability(options: {
   shells?: ShellSelection
   getExecution?: () => ShellExecution
   getGrants: () => readonly DirectoryGrant[]
+  refreshGrants?: (sandbox: boolean, signal: AbortSignal) => Promise<void>
+  getUnavailableDirectories?: () => readonly string[]
+  assertDispatch?: (run: BuddyExtensionRunContext, toolCallId: string, toolName: string) => SandboxDirectoryScope | undefined
   resourceReadRoots?: readonly string[]
   getRunContext: () => BuddyExtensionRunContext | null
   authorization: Pick<ToolAuthorizationService, 'authorize'>
@@ -44,6 +49,14 @@ export function createShellCapability(options: {
   assertExecutionAllowed?: (input: { run: BuddyExtensionRunContext, boundary: 'host' | 'sandbox', readOnly: boolean }) => void | Promise<void>
 }): BuddyCapability & { refreshExecution: () => void } {
   const getExecution = () => options.getExecution?.() ?? options.execution
+  const refreshDirectories = async (run: BuddyExtensionRunContext, execution: ShellExecution, signal: AbortSignal) => {
+    const sandbox = execution.boundary === 'sandbox'
+    await Promise.all([
+      options.refreshGrants?.(sandbox, signal),
+      sandbox && options.directoryPermissions.refresh(run, signal),
+    ])
+    signal.throwIfAborted()
+  }
   let refreshTools: (() => void) | undefined
   const networkBoundary = currentPlatform.id === OPERATING_SYSTEM.Windows
     ? 'Loopback TCP connections and listeners are allowed, including host services. Other network destinations require approval.'
@@ -85,6 +98,9 @@ export function createShellCapability(options: {
           execution = resolveShellCallExecution(getExecution(), event.input, event.toolName === 'lexora_host_shell')
         }
         catch (error) { return { blocked: true, reason: error instanceof Error ? error.message : 'VALIDATION_FAILED' } }
+        const run = options.getRunContext()
+        if (run)
+          await refreshDirectories(run, execution, signal)
       }
       if (shells && (event.toolName === SHELL_COMMAND_TOOL_NAME || event.toolName === 'lexora_host_shell')) {
         let selected: SelectedShell | undefined
@@ -121,6 +137,9 @@ export function createShellCapability(options: {
         return { access: 'execute' }
       if (event.toolName !== 'lexora_authorize_directory')
         return null
+      const run = options.getRunContext()
+      if (run)
+        await options.directoryPermissions.refresh(run, signal)
       return { shellBoundary: 'sandbox' }
     },
     extension: {
@@ -164,7 +183,7 @@ export function createShellCapability(options: {
             },
           }
         }
-        const controlled = (selected?: SelectedShell) => {
+        const controlled = (selected?: SelectedShell, toolName: string = shellName) => {
           const native = createNative(selected)
           const execution = getExecution()
           const prompt = createShellPrompt(execution, shellName, networkBoundary)
@@ -181,14 +200,19 @@ export function createShellCapability(options: {
               const execution = resolveShellCallExecution(getExecution(), parameters)
               if (!run)
                 throw new ShellSandboxError('SANDBOX_UNAVAILABLE')
-              await shells?.assertCurrent(selected, AbortSignal.any([run.signal, ...signal ? [signal] : []]))
+              const dispatchSignal = AbortSignal.any([run.signal, ...signal ? [signal] : []])
+              const authorized = new Set(execution.boundary === 'sandbox' ? options.directoryPermissions.get(run) : [])
+              await shells?.assertCurrent(selected, dispatchSignal)
               await options.assertExecutionAllowed?.({ run, boundary: execution.boundary, readOnly: execution.readOnly })
-              if (execution.boundary === 'host')
-                return createNative(selected, () => run.onToolExecutionPhase?.({ toolCallId, toolName: selected ? SHELL_COMMAND_TOOL_NAME : shellName, phase: 'executing', executionBasis: 'dispatch' })).execute(toolCallId, parameters, AbortSignal.any([run.signal, ...signal ? [signal] : []]), onUpdate, context)
+              if (execution.boundary === 'host') {
+                await refreshDirectories(run, execution, dispatchSignal)
+                options.assertDispatch?.(run, toolCallId, toolName)
+                return createNative(selected, () => run.onToolExecutionPhase?.({ toolCallId, toolName, phase: 'executing', executionBasis: 'dispatch' })).execute(toolCallId, parameters, dispatchSignal, onUpdate, context)
+              }
               if (!options.sandbox)
                 throw new ShellSandboxError('SANDBOX_UNAVAILABLE')
               const lifetime = new AbortController()
-              const executionSignal = AbortSignal.any([lifetime.signal, run.signal, ...signal ? [signal] : []])
+              const executionSignal = AbortSignal.any([lifetime.signal, dispatchSignal])
               const tool = createShell(options.cwd, {
                 exposeSessionEnvironment: false,
                 operations: {
@@ -203,14 +227,27 @@ export function createShellCapability(options: {
                     }
                     const output = wrapShellOutputCallback(execOptions.onData, { fallbackEncoding: await resolveWindowsConsoleEncoding() })
                     try {
+                      await refreshDirectories(run, execution, executionSignal)
+                      const snapshot = { grants: options.getGrants(), additionalDirectories: options.directoryPermissions.get(run).filter(grant => authorized.has(grant)) }
+                      const scope = execution.readOnly ? snapshot : await narrowWritableScope(snapshot, [...options.getUnavailableDirectories?.() ?? [], ...options.directoryPermissions.unavailable(run)])
+                      executionSignal.throwIfAborted()
+                      const permit = options.assertDispatch?.(run, toolCallId, toolName)
+                      const current = new Set(options.directoryPermissions.get(run))
+                      const grants = scope.grants.filter(grant => !permit || permit.grants.includes(grant))
+                      const additionalDirectories = scope.additionalDirectories.filter(grant => current.has(grant) && (!permit || permit.additionalDirectories.includes(grant)))
                       return await options.sandbox!.exec({
                         command,
                         cwd,
                         ...(selected ? { shell: selected.program } : {}),
                         readOnly: execution.readOnly,
-                        roots: [...new Set(options.getGrants().map(grant => grant.canonicalRoot))],
-                        workspaceRoots: options.getGrants().filter(grant => grant.kind === 'workspace').map(grant => grant.canonicalRoot),
-                        additionalDirectories: [...options.directoryPermissions.get(run)],
+                        roots: [...new Set(grants.map(grant => grant.canonicalRoot))],
+                        rootIdentities: grants.map((grant) => {
+                          if (!grant.identity)
+                            throw new DirectoryAccessError('unverified')
+                          return { path: grant.canonicalRoot, access: execution.readOnly ? 'read' : 'write', ...grant.identity }
+                        }),
+                        workspaceRoots: grants.filter(grant => grant.kind === 'workspace').map(grant => grant.canonicalRoot),
+                        additionalDirectories,
                         resourceReadRoots: [...(options.resourceReadRoots ?? [])],
                         timeout: execOptions.timeout,
                       }, { ...execOptions, onData: output.onData, signal: executionSignal }, async (target) => {
@@ -220,7 +257,7 @@ export function createShellCapability(options: {
                           const reason = await options.authorization.authorize({
                             input: parameters,
                             toolCallId,
-                            toolName: selected ? SHELL_COMMAND_TOOL_NAME : shellName,
+                            toolName,
                           }, run, { access: 'network' }, { network: target, signal: executionSignal })
                           if (reason !== null)
                             recordFailure(target, reason)
@@ -236,13 +273,13 @@ export function createShellCapability(options: {
                           const cleaning = snapshot.phase === 'finished' || (snapshot.process && snapshot.process.phase !== 'spawned')
                           const phase = cleaning ? 'cleaning' : snapshot.waiting > 0 ? 'approval' : snapshot.started ? 'executing' : 'preparing'
                           if (phase)
-                            run.onToolExecutionPhase?.({ toolCallId, toolName: selected ? SHELL_COMMAND_TOOL_NAME : shellName, phase, executionBasis: 'backend' })
+                            run.onToolExecutionPhase?.({ toolCallId, toolName, phase, executionBasis: 'backend' })
                         },
                         onSettlement: (() => {
                           const invocation = options.mutations?.getCurrentInvocation()
                           if (options.mutations && !invocation)
                             throw new Error('SHELL_INVOCATION_REQUIRED')
-                          return (settlement: OwnedProcessSettlement) => {
+                          return (settlement: SandboxClientSettlement) => {
                             if (invocation && !options.mutations!.recordOwnedProcessSettlement({ ...settlement, invocationId: invocation.invocationId }))
                               throw new Error('SHELL_INVOCATION_EXPIRED')
                           }
@@ -288,7 +325,7 @@ export function createShellCapability(options: {
                 const selected = select(parameters)
                 if (!Check(commandParameters, parameters))
                   throw new Error('VALIDATION_FAILED')
-                return controlled(selected).execute(toolCallId, parameters, signal, onUpdate, context)
+                return controlled(selected, SHELL_COMMAND_TOOL_NAME).execute(toolCallId, parameters, signal, onUpdate, context)
               },
             }))
           }
@@ -314,6 +351,9 @@ export function createShellCapability(options: {
             if (selected && !currentPlatform.hostShellSupervision)
               throw new Error('SHELL_SUPERVISION_UNAVAILABLE')
             await options.assertExecutionAllowed?.({ run, boundary: 'host', readOnly: false })
+            await options.refreshGrants?.(false, executionSignal)
+            executionSignal.throwIfAborted()
+            options.assertDispatch?.(run, toolCallId, 'lexora_host_shell')
             return withShellMetadata(createNative(selected, () => run.onToolExecutionPhase?.({ toolCallId, toolName: 'lexora_host_shell', phase: 'executing', executionBasis: 'dispatch' })), selected).execute(toolCallId, parameters, executionSignal, onUpdate, context)
           },
         })
@@ -322,8 +362,13 @@ export function createShellCapability(options: {
           label: 'Authorize a directory',
           description: 'Request access to one existing directory for isolated shell commands. Ordinary reads do not require approval. Request write only when the task requires creating, editing or deleting files outside existing writable directories. Explain why access is needed. Write includes read. Additional write authorization expires at run completion, cancellation or restart. Windows may retain read-access preparation and ACL material; the native filesystem limits still apply. This tool does not authorize other tools or change saved conversation/Space permissions. Do not bypass credential restrictions. Read-only mode cannot grant write access.',
           parameters: directoryParameters,
-          async execute() {
-            const directories = options.directoryPermissions.get(options.getRunContext()).map(({ path, access }) => ({ path, access }))
+          async execute(_toolCallId, parameters, signal) {
+            const run = options.getRunContext()
+            if (!run)
+              throw new ShellSandboxError('SANDBOX_UNAVAILABLE')
+            await options.directoryPermissions.refresh(run, signal ?? run.signal)
+            options.directoryPermissions.assertAvailable(run, filePaths.resolveInput(parameters.path, options.cwd))
+            const directories = options.directoryPermissions.get(run).map(({ path, access }) => ({ path, access }))
             const result = { authorizedDirectories: directories, scope: 'run', appliesTo: 'sandbox-shell' }
             return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result }
           },

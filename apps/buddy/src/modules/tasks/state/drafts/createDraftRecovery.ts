@@ -1,7 +1,9 @@
 import type { DraftRecoveryApi, DraftRecoveryOwner, DraftRecoveryRecord } from '@buddy-shared/conversation/draftRecovery'
+import type { AcceptedDraftSubmission, StoredDraftSubmission } from './submissionRecovery'
 import type { ChatDrafts } from './typing'
 import { draftRecoveryWorkspaceKey, sameDraftRecoveryOwner } from '@buddy-shared/conversation/draftRecovery'
 import { computed, shallowReactive, shallowRef } from 'vue'
+import { matchesSubmittedDraft } from './submissionRecovery'
 
 export function createDraftRecovery(options: { api?: DraftRecoveryApi, drafts: ChatDrafts, onError: (error: unknown) => void }) {
   const copies = shallowRef<readonly DraftRecoveryRecord[]>([])
@@ -25,8 +27,12 @@ export function createDraftRecovery(options: { api?: DraftRecoveryApi, drafts: C
       copies.value = [...copies.value, ...records]
       return
     }
+    trackRecovered(record)
+  }
+
+  function trackRecovered(record: DraftRecoveryRecord) {
     owned.set(record.snapshot.editorSessionId, { sequence: record.sequence, fingerprint: JSON.stringify(record.snapshot) })
-    recoveredTargets.add(targetKey)
+    recoveredTargets.add(record.snapshot.targetKey)
   }
 
   function loadWorkspace(key: string): Promise<void> {
@@ -133,5 +139,42 @@ export function createDraftRecovery(options: { api?: DraftRecoveryApi, drafts: C
     })
   }
 
-  return { initialize, flush, schedule, restoreScope, recoveredTargets, copies: computed(() => [...copies.value, ...[...available.values()].flat()]) }
+  function deliveryFlushed(previousSession: string, nextSession: string) {
+    // A new journal must have replaced the submitted session on this device.
+    return !!owner && !owned.has(previousSession) && owned.has(nextSession)
+  }
+
+  function owns(submission: Pick<AcceptedDraftSubmission, 'owner'>) {
+    return !options.api || (!!owner && sameDraftRecoveryOwner(owner, submission.owner))
+  }
+
+  function finishStored({ submission, transferred }: StoredDraftSubmission) {
+    if (!owns(submission))
+      return false
+    const { sourceKey, destinationKey, receipt } = submission
+    const keep = (record: DraftRecoveryRecord) => !sameDraftRecoveryOwner(record.owner, submission.owner) || !matchesSubmittedDraft(submission, record.snapshot)
+    const remaining = available.get(sourceKey)?.filter(keep)
+    if (remaining?.length)
+      available.set(sourceKey, remaining)
+    else
+      available.delete(sourceKey)
+    if (copies.value.some(record => !keep(record)))
+      copies.value = copies.value.filter(keep)
+
+    // Startup can restore the committed branch before the closed source's
+    // journal has moved. Adopt a sole continuation only into its untouched base.
+    const [record] = transferred
+    if (transferred.length !== 1 || !record || options.drafts.targetKey.value !== destinationKey)
+      return false
+    const draft = options.drafts.findSnapshot(destinationKey)
+    if (draft?.draftId !== receipt.draftId || draft.revision !== receipt.committedRevision
+      || draft.confirmedSnapshot !== submission.empty || !options.drafts.isPersisted(draft)
+      || !options.drafts.restoreSnapshot(record.snapshot)) {
+      return false
+    }
+    trackRecovered(record)
+    return true
+  }
+
+  return { initialize, flush, schedule, restoreScope, recoveredTargets, owns, deliveryFlushed, finishStored, copies: computed(() => [...copies.value, ...[...available.values()].flat()]) }
 }

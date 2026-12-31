@@ -5,7 +5,7 @@ import type { BrowserPageSession, BrowserSessionState } from './BrowserPageSessi
 import { browserStateSnapshotSchema } from '../../../shared/browser'
 import { redactBrowserRuntimeUrl } from './browserPrivacy'
 
-export function projectUserTab(session: BrowserPageSession): BrowserTabSummary {
+export function projectUserTab(session: BrowserPageSession): Extract<BrowserTabSummary, { reason: 'user_tab' }> {
   const { sessionId, pageId, controlEpoch, title, url, visible, status } = session.state
   return {
     tabId: session.tabId,

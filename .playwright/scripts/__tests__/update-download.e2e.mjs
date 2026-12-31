@@ -28,7 +28,7 @@ test('cached update notifications resolve missing package details on first open 
       for (const window of BrowserWindow.getAllWindows())
         window.webContents.send('lexora:app:updates:changed', state)
     }
-    const fixture = globalThis.cachedUpdateFixture = { finish: null, urls: [] }
+    const fixture = globalThis.cachedUpdateFixture = { finish: null, urls: [], checks: 0 }
     shell.openExternal = async url => fixture.urls.push(url)
     const delivery = new DesktopUpdateDelivery({ directory, cache: new DesktopUpdateCache(directory, policy, '0.11.2'), get: async () => new Response(body), requestInstall: async () => false, launchInstaller: async () => {}, openPackage: async () => {}, reportFailure: () => {} })
     await delivery.restore(version)
@@ -42,9 +42,14 @@ test('cached update notifications resolve missing package details on first open 
       'lexora:app:updates:acknowledge': () => state,
       'lexora:app:updates:download': () => delivery.download(),
       'lexora:app:check-for-updates': async () => {
+        fixture.checks++
         state.checking = true
         publish()
         try {
+          if (delivery.state.status === 'ready') {
+            state.checkFailure = { kind: 'rate-limit', retryAt: Date.now() + 60_000 }
+            throw new Error('UPDATE_CHECK_FAILED')
+          }
           await new Promise((resolve, reject) => {
             fixture.finish = success => success ? resolve() : reject(new Error('offline'))
           })
@@ -76,11 +81,37 @@ test('cached update notifications resolve missing package details on first open 
   await expect(dialog.getByRole('button', { name: '前往下载', exact: true })).toHaveCount(0)
   await app.evaluate(() => globalThis.cachedUpdateFixture.finish(false))
   await expect(dialog.getByRole('button', { name: '手动下载', exact: true })).toBeVisible()
-  await dialog.getByRole('button', { name: '重试检查', exact: true }).click()
+  await dialog.getByRole('button', { name: '重新检查', exact: true }).click()
   await expect(dialog.getByRole('button', { name: '正在检查…', exact: true })).toBeDisabled()
   await app.evaluate(() => globalThis.cachedUpdateFixture.finish(true))
   await dialog.getByRole('button', { name: '下载更新', exact: true }).click()
-  await expect(dialog.getByRole('button', { name: '重启并安装更新', exact: true })).toBeVisible()
+  const install = dialog.getByRole('button', { name: '安装并重启', exact: true })
+  await expect(install).toBeVisible()
+  await dialog.getByRole('button', { name: '稍后', exact: true }).click()
+  await page.getByRole('menuitem', { name: '暂时关闭', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.locator('.desktop-window-menu').getByRole('button', { name: 'Lexora Buddy', exact: true }).click()
+  await page.getByRole('menuitem').filter({ hasText: '检查更新…' }).click()
+  await expect(install).toBeEnabled()
+  expect(await app.evaluate(() => globalThis.cachedUpdateFixture.checks)).toBe(2)
+  await dialog.getByTestId('update-recheck').click()
+  await expect(dialog.getByTestId('update-check-failure')).toHaveText(/上次检查更新时遇到 GitHub 限流，.*\d:\d{2} 后可重新检查。$/)
+  await expect(dialog).toContainText('安装包已下载，可直接安装')
+  await expect(dialog).not.toContainText('上次检查结果')
+  await expect(install).toBeEnabled()
+  await testInfo.attach('rate-limit-with-ready-package', { body: await page.screenshot(), contentType: 'image/png' })
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await page.locator('.desktop-app-sidebar__profile').click()
+  await page.locator('.desktop-account-menu').getByRole('button', { name: /检查更新/ }).click()
+  await expect(install).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await page.locator('.desktop-app-sidebar').getByRole('button', { name: '设置', exact: true }).click()
+  await page.locator('.desktop-settings-sidebar').getByRole('link', { name: '关于', exact: true }).click()
+  await page.locator('.desktop-about-settings').getByRole('button', { name: '检查更新', exact: true }).click()
+  await expect(install).toBeEnabled()
+  expect(await app.evaluate(() => globalThis.cachedUpdateFixture.checks)).toBe(3)
   expect(await fs.readFile(path.join(instance.home, 'cache/updates/pending/Lexora-Buddy-0.12.0-linux-amd64.deb'), 'utf8')).toBe('verified-deb-package')
   expect(await app.evaluate(() => globalThis.cachedUpdateFixture.urls)).toEqual([])
   expect(diagnostics.console.filter(entry => entry.type === 'pageerror')).toEqual([])
@@ -140,7 +171,7 @@ test('Linux installation fallback keeps the package and exposes a copyable comma
   await page.locator('.desktop-window-menu').getByRole('button', { name: 'Lexora Buddy', exact: true }).click()
   await page.getByRole('menuitem').filter({ hasText: '检查更新…' }).click()
   const update = page.locator('.desktop-update-dialog')
-  await update.getByRole('button', { name: '安装更新', exact: true }).click()
+  await update.getByRole('button', { name: '安装并重启', exact: true }).click()
   await expect(update.getByRole('button', { name: '查看安装步骤', exact: true })).toBeVisible()
   await update.getByRole('button', { name: '查看安装步骤', exact: true }).click()
   const steps = page.locator('.desktop-update-install-dialog')
@@ -214,7 +245,7 @@ test('update downloads use real Electron redirects, report repeated failures, al
         get: async (target, init) => {
           if (![url, assetUrl].includes(target))
             throw new Error('Unexpected update URL')
-          return network.download(`http://127.0.0.1:${server.address().port}/${target === url ? 'download' : 'asset'}`, init)
+          return network.get(`http://127.0.0.1:${server.address().port}/${target === url ? 'download' : 'asset'}`, init)
         },
         requestInstall: () => new Promise((resolve) => { fixture.finishInstallation = resolve }),
         launchInstaller: async () => {},
@@ -257,11 +288,11 @@ test('update downloads use real Electron redirects, report repeated failures, al
     const deliveryStatus = dialog.locator('.desktop-update-delivery-status')
     await expect(dialog.getByRole('button', { name: '下载更新', exact: true })).toBeVisible()
     await app.evaluate(() => globalThis.updateDownloadFixture.delivery.reconcile(true, true))
-    await expect(deliveryStatus.getByRole('alert')).toContainText('前往发布页手动下载安装包')
+    await expect(deliveryStatus.getByRole('alert')).toContainText('前往 GitHub 发布页手动下载')
     await expect(page.locator('.n-message')).toHaveCount(0)
     for (let attempt = 1; attempt <= 2; attempt++) {
       await dialog.getByRole('button', { name: '重新下载', exact: true }).click()
-      await expect(deliveryStatus.getByRole('alert')).toContainText('前往发布页手动下载安装包')
+      await expect(deliveryStatus.getByRole('alert')).toContainText('前往 GitHub 发布页手动下载')
       await expect(dialog.getByRole('button', { name: '手动下载', exact: true })).toBeVisible()
       await expect(page.locator('.n-message').filter({ hasText: '更新下载失败' })).toHaveCount(1)
       await expect(page.locator('.n-message').filter({ hasText: '更新下载失败' })).toHaveCount(0)
@@ -292,14 +323,14 @@ test('update downloads use real Electron redirects, report repeated failures, al
     await dialog.getByRole('button', { name: '重新下载', exact: true }).click()
     await expect(deliveryStatus).toContainText('128 KB / 512 KB')
     await app.evaluate(() => globalThis.updateDownloadFixture.finish())
-    await expect(dialog.getByRole('button', { name: '重启并安装更新', exact: true })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: '安装并重启', exact: true })).toBeVisible()
     expect(await fs.readFile(path.join(instance.home, 'cache/updates/pending/Lexora-Buddy-0.11.2-windows-x64.exe'))).toEqual(Buffer.alloc(512 * 1024, 'verified-update-fixture'))
-    await dialog.getByRole('button', { name: '重启并安装更新', exact: true }).click()
+    await dialog.getByRole('button', { name: '安装并重启', exact: true }).click()
     await expect(dialog.getByRole('button', { name: '正在准备更新…', exact: true })).toBeDisabled()
     await expect(dialog.getByRole('button', { name: '稍后', exact: true })).toBeDisabled()
     await expect(dialog.getByRole('button', { name: '跳过此版本', exact: true })).toBeDisabled()
     await app.evaluate(() => globalThis.updateDownloadFixture.finishInstallation(false))
-    await expect(dialog.getByRole('button', { name: '重启并安装更新', exact: true })).toBeEnabled()
+    await expect(dialog.getByRole('button', { name: '安装并重启', exact: true })).toBeEnabled()
     expect(diagnostics.console.filter(entry => entry.type === 'pageerror')).toEqual([])
   }
   finally {

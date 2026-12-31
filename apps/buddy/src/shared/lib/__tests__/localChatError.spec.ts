@@ -1,4 +1,4 @@
-import { formatLocalChatPublicError, parseLocalChatPublicError } from '@buddy-shared/runtime/localChatError'
+import { formatLocalChatPublicError, LocalChatCommandError, parseLocalChatPublicError, readLocalChatErrorCode } from '@buddy-shared/runtime/localChatError'
 
 import { describe, expect, it } from 'vitest'
 import { translateBuddy } from '@/i18n/buddyI18n'
@@ -18,6 +18,15 @@ describe('desktopChatError', () => {
     expect(parseLocalChatPublicError(`${prefix}LEXORA_LOCAL_CHAT_ERROR:{`)).toBeNull()
     expect(parseLocalChatPublicError(formatLocalChatPublicError({ code: 'COMMAND_RESULT_UNKNOWN', retryable: false, recoveryId: id })))
       .toEqual({ code: 'COMMAND_RESULT_UNKNOWN', retryable: false, recoveryId: id })
+  })
+
+  it.each(['RESOURCE_UNAVAILABLE', 'ATTACHMENT_NOT_FOUND', 'PATH_NOT_FOUND'] as const)('keeps %s actionable through the desktop command and IPC boundaries', (code) => {
+    const failure = new LocalChatCommandError(code, 'not_applied')
+    expect(readLocalChatErrorCode(failure)).toBe(code)
+    const ipc = new Error(`Error invoking remote method: ${formatLocalChatPublicError({ code: failure.code, retryable: false, disposition: failure.disposition })}`)
+    expect(parseLocalChatPublicError(ipc.message)).toEqual({ code, retryable: false, disposition: 'not_applied' })
+    expect(resolveLocalChatErrorMessage(ipc, 'zh-CN')).toMatch(/引用.*权限.*移除.*重新选择/)
+    expect(resolveLocalChatErrorMessage(ipc, 'en-US')).toMatch(/reference.*access.*remove.*select it again/)
   })
 
   it.each(['zh-CN', 'en-US'] as const)('distinguishes workspace failure causes from a revoked directory grant in %s', (language) => {

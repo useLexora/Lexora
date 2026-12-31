@@ -261,7 +261,8 @@ export class ExtensionPackageStore {
     let committed = false
     await mkdir(temporary, { recursive: true, mode: 0o700 })
     try {
-      await this.processPackage({ kind: 'stage', files: candidate.files, hashes: pkg.hashes, directory: temporary }, signal)
+      const executables = pkg.manifest.contributes.mcpConnectors.flatMap(connector => connector.transport === 'stdio' ? Object.values(connector.executables) : [])
+      await this.processPackage({ kind: 'stage', files: candidate.files, hashes: pkg.hashes, directory: temporary, executables }, signal)
       signal?.throwIfAborted()
       try {
         await rename(temporary, target)

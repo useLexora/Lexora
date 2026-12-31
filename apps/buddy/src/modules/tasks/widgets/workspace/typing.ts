@@ -49,7 +49,7 @@ export interface TaskComposerHostProps {
 }
 
 export interface TaskNoticesProps {
-  execution: Pick<TaskExecution, 'editingMessageId' | 'editRecovery' | 'cancelEditUserMessage'>
+  execution: Pick<TaskExecution, 'editingMessageId' | 'checkingSubmission' | 'blockedSubmission' | 'cancelEditUserMessage'>
   language: BuddyLocale
   status: TaskStatus
 }

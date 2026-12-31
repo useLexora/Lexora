@@ -4,16 +4,20 @@ import { createFixture } from './browserHostFixture'
 
 interface Request { id?: number, method?: string, webContentsId?: number, resourceType: string, url: string, uploadData?: Array<{ file?: string, blobUUID?: string, bytes?: Uint8Array }>, responseHeaders?: Record<string, string[]> }
 
-function fixture() {
-  const fixture = createFixture()
-  const state = fixture.host.ensureSession('network-test')
+function guestRequests(fixture: ReturnType<typeof createFixture>) {
   const requests = fixture.webContents.session.webRequest
   const before = requests.onBeforeRequest.mock.calls[0]![1] as (details: Request, callback: (result: { cancel: boolean }) => void) => void
   const headers = requests.onHeadersReceived.mock.calls[0]![0] as typeof before
   const request = (url: string, extra: Partial<Request> = {}) => new Promise<{ cancel: boolean }>(resolve => before({ id: 1, method: 'GET', resourceType: 'mainFrame', webContentsId: fixture.webContents.id, url, ...extra }, resolve))
   const response = (url: string, responseHeaders: Record<string, string[]>) => new Promise<{ cancel: boolean }>(resolve => headers({ resourceType: 'mainFrame', webContentsId: fixture.webContents.id, url, responseHeaders }, resolve))
+  return { request, response }
+}
+
+function fixture() {
+  const fixture = createFixture()
+  const state = fixture.host.ensureSession('network-test')
   const run = <T>(authorize: NetworkAuthorizer, operation: () => Promise<T>, signal?: AbortSignal) => fixture.host.withNetworkAuthorization(state.sessionId, authorize, signal, operation)
-  return { ...fixture, state, request, response, run }
+  return { ...fixture, state, ...guestRequests(fixture), run }
 }
 
 describe('browser actual request authorization', () => {
@@ -67,6 +71,112 @@ describe('browser actual request authorization', () => {
       expect(await f.request('https://allowed.example/late')).toEqual({ cancel: true })
     }
     finally { f.host.dispose() }
+  })
+
+  it.each(['allow', 'deny'])('settles an in-flight subframe decision (%s) once before returning the document, not the load or later checks', async (answer) => {
+    const f = createFixture()
+    const scope = { conversationId: 'task', owner: { runId: 'run', buddyId: 'actor', turn: { branchId: 'main', generation: 1 } } }
+    const owner = { ...scope.owner, tabId: 't0123456789ab' }
+    const station = 'http://127.0.0.1:44001/station'
+    const kiosk = 'http://localhost:44001/kiosk'
+    const started = Promise.withResolvers<AbortSignal>()
+    const decision = Promise.withResolvers<void>()
+    const load = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<void>()
+    const checks: string[] = []
+    try {
+      await f.host.runtime.workspace({ ...scope, action: 'begin', allowUserTabs: true }, async (url) => {
+        checks.push(`turn:${url}`)
+        await late.promise
+      })
+      f.host.ensureAgentSession(scope.conversationId, owner)
+      const { request } = guestRequests(f)
+      let frame: ReturnType<typeof request> | undefined
+      f.webContents.loadURL.mockImplementation(async (url) => {
+        f.webContents.currentUrl = url
+        if (url !== station)
+          return
+        f.webContents.emit('did-navigate', {}, url)
+        f.webContents.emit('dom-ready')
+        await load.promise
+      })
+      const opening = f.host.runtime.open({ ...scope, owner, target: { kind: 'url', url: station } }, {
+        authorize: async (url, _operation, signal, options) => {
+          checks.push(`call:${url}`)
+          if (url === station) {
+            frame = request(kiosk, { resourceType: 'subFrame' })
+          }
+          else if (options?.subresource) {
+            started.resolve(signal!)
+            await decision.promise
+            if (answer === 'deny')
+              throw new Error('blocked subresource')
+          }
+        },
+      })
+      const signal = await started.promise
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(signal.aborted).toBe(false)
+      const subsequent = request(`${station}/next`, { id: 2, resourceType: 'xhr' })
+      decision.resolve()
+      expect(await frame).toEqual({ cancel: answer === 'deny' })
+      const result = await Promise.race([opening, new Promise<void>(resolve => setImmediate(resolve))])
+      expect(result).toMatchObject({ state: { url: station } })
+      expect(checks).toEqual([`call:${station}`, `call:${kiosk}`, `turn:${station}/next`])
+      late.resolve()
+      expect(await subsequent).toEqual({ cancel: false })
+    }
+    finally {
+      decision.resolve()
+      late.resolve()
+      load.resolve()
+      f.host.dispose()
+      await f.host.whenIdle()
+    }
+  })
+
+  it.each(['cancel', 'revoke', 'finish', 'takeover'])('interrupts pending decisions on %s and never accepts late authorization', async (reason) => {
+    const f = fixture()
+    const { sessionId } = f.state
+    const scope = { conversationId: 'network-test', owner: { runId: 'run', buddyId: 'actor', turn: { branchId: 'main', generation: 1 } } }
+    const started = Promise.withResolvers<AbortSignal>()
+    const decision = Promise.withResolvers<void>()
+    const controller = new AbortController()
+    try {
+      await f.host.navigate(sessionId, 'https://example.test/')
+      const [tab] = f.host.workspace({ ...scope, action: 'begin', allowUserTabs: true }, async () => {})
+      if (!tab || !('target' in tab))
+        throw new Error('Missing user tab')
+      f.host.workspace({ ...scope, action: 'claim', tabId: tab.tabId, target: tab.target })
+      let frame: ReturnType<typeof f.request> | undefined
+      const running = f.run(async (_url, _operation, signal, options) => {
+        if (options?.subresource) {
+          started.resolve(signal!)
+          await decision.promise
+        }
+      }, async () => {
+        frame = f.request('https://child.example.test/', { resourceType: 'subFrame' })
+      }, controller.signal).then(() => 'completed', () => 'cancelled')
+      const signal = await started.promise
+      await new Promise<void>(resolve => setImmediate(resolve))
+      if (reason === 'cancel')
+        controller.abort()
+      else if (reason === 'revoke')
+        await f.host.runtime.revokeSource('builtin')
+      else if (reason === 'finish')
+        await f.host.runtime.workspace({ ...scope, action: 'finish' })
+      else
+        f.host.takeControl(sessionId)
+      expect(signal.aborted).toBe(true)
+      expect(await Promise.race([running, new Promise<void>(resolve => setImmediate(resolve))])).toBe('cancelled')
+      decision.resolve()
+      expect(await frame).toEqual({ cancel: true })
+    }
+    finally {
+      decision.resolve()
+      f.host.dispose()
+      await f.host.whenIdle()
+    }
   })
 
   it('blocks file uploads and gates download response headers independently from access', async () => {

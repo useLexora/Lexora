@@ -2,23 +2,30 @@ import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { ConnectorCredential, OAuthConnectorCredential } from '../../../../shared/connectors/connectorCredentials'
 import type { ConnectorRuntimeState, ConnectorToolSummary } from '../../../../shared/connectors/connectorState'
 import type { Event, ListenerErrorHandler } from '../../../../shared/events/Emitter'
+import type { ExtensionMcpStatus, ExtensionMcpTarget, ExtensionMcpViewResult, ExtensionMcpViewTarget } from '../../../../shared/extensions/extensionCapabilities'
 import type { BuddyCapabilityResourceRevision } from '../../agent/extensions/BuddyCapability'
 import type { BuddyToolDisclosurePolicy } from '../../agent/extensions/discovery/toolDiscoveryContract'
 import type { BuddyToolClassification } from '../../approvals/toolClassification'
 import type { ConnectorRepository, McpServerRecord, McpServerWrite } from '../../storage/connectorRepository'
 import type { ManagedCapabilityRecord, ManagedCapabilityRepository } from '../../storage/managedCapabilityRepository'
 import type { SessionToolResults } from '../../toolResults/SessionToolResults'
+import type { ManagedMcpLaunchOptions } from './managedMcpLaunch'
 import type { ConnectorSecretStore } from './McpCredentialChanges'
 import type { McpConnectionEvent, McpConnectorDetails, McpConnectorEvent } from './mcpEvents'
 import type { McpServerConfig } from './mcpSchemas'
 import type { McpResultWriter } from './mcpToolResults'
 import type { McpToolScope } from './mcpToolScope'
 import { createHash, randomUUID } from 'node:crypto'
+import process from 'node:process'
 import { connectorCredentialSchema } from '../../../../shared/connectors/connectorCredentials'
 import { managedMcpCredentialTarget } from '../../../../shared/connectors/managedMcp'
 import { Emitter } from '../../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../../shared/events/eventSnapshot'
+import { extensionMcpViewTargetSchema } from '../../../../shared/extensions/extensionCapabilities'
+import { extensionMcpExecutable } from '../../../../shared/extensions/extensionMcpConnectors'
+import { managedProgramTarget } from '../../storage/connectorRepository'
 import { createMcpTools } from './createMcpTools'
+import { managedMcpProgramLocation } from './managedMcpLaunch'
 import { McpConnectionManager } from './McpConnectionManager'
 import { McpCredentialChanges } from './McpCredentialChanges'
 import { McpClientError, mcpErrorCode } from './mcpErrors'
@@ -38,7 +45,7 @@ export function mcpToolScope(resources: readonly BuddyCapabilityResourceRevision
   return scope === 'all' || scope === 'workspace' || scope === 'http-only' ? scope : undefined
 }
 
-export interface McpConnectorServiceOptions {
+export interface McpConnectorServiceOptions extends ManagedMcpLaunchOptions {
   connectors: ConnectorRepository
   managed?: ManagedCapabilityRepository
   maxReconnectAttempts?: number
@@ -94,6 +101,8 @@ export class McpConnectorService {
     }
     this.#manager = new McpConnectionManager({
       repository: options.connectors,
+      extensionRoot: options.extensionRoot,
+      prepareMcpLaunch: options.prepareMcpLaunch,
       config: toConfig,
       readCredential: id => options.secrets.read(id),
       authProvider: (record, credential, signal) => {
@@ -138,7 +147,104 @@ export class McpConnectorService {
     return Object.freeze({ ...state, authorization: source.definition.authentication === 'oauth' ? 'oauth' : source.definition.authentication === 'bearer' ? 'credentials' : null })
   }
 
+  #managedProgram(target: ExtensionMcpTarget, interactive = false): McpServerRecord {
+    const source = this.#options.managed?.find(target.extensionId, 'mcp', target.contributionId)
+    if (!source || source.kind !== 'mcp' || source.definition.transport !== 'stdio' || source.revision !== target.revision || source.state !== 'enabled')
+      throw new McpClientError('MCP_CONNECTOR_CHANGED')
+    if (interactive && source.definition.interactive !== true)
+      throw new McpClientError('MCP_ACCESS_DENIED')
+    return this.#requireConnector(source.id)
+  }
+
+  async managedView(target: ExtensionMcpViewTarget, signal?: AbortSignal): Promise<ExtensionMcpViewResult> {
+    signal?.throwIfAborted()
+    const input = extensionMcpViewTargetSchema.parse(target)
+    const record = this.#managedProgram(input, true)
+    const result = await this.#manager.managedView(record, input.request, signal)
+    signal?.throwIfAborted()
+    if (this.#managedProgram(input, true).id !== record.id)
+      throw new McpClientError('MCP_CONNECTOR_CHANGED')
+    return result
+  }
+
+  async managedStatus(target: ExtensionMcpTarget, signal?: AbortSignal): Promise<ExtensionMcpStatus> {
+    signal?.throwIfAborted()
+    const record = this.#managedProgram(target)
+    const { status } = this.#manager.state(record.id, record.enabled, true)
+    return { enabled: record.enabled, executionConfirmed: !!record.executionConfirmedAt, status }
+  }
+
+  async stopManaged(target: ExtensionMcpTarget, signal?: AbortSignal): Promise<ExtensionMcpStatus> {
+    const { id } = this.#managedProgram(target)
+    await this.#stopProgram(id, () => {
+      signal?.throwIfAborted()
+      if (this.#managedProgram(target).id !== id)
+        throw new McpClientError('MCP_CONNECTOR_CHANGED')
+    })
+    return this.managedStatus(target, signal)
+  }
+
+  #stopProgram(id: string, validate?: () => void): Promise<McpServerRecord> {
+    return this.#mutate(id, async () => this.#requireConnector(id), undefined, () => {
+      validate?.()
+      const previous = this.#requireConnector(id)
+      const stored = this.#connectors.findStoredById(id)
+      if (!previous.managed || previous.transport !== 'stdio' || !stored)
+        throw new McpClientError('MCP_CONNECTOR_CHANGED')
+      // Revoke before awaiting process cleanup. A failed close must never trigger an automatic warm restart.
+      const source = this.#requireManaged(id)
+      const saved = this.#connectors.configureManaged(
+        { ...stored, enabled: false, executionConfirmedAt: null, updatedAt: new Date().toISOString() },
+        { userEnabled: false, credentialTarget: source.credentialTarget, unavailableReason: source.unavailableReason },
+      )
+      this.#configurationCommitted(previous, saved)
+    })
+  }
+
+  async #applyManagedProgram(id: string): Promise<void> {
+    const target = () => {
+      const source = this.#requireManaged(id)
+      if (source.kind !== 'mcp' || source.definition.transport !== 'stdio')
+        throw new McpClientError('MCP_CONNECTOR_CHANGED')
+      const definition = source.definition
+      const command = extensionMcpExecutable(definition, process.platform, process.arch)
+      const key = managedProgramTarget(source.revision, command ?? Object.values(definition.executables)[0]!)
+      const stored = this.#connectors.findStoredById(id)
+      const changed = stored?.transport !== 'stdio' || stored.command !== key || stored.args?.length !== 0 || stored.cwd !== null
+      return { source, definition, command, key, stored, changed }
+    }
+    await this.#mutate(id, async () => {
+      const { source, definition, command, key, stored, changed } = target()
+      const reason = command ? null : 'dependency_unavailable'
+      if (!changed && stored?.name === definition.name && source.unavailableReason === reason)
+        return
+      const now = new Date().toISOString()
+      const saved = this.#connectors.configureManaged({
+        id,
+        name: definition.name,
+        transport: 'stdio',
+        command: key,
+        args: [],
+        cwd: null,
+        url: null,
+        executionConfirmedAt: changed ? null : stored?.executionConfirmedAt ?? null,
+        enabled: false,
+        toolExposure: stored?.toolExposure ?? 'deferred',
+        createdAt: stored?.createdAt ?? now,
+        updatedAt: now,
+        // A previous HTTPS contribution may still own a credential. Never project it into a native connection.
+        credentialRef: stored?.credentialRef ?? null,
+      }, { userEnabled: !changed && source.userEnabled, unavailableReason: reason, credentialTarget: source.credentialTarget })
+      this.#managedTargets.delete(id)
+      if (changed)
+        this.#manager.clearCatalog(id)
+      this.#configurationCommitted(stored, saved)
+    }, () => target().changed)
+  }
+
   async applyManaged(source: ManagedCapabilityRecord): Promise<void> {
+    if (source.kind === 'mcp' && source.definition.transport === 'stdio')
+      return this.#applyManagedProgram(source.id)
     const changesTarget = () => {
       const stored = this.#connectors.findStoredById(source.id)
       const definition = this.#managedDefinition(this.#requireManaged(source.id))
@@ -183,7 +289,11 @@ export class McpConnectorService {
   }
 
   async refreshManaged(id: string): Promise<void> {
-    this.#requireManaged(id)
+    const source = this.#requireManaged(id)
+    if (source.kind === 'mcp' && source.definition.transport === 'stdio' && (source.state === 'removed' || source.state === 'disabled') && this.#connectors.findById(id)) {
+      await this.#stopProgram(id)
+      return
+    }
     await this.#mutate(id, async () => {
       const record = this.#connectors.findById(id)
       if (record)
@@ -199,11 +309,12 @@ export class McpConnectorService {
         this.#options.managed!.clearConfiguration(id)
         return
       }
+      const stored = this.#connectors.findStoredById(id)!
       const saved = await this.#credentials.commit({
         connectorId: id,
-        replacement: record.credentialRef ? { ref: record.credentialRef, value: null } : null,
+        replacement: stored.credentialRef ? { ref: stored.credentialRef, value: null } : null,
         commit: () => this.#connectors.configureManaged(
-          { ...record, credentialRef: null, enabled: false, toolExposure: 'deferred', updatedAt: new Date().toISOString() },
+          { ...stored, credentialRef: null, enabled: false, executionConfirmedAt: null, toolExposure: 'deferred', updatedAt: new Date().toISOString() },
           { credentialTarget: null, userEnabled: false, unavailableReason: null },
         ),
       })
@@ -253,27 +364,35 @@ export class McpConnectorService {
     })
   }
 
-  confirmExecution(id: string): Promise<McpServerRecord> {
+  confirmExecution(id: string, expectedRevision?: string): Promise<McpServerRecord> {
     return this.#mutate(id, async () => {
       const record = this.#requireConnector(id)
       if (record.transport !== 'stdio')
         throw new McpConnectorError('VALIDATION_FAILED')
+      if (record.managed && (record.managed.state !== 'enabled' || record.managed.revision !== expectedRevision || record.managed.unavailableReason))
+        throw new McpClientError('MCP_CONNECTOR_CHANGED')
       if (record.executionConfirmedAt)
         return record
       const now = new Date().toISOString()
-      const saved = this.#connectors.upsert({ ...record, executionConfirmedAt: now, updatedAt: now })
+      const stored = record.managed ? this.#connectors.findStoredById(id)! : record
+      const saved = this.#connectors.upsert({ ...stored, executionConfirmedAt: now, updatedAt: now })
       this.#configurationCommitted(record, saved)
       return saved
     }, () => !this.#connectors.findById(id)?.executionConfirmedAt)
   }
 
   setEnabled(id: string, enabled: boolean): Promise<McpServerRecord> {
-    if (this.#options.managed?.get(id) || this.#connectors.findById(id)?.managed) {
+    const source = this.#options.managed?.get(id)
+    if (!enabled && source?.kind === 'mcp' && source.definition.transport === 'stdio')
+      return this.#stopProgram(id)
+    if (source || this.#connectors.findById(id)?.managed) {
       return this.#mutate(id, async () => {
         this.#requireManaged(id)
         const previous = this.#requireConnector(id)
         if (enabled && (previous.managed?.state !== 'enabled' || previous.managed.unavailableReason))
           throw new McpClientError(previous.managed?.unavailableReason === 'authentication_required' ? 'MCP_AUTHENTICATION_REQUIRED' : 'MCP_CONNECTOR_DISABLED')
+        if (enabled && previous.transport === 'stdio' && !previous.executionConfirmedAt)
+          throw new McpClientError('MCP_EXECUTION_CONFIRMATION_REQUIRED')
         this.#options.managed!.setUserEnabled(id, enabled)
         const saved = this.#requireConnector(id)
         this.#configurationCommitted(previous, saved)
@@ -462,7 +581,21 @@ export class McpConnectorService {
     ])
   }
 
-  getTools(_signal?: AbortSignal, writeResult?: McpResultWriter, scope: McpToolScope = 'all', results?: SessionToolResults): BuddyMcpTools {
+  #toolOwner(connector: McpServerRecord, getOwner?: (id: string) => string): string | undefined {
+    if (!connector.managed || connector.transport !== 'stdio')
+      return
+    const source = this.#requireManaged(connector.id)
+    if (source.kind !== 'mcp' || source.definition.transport !== 'stdio' || source.revision !== connector.managed.revision)
+      throw new McpClientError('MCP_CONNECTOR_CHANGED')
+    if (source.definition.interactive !== true)
+      return
+    const owner = getOwner?.(connector.id)
+    if (!owner)
+      throw new McpClientError('MCP_ACCESS_DENIED')
+    return owner
+  }
+
+  getTools(_signal?: AbortSignal, writeResult?: McpResultWriter, scope: McpToolScope = 'all', results?: SessionToolResults, getOwner?: (id: string) => string): BuddyMcpTools {
     const classifications = new Map<string, BuddyToolClassification>()
     const diagnostics: BuddyMcpTools['diagnostics'] = []
     const tools: ToolDefinition[] = []
@@ -484,10 +617,12 @@ export class McpConnectorService {
         generation,
         tools: this.#manager.catalog(connector.id),
         toolNames: names.get(connector.id),
-        callTool: (tool, parameters, signal, onProgress) => this.#manager.callTool(connector.id, binding, tool, parameters, signal, onProgress),
+        callTool: (tool, parameters, signal, onProgress) => this.#manager.callTool(connector.id, { ...binding, owner: this.#toolOwner(connector, getOwner) }, tool, parameters, signal, onProgress),
         writeResult: scope === 'all' ? writeResult : undefined,
         workspaceTransport: scope === 'all' ? undefined : connector.transport,
-        stdioCwd: connector.cwd,
+        stdioCwd: scope === 'workspace' && connector.transport === 'stdio' && connector.managed && connector.command && this.#options.extensionRoot
+          ? managedMcpProgramLocation(this.#options.extensionRoot, connector.managed, connector.command).cwd
+          : connector.cwd,
         sessionResultWriter: scope !== 'all' && results ? () => results.writer(available) : undefined,
       })
       for (const tool of result.tools)
@@ -549,7 +684,7 @@ export class McpConnectorService {
     }
   }
 
-  #mutate<T>(id: string, action: () => Promise<T>, shouldReset: () => boolean = () => true): Promise<T> {
+  #mutate<T>(id: string, action: () => Promise<T>, shouldReset: () => boolean = () => true, revoke?: () => void): Promise<T> {
     if (this.#quiescing)
       return Promise.reject(new McpClientError('MCP_SERVER_UNAVAILABLE'))
     return enqueue(this.#mutations, id, async () => {
@@ -557,6 +692,7 @@ export class McpConnectorService {
         throw new McpClientError('MCP_SERVER_UNAVAILABLE')
       if (!shouldReset())
         return enqueue(this.#secretWrites, id, action)
+      revoke?.()
       const login = this.#logins.get(id)
       this.cancelLogin(id)
       await login?.operation
@@ -596,6 +732,8 @@ export class McpConnectorService {
 
   #saveManaged(input: SaveMcpConnectorInput): Promise<McpServerRecord> {
     const { config, credential } = input
+    if (this.#requireConnector(config.id).transport === 'stdio')
+      return Promise.reject(new McpConnectorError('MCP_MANAGED_READ_ONLY'))
     return this.#mutate(config.id, async () => {
       const source = this.#requireManaged(config.id)
       const definition = this.#managedDefinition(source)

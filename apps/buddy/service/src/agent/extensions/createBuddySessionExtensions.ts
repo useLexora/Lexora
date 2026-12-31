@@ -41,6 +41,7 @@ import { copyEventSnapshot } from '../../../../shared/events/eventSnapshot'
 import { linuxWorkspaceKey } from '../../../../shared/spaces/linuxWorkspace'
 import { createCapturedFileWriter } from '../../changes/CapturedFileWriter'
 import { ReferenceSnapshotAccess } from '../../conversations/ReferenceSnapshotAccess'
+import { DirectoryAccessError } from '../../directories/directoryIdentity'
 import { SessionDirectoryGrants } from '../../directories/SessionDirectoryGrants'
 import { classifyPath } from '../../permissions/classifyPath'
 import { observeSessionPermissions } from '../../permissions/observeSessionPermissions'
@@ -50,7 +51,7 @@ import { ToolExecutionPermissions } from '../../permissions/ToolExecutionPermiss
 import { createWorkspacePreviewCapability } from '../../preview/workspacePreviewCapability'
 import { createDesktopCapability } from '../../sandbox/desktopCapability'
 import { createLinuxShellCapability } from '../../sandbox/linuxShellCapability'
-import { SandboxDirectoryPermissions } from '../../sandbox/SandboxDirectoryPermissions'
+import { narrowWritableScope, SandboxDirectoryPermissions } from '../../sandbox/SandboxDirectoryPermissions'
 import { createShellCapability } from '../../sandbox/shellCapability'
 import { resolveShellExecution } from '../../sandbox/shellExecution'
 import { createDesktopSkillCapability } from '../../skills/desktopSkillCapability'
@@ -84,13 +85,13 @@ export interface BuddySessionExtensionServices {
   followUp?: (runId: string, signal: AbortSignal) => Promise<void>
   prepareForRun?: (signal: AbortSignal, scope: McpToolScope) => Promise<void>
   approvalService: Pick<ApprovalService, 'request'> & Partial<Pick<ApprovalService, 'clearRunAuthorizations'>>
-  attachmentService: Pick<AttachmentService, 'prepareInputImages' | 'materializeDocumentInputs' | 'materializeInputResources' | 'getInputMetadata'>
+  attachmentService: Pick<AttachmentService, 'prepareInputImages' | 'materializeDocumentInputs' | 'materializeInputResources' | 'getInputMetadata'> & Partial<Pick<AttachmentService, 'revalidateHistorySnapshot'>>
   changeCaptureService: Pick<ChangeCaptureService, 'beginInvocation' | 'finishInvocation' | 'markPartial'>
   fileResources: FileResourceCoordinator
   mutations: MutationCoordinator
   receiptDirectory?: string
   createCapabilities: BuddyCapabilityFactory
-  directoryGrants: Pick<DirectoryGrantService, 'grant' | 'assertCurrent'>
+  directoryGrants: Pick<DirectoryGrantService, 'grant' | 'currentGrantIds'>
   recordPermissions?: ApplicationDiagnosticReporter
   resolveToolExposure?: BuddyToolExposureResolver
   shellSandbox?: Pick<ShellSandboxClient, 'exec'>
@@ -110,6 +111,7 @@ export interface CreateBuddySessionExtensionsOptions {
   toolScope?: BuddySettings['tools']
   fileAccessLimit?: BuddySettings['limits']['fileAccess']
   grants: readonly DirectoryGrant[]
+  unavailableDirectories?: readonly Pick<DirectoryGrant, 'root' | 'canonicalRoot'>[]
   skillReadRoots?: readonly string[]
   desktopSkills?: readonly DesktopSkillReference[]
   sessionMode: BuddySessionMode
@@ -119,6 +121,7 @@ export interface CreateBuddySessionExtensionsOptions {
 }
 
 export interface BuddySessionExtensions {
+  isDirectorySnapshotCurrent?: () => boolean
   getPermissionSettings: () => ExecutionPermissionSettings
   updatePermissionSettings: (settings: BuddyPermissionSettings) => void
   setCodemodeMode: (mode: CodemodeMode) => void
@@ -140,7 +143,16 @@ export async function createBuddySessionExtensions(
   const lifetime = new AbortController()
   const cancelCreation = () => lifetime.abort(creationSignal.reason)
   const linux = options.linuxWorkspace
-  const grants = new SessionDirectoryGrants(linux ? [] : options.grants)
+  const owner = options.spaceId
+    ? { id: options.spaceId, kind: 'space' as const }
+    : { id: options.conversationId, kind: 'conversation' as const }
+  const grants = new SessionDirectoryGrants(linux ? [] : options.grants, options.unavailableDirectories, (targets) => {
+    const bindings = targets.filter(grant => grant.kind === 'granted' || (owner.kind === 'space' && grant.grantId !== owner.id))
+    if (!bindings.length)
+      return []
+    const current = services.directoryGrants.currentGrantIds(owner)
+    return bindings.filter(grant => !current.has(grant.grantId))
+  })
   const sandboxDirectories = new SandboxDirectoryPermissions()
   const runContext: BuddyExtensionRunContextStore = { current: null }
   const toolResults = new SessionToolResults({
@@ -212,6 +224,7 @@ export async function createBuddySessionExtensions(
   try {
     creationSignal.addEventListener('abort', cancelCreation, { once: true })
     creationSignal.throwIfAborted()
+    await grants.initialize(creationSignal)
     const authorization = new ToolAuthorizationService({
       linuxTarget: linux ? { key: linuxWorkspaceKey(linux.environment), binding: linux.binding } : undefined,
       engine: linux
@@ -223,14 +236,38 @@ export async function createBuddySessionExtensions(
           })
         : undefined,
       networkPermissions: services.networkPermissions,
-      applySandboxDirectory: linux ? undefined : (run, grant) => sandboxDirectories.grant(run, grant),
+      validateDirectoryAccess: linux
+        ? undefined
+        : async (paths, run, toolName, signal) => {
+          await grants.assertPaths(paths, signal)
+          if (toolName === 'lexora_authorize_directory') {
+            for (const path of paths) {
+              sandboxDirectories.assertAvailable(run, path.requestedPath)
+              sandboxDirectories.assertAvailable(run, path.canonicalPath)
+            }
+          }
+        },
+      prepareSandbox: linux
+        ? undefined
+        : async (run, requested, { afterApproval, readOnly, signal }) => {
+          const snapshot = afterApproval
+            ? { ...requested, grants: await grants.refreshApprovedShell(requested.grants, signal) }
+            : requested
+          if (afterApproval)
+            await sandboxDirectories.refresh(run, signal)
+          const scope = readOnly ? snapshot : await narrowWritableScope(snapshot, [...grants.unavailable, ...sandboxDirectories.unavailable(run)])
+          const current = sandboxDirectories.get(run)
+          if (snapshot.grants !== grants.snapshot || current.length !== requested.additionalDirectories.length || current.some((grant, index) => grant !== requested.additionalDirectories[index]))
+            throw new DirectoryAccessError('approval')
+          return scope
+        },
+      applySandboxDirectory: linux ? undefined : (run, grant, signal) => sandboxDirectories.grant(run, grant, signal),
       getSandboxDirectories: run => sandboxDirectories.get(run),
       applyGrant: linux
         ? undefined
-        : async (proposal) => {
-          const mutation = await services.directoryGrants.grant(proposal)
-          services.directoryGrants.assertCurrent(proposal.owner, mutation.grant.id)
-          grants.apply(mutation)
+        : async (proposal, reviewed) => {
+          const mutation = await services.directoryGrants.grant(proposal, reviewed)
+          await grants.apply(mutation, reviewed)
         },
       approvalAvailable: options.sessionMode === 'interactive',
       approvalPolicy: options.approvalPolicy,
@@ -241,9 +278,7 @@ export async function createBuddySessionExtensions(
       fileAccessLimit,
       getToolScopeDenial: toolName => toolScope ? toolScope.denial(toolName) : 'TOOL_SCOPE_UNAVAILABLE',
       getGrants: () => grants.snapshot,
-      owner: options.spaceId
-        ? { id: options.spaceId, kind: 'space' }
-        : { id: options.conversationId, kind: 'conversation' },
+      owner,
     })
     const assertExecutionPermit = (toolCallId: string, toolName: string, input: unknown) => {
       const run = runContext.current
@@ -396,6 +431,9 @@ export async function createBuddySessionExtensions(
         execution: resolveShellExecution(getFileExecutionProfile()),
         getExecution: () => resolveShellExecution(getFileExecutionProfile()),
         getGrants: () => grants.snapshot,
+        refreshGrants: (sandbox, signal) => grants.refreshForShell(sandbox, signal),
+        getUnavailableDirectories: () => grants.unavailable,
+        assertDispatch: (run, toolCallId, toolName) => authorization.requireShellPermit(run, toolCallId, toolName).sandboxScope,
         resourceReadRoots: options.skillReadRoots ?? [],
         getRunContext: () => runContext.current,
         authorization,
@@ -445,7 +483,7 @@ export async function createBuddySessionExtensions(
       mutations: services.mutations,
       getRunContext: () => runContext.current,
       getGrants: (run, toolCallId) => [...grants.snapshot, ...executionPermissions.get(run, toolCallId)],
-      getWorkspaceGrants: run => [...grants.snapshot, ...sandboxDirectories.getWriteGrants(run)],
+      getWorkspaceGrants: (run, permit) => permit.sandboxScope ? [...permit.sandboxScope.grants, ...sandboxDirectories.getWriteGrants(run, permit.sandboxScope)] : grants.snapshot,
       classify: classifyTool,
       mutationEffect: (event, classification) => {
         for (const capability of sessionCapabilities) {
@@ -478,6 +516,7 @@ export async function createBuddySessionExtensions(
     ]
 
     return {
+      isDirectorySnapshotCurrent: () => grants.isInitialSnapshot,
       getPermissionSettings: () => ({ ...permissionSettings, fileAccessLimit }),
       updatePermissionSettings: (settings) => {
         if (settings.approvalPolicy === permissionSettings.approvalPolicy && settings.executionProfile === permissionSettings.executionProfile)

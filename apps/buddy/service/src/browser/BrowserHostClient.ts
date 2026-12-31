@@ -14,6 +14,7 @@ import type {
   BrowserReleaseControlResult,
   BrowserScreenshotReadParams,
   BrowserScreenshotReadResult,
+  BrowserSelector,
   BrowserStateResult,
   BrowserValidateActionParams,
   BrowserValidateActionResult,
@@ -57,9 +58,10 @@ import {
 import { browserTabsResultSchema } from '../../../shared/browser/results'
 import { browserWorkspaceParamsSchema } from '../../../shared/browser/session'
 import { GrantedPathError, resolveGrantedPath } from '../directories/resolveGrantedPath'
-import { registerTurnNetworkAuthorization, requestWithNetworkAuthorization } from '../network/networkAuthorizationContext'
+import { beginNetworkRequest, registerTurnNetworkAuthorization, requestWithNetworkAuthorization } from '../network/networkAuthorizationContext'
 
 export interface OpenBrowserUrlInput {
+  browser?: BrowserSelector
   owner: BrowserPageOwner
   conversationId: string
   until?: BrowserWaitSpec
@@ -83,10 +85,16 @@ export class BrowserHostClient {
 
   async workspace(input: BrowserWorkspaceParams, signal?: AbortSignal, authorize?: NetworkAuthorizer) {
     const params = browserWorkspaceParamsSchema.parse(input)
+    const claim = params.action === 'claim' && params.target.browser ? beginNetworkRequest(this.#peer, signal) : undefined
     const networkId = params.action === 'begin' && authorize && signal
       ? registerTurnNetworkAuthorization(this.#peer, authorize, signal)
-      : undefined
-    return browserTabsResultSchema.parse(await this.#peer.request('host.browser.workspace', params, null, signal, networkId))
+      : claim?.requestId
+    try {
+      const result = await this.#peer.request('host.browser.workspace', params, null, claim?.signal ?? signal, networkId)
+      claim?.check()
+      return browserTabsResultSchema.parse(result)
+    }
+    finally { claim?.dispose() }
   }
 
   async cancel(conversationId: string, owner: BrowserPageOwner): Promise<BrowserCloseResult> {
@@ -108,6 +116,7 @@ export class BrowserHostClient {
     const request = browserOpenParamsSchema.parse({
       conversationId: input.conversationId,
       owner: input.owner,
+      ...(input.browser && { browser: input.browser }),
       target: { kind: 'url', url: input.url },
       ...(input.until ? { until: input.until } : {}),
     })

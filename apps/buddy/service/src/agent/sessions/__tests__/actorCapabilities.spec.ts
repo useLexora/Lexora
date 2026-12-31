@@ -271,7 +271,7 @@ async function fixture() {
       mutations: new MutationCoordinator(),
       changeCaptureService: { beginInvocation: async input => ({ invocationId: input.invocationId, runId: input.runId }), finishInvocation: async () => ({ complete: true }), markPartial: async () => {} },
       createCapabilities: async () => [],
-      directoryGrants: { assertCurrent() {}, grant: async () => { throw new Error('Unexpected directory grant') } },
+      directoryGrants: { currentGrantIds: () => new Set(), grant: async () => { throw new Error('Unexpected directory grant') } },
     }
     const extensions = await createBuddySessionExtensions({ canonicalRoot: workspace, conversationId: 'actor-conversation', approvalPolicy: 'policy', executionProfile: 'full_access', grants: [{ canonicalRoot: workspace, root: workspace, grantId: 'actor-workspace', kind: 'workspace' }], skillReadRoots: resources.skillReadRoots, services, sessionMode: 'interactive', signal: new AbortController().signal, spaceId: null, toolScope: definition.settings.tools, fileAccessLimit: definition.settings.limits.fileAccess })
     cleanup.push(() => extensions.dispose())

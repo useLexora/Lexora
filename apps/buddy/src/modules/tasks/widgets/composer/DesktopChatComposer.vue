@@ -80,6 +80,7 @@ const speechError = computed(() => speech.error.value
 const {
   activeSuggestionIndex,
   activeTrigger,
+  browserNotice,
   attachFiles,
   canSubmit,
   isLocalCommand,
@@ -125,6 +126,7 @@ const {
   sourceOptions,
   suggestions,
 } = useChatComposer({
+  browserMentions: toRef(props, 'browserMentions'),
   isLinuxWorkspace: computed(() => Boolean(props.isLinuxWorkspace)),
   pasteTextAsAttachment: toRef(props, 'pasteTextAsAttachment'),
   chineseInputTriggers: toRef(props, 'chineseInputTriggers'),
@@ -207,6 +209,8 @@ const modelInputIssueMessage = computed(() => {
     return t('desktop.chat.localReferenceUnavailable')
   if (modelInputIssue.value === 'reference_tools_unsupported')
     return t('desktop.chat.referenceToolsUnsupported')
+  if (modelInputIssue.value === 'browser_tools_unsupported')
+    return t('desktop.chat.browserToolsRequired')
   if (modelInputIssue.value === 'reasoning_unsupported')
     return t('desktop.chat.modelReasoningUnsupported', { value: props.selectedEffort ?? '' })
   if (modelInputIssue.value === 'service_tier_unsupported')
@@ -343,7 +347,7 @@ function captureDraft(): WorkbenchMenuSelection {
             v-model:active-index="activeSuggestionIndex" :language="language" :trigger="activeTrigger"
             :context-options="contextOptions" :visited-directories="visitedDirectories" :suggestion-options="suggestionOptions" :loading="isLoadingContext"
             :selection-slow="selectionSlow"
-            :context-load-failed="contextLoadFailed" :deep-search="deepSearch" :session-scope="sessionScope" :can-manage-skills="Boolean(manageSkills)"
+            :context-load-failed="contextLoadFailed" :browser-notice="browserNotice" :deep-search="deepSearch" :session-scope="sessionScope" :can-manage-skills="Boolean(manageSkills)"
             :selected-mentions="selectedMentions" :shortcut-label="mentionShortcutLabel" :session-limit-reached="sessionLimitReached"
             :previous-tab-shortcut="mentionPreviousTabShortcut" :next-tab-shortcut="mentionNextTabShortcut" :platform="mentionPlatform" :tab-switch-label="mentionTabSwitchLabel" :back-shortcut-label="mentionBackShortcutLabel"
             :mention-tab="mentionTab" :mention-filter="mentionFilter" :reediting="isReediting" :editing-pending="referenceEditPending"
@@ -370,7 +374,7 @@ function captureDraft(): WorkbenchMenuSelection {
       <p v-if="pasteIssueMessage" role="status" class="m-0 py-1 text-xs text-muted">
         {{ pasteIssueMessage }}
       </p>
-      <p v-if="modelInputIssue === 'local_file_reference' || modelInputIssue === 'reference_tools_unsupported'" role="alert" class="m-0 py-1 text-xs text-danger">
+      <p v-if="modelInputIssue === 'local_file_reference' || modelInputIssue === 'reference_tools_unsupported' || modelInputIssue === 'browser_tools_unsupported'" role="alert" class="m-0 py-1 text-xs text-danger">
         {{ modelInputIssueMessage }}
       </p>
       <p v-if="speechError" role="alert" class="m-0 py-1 text-xs text-danger">
