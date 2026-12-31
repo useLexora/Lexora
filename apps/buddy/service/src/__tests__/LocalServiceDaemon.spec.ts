@@ -31,6 +31,7 @@ const fixture = vi.hoisted(() => ({
   cleanup: undefined as Promise<void> | undefined,
   control: undefined as { execute: () => Promise<unknown>, waitForEffects: () => Promise<void> } | undefined,
   recovery: undefined as unknown,
+  holdRecovery: false,
   retry: false,
   launchId: 'fa84d712-ba4e-4868-bb25-b756289ebe79',
   disposeFailure: false,
@@ -159,7 +160,8 @@ vi.mock('../../../platform/service/ServiceChildProcess', () => ({ ServiceChildPr
   async ready(bootstrap: any) {
     if (bootstrap.failure) {
       fixture.recovery = bootstrap
-      this.exit(fixture.retry ? 42 : 0)
+      if (!fixture.holdRecovery)
+        this.exit(fixture.retry ? 42 : 0)
       return
     }
     if (fixture.unready.has(this.ordinal))
@@ -217,7 +219,7 @@ let environment: NodeJS.ProcessEnv
 beforeEach(() => {
   exitCode = process.exitCode
   environment = { ...process.env }
-  Object.assign(fixture, { control: undefined, recovery: undefined, retry: false, accesses: [], accessGate: undefined, holdReady: false, windowsShell: false, hostShell: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', servers: [], children: [], phases: [], stopPublishFailure: false, failures: new Set(), cleanupFailures: new Set(), cleanup: undefined, disposeFailure: false, disposeGate: undefined, disposeCount: 0, unready: new Set(), ownerReleased: false, disposed: false, suspended: 0, resumed: 0, resume: undefined, initializing: false, initialize: undefined, openDesktop: undefined })
+  Object.assign(fixture, { control: undefined, recovery: undefined, holdRecovery: false, retry: false, accesses: [], accessGate: undefined, holdReady: false, windowsShell: false, hostShell: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', servers: [], children: [], phases: [], stopPublishFailure: false, failures: new Set(), cleanupFailures: new Set(), cleanup: undefined, disposeFailure: false, disposeGate: undefined, disposeCount: 0, unready: new Set(), ownerReleased: false, disposed: false, suspended: 0, resumed: 0, resume: undefined, initializing: false, initialize: undefined, openDesktop: undefined })
 })
 afterEach(async () => {
   await daemon?.stop().catch(() => {})
@@ -657,6 +659,49 @@ it.each(['late', 'cancel', 'failed'])('keeps restart intent until verified clean
     vi.useRealTimers()
     gate.resolve()
     await supervisor.stop().catch(() => {})
+  }
+})
+
+it('rejects overlapping restarts without blocking maintenance or a later restart', async () => {
+  const profileRoot = await createTemporaryDirectory('lexora-restart-')
+  const supervisor = startLocalServiceSupervisor(join(profileRoot, 'launch.json'), {
+    config: { ...config, profileRoot },
+    validation: { event: 'startup.step.completed', level: 'info' },
+    parent: crypto.randomUUID(),
+  })
+  const expectedServiceInstanceId = '09f1e2ae-4b53-4730-b4e9-160bd5b14da3'
+  const restart = (peer: ServiceRpcChannel) => peer.request('service.restartDesktop', { expectedServiceInstanceId })
+  const busy = { data: { code: 'SERVICE_NOT_READY' } }
+  const foreground = Promise.withResolvers<void>()
+  fixture.holdRecovery = true
+  fixture.openDesktop = async () => {
+    await foreground.promise
+    return { accepted: false, visible: false, focused: false, uiReady: false, targetVisible: false, reason: 'ui_not_ready' }
+  }
+  try {
+    await supervisor.ready
+    const first = fixture.children[0].peer
+    await expect(restart(first)).resolves.toEqual({ accepted: true })
+    await expect(restart(first)).rejects.toMatchObject(busy)
+    await expect.poll(() => fixture.phases).toEqual(['starting', 'ready', 'stopping', 'starting', 'ready'])
+    const next = fixture.children[1].peer
+    await expect(restart(next)).rejects.toMatchObject(busy)
+    foreground.resolve()
+    await expect.poll(() => fixture.recovery).toMatchObject({ retry: true })
+    await expect(restart(next)).rejects.toMatchObject(busy)
+    fixture.children[2].exit(0)
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    const ticket = await next.request('service.beginMaintenance', { expectedServiceInstanceId, kind: 'restart' })
+    await next.request('service.endMaintenance', ticket)
+    fixture.openDesktop = () => ({ accepted: true, visible: true, focused: false, uiReady: true, targetVisible: true })
+    await expect(restart(next)).resolves.toEqual({ accepted: true })
+    await expect.poll(() => fixture.phases.slice(-3)).toEqual(['stopping', 'starting', 'ready'])
+    expect(fixture.children).toHaveLength(4)
+  }
+  finally {
+    foreground.resolve()
+    await supervisor.stop()
   }
 })
 

@@ -51,7 +51,7 @@ export class CancelledServiceStartup extends Error {
   constructor() { super('SERVICE_STOPPING') }
 }
 
-export async function startLocalServiceDaemon(config: ServiceLaunch, options: { restartDesktop?: () => void, foreground?: boolean, signal?: AbortSignal, parentOperationId?: string, startupSteps?: readonly ApplicationDiagnostic[] } = {}) {
+export async function startLocalServiceDaemon(config: ServiceLaunch, options: { tryRestartDesktop?: () => boolean, foreground?: boolean, signal?: AbortSignal, parentOperationId?: string, startupSteps?: readonly ApplicationDiagnostic[] } = {}) {
   const nativePaths = { serviceResourcesRoot: config.resourcesRoot }
   const processControl = resolveBuddyProcessControl(nativePaths)
   const owner = await ServiceProfileOwner.acquire(config, processControl)
@@ -180,14 +180,12 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
     })
   }
   host.onRequest('service.exitDesktop', raw => requestStop(raw, true))
-  host.onRequest('service.restartDesktop', async (raw) => {
+  host.onRequest('service.restartDesktop', (raw) => {
     z.object({ expectedServiceInstanceId: z.literal(identity.serviceInstanceId) }).strict().parse(raw)
-    if (!options.restartDesktop || stopAdmission || stopping || recovering || maintenance || owner.discovery.phase !== 'ready')
-      throw new Error('SERVICE_NOT_READY')
-    if (!restartRequested) {
-      restartRequested = true
-      setImmediate(() => options.restartDesktop!())
-    }
+    const ready = !stopAdmission && !stopping && !recovering && !maintenance && owner.discovery.phase === 'ready'
+    if (!ready || !options.tryRestartDesktop?.())
+      throw Object.assign(new Error('SERVICE_NOT_READY'), { code: 'SERVICE_NOT_READY' })
+    restartRequested = true
     return { accepted: true }
   })
   host.onRequest('service.beginMaintenance', async (raw) => {

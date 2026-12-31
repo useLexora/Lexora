@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import process from 'node:process'
+import { setImmediate } from 'node:timers/promises'
 import { createBuddyNativeEnvironment, resolveBuddyProcessControl } from '../../platform/native/nativeHost'
 import { ServiceChildProcess } from '../../platform/service/ServiceChildProcess'
 import { readServiceLaunch, writePrivateServiceJson } from '../../platform/service/serviceFiles'
@@ -41,7 +42,7 @@ export function startLocalServiceSupervisor(path: string, initial: { config: Ser
     if (cold && launcherVerification)
       startupSteps.unshift(launcherVerification)
     try {
-      active = await startLocalServiceDaemon(activeConfig, { restartDesktop, foreground: openDesktop, startupSteps, parentOperationId, signal: shutdown.signal })
+      active = await startLocalServiceDaemon(activeConfig, { tryRestartDesktop, foreground: openDesktop, startupSteps, parentOperationId, signal: shutdown.signal })
     }
     catch (error) {
       if (error instanceof CancelledServiceStartup)
@@ -123,15 +124,17 @@ export function startLocalServiceSupervisor(path: string, initial: { config: Ser
       retrying = true
     }
   }
-  function restartDesktop() {
-    if (stopping || transition)
-      return
-    transition = restart().catch((error: unknown) => {
+  function tryRestartDesktop() {
+    if (!active || stopping || transition)
+      return false
+    // Reserve the transition now, but let the Host receive its reply before draining.
+    transition = setImmediate().then(restart).catch((error: unknown) => {
       const code = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : 'SERVICE_RESTART_FAILED'
       process.stderr.write(`${code}\n`)
       if (!active && code !== 'SERVICE_STORAGE_MAINTENANCE_PENDING')
         process.exitCode = 1
     }).finally(() => { transition = undefined })
+    return true
   }
   const ready = boot(false, initial.parent, initial)
   return {
