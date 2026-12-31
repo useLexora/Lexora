@@ -1,10 +1,13 @@
 import type { CallToolResult, OAuthClientProvider, Progress, Tool } from '@modelcontextprotocol/client'
 import type { ConnectorCredential } from '../../../../shared/connectors/connectorCredentials'
 import type { ConnectorErrorCode, ConnectorRuntimeState } from '../../../../shared/connectors/connectorState'
+import type { ExtensionMcpViewResult, ExtensionMcpViewTarget } from '../../../../shared/extensions/extensionCapabilities'
+import type { ManagedMcpProgram } from './managedMcpLaunch'
 import type { McpRequestFailure } from './mcpEvents'
 import type { McpServerConfig } from './mcpSchemas'
 import { Client, SdkHttpError } from '@modelcontextprotocol/client'
 import { version } from '../../../../package.json'
+import { extensionMcpViewResultSchema } from '../../../../shared/extensions/extensionCapabilities'
 import { createMcpTransport } from './createMcpTransport'
 import { isMcpSessionRejection, McpClientError, mcpErrorCode } from './mcpErrors'
 import { waitForMcpOperation } from './waitForMcpOperation'
@@ -13,8 +16,12 @@ export { McpClientError } from './mcpErrors'
 export type McpClientErrorCode = ConnectorErrorCode
 export type McpRemoteTool = Tool
 
+// SDK responses can include protocol metadata. Only the declared data object goes to the view.
+const viewResult = extensionMcpViewResultSchema.strip()
+
 export interface McpClientSessionOptions {
   config: McpServerConfig
+  openProgram?: (signal: AbortSignal) => Promise<ManagedMcpProgram>
   credential: ConnectorCredential | null
   authProvider?: OAuthClientProvider
   assertAvailable?: () => void
@@ -82,13 +89,20 @@ export class McpClientSession {
       if (this.#client === client && !this.#lifetime.signal.aborted)
         this.#options.onUnavailable?.(mcpErrorCode(error, 'MCP_SERVER_UNAVAILABLE', this.#connected && this.#hasHttpSession(client)))
     }
-    this.#client = client
-    const transport = createMcpTransport(this.#options.config, this.#options.credential, this.#options.authProvider, {
-      signal: this.#lifetime.signal,
-      assertAvailable: this.#options.assertAvailable,
-      discovered: kind => this.#options.onAuthorization?.(kind),
-    })
+    let program: ManagedMcpProgram | undefined
+    let transport: ReturnType<typeof createMcpTransport> | undefined
     try {
+      if (this.#options.openProgram) {
+        program = await this.#options.openProgram(this.#lifetime.signal)
+        this.#lifetime.signal.throwIfAborted()
+        this.#options.assertAvailable?.()
+      }
+      this.#client = client
+      transport = createMcpTransport(this.#options.config, this.#options.credential, this.#options.authProvider, {
+        signal: this.#lifetime.signal,
+        assertAvailable: this.#options.assertAvailable,
+        discovered: kind => this.#options.onAuthorization?.(kind),
+      }, program)
       await client.connect(transport, {
         timeout: 10_000,
         signal: this.#lifetime.signal,
@@ -102,8 +116,11 @@ export class McpClientSession {
       this.#consecutiveFailures += 1
       if (this.#client === client)
         this.#client = null
-      await Promise.all([client.close(), transport.close()])
+      await Promise.all([client.close(), transport?.close()])
       throw new McpClientError(mcpErrorCode(error), { cause: error })
+    }
+    finally {
+      await program?.close()
     }
   }
 
@@ -144,7 +161,21 @@ export class McpClientSession {
     }
   }
 
-  async callTool(name: string, arguments_: unknown, signal?: AbortSignal, onProgress?: (progress: Progress) => void, revalidateReadOnlyTool?: () => Promise<void>): Promise<CallToolResult> {
+  async managedView(request: ExtensionMcpViewTarget['request'], signal: AbortSignal): Promise<ExtensionMcpViewResult> {
+    const client = this.#requireClient()
+    try {
+      return await client.request({ method: 'lexora/view', params: { request } }, viewResult, {
+        signal: this.#signal(signal),
+        timeout: 15_000,
+      })
+    }
+    catch (error) {
+      signal.throwIfAborted()
+      throw new McpClientError(mcpErrorCode(error))
+    }
+  }
+
+  async callTool(name: string, arguments_: unknown, signal?: AbortSignal, onProgress?: (progress: Progress) => void, revalidateReadOnlyTool?: () => Promise<void>, owner?: string): Promise<CallToolResult> {
     await this.#waitForConnection(signal)
     const client = this.#requireClient()
     const hasHttpSession = this.#hasHttpSession(client)
@@ -156,6 +187,7 @@ export class McpClientSession {
       return await client.callTool({
         name,
         arguments: isRecord(arguments_) ? arguments_ : {},
+        ...owner ? { _meta: { 'lexora.dev/owner': owner } } : {},
       }, {
         signal: this.#signal(signal),
         timeout: 60_000,

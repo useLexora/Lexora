@@ -1,6 +1,7 @@
 import type { OAuthClientProvider } from '@modelcontextprotocol/client'
 import type { ConnectorCredential } from '../../../../shared/connectors/connectorCredentials'
 import type { ConnectorRuntimeState } from '../../../../shared/connectors/connectorState'
+import type { ManagedMcpProgram } from './managedMcpLaunch'
 import type { McpServerConfig } from './mcpSchemas'
 import process from 'node:process'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -12,21 +13,30 @@ export function createMcpTransport(config: McpServerConfig, credential: Connecto
   signal: AbortSignal
   assertAvailable?: () => void
   discovered: (kind: ConnectorRuntimeState['authorization']) => void
-}) {
+}, program?: ManagedMcpProgram) {
   if (config.transport === 'stdio') {
     const transport = new StdioClientTransport({
-      args: config.args,
-      command: config.command,
-      cwd: config.cwd ?? undefined,
+      args: program ? [] : config.args,
+      command: program?.command ?? config.command,
+      cwd: program?.cwd ?? config.cwd ?? undefined,
       env: createChildProcessEnvironment({
         source: process.env,
-        additions: credential?.type === 'stdio'
+        additions: program?.environment ?? (credential?.type === 'stdio'
           ? Object.fromEntries(Object.entries(credential.env).filter(([key]) => !/^(?:(?:https?|all|no)_proxy|NODE_USE_ENV_PROXY)$/i.test(key)))
-          : {},
+          : {}),
       }),
       stderr: 'ignore',
       maxBufferSize: 32 * 1024 * 1024,
     })
+    if (program) {
+      const start = transport.start.bind(transport)
+      transport.start = async () => {
+        authorization?.signal.throwIfAborted()
+        authorization?.assertAvailable?.()
+        program.assertCurrent()
+        await start()
+      }
+    }
     const close = transport.close.bind(transport)
     let closing: Promise<void> | undefined
     transport.close = () => closing ??= (async () => {

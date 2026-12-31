@@ -1,5 +1,12 @@
 export default {
   'desktop.mcp.managed.source': '来自插件：{name}',
+  'desktop.mcp.managed.program': '本机程序 (stdio)',
+  'desktop.mcp.managed.programRisk': '程序将以当前账户的权限运行，不受命令沙箱或插件权限范围限制，可能控制桌面、读写文件并访问网络。',
+  'desktop.mcp.managed.programBlocked': '无法访问插件提供的本机程序，请检查插件来源和系统权限。',
+  'desktop.mcp.managed.programUnavailable': '无法启动或连接本机程序，请检查插件安装是否完整后重试。',
+  'desktop.mcp.managed.programUnsupported': '插件未提供适用于当前系统和处理器的程序，无法启用此连接。',
+  'desktop.mcp.managed.programConsent': '启用后，Lexora 可自动启动此程序。停用连接或更新插件后，再次启用需要重新确认。',
+  'desktop.mcp.managed.programTitle': '允许插件运行本机程序？',
   'desktop.mcp.managed.state.enabled': '插件已启用',
   'desktop.mcp.managed.state.disabled': '插件已停用',
   'desktop.mcp.managed.state.removed': '来源已移除',

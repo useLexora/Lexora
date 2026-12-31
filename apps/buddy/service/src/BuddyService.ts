@@ -740,6 +740,8 @@ export async function startBuddyService(
       const service = new McpConnectorService({
         connectors: connectorsRepository,
         managed: managedCapabilities,
+        extensionRoot: join(options.buddyHome, 'extensions'),
+        prepareMcpLaunch: options.platform.prepareMcpLaunch,
         openExternal: options.platform.openExternal,
         onListenerError: () => record({ event: 'connectors.observer.failed', level: 'warn', errorCode: 'MCP_OBSERVER_FAILED' }),
         secrets: options.platform.connectorSecrets,
@@ -816,6 +818,9 @@ export async function startBuddyService(
       })
       const binding = options.platform.capabilities.bind({
         impact: extensionId => sync.impact(extensionId),
+        mcpStatus: (input, signal) => connectorService.managedStatus(input, signal),
+        stopMcp: (input, signal) => connectorService.stopManaged(input, signal),
+        mcpView: (input, signal) => connectorService.managedView(input, signal),
         apply: (descriptors, clearExtensionId, signal) => sync.apply(descriptors, clearExtensionId, signal),
       })
       const refreshAvailability = () => {

@@ -2,12 +2,13 @@ import type { ExtensionAgentDescriptor, ExtensionAgentInvocation } from '../../s
 import type { ExtensionAgentResourceRequest, ExtensionAgentResourceResponse } from '../../shared/extensions/extensionAgentResources'
 import type { ExtensionFileOpeningInput, ExtensionFileOpeningSource, ExtensionMenuInvocation, ExtensionPreparedFileOpening, ExtensionResource, ExtensionStatus, ExtensionViewInput, ExtensionViewSession, ExtensionWorkbenchEvent, ExtensionWorkbenchResult } from '../../shared/extensions/extensionApi'
 import type { ExtensionInspection } from '../../shared/extensions/extensionAuthoring'
-import type { ExtensionCapabilityDescriptor } from '../../shared/extensions/extensionCapabilities'
+import type { ExtensionCapabilityDescriptor, ExtensionMcpStatus, ExtensionMcpTarget, ExtensionMcpViewResult, ExtensionMcpViewTarget } from '../../shared/extensions/extensionCapabilities'
 import type { ExtensionClipboardData } from '../../shared/extensions/extensionClipboard'
 import type { ExtensionConditionRuntime } from '../../shared/extensions/extensionConditionContext'
 import type { ExtensionConditionState } from '../../shared/extensions/extensionConditions'
 import type { ExtensionDiagnostic, ExtensionHostFailure } from '../../shared/extensions/extensionDiagnostic'
 import type { InferenceCapability, InferenceRuntime } from '../../shared/extensions/extensionInference'
+import type { ExtensionMcpLaunch, ExtensionMcpLaunchInput } from '../../shared/extensions/extensionMcpLaunch'
 import type { ExtensionMessageChannelPlan, ExtensionMessageChannelProvider } from '../../shared/extensions/extensionMessageChannels'
 import type { ExtensionNetworkResponse } from '../../shared/extensions/extensionNetwork'
 import type { ExtensionReferenceInput, ExtensionReferenceMaterial, ExtensionReferenceOpening } from '../../shared/extensions/extensionReferences'
@@ -35,6 +36,7 @@ import type { InferenceInvocation } from './NativeInferenceProcess'
 import { Buffer } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
+import process from 'node:process'
 import { z } from 'zod'
 import { BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from '../../shared/conversation/attachmentPolicy'
 import { buddyViewQuoteSchema } from '../../shared/conversation/buddyUserContent'
@@ -45,6 +47,7 @@ import { extensionAgentInvocationLimits, extensionAgentRequestSchema } from '../
 import { extensionAgentCapabilities } from '../../shared/extensions/extensionAgentCapabilities'
 import { EXTENSION_ARTIFACT_BYTES_LIMIT, extensionAgentResourceRequestSchema } from '../../shared/extensions/extensionAgentResources'
 import { extensionError, extensionFileOpeningInputSchema, extensionJsonSchema, extensionResourceSchema, parseExtensionRequestParams } from '../../shared/extensions/extensionApi'
+import { extensionMcpViewInputSchema, extensionMcpViewRequestSchema } from '../../shared/extensions/extensionCapabilities'
 import { extensionClipboardSchema, extensionClipboardWriteSchema } from '../../shared/extensions/extensionClipboard'
 import { ExtensionCompatibilityError, extensionCompatibilityIssue } from '../../shared/extensions/extensionCompatibility'
 import { extensionConditionInvalidationSchema } from '../../shared/extensions/extensionConditions'
@@ -52,6 +55,8 @@ import { extensionDiagnostic, ExtensionRequestError } from '../../shared/extensi
 import { extensionDocumentInfoSchema } from '../../shared/extensions/extensionDocumentInfo'
 import { extensionFileHandlerBindings } from '../../shared/extensions/extensionFileOpening'
 import { extensionCompatible, extensionPathSchema } from '../../shared/extensions/extensionManifest'
+import { extensionMcpExecutable } from '../../shared/extensions/extensionMcpConnectors'
+import { mcpDesktopVariables } from '../../shared/extensions/extensionMcpLaunch'
 import { projectExtensionNetworkHeaders } from '../../shared/extensions/extensionNetwork'
 import { extensionReferenceCaptureSchema, extensionReferenceCommitSchema, extensionReferenceInputSchema, extensionReferenceOpeningSchema, extensionReferenceTargetSchema } from '../../shared/extensions/extensionReferences'
 import { extensionDirectoryScanSchema, extensionResourceCreateSchema, extensionResourceHashRequestSchema, extensionResourceSelectionSchema } from '../../shared/extensions/extensionResources'
@@ -119,6 +124,8 @@ export interface ExtensionServicePorts {
   shellsChanged?: () => void
   skillsChanged?: () => void
   capabilitiesChanged?: () => void
+  mcp?: (...args: [method: 'mcp.getStatus' | 'mcp.stop', target: ExtensionMcpTarget, signal: AbortSignal]
+    | [method: 'mcp.view', target: ExtensionMcpViewTarget, signal: AbortSignal]) => Promise<ExtensionMcpStatus | ExtensionMcpViewResult>
   syncCapabilities?: (descriptors: ExtensionCapabilityDescriptor[], clearExtensionId?: string) => Promise<void>
   conditionRuntime?: (input: { models: boolean, task: boolean, taskId: string | null, runId: string | null }, signal: AbortSignal) => Promise<ExtensionConditionRuntime>
   agentRequest?: (input: { invocationId: string, method: string, params: JsonValue }, signal: AbortSignal) => Promise<JsonValue>
@@ -487,7 +494,31 @@ export class ExtensionService {
     })
   }
 
-  /** MCP connectors and sub-agents that installed packages declare; the service process turns them into its own records. */
+  prepareMcpLaunch(input: ExtensionMcpLaunchInput): ExtensionMcpLaunch {
+    const { extensionId, revision, contributionId, command } = input
+    const record = this.store.installed[extensionId]
+    const connector = record?.current.manifest.contributes.mcpConnectors.find(item => item.id === contributionId)
+    if (this.#disposed || this.#maintenance || !record?.enabled || record.current.revision !== revision || this.#diagnostics.get(extensionId)?.error
+      || connector?.transport !== 'stdio' || extensionMcpExecutable(connector, process.platform, process.arch) !== command) {
+      throw new Error('EXTENSION_SERVICE_UNAVAILABLE')
+    }
+    this.#order(extensionId)
+    const hash = record.current.hashes[command]
+    if (!hash || sha256(JSON.stringify(record.current.hashes)) !== revision)
+      throw new Error('EXTENSION_PACKAGE_CHANGED')
+    const environment: ExtensionMcpLaunch['environment'] = {}
+    if (connector.interactive === true)
+      environment.LEXORA_VIEW_HOST_PID = String(process.pid)
+    if (process.platform === 'linux') {
+      for (const key of mcpDesktopVariables) {
+        const value = process.env[key]
+        if (value && !value.startsWith('()'))
+          environment[key] = value
+      }
+    }
+    return { hash, environment }
+  }
+
   async capabilityContributions(): Promise<ExtensionCapabilityDescriptor[]> {
     await this.initialize()
     await this.#mutating
@@ -507,7 +538,17 @@ export class ExtensionService {
         this.#order(extensionId)
       }
       catch { enabled = false }
-      return [{ extensionId, extensionName: manifest.name, revision, enabled, mcpConnectors: structuredClone(mcpConnectors), subagents: structuredClone(subagents), skills: manifest.contributes.skills.map(skill => skill.id) }]
+      const programsSuspended = record.enabled && (!enabled || this.#diagnostics.get(extensionId)?.error) && mcpConnectors.some(item => item.transport === 'stdio')
+      return [{
+        extensionId,
+        extensionName: manifest.name,
+        revision,
+        enabled,
+        ...(programsSuspended && { programsSuspended: true as const }),
+        mcpConnectors: structuredClone(mcpConnectors),
+        subagents: structuredClone(subagents),
+        skills: manifest.contributes.skills.map(skill => skill.id),
+      }]
     })
   }
 
@@ -1528,6 +1569,22 @@ export class ExtensionService {
         ...(remoteAllowed && { remoteAllowed }),
       }, AbortSignal.any([view.abort.signal, view.running.abort.signal]))
       assertView()
+    }
+    else if (method === 'mcp.getStatus' || method === 'mcp.stop' || method === 'mcp.view') {
+      const { manifest, revision } = view.running.package
+      const source = { extensionId: manifest.id, revision }
+      const signal = AbortSignal.any([view.abort.signal, view.running.abort.signal])
+      const args = method === 'mcp.view'
+        ? [method, { ...extensionMcpViewRequestSchema.parse(params), ...source }, signal] as const
+        : [method, { ...extensionMcpViewInputSchema.parse(params), ...source }, signal] as const
+      const connector = manifest.contributes.mcpConnectors.find(item => item.id === args[1].contributionId)
+      if (contribution.location === 'window-overlay' || (placement && placement.kind !== 'view')
+        || connector?.transport !== 'stdio' || (method === 'mcp.view' && !connector.interactive)) {
+        throw new Error('EXTENSION_METHOD_DENIED')
+      }
+      if (!this.#ports.mcp)
+        throw new Error('EXTENSION_SERVICE_UNAVAILABLE')
+      result = await this.#ports.mcp(...args)
     }
     else if (method === 'clipboard.read' || method === 'clipboard.write') {
       const permission = method === 'clipboard.read' ? 'clipboardRead' : 'clipboardWrite'
@@ -2707,14 +2764,18 @@ export class ExtensionService {
     const previous = this.#diagnostics.get(id)
     this.#diagnostics.set(id, { error: event === 'activation.failed' || event === 'host.failed' ? code ?? null : previous?.error ?? null, activationMs: durationMs ?? previous?.activationMs ?? null, logs: [...previous?.logs ?? [], { time: new Date().toISOString(), event, ...(code ? { code } : {}), ...(durationMs !== undefined ? { durationMs } : {}), ...(diagnostic ? { diagnostic } : {}) }].slice(-50) })
     this.#publish({ kind: 'diagnostic', extensionId: id, event, ...(code ? { errorCode: code } : {}), ...(durationMs === undefined ? {} : { durationMs }), ...(diagnostic ? { diagnostic } : {}) })
-    if (event === 'activation.failed' || event === 'host.failed')
+    if (event === 'activation.failed' || event === 'host.failed') {
+      this.#ports.capabilitiesChanged?.()
       void this.#refreshAgentContributions().catch(() => {})
+    }
   }
 
   #clearError(id: string): void {
     const previous = this.#diagnostics.get(id)
     if (previous)
       this.#diagnostics.set(id, { ...previous, error: null, activationMs: null })
+    if (previous?.error)
+      this.#ports.capabilitiesChanged?.()
   }
 
   #mutate(operation: () => Promise<void>): Promise<void> {

@@ -4,13 +4,14 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NButton, NPopconfirm, NSwitch, NTag, NTooltip } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { connectorCanEnable, connectorCanLogin, connectorUserEnabled } from '../../model/desktopConnectorManaged'
+import { connectorCanEnable, connectorCanLogin, connectorErrorKey, connectorUserEnabled } from '../../model/desktopConnectorManaged'
 import { maskConnectorUrl } from '../../model/desktopConnectorTarget'
 import DesktopMcpManagedSource from './DesktopMcpManagedSource.vue'
 
 const props = defineProps<{ connector: LocalConnector, language: BuddyLocale, busy: boolean, codemodeEnabled: boolean }>()
 const emit = defineEmits<{ toggle: [enabled: boolean], edit: [], test: [], tools: [], remove: [], login: [], cancelLogin: [], clearCredential: [] }>()
 const { t } = useBuddyI18n(() => props.language)
+const managedProgram = computed(() => props.connector.transport === 'stdio' && !!props.connector.managed)
 const target = computed(() => props.connector.transport === 'stdio'
   ? [props.connector.command, ...props.connector.args].map(value => JSON.stringify(value)).join(' ')
   : maskConnectorUrl(props.connector.url))
@@ -37,18 +38,24 @@ const cachedTools = computed(() => props.connector.runtime.updatedAt !== null &&
         {{ t(userEnabled ? 'desktop.mcp.disableHint' : 'desktop.mcp.enableHint') }}
       </NTooltip>
     </header>
-    <DesktopMcpManagedSource v-if="connector.managed" :source="connector.managed" :language="language" />
-    <p class="font-mono overflow-hidden text-ellipsis whitespace-nowrap mt-[0.85rem] mr-0 mb-[0.35rem] ml-0 text-[0.8rem] text-muted">
+    <DesktopMcpManagedSource v-if="connector.managed" :source="connector.managed" :local-program="managedProgram" :language="language" />
+    <p
+      v-if="!managedProgram || connector.managed?.unavailableReason !== 'dependency_unavailable'"
+      class="font-mono mt-[0.85rem] mr-0 mb-[0.35rem] ml-0 text-[0.8rem] text-muted"
+      :class="managedProgram ? '[overflow-wrap:anywhere]' : 'overflow-hidden text-ellipsis whitespace-nowrap'"
+    >
       {{ target }}
     </p>
     <p class="flex gap-[0.4rem] m-0 text-[0.78rem] text-muted">
-      {{ t(connector.transport === 'stdio' ? 'desktop.mcp.stdio' : 'desktop.mcp.http') }}
-      <span>·</span> {{ connector.runtime.updatedAt === null ? t('desktop.mcp.noCatalog') : t(cachedTools ? 'desktop.mcp.cachedToolsCount' : 'desktop.mcp.toolsCount', { count: connector.runtime.toolCount }) }}
+      <template v-if="!managedProgram">
+        {{ t(connector.transport === 'stdio' ? 'desktop.mcp.stdio' : 'desktop.mcp.http') }} <span>·</span>
+      </template>
+      {{ connector.runtime.updatedAt === null ? t('desktop.mcp.noCatalog') : t(cachedTools ? 'desktop.mcp.cachedToolsCount' : 'desktop.mcp.toolsCount', { count: connector.runtime.toolCount }) }}
       <span>·</span> {{ t(`desktop.mcp.exposure.${connector.toolExposure}`) }}
-      <span v-if="connector.credentialConfigured">· {{ t('desktop.mcp.configured') }}</span>
+      <span v-if="!managedProgram && connector.credentialConfigured">· {{ t('desktop.mcp.configured') }}</span>
     </p>
     <p v-if="connector.runtime.errorCode" class="text-warning text-[0.82rem] mt-[0.65rem] mr-0 mb-0 ml-0">
-      {{ t(`desktop.mcp.error.${connector.runtime.errorCode}`) }}
+      {{ t(connectorErrorKey(connector, connector.runtime.errorCode)) }}
     </p>
     <p v-if="connector.enabled && connector.toolExposure === 'codemode' && !codemodeEnabled" class="text-warning text-[0.82rem] mt-[0.65rem] mr-0 mb-0 ml-0">
       {{ t('desktop.mcp.codemodeDisabled') }}
@@ -69,10 +76,10 @@ const cachedTools = computed(() => props.connector.runtime.updatedAt !== null &&
         </NButton>
       </div>
       <div>
-        <NButton size="small" quaternary :disabled="busy || connector.managed?.state === 'removed'" @click="emit('edit')">
+        <NButton v-if="!managedProgram" size="small" quaternary :disabled="busy || connector.managed?.state === 'removed'" @click="emit('edit')">
           {{ t('desktop.mcp.edit') }}
         </NButton>
-        <NPopconfirm v-if="connector.credentialConfigured || connector.managed?.unavailableReason === 'target_changed'" @positive-click="emit('clearCredential')">
+        <NPopconfirm v-if="!managedProgram && (connector.credentialConfigured || connector.managed?.unavailableReason === 'target_changed')" @positive-click="emit('clearCredential')">
           <template #trigger>
             <NButton size="small" quaternary :disabled="busy">
               {{ t(connector.managed?.unavailableReason === 'target_changed' ? 'desktop.mcp.managed.acceptTarget' : 'desktop.mcp.clearCredential') }}

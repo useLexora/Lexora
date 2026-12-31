@@ -1,5 +1,6 @@
+import { Buffer } from 'node:buffer'
 import { describe, expect, it } from 'vitest'
-import { extensionCapabilityDescriptorSchema } from '../extensionCapabilities'
+import { extensionCapabilityDescriptorSchema, extensionMcpViewResultSchema, extensionMcpViewTargetSchema } from '../extensionCapabilities'
 import { extensionManifestSchema } from '../extensionManifest'
 import { extensionMcpConnectorContributionSchema } from '../extensionMcpConnectors'
 import { BUILTIN_SUBAGENT_IDS, extensionSubagentContributionSchema, subagentConnectorReferences } from '../extensionSubagents'
@@ -26,6 +27,21 @@ function capabilities(contributes: Record<string, unknown> = {}) {
   return manifest({ mcpConnectors: [connector], skills: [skill], subagents: [subagent], ...contributes })
 }
 
+it('bounds MCP view JSON objects by their encoded byte length, including the response envelope', () => {
+  const target = { extensionId: id, revision: 'r', contributionId: 'local' }
+  const text = `字${'a'.repeat(16 * 1024 - Buffer.byteLength(JSON.stringify({ text: '字' })))}`
+  expect(extensionMcpViewTargetSchema.safeParse({ ...target, request: { text } }).success).toBe(true)
+  expect(extensionMcpViewTargetSchema.safeParse({ ...target, request: { text: `${text}a` } }).success).toBe(false)
+  const image = 'A'.repeat(6 * 1024 * 1024 - JSON.stringify({ data: { image: '' } }).length)
+  expect(extensionMcpViewResultSchema.safeParse({ data: { image } }).success).toBe(true)
+  expect(extensionMcpViewResultSchema.safeParse({ data: { image: `${image}A` } }).success).toBe(false)
+  expect(extensionMcpViewResultSchema.safeParse({ data: {}, extra: true }).success).toBe(false)
+  for (const invalid of [null, [], 'text', { number: Number.NaN }, { missing: undefined }]) {
+    expect(extensionMcpViewTargetSchema.safeParse({ ...target, request: invalid }).success).toBe(false)
+    expect(extensionMcpViewResultSchema.safeParse({ data: invalid }).success).toBe(false)
+  }
+})
+
 describe('manifest capabilities', () => {
   it('parses a declarative package with raw MCP tool names and package-owned skills', () => {
     const parsed = extensionManifestSchema.parse(capabilities())
@@ -44,6 +60,31 @@ describe('manifest capabilities', () => {
     expect(parsed.entry).toBeUndefined()
     expect(parsed.permissions.agent).toBe(false)
     expect(parsed.permissions.network).toEqual([])
+  })
+
+  it('limits bundled stdio declarations to API 5 native entries without runtime overrides', () => {
+    const executable = 'bin/linux-x64/fixture'
+    const declared = { id: 'local', name: 'Test', transport: 'stdio', executables: { 'linux-x64': executable }, args: [] }
+    const input = (patch = {}, apiVersion = 5) => manifest({ mcpConnectors: [{ ...declared, ...patch }] }, { apiVersion })
+    expect(extensionManifestSchema.parse(input()).contributes.mcpConnectors).toEqual([declared])
+    expect(extensionManifestSchema.safeParse(input({}, 4)).success).toBe(false)
+    expect(extensionManifestSchema.parse(input({ interactive: true })).contributes.mcpConnectors).toEqual([{ ...declared, interactive: true }])
+    expect(extensionMcpConnectorContributionSchema.safeParse({ ...connector, interactive: true }).success).toBe(false)
+    for (const patch of [
+      { interactive: false },
+      { interactive: 'true' },
+      { args: ['-c', 'echo unsafe'] },
+      { command: '/bin/sh' },
+      { env: { HOME: '/tmp' } },
+      { cwd: '.' },
+      { authentication: 'none' },
+      { url: connector.url },
+      { executables: {} },
+      { executables: { unknown: executable } },
+      ...['bin/linux-x64/../../evil', '/usr/bin/tool', 'bin/linux-x64/script.sh', 'bin/linux-x64/a\\b', 'bin/windows-x64/file.exe', 'bin/linux-x64/CON'].map(path => ({ executables: { 'linux-x64': path } })),
+    ]) {
+      expect(extensionManifestSchema.safeParse(input(patch)).success).toBe(false)
+    }
   })
 
   it('accepts an independent NPC package with only explicit builtin tools', () => {
@@ -91,7 +132,7 @@ describe('manifest capabilities', () => {
   })
 
   it.each(['none', 'bearer', 'oauth'])('accepts the %s authentication requirement without credentials', (authentication) => {
-    expect(extensionManifestSchema.parse(manifest({ mcpConnectors: [{ ...connector, authentication }] })).contributes.mcpConnectors[0]?.authentication).toBe(authentication)
+    expect(extensionManifestSchema.parse(manifest({ mcpConnectors: [{ ...connector, authentication }] })).contributes.mcpConnectors[0]).toMatchObject({ transport: 'streamable-http', authentication })
   })
 
   it.each(['inherit', 'read_only'])('accepts the explicit %s file policy with the stable read-only builtin tools', (fileAccess) => {

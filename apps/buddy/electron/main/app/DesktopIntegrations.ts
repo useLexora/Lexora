@@ -25,7 +25,7 @@ import { extensionActionRpc } from '../../../shared/extensions/extensionActionAp
 import { extensionAgentRpc } from '../../../shared/extensions/extensionAgent'
 import { extensionJsonSchema } from '../../../shared/extensions/extensionApi'
 import { EXTENSION_REVIEW_REQUEST } from '../../../shared/extensions/extensionAuthoring'
-import { extensionCapabilitiesRpc, extensionCapabilityApplyRpc, extensionCapabilityImpactSchema } from '../../../shared/extensions/extensionCapabilities'
+import { extensionCapabilitiesRpc, extensionCapabilityApplyRpc, extensionCapabilityImpactSchema, extensionMcpViewRpc } from '../../../shared/extensions/extensionCapabilities'
 import { extensionChatRpc } from '../../../shared/extensions/extensionChat'
 import { extensionConditionSnapshotRpc } from '../../../shared/extensions/extensionConditionContext'
 import { extensionShellRpc } from '../../../shared/extensions/extensionShell'
@@ -303,6 +303,10 @@ export class DesktopIntegrations {
       skillsChanged: () => service.notify(extensionSkillsRpc.changed, {}),
       capabilitiesChanged: () => service.notify(extensionCapabilitiesRpc.changed, {}),
       capabilityImpact: async extensionId => extensionCapabilityImpactSchema.parse(await service.requestHost(extensionCapabilitiesRpc.impact, { extensionId })),
+      mcp: async (method, input, signal) => {
+        const rpc = extensionMcpViewRpc[method]
+        return rpc.response.parse(await service.requestHost(rpc.method, input, { signal }))
+      },
       syncCapabilities: async (descriptors, clearExtensionId) => {
         extensionCapabilityApplyRpc.response.parse(await service.requestHost(extensionCapabilitiesRpc.apply, { descriptors, clearExtensionId }))
       },

@@ -1596,6 +1596,38 @@ it('revokes capabilities despite disposal failure and retries the failed host be
 const connector: ExtensionMcpConnectorContribution = { id: 'legal-search', name: 'Legal search', transport: 'streamable-http', url: 'https://legal.example.com/mcp', authentication: 'bearer' }
 const subagent: ExtensionSubagentContribution = { id: 'law-finder', name: 'Law finder', description: '', instructions: 'Search statutes first.', skills: [], requiredSkills: [], tools: [{ source: 'mcp', connector: 'legal-search', name: 'legal__search' }], fileAccess: 'inherit' }
 
+it('distinguishes a failed program owner or dependency from an explicit disable', async () => {
+  const capabilitiesChanged = vi.fn()
+  const { service, hosts, store, root } = await fixture({ capabilitiesChanged })
+  const id = 'tests.bundled'
+  const binary = 'bin/linux-x64/fixture'
+  const value = manifest({
+    id,
+    apiVersion: 5,
+    dependencies: { 'tests.reader': '*' },
+    contributes: {
+      commands: [{ id: `${id}.run`, title: 'Run' }],
+      mcpConnectors: [{ id: 'test', name: 'Test', transport: 'stdio', executables: { 'linux-x64': binary }, args: [] }],
+    },
+  })
+  const header = '\x7FELF\x02\x01'.padEnd(16, '\0').concat('\x02\0>\0').padEnd(64, '\0')
+  await store.install((await reviewPackage(root, store, value, { [binary]: header })).token)
+  await service.execute(id, `${id}.run`, null)
+  const [active] = await service.capabilityContributions()
+  expect(active).toMatchObject({ extensionId: id, enabled: true })
+  hosts[1]!.failed()
+  expect(await service.capabilityContributions()).toEqual([{ ...active, programsSuspended: true }])
+  await service.restart(id)
+  expect(await service.capabilityContributions()).toEqual([active])
+  hosts[0]!.failed()
+  expect(await service.capabilityContributions()).toEqual([{ ...active, enabled: false, programsSuspended: true }])
+  await service.restart('tests.reader')
+  expect(await service.capabilityContributions()).toEqual([active])
+  expect(capabilitiesChanged).toHaveBeenCalledTimes(4)
+  await service.enable(id, false)
+  expect(await service.capabilityContributions()).toEqual([{ ...active, enabled: false }])
+})
+
 it('publishes declared MCP connectors and sub-agents without activating hosts and follows package state', async () => {
   const value = manifest({ id: 'tests.legal', apiVersion: 4, entry: undefined, permissions: {}, contributes: { mcpConnectors: [connector], subagents: [subagent] } })
   const { service, hosts } = await fixture({}, value)

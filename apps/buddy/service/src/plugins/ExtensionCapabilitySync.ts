@@ -121,19 +121,20 @@ export class ExtensionCapabilitySync {
     const failures: unknown[] = []
     const failed = new Set<string>()
     const previous = new Map(sources.list().map(source => [identity(source), source]))
-    const current = new Map<string, { source: ManagedCapabilityRecord, descriptor: ExtensionCapabilityDescriptor, changed: boolean }>()
+    const current = new Map<string, { source: ManagedCapabilityRecord, state: ManagedCapabilityRecord['state'], changed: boolean }>()
     for (const descriptor of descriptors) {
       for (const [kind, definitions] of [['mcp', descriptor.mcpConnectors], ['subagent', descriptor.subagents]] as const) {
         for (const definition of definitions) {
           const key = identity({ extensionId: descriptor.extensionId, kind, contributionId: definition.id })
           const before = previous.get(key)
-          const state = descriptor.enabled ? 'enabled' : 'disabled'
+          const suspended = descriptor.programsSuspended && 'transport' in definition && definition.transport === 'stdio'
+          const state = suspended ? 'unavailable' : descriptor.enabled ? 'enabled' : 'disabled'
           const definitionChanged = !before || before.revision !== descriptor.revision || JSON.stringify(before.definition) !== JSON.stringify(definition)
           const changed = definitionChanged || before?.state !== state || before.extensionName !== descriptor.extensionName
           const source = sources.upsertSource({ extensionId: descriptor.extensionId, extensionName: descriptor.extensionName, revision: descriptor.revision, contributionId: definition.id, kind, definition, state: changed ? 'unavailable' : state })
           if (before?.state === 'removed' && kind === 'mcp')
             sources.setUserEnabled(source.id, false)
-          current.set(key, { source, descriptor, changed })
+          current.set(key, { source, state, changed })
         }
       }
     }
@@ -178,11 +179,11 @@ export class ExtensionCapabilitySync {
           await attempt(source, () => source.kind === 'mcp' ? connectors.clearManagedConfiguration(source.id) : buddies.clearManagedConfiguration(source.id))
       }
     }
-    for (const { source, descriptor, changed } of current.values()) {
+    for (const { source, state, changed } of current.values()) {
       if (failed.has(source.id))
         continue
       await attempt(source, async () => {
-        sources.setState(source.id, descriptor.enabled ? 'enabled' : 'disabled')
+        sources.setState(source.id, state)
         if (changed)
           await this.#refresh(source)
       })

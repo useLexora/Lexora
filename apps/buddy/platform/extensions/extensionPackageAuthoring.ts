@@ -9,6 +9,7 @@ import { validateFileIconThemeFiles } from '../icons/fileIconThemeAssets.ts'
 import { validateThemeFiles } from '../themes/themeAssets.ts'
 import { compileExtensionSource } from './compileExtensionSource.ts'
 import { extensionIconUrl } from './extensionIcon.ts'
+import { validateExtensionMcpFiles } from './extensionMcpAssets.ts'
 import { readExtensionDirectory } from './extensionPackageFiles.ts'
 import { validateExtensionSkillFiles } from './extensionSkillAssets.ts'
 
@@ -17,6 +18,7 @@ export async function readExtensionPackage(source: string) {
   const manifest = extensionManifestSchema.parse(JSON.parse(new TextDecoder().decode(files.get('extension.json'))))
   for (const entry of [manifest.entry, manifest.contributes.inference?.preparation?.entry, ...manifest.contributes.views.map(view => view.entry), ...manifest.contributes.inference?.runtimes.map(runtime => runtime.entry) ?? []].filter((entry): entry is string => !!entry))
     assert(files.has(entry), `Missing entry: ${entry}`)
+  validateExtensionMcpFiles(files, manifest.contributes.mcpConnectors)
   validateThemeFiles(files, manifest.contributes.themes)
   validateFileIconThemeFiles(files, manifest.contributes.iconThemes)
   validateExtensionSkillFiles(files, manifest.contributes.skills)

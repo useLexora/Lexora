@@ -6,8 +6,9 @@ import { contextPanelRpc, contextPanelStateSchema } from '../../../shared/contex
 import { extensionAgentCatalogSchema, extensionAgentDescriptorSchema, extensionAgentRequestSchema, extensionAgentRpc } from '../../../shared/extensions/extensionAgent'
 import { extensionJsonSchema } from '../../../shared/extensions/extensionApi'
 import { EXTENSION_CAPABILITIES_RPC, EXTENSION_IDENTITY_RPC, EXTENSION_INSPECT_RPC, EXTENSION_PACKAGE_TRANSFER_RPC, EXTENSION_REVIEW_REQUEST, extensionCapabilitiesSchema, extensionIdentitySchema, extensionInspectionSchema } from '../../../shared/extensions/extensionAuthoring'
-import { extensionCapabilitiesRpc, extensionCapabilityApplyRpc, extensionCapabilityDescriptorSchema, extensionCapabilityImpactRpc } from '../../../shared/extensions/extensionCapabilities'
+import { extensionCapabilitiesRpc, extensionCapabilityApplyRpc, extensionCapabilityDescriptorSchema, extensionCapabilityImpactRpc, extensionMcpViewRpc } from '../../../shared/extensions/extensionCapabilities'
 import { extensionIdSchema } from '../../../shared/extensions/extensionManifest'
+import { extensionMcpLaunchRpc } from '../../../shared/extensions/extensionMcpLaunch'
 import { extensionShellRpc } from '../../../shared/extensions/extensionShell'
 import { extensionSkillDescriptorSchema, extensionSkillsRpc } from '../../../shared/extensions/extensionSkills'
 import { imagePreferencesSchema, imageRpc } from '../../../shared/images/imagePreferences'
@@ -48,6 +49,7 @@ export function createRpcRuntimePlatform(peer: RuntimeRpcPeerContract, options: 
       changed()
   })
   return {
+    prepareMcpLaunch: async (input, signal) => extensionMcpLaunchRpc.response.parse(await peer.request(extensionMcpLaunchRpc.method, input, 10000, signal)),
     openDesktop: async (intent, signal) => desktopOpenResultSchema.parse(await peer.request('host.openDesktop', intent, 25000, signal)),
     privateNetworkSecrets: {
       async read(id) {
@@ -115,12 +117,18 @@ export function createRpcRuntimePlatform(peer: RuntimeRpcPeerContract, options: 
       subscribe: changed => subscribe(extensionCapabilitiesRpc.changed, changed),
       bind(handlers) {
         const impact = registerRuntimeRequest(peer, extensionCapabilityImpactRpc, input => handlers.impact(input.extensionId))
+        const status = handlers.mcpStatus && registerRuntimeRequest(peer, extensionMcpViewRpc['mcp.getStatus'], handlers.mcpStatus)
+        const stop = handlers.stopMcp && registerRuntimeRequest(peer, extensionMcpViewRpc['mcp.stop'], handlers.stopMcp)
+        const view = handlers.mcpView && registerRuntimeRequest(peer, extensionMcpViewRpc['mcp.view'], handlers.mcpView)
         const apply = registerRuntimeRequest(peer, extensionCapabilityApplyRpc, async (input, signal) => {
           await handlers.apply(input.descriptors, input.clearExtensionId, signal)
           return null
         })
         return () => {
           impact()
+          status?.()
+          stop?.()
+          view?.()
           apply()
         }
       },

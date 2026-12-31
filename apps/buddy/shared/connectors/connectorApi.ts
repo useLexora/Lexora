@@ -83,7 +83,7 @@ export const connectorsRequestSchemas = {
   }).strict(),
   connectorId: z.object({ connectorId: idSchema }).strict(),
   connectorEnabled: z.object({ connectorId: idSchema, enabled: z.boolean() }).strict(),
-  connectorExecutionConfirmation: z.object({ connectorId: idSchema }).strict(),
+  connectorExecutionConfirmation: z.object({ connectorId: idSchema, expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict(),
   connectorUpsert: z.object({
     config: connectorConfigSchema,
     credential: connectorCredentialMutationSchema,

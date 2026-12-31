@@ -28,6 +28,7 @@ import { browserPresentationSourceSchema, contextPanelRpc } from '../../../share
 import { extensionAgentInvocationSchema, extensionAgentRpc } from '../../../shared/extensions/extensionAgent'
 import { extensionAgentResourceRequestSchema } from '../../../shared/extensions/extensionAgentResources'
 import { extensionCapabilitiesRpc } from '../../../shared/extensions/extensionCapabilities'
+import { extensionMcpLaunchRpc } from '../../../shared/extensions/extensionMcpLaunch'
 import { extensionSkillsRpc } from '../../../shared/extensions/extensionSkills'
 import { imageRpc } from '../../../shared/images/imagePreferences'
 import { ocrRpc } from '../../../shared/images/ocrService'
@@ -292,6 +293,11 @@ export class DesktopRuntimeHost {
           if (!this.extensionCapabilities)
             throw new Error('EXTENSION_SERVICE_UNAVAILABLE')
           return this.extensionCapabilities.list()
+        }),
+        peer.onRequest(extensionMcpLaunchRpc.method, (input) => {
+          if (!this.extensionCapabilities)
+            throw new Error('EXTENSION_SERVICE_UNAVAILABLE')
+          return this.extensionCapabilities.prepareMcpLaunch(extensionMcpLaunchRpc.input.parse(input))
         }),
         peer.onRequest(extensionAgentRpc.invoke, (input, signal) => {
           if (!this.extensionAgent)

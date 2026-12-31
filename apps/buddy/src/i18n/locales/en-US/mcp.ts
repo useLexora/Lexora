@@ -1,5 +1,12 @@
 export default {
   'desktop.mcp.managed.source': 'From plugin: {name}',
+  'desktop.mcp.managed.program': 'Local program (stdio)',
+  'desktop.mcp.managed.programRisk': 'Local programs run with your account permissions, outside the command sandbox and plugin permission limits. They can control your desktop, read and write files, and access the network.',
+  'desktop.mcp.managed.programBlocked': 'Access to the plugin program was denied. Check the plugin source and your system permissions.',
+  'desktop.mcp.managed.programUnavailable': 'Cannot start or connect to the local program. Check the plugin installation and retry.',
+  'desktop.mcp.managed.programUnsupported': 'This plugin has no program for your operating system and processor. This connection cannot be enabled.',
+  'desktop.mcp.managed.programConsent': 'Once enabled, Lexora can start this program automatically. You must confirm again after disabling the connection or updating the plugin.',
+  'desktop.mcp.managed.programTitle': 'Allow this plugin to run a local program?',
   'desktop.mcp.managed.state.enabled': 'Plugin enabled',
   'desktop.mcp.managed.state.disabled': 'Plugin disabled',
   'desktop.mcp.managed.state.removed': 'Source removed',

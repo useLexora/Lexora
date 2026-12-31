@@ -84,12 +84,13 @@ export function registerExtensionIpc(options: {
   skillsChanged?: () => void
   capabilitiesChanged?: () => void
   capabilityImpact?: (extensionId: string) => Promise<ExtensionCapabilityImpact>
+  mcp?: ExtensionServicePorts['mcp']
   syncCapabilities?: (descriptors: ExtensionCapabilityDescriptor[], clearExtensionId?: string) => Promise<void>
   agentChanged?: (catalog: ExtensionAgentCatalog) => void
   record?: ApplicationDiagnosticReporter
   conditionRuntime?: (input: { models: boolean, task: boolean, taskId: string | null, runId: string | null }, signal: AbortSignal) => Promise<ExtensionConditionRuntime>
   agentRequest?: (input: { invocationId: string, method: string, params: JsonValue }, signal: AbortSignal) => Promise<JsonValue>
-}): { detachDesktop: () => Promise<void>, messageChannels: MessageChannelHostPort, speech?: SpeechBackend, shells: { list: ExtensionService['shellContributions'] }, skills: { list: ExtensionService['skillContributions'] }, capabilities: { list: ExtensionService['capabilityContributions'] }, inference: { imageReaders: ExtensionService['inferenceImageReaders'], imageModels: ExtensionService['inferenceImageModels'], models: ExtensionService['inferenceModels'], list: ExtensionService['inferenceContributions'], prepare: ExtensionService['prepareInference'], invoke: (extensionId: string, revision: string, input: InferenceInvocation) => Promise<void>, reset: () => Promise<void> }, withStoppedStorage: ExtensionService['withStoppedStorage'], themesReady: Promise<void>, conditions: ExtensionService['conditions'], dispose: () => Promise<void>, reviewPackage: (path: string) => Promise<void>, inspect: (id: string) => Promise<ExtensionInspection>, agent: { releaseAllRuns: ExtensionService['releaseAllRuns'], releaseRun: ExtensionService['releaseRun'], readResource: ExtensionService['readAgentResource'], list: () => Promise<ExtensionAgentDescriptor[]>, invoke: (input: ExtensionAgentInvocation, signal: AbortSignal) => Promise<JsonValue> } } {
+}): { detachDesktop: () => Promise<void>, messageChannels: MessageChannelHostPort, speech?: SpeechBackend, shells: { list: ExtensionService['shellContributions'] }, skills: { list: ExtensionService['skillContributions'] }, capabilities: { list: ExtensionService['capabilityContributions'], prepareMcpLaunch: ExtensionService['prepareMcpLaunch'] }, inference: { imageReaders: ExtensionService['inferenceImageReaders'], imageModels: ExtensionService['inferenceImageModels'], models: ExtensionService['inferenceModels'], list: ExtensionService['inferenceContributions'], prepare: ExtensionService['prepareInference'], invoke: (extensionId: string, revision: string, input: InferenceInvocation) => Promise<void>, reset: () => Promise<void> }, withStoppedStorage: ExtensionService['withStoppedStorage'], themesReady: Promise<void>, conditions: ExtensionService['conditions'], dispose: () => Promise<void>, reviewPackage: (path: string) => Promise<void>, inspect: (id: string) => Promise<ExtensionInspection>, agent: { releaseAllRuns: ExtensionService['releaseAllRuns'], releaseRun: ExtensionService['releaseRun'], readResource: ExtensionService['readAgentResource'], list: () => Promise<ExtensionAgentDescriptor[]>, invoke: (input: ExtensionAgentInvocation, signal: AbortSignal) => Promise<JsonValue> } } {
   const store = new ExtensionPackageStore(join(options.home, 'extensions'), options.version, processExtensionPackageInBackground, options.readLegacyGitExecutable)
   async function reviewResult(operation: () => Promise<ExtensionReview>): Promise<ExtensionReviewResult> {
     try {
@@ -130,6 +131,7 @@ export function registerExtensionIpc(options: {
     shellsChanged: options.shellsChanged,
     skillsChanged: options.skillsChanged,
     capabilitiesChanged: options.capabilitiesChanged,
+    mcp: options.mcp,
     syncCapabilities: async (descriptors, clearExtensionId) => {
       if (!initializing)
         await options.syncCapabilities?.(descriptors, clearExtensionId)
@@ -453,10 +455,13 @@ export function registerExtensionIpc(options: {
       await prepared
       return service.skillContributions()
     } },
-    capabilities: { list: async () => {
-      await prepared
-      return service.capabilityContributions()
-    } },
+    capabilities: {
+      list: async () => {
+        await prepared
+        return service.capabilityContributions()
+      },
+      prepareMcpLaunch: input => service.prepareMcpLaunch(input),
+    },
     shells: { list: async () => {
       await prepared
       return service.shellContributions()

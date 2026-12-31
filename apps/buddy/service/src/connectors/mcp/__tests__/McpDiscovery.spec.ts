@@ -84,7 +84,7 @@ it.each(['search', 'codemode'] as const)('invokes MCP through %s with complete r
     await preparation
     expect(service.state('maps').status).toBe('ready')
     let codemodeEnabled = mode === 'codemode'
-    const mcp = createMcpCapability(service.getTools(), () => codemodeEnabled)
+    const mcp = createMcpCapability(service.getTools(undefined, undefined, 'all', undefined, () => 'private-owner'), () => codemodeEnabled)
     const codemode = createCodemodeCapability(() => codemodeEnabled ? 'on' : 'off')
     const discovery = createToolDiscoveryCapability([...mcp.disclosure!, ...codemode.disclosure!])
     const approvals: string[] = []
@@ -165,6 +165,8 @@ it.each(['search', 'codemode'] as const)('invokes MCP through %s with complete r
       await created.session.prompt('关闭脚本模式')
       expect(created.session.getCallableToolNames()).not.toContain(toolName)
     }
+    expect(JSON.stringify(calls)).not.toContain('lexora.dev/owner')
+    expect(JSON.stringify(requests)).not.toContain('private-owner')
     const callCount = calls.length
     await service.upsert({ id: 'maps', name: 'Maps', transport: 'streamable-http', url: `http://127.0.0.1:${port}/mcp?key=fixture-secret`, enabled: true, credentialRef: null, toolNamespace: 'maps', toolExposure: 'hidden' })
     await created.session.prompt('隐藏这组工具')

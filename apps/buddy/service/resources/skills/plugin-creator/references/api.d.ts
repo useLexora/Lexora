@@ -67,20 +67,28 @@ export interface NavigationContribution {
 /** API 4: contributes.skills; id is plugin-prefixed and package-wide unique; path points to a packaged Skill directory's SKILL.md. */
 export interface SkillContribution { id: string, path: string }
 /**
- * API 4 increment: contributes.mcpConnectors; see mcp-connectors.md and set engines.lexora to verified supporting hosts.
+ * API 4 for HTTPS, API 5 for experimental bundled native stdio. See mcp-connectors.md and set engines.lexora to verified supporting hosts.
  * Independent declarations need no other contributions, entry or plugin permissions.
  * Connection definitions follow the plugin; credentials, enablement and authorization remain host-managed.
  */
-export interface McpConnectorContribution {
+export type McpConnectorContribution = {
   /** Unprefixed package-local ID matching /^[a-z0-9][a-z0-9_-]{0,63}$/, unique among MCP connectors; not a user connection ID. */
   id: string
   name: string
+} & ({
   transport: 'streamable-http'
   /** HTTPS address without userinfo or secrets. */
   url: string
   /** Required authentication requirement, not credentials or a guarantee of host OAuth support. */
   authentication: 'none' | 'bearer' | 'oauth'
-}
+} | {
+  transport: 'stdio'
+  /** Opts into lexora/view, anonymous tool ownership and LEXORA_VIEW_HOST_PID (desktop window owner PID, not an authorization token). */
+  interactive?: true
+  /** At least one native image at bin/<platform>/<name>, with .exe on Windows. */
+  executables: Partial<Record<'linux-x64' | 'linux-arm64' | 'windows-x64' | 'windows-arm64' | 'macos-x64' | 'macos-arm64', string>>
+  args: []
+})
 export type SubagentToolReference = {
   source: 'mcp'
   /** Local ID declared in this package's contributes.mcpConnectors. */
@@ -508,7 +516,19 @@ export interface WorkspaceApi {
   previewDiff: (input: { path: string, result: TextComparison, description?: string, backLabel?: string, share?: number }) => Promise<void>
   closePreview: () => Promise<void>
 }
+export interface McpConnectorStatus {
+  readonly enabled: boolean
+  readonly executionConfirmed: boolean
+  readonly status: 'disabled' | 'idle' | 'connecting' | 'ready' | 'authenticating' | 'needs_auth' | 'error'
+}
 export interface ViewContext {
+  /** Interactive views only. Use a local stdio contribution ID from this package. These methods never start a connector. */
+  readonly mcp: {
+    getStatus: (contributionId: string) => Promise<McpConnectorStatus>
+    stop: (contributionId: string) => Promise<McpConnectorStatus>
+    /** Only for a running, authorized interactive:true connector. UTF-8 JSON: request ≤16 KiB, complete result ≤6 MiB. */
+    view: (contributionId: string, request: Record<string, Json>) => Promise<{ data: Record<string, Json> }>
+  }
   readonly documents: DocumentApi
   readonly clipboard: {
     read: () => Promise<{ text?: string, html?: string }>
