@@ -1,4 +1,4 @@
-import type { ProductRecoveryAction, ProductRecoveryEditTarget, ProductRecoveryItem } from '@buddy-shared/runtime/productRecovery'
+import type { ProductRecoveryAction, ProductRecoveryItem } from '@buddy-shared/runtime/productRecovery'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { RegisterNotificationAction } from '@/modules/notifications'
 import type { DesktopNotification } from '@/modules/notifications/contracts'
@@ -16,7 +16,6 @@ export interface OperationRecoveryProps {
   notifications: readonly DesktopNotification[]
   workspace: Pick<TaskChatWorkspace, 'restoration' | 'session'> | null
   openDraft: (id: string, signal: AbortSignal) => Promise<boolean>
-  openEdit: (target: ProductRecoveryEditTarget, signal: AbortSignal) => Promise<boolean>
   openTask: (id: string, branchId: string, signal: AbortSignal) => Promise<boolean>
 }
 
@@ -55,7 +54,11 @@ export function useOperationRecovery(props: OperationRecoveryProps) {
     actionError.value = ''
   }
   watch(notificationRevision, (current, previous) => {
-    if (selectedId.value && item.value && current !== item.value.state && (current || (previous && acknowledging !== item.value.id)))
+    if (!selectedId.value || acknowledging === selectedId.value)
+      return
+    if (!current && previous)
+      close()
+    else if (current && item.value && current !== item.value.state)
       void review(selectedId.value, false)
   })
   watch(match, (current) => {
@@ -74,10 +77,16 @@ export function useOperationRecovery(props: OperationRecoveryProps) {
       if (signal.aborted)
         return
       item.value = result
-      if (result) {
-        selectedId.value = result.id
-        const action = description.value?.conflictAction
-        if (navigate && action)
+      if (!result || !description.value) {
+        close()
+        return
+      }
+      selectedId.value = result.id
+      const action = description.value.conflictAction
+      if (navigate && action) {
+        if (match.value)
+          reviewing.value = true
+        else
           await perform(action)
       }
     }
@@ -115,9 +124,8 @@ export function useOperationRecovery(props: OperationRecoveryProps) {
     }
   }
 
-  async function open(action: Exclude<ProductRecoveryAction, { kind: 'acknowledge' }>, id: string, signal: AbortSignal) {
+  async function open(action: ProductRecoveryAction, id: string, signal: AbortSignal) {
     switch (action.kind) {
-      case 'openEdit': return props.openEdit(action.target, signal)
       case 'openTask': return props.openTask(action.target.conversationId, action.target.branchId, signal)
       case 'restore': {
         const draftId = await runtime.restoreRecovery(id)
@@ -135,24 +143,20 @@ export function useOperationRecovery(props: OperationRecoveryProps) {
     busy.value = true
     actionError.value = ''
     try {
-      if (action.kind !== 'acknowledge') {
-        const opened = await open(action, source.id, signal)
+      const opened = await open(action, source.id, signal)
+      if (signal.aborted)
+        return
+      if (!opened) {
+        actionError.value = translateBuddy(props.language, 'desktop.recovery.openFailed')
+        return
+      }
+      if (action.kind !== 'restore') {
+        await nextTick()
         if (signal.aborted)
           return
-        if (!opened) {
-          actionError.value = translateBuddy(props.language, 'desktop.recovery.openFailed')
-          return
-        }
-        if (action.kind !== 'restore') {
-          await nextTick()
-          if (signal.aborted)
-            return
-          if (match.value)
-            reviewing.value = true
-          else if (!view.keepOpenAfterNavigation)
-            close()
-          return
-        }
+        if (match.value)
+          reviewing.value = true
+        return
       }
       acknowledging = source.id
       await runtime.acknowledgeRecovery(source.id)
@@ -183,6 +187,5 @@ export function useOperationRecovery(props: OperationRecoveryProps) {
     perform,
     resolveConflict,
     close,
-    refresh: () => selectedId.value && review(selectedId.value, false),
   }
 }

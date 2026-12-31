@@ -160,6 +160,50 @@ describe('action command submission', () => {
 })
 
 describe('turn submission conflicts', () => {
+  it.each(['startTurn', 'enqueue', 'executeCommand'] as const)('keeps later edits across a delayed %s receipt and never resends', async (method) => {
+    const f = createFixture()
+    if (method !== 'enqueue')
+      f.projectedRuns.value = []
+    f.selectedModel.value = { modelId: 'model-a', providerId: 'provider-a' } as LocalRuntimeModelOption
+    const key = 'conversation:conversation-a:branch-a'
+    const original = method === 'executeCommand' ? '/compact' : 'pending input'
+    f.persistWorkspaceState.mockImplementation(async () => {
+      const draft = f.drafts.snapshot(key)
+      if (draft.revision === null) {
+        f.drafts.confirmSave(draft, {
+          content: draft.content,
+          draftId: draft.draftId,
+          revision: 1,
+          executionConfig: { approvalPolicy: draft.approvalPolicy, executionProfile: draft.executionProfile },
+          modelSelection: null,
+          scope: { kind: 'conversation_branch', conversationId: 'conversation-a', branchId: 'branch-a' },
+          updatedAt: '2026-10-13T00:00:00.000Z',
+        })
+      }
+      return true
+    })
+    const accepted = deferred<void>()
+    f.api.chat[method].mockImplementation(async () => {
+      await accepted.promise
+      return {
+        id: 'queued',
+        conversationId: 'conversation-a',
+        branchId: 'branch-a',
+        run: f.run,
+        runId: f.run.id,
+        draftReceipt: { draftId: f.drafts.draftId.value, sourceRevision: 1, committedRevision: 2 },
+      }
+    })
+    const result = f.execution.send({ content: original, userContent: createBuddyUserContent(original) })
+    await vi.waitFor(() => expect(f.api.chat[method]).toHaveBeenCalledOnce())
+    f.drafts.updateComposerContent('next message', null)
+    accepted.resolve()
+    expect(await result).toBe(true)
+    expect(f.drafts.draft.value).toBe('next message')
+    expect(f.drafts.snapshot(key).revision).toBe(2)
+    expect([f.api.chat.enqueue, f.api.chat.executeCommand, f.api.chat.startTurn].flatMap(api => api.mock.calls)).toHaveLength(1)
+  })
+
   it('submits a reference-only draft without requiring a question or comment', async () => {
     const f = createFixture()
     f.projectedRuns.value = []
@@ -313,7 +357,7 @@ describe('model selection before submission', () => {
     f.drafts.updateComposerContent('latest saved input', null)
     const newer = f.drafts.snapshot(f.key)
     f.drafts.confirmOpen(newer, { ...f.remote, content: newer.content, revision: 2 })
-    f.api.chat.enqueue.mockResolvedValue({ draftReceipt: { draftId: newer.draftId, sourceRevision: 2, committedRevision: 3 } })
+    f.api.chat.enqueue.mockResolvedValue({ id: 'queued', conversationId: 'conversation-a', branchId: 'branch-a', draftReceipt: { draftId: newer.draftId, sourceRevision: 2, committedRevision: 3 } })
     save.resolve(true)
 
     expect(await sending).toBe(true)

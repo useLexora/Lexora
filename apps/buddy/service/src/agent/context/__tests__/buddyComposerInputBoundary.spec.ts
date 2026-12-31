@@ -14,6 +14,8 @@ import { Type } from 'typebox'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_RUNTIME_PREFERENCES } from '../../../../../shared/runtime/runtimePreferences'
 import { createOutputPresentationExtension } from '../../../artifacts/outputPresentationExtension'
+import { AttachmentError } from '../../../attachments/AttachmentError'
+import { conversationImageDirectory } from '../../../attachments/ImageBlobStore'
 import { PermissionEngine } from '../../../permissions/PermissionEngine'
 import { createSensitivePathMatcher } from '../../../permissions/sensitivePaths'
 import { ToolAuthorizationService } from '../../../permissions/ToolAuthorizationService'
@@ -25,6 +27,8 @@ import {
   createBuddyInputReference,
   readBuddyInputReference,
 } from '../BuddyInputReference'
+import { recoverMissingHistoryInput } from '../recoverMissingHistoryInput'
+import { readToolMediaReference } from '../ToolMediaReference'
 
 type Stream = ModelRuntime['streamSimple']
 
@@ -40,6 +44,7 @@ type ReferenceMessage = BuddyInputReferenceMessage
 
 const MARKER_TEXT = '先比较 [IMAGE#1] 与 [IMAGE#2]，再检查 [IMAGE#1]。\n\n[FILE#1: panel-note.txt]\n脱敏面板附件正文。'
 const DIRECTORY_CONTEXT = 'Offline workspace context: compare the supplied fixtures only.'
+const PDF_BYTES = Buffer.from('%PDF-1.7\nOffline PDF payload fixture\n%%EOF\n')
 const OUTPUT_GUIDELINE = 'After creating or updating user-facing deliverables with file or shell tools, call lexora_output_present with the exact files or directories the user should receive.'
 const directories: string[] = []
 const shutdowns: Array<() => Promise<void>> = []
@@ -77,7 +82,7 @@ describe('composer input at the Buddy session boundary', () => {
       },
     })
     const fixture = await createFixture({ provider, stream: capture })
-    const bytes = Buffer.from('%PDF-1.7\nOffline PDF payload fixture\n%%EOF\n')
+    const bytes = PDF_BYTES
     await writeFile(join(fixture.root, 'document-1.pdf'), bytes)
     await fixture.send({
       ...plan('pdf-message'),
@@ -103,8 +108,16 @@ describe('composer input at the Buddy session boundary', () => {
       expect(payload).toMatchObject({ metadata: { offline_probe: 'preserved' } })
     }
     await rm(join(fixture.root, 'document-1.pdf'))
-    await restored.send({ ...plan('pdf-missing'), images: [], text: 'Retry with a missing PDF.' })
-    expect(payloads).toHaveLength(2)
+    await restored.send({ ...plan('pdf-missing'), images: [], text: 'A different question.' })
+    expect(payloads).toHaveLength(3)
+    const serialized = JSON.stringify(payloads[2])
+    expect(serialized).toContain('Historical attachment snapshots unavailable: [FILE#1]')
+    expect(serialized).toContain('A different question.')
+    expect(serialized).not.toContain(bytes.toString('base64'))
+    expect(serialized).not.toMatch(/buddy-file:|ENOENT|RESOURCE_MATERIALIZATION_FAILED/)
+    expect(serialized).not.toContain(join(fixture.root, 'document-1.pdf'))
+    await restored.send({ ...plan('pdf-required'), images: [], text: 'Read this PDF now.', documents: [{ attachmentId: 'document-1', mimeType: 'application/pdf' }] })
+    expect(payloads).toHaveLength(3)
     expect(restored.session.messages.at(-1)).toMatchObject({ errorMessage: 'RESOURCE_MATERIALIZATION_FAILED', stopReason: 'error' })
     await expectSafePersistence(restored)
   })
@@ -147,6 +160,63 @@ describe('composer input at the Buddy session boundary', () => {
     await fixture.send({ ...plan('after-repair'), text: '资源已恢复', images: [] })
     expect(userMessages(fixture.contexts[0])[0]?.content).toEqual(materializedContent(fixture))
     expect(fixture.contexts[0]?.systemPrompt).toContain('Current offline run: run-after-repair')
+    await expectSafePersistence(fixture)
+  })
+
+  it('preserves the other historical image and text through repeated turns and restores the original request after repair', async () => {
+    const fixture = await createFixture()
+    await fixture.send(plan())
+    const red = fixture.images.get('snapshot-red')!
+    const blue = fixture.images.get('snapshot-blue')!
+    await rm(join(fixture.root, 'snapshot-red.png'))
+    for (const id of ['follow', 'again']) {
+      await fixture.send({ ...plan(id), text: `Plain question: ${id}`, images: [] })
+      const users = userMessages(fixture.contexts.at(-1))
+      expect(users[0]?.content).toEqual([
+        { type: 'text', text: MARKER_TEXT },
+        blue,
+        { type: 'text', text: expect.stringMatching(/Historical attachment snapshots unavailable: \[IMAGE#1\].*Do not infer/) },
+      ])
+      expect(users.at(-1)?.content).toEqual([{ type: 'text', text: `Plain question: ${id}` }])
+      expect(JSON.stringify(users)).not.toContain(fixture.root)
+      expect(JSON.stringify(users)).not.toMatch(/ENOENT|RESOURCE_MATERIALIZATION_FAILED/)
+    }
+    expect(fixture.contexts).toHaveLength(3)
+    expect(referenceEntries(fixture)[0]?.message.buddyInput).toEqual(toBuddyInputReference(plan()))
+    await writeFile(join(fixture.root, 'snapshot-red.png'), Buffer.from(red.data, 'base64'))
+    await fixture.send({ ...plan('repaired'), text: 'Check again.', images: [] })
+    expect(userMessages(fixture.contexts[3])[0]?.content).toEqual(materializedContent(fixture))
+    expect(await readFile(fixture.piSessionFile, 'utf8')).not.toContain('Historical attachment snapshots unavailable')
+    await expectSafePersistence(fixture)
+  })
+
+  it('keeps the original input mandatory on tool continuation, then isolates that failed turn for a new question', async () => {
+    const first = createAssistantMessageEventStream()
+    const started = Promise.withResolvers<void>()
+    let calls = 0
+    const fixture = await createFixture({
+      stream: (model) => {
+        if (++calls > 1)
+          return terminalStream(model)
+        started.resolve()
+        return first
+      },
+    })
+    const sending = fixture.send(plan())
+    await started.promise
+    await rm(join(fixture.root, 'snapshot-blue.png'))
+    const message = await terminalStream(fixture.session.model!, {
+      content: [{ type: 'toolCall', id: 'image-tool', name: 'lexora_fixture_image', arguments: {} }],
+      stopReason: 'toolUse',
+    }).result()
+    first.push({ type: 'done', reason: 'toolUse', message })
+    await sending
+    expect(fixture.contexts).toHaveLength(1)
+    expect(fixture.session.messages.at(-1)).toMatchObject({ stopReason: 'error', errorMessage: 'RESOURCE_MATERIALIZATION_FAILED' })
+    await fixture.send({ ...plan('new'), text: 'A new question.', images: [] })
+    expect(fixture.contexts).toHaveLength(2)
+    expect(JSON.stringify(userMessages(fixture.contexts[1])[0])).toContain('Historical attachment snapshots unavailable: [IMAGE#2]')
+    expect(fixture.contexts[1]?.messages).toContainEqual(expect.objectContaining({ role: 'toolResult', content: expect.arrayContaining([fixture.nativeToolImage]) }))
     await expectSafePersistence(fixture)
   })
 
@@ -261,6 +331,50 @@ describe('composer input at the Buddy session boundary', () => {
     expect(persisted).not.toContain(fixture.nativeToolImage.data)
     expect(persisted).toContain('buddyToolMedia')
     await expectSafePersistence(fixture)
+  })
+
+  it('blocks a missing current tool image but preserves the result and other images in a later run', async () => {
+    let calls = 0
+    let directory: string
+    let missing: string | undefined
+    const fixture = await createFixture({
+      stream: model => ++calls === 1
+        ? terminalStream(model, {
+            content: [{ type: 'toolCall', id: 'tool-image', name: 'lexora_fixture_image', arguments: {} }],
+            stopReason: 'toolUse',
+          })
+        : terminalStream(model),
+      extensions: [{
+        name: 'lexora-fixture-remove-tool-image',
+        factory(pi) {
+          pi.on('context', async (event) => {
+            const result = event.messages.find(message => message.role === 'toolResult')
+            if (!result || missing)
+              return
+            missing = readToolMediaReference(result)!.images[0]!.sha256
+            await rm(join(directory, missing))
+          })
+        },
+      }],
+    })
+    directory = conversationImageDirectory(join(fixture.root, 'conversations', 'conversation-1'))
+    await fixture.send(plan())
+    expect(missing).toBeDefined()
+    expect(fixture.contexts).toHaveLength(1)
+    expect(fixture.session.messages.at(-1)).toMatchObject({ stopReason: 'error', errorMessage: 'RESOURCE_MATERIALIZATION_FAILED' })
+    await fixture.send({ ...plan('follow-tool'), images: [], text: 'A new question.' })
+    expect(fixture.contexts).toHaveLength(2)
+    const tool = fixture.contexts[1]?.messages.find(message => message.role === 'toolResult')
+    expect(tool).toMatchObject({ role: 'toolResult', toolCallId: 'tool-image', content: expect.arrayContaining([{ type: 'text', text: expect.stringContaining(`Historical tool image unavailable: image:${missing}`) }]) })
+    expect(userMessages(fixture.contexts[1])[0]?.content).toEqual(materializedContent(fixture))
+    expect(JSON.stringify(tool)).not.toContain(directory)
+    await writeFile(join(directory, missing!), 'corrupted tool image')
+    await fixture.send({ ...plan('corrupt-tool'), images: [], text: 'Another question.' })
+    expect(fixture.contexts).toHaveLength(2)
+    expect(fixture.session.messages.at(-1)).toMatchObject({ stopReason: 'error', errorMessage: 'RESOURCE_MATERIALIZATION_FAILED' })
+    const journal = await readFile(fixture.piSessionFile, 'utf8')
+    expect(journal).not.toContain('Historical tool image unavailable')
+    expect(journal).not.toContain('ENOENT')
   })
 
   it('keeps automatic provider retry inside the original prepared turn', async () => {
@@ -686,11 +800,41 @@ async function createFixture(options: {
     }))
     return options.stream?.(requestModel, context, streamOptions) ?? terminalStream(requestModel)
   }
+  function snapshot(id: string) {
+    const image = images.get(id)
+    if (!image && id !== 'document-1')
+      throw new AttachmentError('VALIDATION_FAILED')
+    const name = `${id}.${image ? 'png' : 'pdf'}`
+    return {
+      id,
+      name,
+      storedPath: join(root, name),
+      mimeType: image?.mimeType ?? 'application/pdf',
+      sizeBytes: image ? Buffer.byteLength(image.data, 'base64') : PDF_BYTES.length,
+      conversationId: 'conversation-1',
+      messageId: 'message-1',
+      draftId: null,
+      createdAt: '2026-01-01',
+    }
+  }
+  const attachments = { getInputMetadata: (ids: readonly string[]) => ids.map(snapshot) }
+  async function readSnapshot(id: string) {
+    try {
+      return await readFile(snapshot(id).storedPath)
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw error
+      throw new AttachmentError('ATTACHMENT_NOT_FOUND', { cause: error })
+    }
+  }
   reusable = createReusableBuddySession({
     assertModelAccess: async () => model,
     inputReferences,
+    getInputMetadata: attachments.getInputMetadata,
+    recoverMissingHistoryInput: input => recoverMissingHistoryInput(input, attachments, 'conversation-1'),
     materializeDocuments: async input => Promise.all((input.documents ?? []).map(async reference => ({
-      data: (await readFile(join(root, `${reference.attachmentId}.pdf`))).toString('base64'),
+      data: (await readSnapshot(reference.attachmentId)).toString('base64'),
       name: `${reference.attachmentId}.pdf`,
       mimeType: reference.mimeType,
     }))),
@@ -700,7 +844,7 @@ async function createFixture(options: {
         const image = images.get(reference.attachmentId)
         if (!image || image.mimeType !== reference.mimeType)
           throw new Error('RESOURCE_MATERIALIZATION_FAILED')
-        const bytes = await readFile(join(root, `${reference.attachmentId}.png`))
+        const bytes = await readSnapshot(reference.attachmentId)
         content.push({ type: 'image', mimeType: reference.mimeType, data: bytes.toString('base64') })
       }
       return content

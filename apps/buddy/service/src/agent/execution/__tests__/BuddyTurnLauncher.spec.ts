@@ -9,9 +9,12 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { toPublicRunEvent } from '../../../../../shared/runs/publicRunEvent'
+import { AttachmentError } from '../../../attachments/AttachmentError'
 import { BuddyDefinitionResolver } from '../../../buddies/BuddyDefinitionResolver'
 import { createRunEventLog } from '../../../events/createRunEventLog'
 import { RunLifecycleService } from '../../../runs/RunLifecycleService'
+import { SkillError } from '../../../skills/skillFiles'
 import { SkillService } from '../../../skills/SkillService'
 import { prepareTestTurnRequest } from '../../../storage/__tests__/composerDraftTestFixture'
 import { BuddyDataPaths } from '../../../storage/BuddyDataPaths'
@@ -69,6 +72,74 @@ describe('buddyTurnLauncher', () => {
     fixture.prepareTurn({ spaceId: null })
     await expect(fixture.planner.resolve('run-1')).rejects.toMatchObject({ code: 'SKILL_CHANGED' })
     expect(fixture.runs.findById('run-1')?.status).toBe('queued')
+  })
+
+  it('persists the rejected Skill input before hooks without exposing internal planning evidence', async () => {
+    const f = await createFixture({ selectedSkill: { id: 'writer-id', name: 'writer', revision: 'missing' } })
+    f.prepareTurn({ spaceId: null })
+    const beforeRun = vi.fn()
+    const startTurn = vi.fn()
+    const { completion } = await f.createLauncher({ beforeRun, startTurn }).launch('run-1')
+    await expect(completion).resolves.toMatchObject({ status: 'failed', errorCode: 'SKILL_CHANGED' })
+    expect(beforeRun).not.toHaveBeenCalled()
+    expect(startTurn).not.toHaveBeenCalled()
+    const events = await f.eventLog.read('run-1')
+    expect(events).toMatchObject([{ sequence: 1, type: 'run.failed', payload: { errorCode: 'SKILL_CHANGED', failureStage: 'input_validation' } }])
+    expect(toPublicRunEvent(events[0]!).payload).toEqual({ errorCode: 'SKILL_CHANGED' })
+  })
+
+  it('certifies a missing attachment only when resolving the persisted input references', async () => {
+    const f = await createFixture()
+    f.prepareTurn({ spaceId: null })
+    f.resolveInputReferences.mockRejectedValueOnce(new AttachmentError('ATTACHMENT_NOT_FOUND'))
+    const { completion } = await f.createLauncher().launch('run-1')
+    await expect(completion).resolves.toMatchObject({ status: 'failed', errorCode: 'ATTACHMENT_NOT_FOUND' })
+    expect((await f.eventLog.read('run-1')).map(event => event.payload)).toEqual([{ errorCode: 'ATTACHMENT_NOT_FOUND', failureStage: 'input_validation' }])
+  })
+
+  it.each(['untrusted code', 'unrelated skill', 'hook'] as const)('does not certify a planning failure on %s', async (source) => {
+    const f = await createFixture()
+    f.prepareTurn({ spaceId: null })
+    if (source === 'untrusted code')
+      f.resolveInputReferences.mockRejectedValueOnce({ code: 'SKILL_CHANGED', failureStage: 'input_validation' })
+    if (source === 'unrelated skill')
+      f.resolveInputReferences.mockRejectedValueOnce(new SkillError('SKILL_CHANGED'))
+    const launcher = f.createLauncher({ beforeRun: async () => {
+      throw new SkillError('SKILL_CHANGED')
+    } })
+    const { completion } = await launcher.launch('run-1')
+    await expect(completion).resolves.toMatchObject({ status: 'failed', errorCode: 'SKILL_CHANGED' })
+    expect((await f.eventLog.read('run-1')).map(event => event.payload)).toEqual([{ errorCode: 'SKILL_CHANGED' }])
+  })
+
+  it('does not mistake an internal abort for a request to stop the run', async () => {
+    const f = await createFixture()
+    f.prepareTurn({ spaceId: null })
+    f.resolveInputReferences.mockRejectedValueOnce(new DOMException('Reader interrupted', 'AbortError'))
+    const { completion } = await f.createLauncher().launch('run-1')
+    await expect(completion).resolves.toMatchObject({ status: 'failed', errorCode: 'AGENT_RUN_FAILED' })
+    expect((await f.eventLog.read('run-1')).map(event => event.type)).toEqual(['run.failed'])
+  })
+
+  it('does not let a duplicate launch settle the owner while its input is being checked', async () => {
+    const f = await createFixture()
+    f.prepareTurn({ spaceId: null })
+    const gate = Promise.withResolvers<void>()
+    f.resolveInputReferences.mockImplementationOnce(async () => {
+      await gate.promise
+      throw new SkillError('SKILL_CHANGED')
+    })
+    const launcher = f.createLauncher()
+    const first = launcher.launch('run-1')
+    await vi.waitFor(() => expect(f.resolveInputReferences).toHaveBeenCalledOnce())
+    const duplicate = await launcher.launch('run-1').catch(error => error)
+    const whilePreparing = f.runs.findById('run-1')
+    gate.resolve()
+    const { completion } = await first
+    expect(whilePreparing?.status).toBe('queued')
+    expect(duplicate).toMatchObject({ code: 'stale' })
+    await expect(completion).resolves.toMatchObject({ status: 'failed', errorCode: 'SKILL_CHANGED' })
+    expect((await f.eventLog.read('run-1')).map(event => event.type)).toEqual(['run.failed'])
   })
 
   it.each(['legacy', 'current'] as const)('launches an unchanged %s Skill reference and rejects later package changes', async (format) => {
@@ -144,7 +215,7 @@ describe('buddyTurnLauncher', () => {
     const handle = await launcher.launch('run-1')
 
     await expect(handle.completion).resolves.toMatchObject({
-      errorCode: 'AGENT_RUN_FAILED',
+      errorCode: 'SPACE_UNAVAILABLE',
       status: 'failed',
     })
     expect(startTurn).not.toHaveBeenCalled()
@@ -221,13 +292,15 @@ describe('buddyTurnLauncher', () => {
     expect((await fixture.eventLog.read('run-1')).map(event => event.type)).toEqual(['run.cancelled'])
   })
 
-  it('cancels an accepted queued run when its launch scope stops during planning', async () => {
+  it.each(['resolved', 'rejected'] as const)('cancels an accepted queued run when its launch scope stops during %s planning', async (result) => {
     const fixture = await createFixture()
     fixture.prepareTurn({ spaceId: null })
     const gate = Promise.withResolvers<void>()
     const controller = new AbortController()
     fixture.resolveInputReferences.mockImplementationOnce(async () => {
       await gate.promise
+      if (result === 'rejected')
+        throw new SkillError('SKILL_CHANGED')
       return { images: [], documents: [] }
     })
     const launcher = fixture.createLauncher({ startTurn: () => {
@@ -235,7 +308,7 @@ describe('buddyTurnLauncher', () => {
     } })
     const launch = launcher.launch('run-1', controller.signal)
     await vi.waitFor(() => expect(fixture.resolveInputReferences).toHaveBeenCalled())
-    controller.abort()
+    controller.abort(new Error('Stopping owner'))
     gate.resolve()
     const handle = await launch
     await expect(handle.completion).resolves.toMatchObject({ status: 'cancelled', errorCode: 'RUN_CANCELLED' })

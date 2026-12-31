@@ -319,6 +319,8 @@ interface LocalMutationResult {
   ok: true
 }
 
+type DesktopSubmission<T> = T & { readonly recoveryId?: string }
+
 export interface LocalChatApi {
   delivery: DeliveryApi
   messageChannels: MessageChannelApi
@@ -475,7 +477,7 @@ export interface LocalChatApi {
     onAuthChallenge: (listener: (challenge: LocalProviderAuthChallenge) => void) => () => void
   }
   notifications: {
-    onChanged: (listener: (event: NotificationsChanged) => void) => () => void
+    onChanged: (listener: (event: NotificationsChanged & { recoveryChanged?: true }) => void) => () => void
     list: () => Promise<DeviceNotificationList>
     markAllSeen: () => Promise<DeviceNotificationList>
     markSeen: (notificationId: string, revision: string) => Promise<DeviceNotificationList>
@@ -676,7 +678,7 @@ export interface LocalChatApi {
     topTasks: (input: UsageTopTasksRequest) => Promise<LocalUsageTopTasks>
   }
   chat: {
-    enqueue: (input: LocalStartTurnRequest) => Promise<LocalChatQueueReceipt>
+    enqueue: (input: LocalStartTurnRequest) => Promise<DesktopSubmission<LocalChatQueueReceipt>>
     listQueue: (input: LocalChatQueueScope) => Promise<readonly LocalChatQueueItem[]>
     cancelQueued: (input: LocalChatQueueTarget) => Promise<boolean>
     steerQueued: (input: LocalChatQueueSteerTarget) => Promise<LocalChatQueueSteerResult>
@@ -686,9 +688,9 @@ export interface LocalChatApi {
       expectedRevision: number
       requestId: string
       userMessageId: string
-    }) => Promise<LocalTurnStart>
-    executeCommand: (request: LocalChatCommandRequest) => Promise<LocalTurnStart>
-    startTurn: (request: LocalStartTurnRequest) => Promise<LocalTurnStart>
+    }) => Promise<DesktopSubmission<LocalTurnStart>>
+    executeCommand: (request: LocalChatCommandRequest) => Promise<DesktopSubmission<LocalTurnStart>>
+    startTurn: (request: LocalStartTurnRequest) => Promise<DesktopSubmission<LocalTurnStart>>
     regenerateAssistant: (input: {
       conversationId: string
       requestId: string

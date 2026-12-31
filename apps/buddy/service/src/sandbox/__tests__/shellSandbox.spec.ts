@@ -1,8 +1,9 @@
-import type { SandboxProcessInput } from '../../../../shared/permissions/shellSandbox'
+import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { SandboxCommand, SandboxProcessInput } from '../../../../shared/permissions/shellSandbox'
 import { Buffer } from 'node:buffer'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createServer as createUnixServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
@@ -15,8 +16,13 @@ import { verifyOwnedProcessRelease } from '../../../../platform/process/ownedPro
 import { resolveSandboxDependencies } from '../../../../platform/process/sandboxDependencies'
 import { createSandboxDirectory } from '../../../../platform/process/sandboxDirectory'
 import { createSandboxEnvironment } from '../../../../platform/process/sandboxEnvironment'
+import { directoryIdentityFromStats } from '../../directories/directoryIdentity'
+import { SessionDirectoryGrants } from '../../directories/SessionDirectoryGrants'
 import { resolveSensitivePathRoots } from '../../permissions/sensitivePaths'
 import { runSandboxCommand } from '../runSandboxCommand'
+import { SandboxDirectoryPermissions } from '../SandboxDirectoryPermissions'
+import { createShellCapability } from '../shellCapability'
+import { resolveShellExecution } from '../shellExecution'
 
 const buddyRoot = process.cwd()
 const originalEnvironment = { ...process.env }
@@ -286,6 +292,63 @@ describe.skipIf(process.platform !== 'linux')('linux shell enforcement', () => {
     expect(forbidden.result).toMatchObject({ ok: false, code: 'SANDBOX_UNAVAILABLE' })
     expect(forbidden.output).not.toContain('must-not-run')
   }, 15_000)
+
+  it('shrinks live roots before dispatch and rejects any further same-path replacement in the real policy', async () => {
+    const temporary = join(directory, 'temporary')
+    await mkdir(temporary)
+    const signal = new AbortController().signal
+    const run = { runId: 'live-roots', signal, flushProjectedEvents: async () => {}, onToolExecutionAuthorized: async () => {} }
+    const grants = new SessionDirectoryGrants([
+      { canonicalRoot: workspace, root: workspace, grantId: 'primary', kind: 'workspace' },
+      { canonicalRoot: outside, root: outside, grantId: 'additional', kind: 'granted' },
+    ])
+    const permissions = new SandboxDirectoryPermissions()
+    await grants.initialize(signal)
+    await permissions.grant(run, { path: temporary, access: 'write', ...directoryIdentityFromStats(await stat(temporary, { bigint: true })) })
+    const sent: Omit<SandboxCommand, 'requestId'>[] = []
+    const tools = new Map<string, ToolDefinition>()
+    const shell = createShellCapability({
+      cwd: workspace,
+      execution: resolveShellExecution('workspace_write'),
+      getGrants: () => grants.snapshot,
+      refreshGrants: (sandbox, signal) => grants.refreshForShell(sandbox, signal),
+      getUnavailableDirectories: () => grants.unavailable,
+      getRunContext: () => run,
+      directoryPermissions: permissions,
+      authorization: { authorize: async () => { throw new Error('Unexpected network request') } },
+      sandbox: { exec: async (command, options) => {
+        sent.push(command)
+        const { result, output } = await execute(command.command, { signal: options.signal ?? signal }, command)
+        if (!result.ok)
+          throw new Error(result.code)
+        options.onData(Buffer.from(output))
+        return { exitCode: result.exitCode }
+      } },
+    })
+    await shell.extension.factory({ registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool) } as never)
+    const call = (command: string, readOnly?: boolean) => tools.get('bash')!.execute('command', { command, readOnly }, signal, undefined, {} as never)
+    await call(`set -e; echo valid > ${quote(join(temporary, 'first'))}; echo valid > ${quote(join(outside, 'first'))}`)
+    await rename(outside, `${outside}-old`)
+    await mkdir(outside)
+    await rm(temporary, { recursive: true })
+    const stale = await execute('printf unexpected > stale', {}, { ...sent[0]!, command: 'printf unexpected > stale', additionalDirectories: [] })
+    expect(stale.result).toMatchObject({ ok: false, code: 'SANDBOX_DIRECTORY_CHANGED' })
+    await expect(access(join(workspace, 'stale'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const result = await call(`set -e; pwd; printf ok > local; ! sh -c ${quote(`echo forbidden > ${quote(join(outside, 'first'))}`)}`)
+    expect(result.structuredContent).toMatchObject({ exit_code: 0 })
+    expect(await readFile(join(workspace, 'local'), 'utf8')).toBe('ok')
+    expect(permissions.get(run)).toEqual([])
+    await mkdir(temporary)
+    await call(`set -e; echo independent; ! sh -c ${quote(`echo forbidden > ${quote(join(temporary, 'first'))}`)}`)
+    await call('pwd; ! sh -c "echo forbidden > local"', true)
+    expect(await readFile(join(workspace, 'local'), 'utf8')).toBe('ok')
+    for (const root of [outside, temporary])
+      await expect(access(join(root, 'first'))).rejects.toMatchObject({ code: 'ENOENT' })
+    for (const command of sent.slice(1))
+      expect(command).toMatchObject({ roots: [workspace], workspaceRoots: [workspace], additionalDirectories: [] })
+    permissions.dispose()
+    grants.dispose()
+  }, 30_000)
 
   it('limits additional read permission across interpreters and descendants without silently granting write access', async () => {
     const metadata = await stat(outside, { bigint: true })

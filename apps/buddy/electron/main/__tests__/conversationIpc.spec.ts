@@ -9,11 +9,14 @@ import { conversationsRpc } from '../../../shared/conversation/conversationApi'
 import { conversationArchiveRpc } from '../../../shared/conversation/conversationArchiveApi'
 import { parseLocalChatPublicError } from '../../../shared/runtime/localChatError'
 import { createConversationApi } from '../../preload/local-chat/conversation'
+import { createRuntimeApi } from '../../preload/local-chat/runtime'
 import { LOCAL_CHAT_IPC_CHANNELS } from '../../shared/localChatApi'
 import { registerConversationIpc } from '../local-chat/conversation'
 import { createLocalChatIpcContext } from '../local-chat/registrar'
+import { registerRuntimeIpc } from '../local-chat/runtime'
 import { DesktopNotificationInbox } from '../notifications/DesktopNotificationInbox'
 import { ProductDesktopGateway } from '../productProtocol/ProductDesktopGateway'
+import { ProductOutboxStore } from '../productProtocol/ProductOutboxStore'
 
 const electron = vi.hoisted(() => {
   const handlers = new Map<string, (event: IpcMainInvokeEvent, input: unknown) => Promise<unknown>>()
@@ -57,6 +60,16 @@ it('reconciles edits without redispatch, preserves draft recovery, and reports a
           throw new Error('admission interrupted')
         return { receipt: { commandId, method: 'chat.editUserMessage', dataGeneration: 'data', decision: 'rejected', errorCode: 'DRAFT_CONFLICT', target: {}, result: {}, decidedAt: draft.updatedAt } }
       } },
+      'chat.regenerateAssistant': { handle(params) {
+        const { commandId } = params as { commandId: string }
+        dispatched.push(commandId)
+        return { receipt: { commandId, method: 'chat.regenerateAssistant', dataGeneration: 'data', decision: 'rejected', errorCode: 'SOURCE_CHANGED', target: {}, result: {}, decidedAt: draft.updatedAt } }
+      } },
+      'chat.queue.enqueue': { handle(params) {
+        const { commandId } = params as { commandId: string }
+        dispatched.push(commandId)
+        return { receipt: { commandId, method: 'chat.queue.enqueue', dataGeneration: 'data', decision: 'accepted', target: { conversationId: 'task', branchId: 'branch', queueId: 'queued' }, result: { draftReceipt: { draftId: 'draft', committedRevision: '4' } }, decidedAt: draft.updatedAt } }
+      } },
       'commands.get': { handle: () => ({ lookup }) },
     },
     send(frame) {
@@ -66,7 +79,7 @@ it('reconciles edits without redispatch, preserves draft recovery, and reports a
     close() {},
   })
   const inbox = new DesktopNotificationInbox(join(directory, 'attention.json'), () => {})
-  const getDraft = vi.fn(() => draft)
+  const getDraft = vi.fn<() => unknown>(() => draft)
   const gateway = new ProductDesktopGateway({
     state: { status: 'ready' },
     onNotification(listener) {
@@ -85,6 +98,7 @@ it('reconciles edits without redispatch, preserves draft recovery, and reports a
   }, join(directory, 'outbox'), 'test', inbox, () => {})
   const context = createLocalChatIpcContext({ runtime: gateway, getLanguage: () => 'zh-CN', getWindow: () => ({ webContents: electron.webContents } as unknown as BrowserWindow), openModelSnapshotDirectory: async () => {}, readWebCredential: async () => null })
   registerConversationIpc(context)
+  registerRuntimeIpc(context)
   const edit = createConversationApi().chat.editUserMessage
   try {
     const failure = (request: typeof input) => edit(request).catch((error: Error) => parseLocalChatPublicError(error.message))
@@ -101,9 +115,26 @@ it('reconciles edits without redispatch, preserves draft recovery, and reports a
     expect(getDraft).toHaveBeenCalledTimes(1)
     expect(await gateway.recover()).toEqual([])
     expect(dispatched).toEqual(['first'])
+    const regenerate = createConversationApi().chat.regenerateAssistant
+    const changed = { conversationId: 'task', sourceRunId: 'previous', requestId: 'expired' }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const error = await regenerate(changed).catch((error: Error) => parseLocalChatPublicError(error.message))
+      expect(error).toEqual({ code: 'SOURCE_CHANGED', disposition: 'not_applied', retryable: false })
+    }
+    expect(await gateway.recover()).toEqual([])
+    expect(await inbox.list()).toEqual([])
+    getDraft.mockReturnValueOnce({ ...draft, scope: { kind: 'conversation_branch', conversationId: 'task', branchId: 'branch' } })
+    const queue = await createConversationApi().chat.enqueue({ draftId: 'draft', requestId: 'queue', expectedRevision: 3 })
+    expect(queue).toMatchObject({ id: 'queued', recoveryId: expect.stringMatching(/^[a-f0-9]{64}$/), draftReceipt: { sourceRevision: 3, committedRevision: 4 } })
+    const outbox = new ProductOutboxStore(join(directory, 'outbox'))
+    expect(await outbox.list()).toMatchObject([{ commandId: 'queue', recovery: { content: draft.content } }])
+    const { runtime } = createRuntimeApi()
+    expect(await runtime.listRecovery()).toEqual([])
+    await runtime.acknowledgeRecovery(queue.recoveryId!)
+    expect(await outbox.list()).toEqual([])
     await expect(edit({ ...input, requestId: 'absent' })).rejects.toThrow('COMMAND_NOT_ACCEPTED')
     expect(await failure({ ...input, requestId: 'rejected' })).toMatchObject({ code: 'DRAFT_CONFLICT', disposition: 'not_applied', retryable: false })
-    expect(dispatched).toEqual(['first', 'absent', 'rejected'])
+    expect(dispatched).toEqual(['first', 'expired', 'queue', 'absent', 'rejected'])
     await gateway.recover()
   }
   finally {
@@ -113,6 +144,27 @@ it('reconciles edits without redispatch, preserves draft recovery, and reports a
     connection.close()
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+it('rejects an invalid desktop handoff ID instead of passing an unverified queue response through preload', async () => {
+  const context = createLocalChatIpcContext({
+    getLanguage: () => 'zh-CN',
+    getWindow: () => ({ webContents: electron.webContents } as unknown as BrowserWindow),
+    openModelSnapshotDirectory: async () => {},
+    readWebCredential: async () => null,
+    runtime: {
+      state: {},
+      onNotification: () => () => {},
+      onStateChange: () => () => {},
+      restart: async () => {},
+      request: async () => ({ id: 'queued', conversationId: 'task', branchId: 'branch', draftReceipt: { draftId: 'draft', sourceRevision: 2, committedRevision: 3 }, recoveryId: 'not-a-recovery-id' }),
+    },
+  })
+  registerConversationIpc(context)
+  try {
+    await expect(createConversationApi().chat.enqueue({ draftId: 'draft', requestId: 'queue', expectedRevision: 2 })).rejects.toThrow('RUNTIME_PROTOCOL_ERROR')
+  }
+  finally { context.dispose() }
 })
 
 describe('conversation archive IPC contract', () => {

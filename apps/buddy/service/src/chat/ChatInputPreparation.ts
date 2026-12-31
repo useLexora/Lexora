@@ -13,6 +13,7 @@ import type { resolveChatInput } from './resolveChatInput'
 import { randomUUID } from 'node:crypto'
 import { bindResourceAttachments, buddyUserContentToText, buddyUserMessageContentV1Schema, getResourceAttachmentIds } from '../../../shared/conversation/buddyUserContent'
 import { linuxWorkspaceOf } from '../../../shared/spaces/linuxWorkspace'
+import { AttachmentError } from '../attachments/AttachmentError'
 import { canReadReferenceSnapshots } from '../conversations/referenceSnapshotToolContract'
 import { canReadSessionReferences } from '../conversations/sessionReferenceToolContract'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
@@ -90,7 +91,14 @@ export class ChatInputPreparation {
       const { attachmentPrompt, prompt, reviewRequested, contextItems, selection, thinkingLevel } = await this.#options.materials.prepare({
         actorId: buddyId,
         attachmentIds,
-        composer: { content: { ...draft.content, sessionReferences }, resourceIds: resourceInputs.map(resource => resource.resourceId), resources: resourceInputs, sourceMessageId: userMessageId, quoteReadAvailable: selectedModel.toolCall !== false && canReadReferenceSnapshots(tools) },
+        composer: {
+          content: { ...draft.content, sessionReferences },
+          resourceIds: resourceInputs.map(resource => resource.resourceId),
+          resources: resourceInputs,
+          unavailableDirectoryIds: materialized.unavailableDirectoryIds,
+          sourceMessageId: userMessageId,
+          quoteReadAvailable: selectedModel.toolCall !== false && canReadReferenceSnapshots(tools),
+        },
         content: '',
         contextItems: [],
         conversationId,
@@ -103,7 +111,20 @@ export class ChatInputPreparation {
         requestedModel: draft.modelSelection,
         preparedSelection: selectedModel,
       })
-      stagedAttachments = combinePreparedAttachments(await this.#options.attachments.prepareMessageAttachments({ attachmentIds, conversationId, draftId: draft.draftId, legacyResourceDraftId: draft.legacyResourceDraftId, messageId: userMessageId }), materialized)
+      const attachments = await this.#options.attachments.prepareMessageAttachments({
+        attachmentIds,
+        conversationId,
+        draftId: draft.draftId,
+        legacyResourceDraftId: draft.legacyResourceDraftId,
+        messageId: userMessageId,
+      }).catch((error: NodeJS.ErrnoException) => {
+        // A managed image or document need not be read until the transfer. Do not
+        // classify an unrelated staging or storage failure as a missing source.
+        if ((error?.code === 'ENOENT' || error?.code === 'ENOTDIR') && attachmentPrompt.records.some(record => record.storedPath === error.path))
+          throw new AttachmentError('ATTACHMENT_NOT_FOUND', { cause: error })
+        throw error
+      })
+      stagedAttachments = combinePreparedAttachments(attachments, materialized)
       const persistedAttachmentIds = stagedAttachments.bindings.map(binding => binding.id)
       const fields: PreparedInputFields = {
         expectedActorModelSelection: resolvedActor.memberModelSelection,
@@ -120,7 +141,12 @@ export class ChatInputPreparation {
         provider: selection.providerId,
         runInput: { attachmentIds: persistedAttachmentIds, contextItems, prompt, reasoning: thinkingLevel ?? null, serviceTier: selection.serviceTier },
         runId: randomUUID(),
-        userMessageContent: createPersistedUserMessageContent({ ...draft.content, ...(sessionReferences.length ? { sessionReferences } : { sessionReferences: undefined }) }, bindResourceAttachments(resourceInputs, persistedAttachmentIds), attachmentPrompt.materialProjection),
+        userMessageContent: createPersistedUserMessageContent(
+          { ...draft.content, sessionReferences: sessionReferences.length ? sessionReferences : undefined },
+          bindResourceAttachments(resourceInputs, persistedAttachmentIds),
+          attachmentPrompt.materialProjection,
+          materialized.unavailableDirectoryIds,
+        ),
         userMessageId,
       }
       return { prepared: build(fields, attachmentPrompt.records), stagedAttachments }
@@ -136,7 +162,28 @@ function createPersistedUserMessageContent(
   userContent: BuddyUserContentV1,
   resourceSnapshots: readonly BuddyUserMessageResourceSnapshot[],
   materialProjection?: InputMaterialProjectionState,
+  unavailableDirectoryIds?: readonly string[],
 ) {
+  // History and editing keep the position, not an attachable resource or the model instructions.
+  if (unavailableDirectoryIds?.length) {
+    const labels = new Map(unavailableDirectoryIds.map((id, index) => [id, `[Directory unavailable #${index + 1}]`]))
+    const panelOnly = new Set(unavailableDirectoryIds)
+    const body = userContent.body.map(paragraph => ({
+      ...paragraph,
+      content: paragraph.content.map((node) => {
+        if (node.type !== 'resource_ref' || !labels.has(node.resourceId))
+          return node
+        panelOnly.delete(node.resourceId)
+        return { type: 'text' as const, text: labels.get(node.resourceId)! }
+      }),
+    }))
+    // Keep leading commands such as /review recognizable on edits and regeneration.
+    if (panelOnly.size) {
+      const positions = userContent.panelResourceIds.flatMap((id, index) => panelOnly.has(id) ? [`[Panel item #${index + 1}: directory unavailable]`] : [])
+      body.push({ type: 'paragraph', content: [{ type: 'text', text: positions.join(' ') }] })
+    }
+    userContent = { ...userContent, body, panelResourceIds: userContent.panelResourceIds.filter(id => !labels.has(id)) }
+  }
   return buddyUserMessageContentV1Schema.parse({
     resourceSnapshots: [...resourceSnapshots],
     ...(materialProjection?.deferredReferences || materialProjection?.deferredResourceIds.length ? { materialProjection } : {}),

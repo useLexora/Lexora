@@ -38,6 +38,7 @@ import type { ComposerResourceChange, ComposerResourceChangeReason } from './com
 import { createHash, randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, join, posix, relative } from 'node:path'
 import { readBoundedFile } from '../../../platform/filesystem/boundedFile'
+import { resolveFilePath } from '../../../platform/filesystem/resolveFilePath'
 import { isAttachmentImageMimeType, isDocumentMimeType } from '../../../shared/conversation/attachmentFormats'
 import { BUDDY_ATTACHMENT_COUNT_LIMIT, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT, BUDDY_TEXT_ATTACHMENT_BYTES_LIMIT, getAttachmentKind, isTextAttachmentMimeType } from '../../../shared/conversation/attachmentPolicy'
 import { getBuddyUserContentResourceIds, readBuddyUserMessageContent } from '../../../shared/conversation/buddyUserContent'
@@ -49,7 +50,8 @@ import { inferFileMimeType } from '../../../shared/files/fileMimeTypes'
 import { AsyncOperationScope } from '../../../shared/lifecycle/AsyncOperationScope'
 import { linuxWorkspaceOf, sameLinuxWorkspace } from '../../../shared/spaces/linuxWorkspace'
 import { resolveArtifactFile } from '../artifacts/ArtifactFileAccess'
-import { resolveGrantedPath } from '../directories/resolveGrantedPath'
+import { readDirectoryIdentity } from '../directories/directoryIdentity'
+import { GrantedPathError, resolveGrantedPath } from '../directories/resolveGrantedPath'
 import { createSensitivePathMatcher } from '../permissions/sensitivePaths'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
 import { requireActiveSpace } from '../spaces/requireActiveSpace'
@@ -89,6 +91,7 @@ export interface ComposerSourceScope {
 
 export interface PreparedComposerInput {
   readonly inputs: readonly BuddyUserMessageResourceSnapshot[]
+  readonly unavailableDirectoryIds?: readonly string[]
   validate: () => void
   commit: () => Promise<void>
   rollback: () => Promise<void>
@@ -327,7 +330,7 @@ export class ComposerResourceService {
         const candidate = this.#repository.findById(resourceId)
         const resource = this.#requireOwned({ draftId: candidate?.draftId === legacyResourceDraftId ? legacyResourceDraftId! : draftId, resourceId })
         if (resource.state !== 'ready')
-          throw new AttachmentError('VALIDATION_FAILED')
+          throw new AttachmentError(resource.state === 'failed' ? 'ATTACHMENT_NOT_FOUND' : 'VALIDATION_FAILED')
         if (resource.source && 'spaceId' in resource.source && resource.source.spaceId !== scope.spaceId)
           throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
         if (resource.source && 'conversationId' in resource.source && resource.source.conversationId !== scope.conversationId)
@@ -352,6 +355,9 @@ export class ComposerResourceService {
             const reference = resource.source.workspaceReference
             requireWorkspaceResource(this.#spaces?.findById(reference.target.spaceId) ?? null, reference.target, reference)
           }
+          const origin = resource.source && 'localReference' in resource.source ? resource.source.origin : undefined
+          if (origin && 'spaceId' in origin)
+            this.#requireSpaceBinding(origin)
           const current = this.#repository.findById(resource.resourceId)
           if (JSON.stringify(current) !== JSON.stringify(resource))
             throw new AttachmentError('ATTACHMENT_NOT_FOUND')
@@ -379,6 +385,7 @@ export class ComposerResourceService {
       }
       try {
         const result: BuddyUserMessageResourceSnapshot[] = Array.from(inherited, ([resourceId, attachment]) => ({ resourceId, attachmentId: attachment.id }))
+        const unavailableDirectoryIds: string[] = []
         const orderedResources = resources.toSorted((left, right) => Number(isNewLocalReference(left)) - Number(isNewLocalReference(right)))
         let totalBytes = Array.from(inherited.values()).reduce((sum, attachment) => sum + attachment.sizeBytes, 0)
         for (const resource of orderedResources) {
@@ -391,10 +398,17 @@ export class ComposerResourceService {
             continue
           }
           if (resource.source && 'localReference' in resource.source) {
-            const snapshot = await this.#resolveLocalInput(resource, resource.source, scope, model, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT - totalBytes, uploads, !!linux)
-            const { attachmentId } = snapshot.input
-            result.push(linux && attachmentId ? { resourceId: resource.resourceId, attachmentId } : snapshot.input)
-            totalBytes += snapshot.bytes
+            try {
+              const snapshot = await this.#resolveLocalInput(resource, resource.source, scope, model, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT - totalBytes, uploads, !!linux)
+              const { attachmentId } = snapshot.input
+              result.push(linux && attachmentId ? { resourceId: resource.resourceId, attachmentId } : snapshot.input)
+              totalBytes += snapshot.bytes
+            }
+            catch (error) {
+              if (linux || !content.body.some(paragraph => paragraph.content.some(node => node.type === 'text' && node.text.trim())) || !await isMissingDirectory(resource.source, error))
+                throw error
+              unavailableDirectoryIds.push(resource.resourceId)
+            }
             continue
           }
           if (!resource.source) {
@@ -421,9 +435,23 @@ export class ComposerResourceService {
         }
         if (totalBytes > BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT)
           throw new AttachmentError('VALIDATION_FAILED')
+        if (unavailableDirectoryIds.length && scope.spaceId) {
+          // A missing child can also mean that the required working directory itself is gone.
+          const primary = requireActiveSpace(this.#spaces?.findById(scope.spaceId) ?? null).primaryDirectory
+          if (primary && !await readDirectoryIdentity(primary.root, primary.canonicalRoot))
+            throw new BuddyServiceError('RESOURCE_UNAVAILABLE')
+        }
         const snapshots = new Map(result.map(snapshot => [snapshot.resourceId, snapshot]))
+        const inputs = resourceIds.filter(id => !unavailableDirectoryIds.includes(id)).map(id => snapshots.get(id)!)
         validate()
-        return Object.freeze({ inputs: copyEventSnapshot(resourceIds.map(resourceId => snapshots.get(resourceId)!)), validate, commit: () => settle('commit'), rollback: () => settle('rollback'), retain: () => settle('retain') })
+        return Object.freeze({
+          inputs: copyEventSnapshot(inputs),
+          ...(unavailableDirectoryIds.length ? { unavailableDirectoryIds: Object.freeze(unavailableDirectoryIds) } : {}),
+          validate,
+          commit: () => settle('commit'),
+          rollback: () => settle('rollback'),
+          retain: () => settle('retain'),
+        })
       }
       catch (error) {
         try {
@@ -604,6 +632,10 @@ export class ComposerResourceService {
       const snapshot = this.#resolveMessageResource(origin)
       if (snapshot.localReference && snapshot.desktopVersion)
         await bindDesktopReference(snapshot.localReference, snapshot.desktopVersion)
+      if (snapshot.localReference && !snapshot.desktopVersion && !snapshot.attachmentId) {
+        const localReference = await inspectBoundReference(snapshot.localReference)
+        return { bytes: 0, input: { localReference, resourceId: resource.resourceId } }
+      }
       const attachment = snapshot.attachmentId ? this.#resolveMessageInput({ ...origin, attachmentId: snapshot.attachmentId }) : null
       return { bytes: attachment?.sizeBytes ?? 0, input: { ...snapshot, resourceId: resource.resourceId } }
     }
@@ -619,9 +651,7 @@ export class ComposerResourceService {
       if ((await this.#resolveArtifactSource(origin)).path !== source.localReference.path)
         throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     }
-    const localReference = await inspectLocalResource(source.localReference.path)
-    if (localReference.path !== source.localReference.path || localReference.kind !== source.localReference.kind)
-      throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+    const localReference = await inspectBoundReference(source.localReference)
     if (linux && (localReference.kind !== 'file' || origin))
       throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
     const desktop = linux ? await bindDesktopReference(localReference, source.desktopVersion) : null
@@ -635,7 +665,7 @@ export class ComposerResourceService {
       normalizeAttachmentMetadata(localReference)
     }
     catch (error) {
-      if (error instanceof AttachmentError && ['ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNSUPPORTED', 'ATTACHMENT_INVALID'].includes(error.code))
+      if (error instanceof AttachmentError && ['ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNSUPPORTED'].includes(error.code))
         return { bytes: 0, input }
       throw error
     }
@@ -643,14 +673,7 @@ export class ComposerResourceService {
     const bytes = desktop
       ? await withDesktopFile(desktop, signal, handle => readDesktopRange(handle, 0, localReference.sizeBytes, signal))
       : await readBoundedFile(dirname(localReference.path), localReference.path, localReference.sizeBytes + 1)
-    try {
-      await validateResourceBytes(localReference, bytes)
-    }
-    catch (error) {
-      if (error instanceof AttachmentError && error.code === 'ATTACHMENT_INVALID')
-        return { bytes: 0, input }
-      throw error
-    }
+    await validateResourceBytes(localReference, bytes)
     const upload = await this.#attachments.prepareUploads(resource.draftId, [{ ...localReference, sourcePath: localReference.path, bytes: Uint8Array.from(bytes) }])
     uploads.push(upload)
     const [attachment] = upload.records
@@ -995,6 +1018,28 @@ export class ComposerResourceService {
       totalBytes: BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT - usedBytes,
     }
   }
+}
+
+async function inspectBoundReference(reference: BuddyLocalResourceOrigin['localReference']) {
+  const current = await inspectLocalResource(reference.path)
+  if (current.path !== reference.path || current.kind !== reference.kind)
+    throw new BuddyServiceError('DIRECTORY_NOT_AUTHORIZED')
+  return current
+}
+
+async function isMissingDirectory(source: BuddyLocalResourceOrigin, error: unknown): Promise<boolean> {
+  if (source.localReference.kind !== 'directory' || (source.origin && !('spaceId' in source.origin)))
+    return false
+  const missing = error instanceof GrantedPathError
+    ? error.code === 'PATH_NOT_FOUND'
+    : error instanceof AttachmentError && error.code === 'ATTACHMENT_NOT_FOUND' && (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
+  if (!missing)
+    return false
+  // ENOENT can mean a dangling link. Resolve the missing tail without creating it;
+  // refuse a replaced leaf, a redirected parent or a path we cannot verify.
+  const { path } = source.localReference
+  const current = await resolveFilePath(path, 'create').catch(() => null)
+  return current?.canonicalPath === path && !current.isDirectory && !current.isFile
 }
 
 function isLiveReference(source: BuddyComposerSourceOrigin): source is BuddyLocalResourceOrigin | { workspaceReference: BuddyWorkspaceResource } {

@@ -84,7 +84,7 @@ export default {
   'desktop.error.workspaceConnectionFailed': 'Cannot connect to the Linux workspace. Check the SSH connection or WSL distribution.',
   'desktop.error.workspaceHostDisabled': 'The SSH host is disabled or no longer configured. Check the host in Connections.',
   'desktop.error.workspaceIdentityChanged': 'The workspace host or user identity does not match. Verify the connection target.',
-  'desktop.error.workspaceDirectoryUnavailable': 'The Linux working directory is missing or inaccessible. Check its path and permissions.',
+  'desktop.error.workspaceDirectoryUnavailable': 'The working directory is missing or inaccessible. Check its path and permissions.',
   'desktop.error.workspaceRuntimeUnavailable': 'The Linux workspace runtime is unavailable. Check its installation and free disk space.',
   'desktop.error.fileNotFound': 'This file has been moved or deleted',
   'desktop.error.taskRecoveryRequired': 'Some records for this execution cannot be read. The original records are preserved, and you can start a new turn. Export diagnostics from Logs if you need help.',

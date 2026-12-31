@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { openMigrationFixtureDatabase } from '../../storage/__tests__/migrationFixture'
 import { openBuddyDatabase } from '../../storage/database'
 import { BUDDY_SCHEMA_MIGRATIONS } from '../../storage/schema'
+import { createInterruptedToolEvidenceReader } from '../interruptedToolEvidence'
 import { MutationCoordinator } from '../MutationCoordinator'
 import { createMutationEvidenceRepository } from '../mutationEvidenceRepository'
 import { createMutationRepository } from '../mutationRepository'
@@ -179,6 +180,71 @@ describe('durable mutation recovery decisions', () => {
     expect(() => f.mutations.recordOwnedProcessSettlement({ ...record, processId: 'late-start', launchState: 'authorized' })).toThrow('MUTATION_EXECUTION_CONFLICT')
     lease.markHazard('OWNED_PROCESS_CLEANUP_UNCONFIRMED')
     await f.mutations.waitForSettlements()
+  })
+
+  it('requires the exact prepared dispatch and rejects stale seals and late launch attempts', async () => {
+    const f = await memoryFixture()
+    const invocationId = 'run'
+    const lease = await f.mutations.acquire({ invocationId, runId: 'run', lifetime: 'external', claims: [], signal })
+    const identity = { kind: 'sandbox-dispatch', platform: 'win32', version: 3, requestId: randomUUID(), executionId: randomUUID(), dispatchId: randomUUID() }
+    const record = { invocationId, processId: JSON.stringify(identity), executionId: identity.executionId, dispatchId: identity.dispatchId }
+    const rejection = { ...record, settlement: 'released', launchState: 'settled', notStarted: { requestId: identity.requestId, code: 'SANDBOX_UNAVAILABLE' } } as const
+    expect(f.mutations.recordOwnedProcessSettlement(rejection)).toBe(false)
+    f.mutations.recordOwnedProcessSettlement({ ...record, settlement: 'pending', launchState: 'prepared' })
+    for (const mismatch of [{ executionId: randomUUID() }, { dispatchId: randomUUID() }, { notStarted: { ...rejection.notStarted, requestId: randomUUID() } }])
+      expect(() => f.mutations.recordOwnedProcessSettlement({ ...rejection, ...mismatch })).toThrow('MUTATION_EXECUTION_CONFLICT')
+    expect(f.database.prepare('SELECT launch_state FROM run_mutation_executions').get()).toEqual({ launch_state: 'prepared' })
+    expect(f.mutations.recordOwnedProcessSettlement(rejection)).toBe(true)
+    expect(f.mutations.recordOwnedProcessSettlement(rejection)).toBe(false)
+    for (const launchState of ['prepared', 'authorized'] as const)
+      expect(() => f.mutations.recordOwnedProcessSettlement({ ...record, processId: 'late', settlement: 'pending', launchState })).toThrow('MUTATION_EXECUTION_CONFLICT')
+    expect(f.database.prepare('SELECT kind, outcome FROM run_mutation_evidence').all()).toEqual([{ kind: 'constructive', outcome: 'applied' }])
+    await lease.release()
+  })
+
+  it.each(['prepared', 'authorized'] as const)('refuses a seal after an inner %s record even if that process did not return a result', async (launchState) => {
+    const f = await memoryFixture()
+    const lease = await f.mutations.acquire({ invocationId: 'run', runId: 'run', lifetime: 'external', claims: [], signal })
+    const identity = { kind: 'sandbox-dispatch', platform: 'win32', version: 3, requestId: randomUUID(), executionId: randomUUID(), dispatchId: randomUUID() }
+    const record = { invocationId: 'run', processId: JSON.stringify(identity), executionId: identity.executionId, dispatchId: identity.dispatchId }
+    f.mutations.recordOwnedProcessSettlement({ ...record, settlement: 'pending', launchState: 'prepared' })
+    f.mutations.recordOwnedProcessSettlement({ ...record, processId: JSON.stringify({ ...identity, kind: 'native-shell-dispatch' }), settlement: 'pending', launchState })
+    expect(() => f.mutations.recordOwnedProcessSettlement({ ...record, settlement: 'released', launchState: 'settled', notStarted: { requestId: identity.requestId, code: 'SANDBOX_UNAVAILABLE' } })).toThrow('MUTATION_EXECUTION_CONFLICT')
+    expect(f.database.prepare('SELECT kind FROM run_mutation_evidence').all()).toEqual([])
+    await lease.markHazard('OWNED_PROCESS_CLEANUP_UNCONFIRMED')
+  })
+
+  it('recovers committed rejections without treating bare Windows or macOS dispatches like the sealed Linux v3 protocol', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dispatch-recovery-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const databasePath = join(root, 'buddy.sqlite3')
+    let database = openBuddyDatabase({ databasePath })
+    cleanups.push(() => database.close())
+    const repository = createMutationRepository(database)
+    for (const id of ['win32', 'darwin', 'linux', 'rejected']) {
+      const identity = { kind: 'sandbox-dispatch', platform: id === 'rejected' ? 'win32' : id, version: 3, requestId: randomUUID(), executionId: randomUUID(), dispatchId: randomUUID() }
+      const processId = JSON.stringify(identity)
+      repository.createLease({ invocationId: id, runId: id, lifetime: 'external', claims: [], segmentId: id }, { toolCallId: id, toolName: 'lexora_shell' })
+      repository.recordProcess(id, processId, 'pending', { ...identity, launchState: 'prepared' })
+      if (id === 'rejected') {
+        repository.recordProcess(id, processId, 'released', { ...identity, launchState: 'settled', notStarted: { requestId: identity.requestId, code: 'SANDBOX_UNAVAILABLE' } })
+        // Runtime interrupted after committing the proof but before closing the lease.
+        continue
+      }
+      repository.recordProcess(id, processId, 'unknown', { ...identity, launchState: 'settled' })
+      repository.settle(id, 'hazard', 'OWNED_PROCESS_CLEANUP_UNCONFIRMED')
+    }
+    database.close()
+    database = openBuddyDatabase({ databasePath })
+    const restored = setup(database)
+    await restored.mutations.initialize()
+    await restored.mutations.waitForSettlements()
+    expect(restored.mutations.getHazards().map(hazard => hazard.invocationId).sort()).toEqual(['darwin', 'win32'])
+    const read = createInterruptedToolEvidenceReader(database)
+    expect(read('rejected').calls).toMatchObject([{ execution: 'not-started', sandboxCode: 'SANDBOX_UNAVAILABLE' }])
+    expect(read('linux').calls).toMatchObject([{ execution: 'not-started' }])
+    for (const id of ['win32', 'darwin'])
+      expect(read(id).calls).toMatchObject([{ execution: 'unknown', process: 'settlement-unconfirmed' }])
   })
 
   it('keeps verified recovery requested until native protection has actually settled after restart', async () => {

@@ -30,6 +30,15 @@ export function createToolMediaExtension(store: ImageBlobStore): BuddyInProcessE
   }
 }
 
+// Only the request projection can identify a previous run. Never trust a persisted flag.
+const historicalMedia = Symbol('historical tool media')
+
+export function projectHistoricalToolMedia(message: AgentSession['messages'][number]) {
+  return message.role === 'toolResult' && 'buddyToolMedia' in message
+    ? Object.defineProperty({ ...message }, historicalMedia, { value: true })
+    : message
+}
+
 export async function materializeToolMedia(messages: readonly AgentSession['messages'][number][], store: ImageBlobStore): Promise<AgentSession['messages']> {
   const result: AgentSession['messages'] = []
   for (const message of messages) {
@@ -47,7 +56,15 @@ export async function materializeToolMedia(messages: readonly AgentSession['mess
         continue
       if (block.data || block.mimeType !== image.mimeType)
         throw new Error('RESOURCE_MATERIALIZATION_FAILED')
-      content[image.contentIndex] = { ...block, data: (await store.read({ sha256: image.sha256, sizeBytes: image.sizeBytes })).toString('base64') }
+      try {
+        const bytes = await store.read({ sha256: image.sha256, sizeBytes: image.sizeBytes })
+        content[image.contentIndex] = { ...block, data: bytes.toString('base64') }
+      }
+      catch (error) {
+        if (!(historicalMedia in message) || (error as NodeJS.ErrnoException).code !== 'ENOENT')
+          throw new Error('RESOURCE_MATERIALIZATION_FAILED')
+        content[image.contentIndex] = { type: 'text', text: `[Historical tool image unavailable: image:${image.sha256}. Its saved bytes are missing. Do not infer visual details.]` }
+      }
     }
     if (content.some(block => block.type === 'image' && !block.data))
       throw new Error('RESOURCE_MATERIALIZATION_FAILED')

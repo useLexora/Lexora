@@ -127,12 +127,12 @@ export function registerSandboxHostRpc(peer: RuntimeRpcPeerContract, options: Sa
       }
       const settle = async (params: unknown) => {
         const record = sandboxSettlementSchema.parse(params)
-        if ((disposed && record.launchState !== 'settled') || record.requestId !== input.requestId || record.executionId !== input.executionId || record.dispatchId !== input.dispatchId
-          || (record.launchState === 'authorized' && controller.signal.aborted)) {
+        if (active.get(input.requestId) !== controller || record.requestId !== input.requestId || record.executionId !== input.executionId || record.dispatchId !== input.dispatchId
+          || (record.launchState !== 'settled' && (disposed || controller.signal.aborted))) {
           throw new Error('SANDBOX_CANCELLED')
         }
         const result = sandboxSettlementAckSchema.parse(await peer.request('sandbox.settlement', record, 60_000))
-        if (record.launchState === 'authorized' && (disposed || controller.signal.aborted))
+        if (record.launchState !== 'settled' && (disposed || controller.signal.aborted || active.get(input.requestId) !== controller))
           throw new Error('SANDBOX_CANCELLED')
         return result
       }
@@ -241,7 +241,9 @@ export function registerSandboxHostRpc(peer: RuntimeRpcPeerContract, options: Sa
         return result
       }
       catch {
-        return { ok: false, code: controller.signal.aborted ? 'SANDBOX_CANCELLED' : 'SANDBOX_UNAVAILABLE', ...(!dispatched ? { notStarted: true } : {}) }
+        if (controller.signal.aborted)
+          return { ok: false, code: 'SANDBOX_CANCELLED' }
+        return { ok: false, code: 'SANDBOX_UNAVAILABLE', ...(!dispatched && !child ? { notStarted: true } : {}) }
       }
       finally {
         controller.signal.removeEventListener('abort', cancel)

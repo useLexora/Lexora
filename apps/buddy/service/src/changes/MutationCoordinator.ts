@@ -223,6 +223,10 @@ export class MutationCoordinator {
     if (!invocationId || (!this.#active.has(invocationId) && !this.#hazards.has(invocationId)))
       return false
     const launching = input.launchState === 'prepared' || input.launchState === 'authorized'
+    if (input.notStarted && (input.launchState !== 'settled' || input.settlement !== 'released' || !this.#active.has(invocationId)
+      || this.#closing.has(invocationId) || this.#processes.get(invocationId)?.get(input.processId) !== 'pending')) {
+      return false
+    }
     if (launching && input.settlement !== 'pending')
       return false
     if ((input.settlement === 'pending' || launching) && (this.#disposed || this.#closing.has(invocationId) || !this.#active.has(invocationId)))

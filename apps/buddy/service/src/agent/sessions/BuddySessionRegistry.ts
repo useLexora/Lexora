@@ -8,6 +8,7 @@ import { Emitter } from '../../../../shared/events/Emitter'
 import { copyEventSnapshot } from '../../../../shared/events/eventSnapshot'
 
 export interface BuddySessionBinding<TSession> {
+  readonly isDirectorySnapshotCurrent?: () => boolean
   readonly resourceRevisions?: readonly BuddyCapabilityResourceRevision[]
   readonly piSessionFile: string
   readonly recoveredFromProductHistory?: boolean
@@ -127,8 +128,11 @@ export class BuddySessionRegistry<TSession extends DisposableBuddySession> {
         await this.#settleSessionDisposal(sessionKey, 'invalidate', existing)
         throw new BuddySessionBindingError()
       }
-      this.#touch(sessionKey)
-      return existing.binding ?? existing.promise
+      // A root dropped during execution may have returned before this turn was planned.
+      if (existing.binding?.isDirectorySnapshotCurrent?.() !== false) {
+        this.#touch(sessionKey)
+        return existing.binding ?? existing.promise
+      }
     }
 
     for (const [candidateKey, candidateIdentity] of [...this.#identities]) {

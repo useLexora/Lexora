@@ -44,6 +44,8 @@ export interface BuddySessionBlueprint {
   executionProfile: BuddyExecutionProfile
   grantRevision: string
   grants: readonly DirectoryGrant[]
+  /** Local exclusions only; never grants or model-visible paths. */
+  unavailableDirectories?: readonly Pick<DirectoryGrant, 'root' | 'canonicalRoot'>[]
   resources: BuddySessionResources
   scratchRoot: string
   sessionMode: BuddySessionMode

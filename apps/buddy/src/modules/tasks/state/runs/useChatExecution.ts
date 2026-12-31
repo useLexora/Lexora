@@ -6,7 +6,10 @@ import { useChatBranchMutations } from '@/modules/tasks/state/conversations/useC
 import { useComposerTarget } from '../composer/useComposerTarget'
 import { useChatTurnExecution } from './useChatTurnExecution'
 
-type UseChatExecutionOptions = Omit<UseChatTurnExecutionOptions, 'composerTarget'> & Omit<UseChatBranchMutationsOptions, 'isSending' | 'composerTarget'> & { drafts: ChatDrafts, branchActiveRun?: UseChatTurnExecutionOptions['activeRun'] }
+type UseChatExecutionOptions = Omit<UseChatTurnExecutionOptions, 'composerTarget'>
+  & Omit<UseChatBranchMutationsOptions, 'isSending' | 'composerTarget'>
+  & Pick<Parameters<typeof useComposerTarget>[0], 'confirmDelivery' | 'ownsOwner'>
+  & { drafts: ChatDrafts, branchActiveRun?: UseChatTurnExecutionOptions['activeRun'] }
 
 export function useChatExecution(options: UseChatExecutionOptions) {
   const composerTarget = useComposerTarget({
@@ -14,6 +17,8 @@ export function useChatExecution(options: UseChatExecutionOptions) {
     conversationId: options.session.activeConversationId,
     branchId: options.session.activeBranchId,
     persist: options.persistWorkspaceState,
+    confirmDelivery: options.confirmDelivery,
+    ownsOwner: options.ownsOwner,
   })
   const turnExecution = useChatTurnExecution({
     archived: computed(() => !!options.activeConversation?.value?.archivedAt),

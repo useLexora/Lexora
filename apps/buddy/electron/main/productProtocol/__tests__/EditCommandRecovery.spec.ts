@@ -46,7 +46,7 @@ describe('edit command recovery', () => {
     expect(sent).toEqual(['chat.editUserMessage', 'commands.get'])
     detach()
     const acceptedTarget = { conversationId: 'task', branchId: 'child' }
-    const receipt = { dataGeneration: 'data', commandId: 'command', method: command.method, decision, target: decision === 'accepted' ? acceptedTarget : {}, result: {}, decidedAt: timestamp, ...(decision === 'rejected' ? { errorCode: 'SOURCE_CHANGED' } : {}) }
+    const receipt = { dataGeneration: 'data', commandId: 'command', method: command.method, decision, target: decision === 'accepted' ? { ...acceptedTarget, runId: 'run' } : {}, result: decision === 'accepted' ? { draftReceipt: { draftId: 'draft', committedRevision: '3' } } : {}, decidedAt: timestamp, ...(decision === 'rejected' ? { errorCode: 'SOURCE_CHANGED' } : {}) }
     const draft = { draftId: 'draft', scope, revision: '2', ownerDeviceId: 'owner', writable: true, executionConfig: recovery.executionConfig, modelSelection: null, content: { kind: 'editable', content: recovery.content }, resources: [], updatedAt: timestamp }
     const connection = { identity: { ...identity, serviceInstanceId: 'replacement' }, async request(method: string) {
       sent.push(method)
@@ -67,18 +67,19 @@ describe('edit command recovery', () => {
     const item = await review()
     expect(item).toMatchObject({ commandId: 'command', state: decision, branchId: 'parent', canRestore: decision !== 'accepted' })
     expect(item.acceptedTarget).toEqual(decision === 'accepted' ? acceptedTarget : undefined)
-    expect(item.editTarget).toEqual(decision === 'accepted' ? undefined : { userMessageId: 'user', revision: '2' })
+    expect(item.draftReceipt).toEqual(decision === 'accepted' ? { draftId: 'draft', sourceRevision: 2, committedRevision: 3 } : undefined)
     draft.revision = '3'
-    expect((await review()).editTarget).toBeUndefined()
+    expect(await review()).toMatchObject({ state: decision, content: recovery.content, draftInput: { scope, expectedRevision: '2' } })
     await restarted.execute(command)
     expect(sent.filter(method => method === command.method)).toHaveLength(1)
     expect(sent.filter(method => method === 'commands.get')).toHaveLength(2)
     const foreign = { ...connection, identity: { ...identity, deviceId: 'another-device' } }
     restarted.attach(foreign)
     const [redacted] = await reviewProductRecoveries({ outcomes: await restarted.recover(), connection: foreign, outbox, readLocalDraft: async () => null, assertCurrent() {} })
-    expect(redacted?.item).toMatchObject({ state: 'trust_changed', conversationId: null, content: null, canRestore: false })
+    expect(redacted?.item).toMatchObject({ state: 'trust_changed', commandId: '', method: '', conversationId: null, content: null, canRestore: false })
+    expect(redacted?.item.draftOwner).toBeUndefined()
+    expect(redacted?.item.draftReceipt).toBeUndefined()
     expect(redacted?.item.acceptedTarget).toBeUndefined()
-    expect(redacted?.item.editTarget).toBeUndefined()
   })
 
   it('atomically admits only one command for a draft even when a competing recovery snapshot is already loading', async () => {
@@ -179,9 +180,11 @@ describe('edit command recovery', () => {
     expect(calls).toEqual(['commands.get', command.method])
   })
 
-  it('publishes the receipt after reconnect and a failed handshake without the renderer refreshing or re-sending', async () => {
+  it('hands off the verified receipt after reconnect and a failed handshake without publishing a notification or re-sending', async () => {
     const root = await directory()
     const inbox = new DesktopNotificationInbox(join(root, 'attention.json'), () => {})
+    const changed = vi.fn()
+    inbox.onChanged(changed)
     const frames = new Set<(notification: { method: string, params: unknown }) => void>()
     const states = new Set<(state: unknown) => void>()
     const sends: string[] = []
@@ -194,7 +197,7 @@ describe('edit command recovery', () => {
       phase: () => 'ready',
       handlers: {
         'chat.editUserMessage': { handle() { throw new Error('reply lost') } },
-        'commands.get': { handle: () => decided ? { lookup: 'decided', receipt: { commandId: command.commandId, method: command.method, dataGeneration: 'data', decision: 'accepted', target: acceptedTarget, result: {}, decidedAt: timestamp } } : { lookup: 'pending' } },
+        'commands.get': { handle: () => decided ? { lookup: 'decided', receipt: { commandId: command.commandId, method: command.method, dataGeneration: 'data', decision: 'accepted', target: { ...acceptedTarget, runId: 'run' }, result: { draftReceipt: { draftId: recovery.draftId, committedRevision: '3' } }, decidedAt: timestamp } } : { lookup: 'pending' } },
       },
       send(frame) {
         for (const listener of frames) listener({ method: 'product.frame', params: { frame } })
@@ -233,7 +236,12 @@ describe('edit command recovery', () => {
       const input = { ...command.intent, expectedRevision: 2, requestId: command.commandId }
       const failure = await gateway.request(command.method, input).catch((error: unknown) => error)
       expect(failure).toMatchObject({ code: 'COMMAND_RESULT_UNKNOWN', recoveryId: expect.stringMatching(/^[a-f0-9]{64}$/) })
-      await expect.poll(async () => (await inbox.list())[0]?.revision).toBe('unknown')
+      const { recoveryId } = failure as { recoveryId: string }
+      await expect.poll(() => changed.mock.calls).toEqual([['recovery']])
+      expect(await inbox.markAllSeen()).toEqual([])
+      await expect(gateway.acknowledgeRecovery(recoveryId)).rejects.toThrow('COMMAND_RESULT_UNKNOWN')
+      expect(await gateway.recover(recoveryId)).toMatchObject([{ state: 'unknown' }])
+      expect(changed).toHaveBeenCalledOnce()
       for (const listener of states) listener({ status: 'offline' })
       current.close()
       expect(await inbox.list()).toEqual([])
@@ -242,12 +250,16 @@ describe('edit command recovery', () => {
       decided = true
       failHandshake = true
       for (const listener of states) listener({ status: 'ready' })
-      await expect.poll(async () => (await inbox.list())[0]?.revision, { timeout: 5000 }).toBe('accepted')
-      const { recoveryId } = failure as { recoveryId: string }
-      expect(await gateway.recover(recoveryId)).toMatchObject([{ state: 'accepted', acceptedTarget, branchId: 'parent', canRestore: false }])
+      await expect.poll(() => changed.mock.calls, { timeout: 5000 }).toEqual([['recovery'], ['recovery']])
+      expect(await inbox.list()).toEqual([])
+      await expect(gateway.acknowledgeRecovery(recoveryId)).rejects.toThrow('COMMAND_RESULT_UNKNOWN')
+      expect(await gateway.recover(recoveryId)).toMatchObject([{ state: 'accepted', acceptedTarget, branchId: 'parent', canRestore: false, draftReceipt: { draftId: 'draft', sourceRevision: 2, committedRevision: 3 }, draftInput: { scope, expectedRevision: '2' } }])
+      expect(changed).toHaveBeenCalledTimes(2)
       expect(sends.filter(name => name === command.method)).toHaveLength(1)
       expect(sends.filter(name => name === 'initialize')).toHaveLength(3)
       await gateway.acknowledgeRecovery(recoveryId)
+      expect(await gateway.recover()).toEqual([])
+      expect(changed).toHaveBeenCalledTimes(3)
       expect(await inbox.list()).toEqual([])
     }
     finally {
@@ -259,46 +271,77 @@ describe('edit command recovery', () => {
     }
   })
 
+  it('limits an inconclusive series of lookups until an explicit check or the next connection', async () => {
+    vi.useFakeTimers()
+    const inbox = new DesktopNotificationInbox(join(await directory(), 'attention.json'), () => {})
+    const item: ProductRecoveryItem = { id: 'a'.repeat(64), method: command.method, commandId: 'command', state: 'unknown', createdAt: timestamp, conversationId: null, content: null, canRestore: false }
+    const read = vi.fn(async () => [{ item }])
+    vi.spyOn(inbox, 'reconcileReadState').mockResolvedValue()
+    const notifications = new ProductRecoveryNotifications(inbox, read, () => {})
+    try {
+      await notifications.resume()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(read).toHaveBeenCalledTimes(6)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(await inbox.list()).toEqual([])
+      await notifications.reconcile()
+      expect(read).toHaveBeenCalledTimes(7)
+      notifications.reset()
+      await notifications.resume()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(read).toHaveBeenCalledTimes(9)
+    }
+    finally {
+      notifications.dispose()
+      inbox.dispose()
+    }
+  })
+
   it('backs off after failed checks, pauses on disconnect, and ignores late results after reset or disposal', async () => {
     vi.useFakeTimers()
     const inbox = new DesktopNotificationInbox(join(await directory(), 'attention.json'), () => {})
     const unknown: ProductRecoveryItem = { id: 'a'.repeat(64), method: command.method, commandId: 'command', state: 'unknown', createdAt: timestamp, conversationId: null, content: null, canRestore: false }
     const accepted: ProductRecoveryItem = { ...unknown, state: 'accepted', acceptedTarget: { conversationId: 'task', branchId: 'child' } }
-    const read = vi.fn<() => Promise<ProductRecoveryItem[]>>().mockResolvedValue([unknown])
+    const changed = vi.fn()
+    inbox.onChanged(changed)
+    const read = vi.fn<() => Promise<{ item: ProductRecoveryItem }[]>>().mockResolvedValue([{ item: unknown }])
     const onError = vi.fn()
     const notifications = new ProductRecoveryNotifications(inbox, read, onError)
     try {
       await notifications.reconcile()
-      const [seen] = await inbox.markAllSeen()
-      expect(seen).toMatchObject({ action: { type: 'review-operation', recoveryId: unknown.id }, revision: 'unknown', attention: 'seen' })
+      expect(await inbox.markAllSeen()).toEqual([])
+      expect(changed.mock.calls).toEqual([['recovery']])
       read.mockRejectedValueOnce(new Error('temporarily unavailable'))
       await vi.advanceTimersByTimeAsync(1000)
       expect(onError).toHaveBeenCalledOnce()
-      expect(await inbox.list()).toMatchObject([{ attention: 'seen', revision: 'unknown' }])
+      expect(await inbox.list()).toEqual([])
       await vi.advanceTimersByTimeAsync(1999)
       expect(read).toHaveBeenCalledTimes(2)
-      const inFlight = Promise.withResolvers<ProductRecoveryItem[]>()
+      const inFlight = Promise.withResolvers<{ item: ProductRecoveryItem }[]>()
       read.mockReturnValueOnce(inFlight.promise)
       await vi.advanceTimersByTimeAsync(1)
       expect(read).toHaveBeenCalledTimes(3)
       notifications.reset()
-      inFlight.resolve([accepted])
+      inFlight.resolve([{ item: accepted }])
       await vi.advanceTimersByTimeAsync(120_000)
       expect(await inbox.list()).toEqual([])
       expect(read).toHaveBeenCalledTimes(3)
-      read.mockResolvedValueOnce([accepted])
+      expect(changed).toHaveBeenCalledOnce()
+      read.mockResolvedValueOnce([{ item: accepted }])
       await notifications.resume()
-      expect(await inbox.list()).toMatchObject([{ id: seen!.id, revision: 'accepted', attention: 'unseen' }])
+      expect(changed).toHaveBeenCalledTimes(2)
+      expect(await inbox.list()).toEqual([])
       await vi.advanceTimersByTimeAsync(120_000)
       expect(read).toHaveBeenCalledTimes(4)
-      const last = Promise.withResolvers<ProductRecoveryItem[]>()
+      const last = Promise.withResolvers<{ item: ProductRecoveryItem }[]>()
       read.mockReturnValueOnce(last.promise)
       const pending = notifications.reconcile()
       notifications.dispose()
-      last.resolve([unknown])
+      last.resolve([{ item: unknown }])
       await pending
       expect(vi.getTimerCount()).toBe(0)
-      expect(await inbox.list()).toMatchObject([{ revision: 'accepted' }])
+      expect(changed).toHaveBeenCalledTimes(2)
+      expect(await inbox.list()).toEqual([])
     }
     finally {
       notifications.dispose()

@@ -1,4 +1,4 @@
-export type { TaskCapability, TaskChatWorkspace, TaskDraftRestoration } from './contracts'
+export type { LegacySubmission, TaskCapability, TaskChatWorkspace, TaskDraftRestoration } from './contracts'
 export { documentPaths } from './model/context-panel/fileDocuments'
 export type { TaskContextTab } from './model/context-panel/taskContextPanel'
 export { createChatAgentActivityProjector } from './model/transcript/chatAgentActivities'
@@ -9,6 +9,7 @@ export { createWebLinkMenu } from './state/context-panel/createWebLinkMenu'
 export { useTaskResourcePanel } from './state/context-panel/useTaskResourcePanel'
 export { remoteProgramTarget } from './state/context-panel/useWorkspaceRuntimeGate'
 export { matchesDraftRecovery } from './state/drafts/matchedDraftRecovery'
+export { acceptedDraftSubmission, settleStoredSubmission } from './state/drafts/submissionRecovery'
 
 export { provideExecutionEnvironment } from './state/runs/chatExecutionContext'
 export { createUserQuestionInteractionState } from './state/runs/useUserQuestions'

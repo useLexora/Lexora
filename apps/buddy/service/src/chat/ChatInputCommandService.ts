@@ -10,8 +10,12 @@ import type { ComposerDraftService } from './ComposerDraftService'
 import type { PreparedTurnAttachments } from './persistPreparedTurn'
 import type { PreparedRunCommandService } from './PreparedRunCommandService'
 import { randomUUID } from 'node:crypto'
+import { BoundedFileReadError } from '../../../platform/filesystem/boundedFileError'
+import { FileReadError } from '../../../shared/files/fileReadError'
 import { AttachmentError } from '../attachments/AttachmentError'
+import { GrantedPathError } from '../directories/resolveGrantedPath'
 import { BuddyServiceError } from '../rpc/runtimeRequest'
+import { isInputResourceFailure } from '../runs/runInputFailure'
 import { CommandRequestConflictError } from '../storage/commandRequestRepository'
 import { ComposerDraftCommitConflictError } from '../storage/commitComposerDraft'
 import { ComposerDraftConflictError } from '../storage/composerDraftRepository'
@@ -210,14 +214,20 @@ export class ChatInputCommandService {
 }
 
 function rejectInputCommand(error: unknown): CommandRejection | null {
-  if (error instanceof AttachmentError && error.code === 'ATTACHMENT_NOT_FOUND')
+  if (error instanceof FileReadError || error instanceof BoundedFileReadError || error instanceof GrantedPathError
+    || isInputResourceFailure(error)
+    || (error instanceof AttachmentError && (error.code === 'ATTACHMENT_LIMIT_EXCEEDED' || error.code === 'DIRECTORY_NOT_AUTHORIZED'))
+    || (error instanceof BuddyServiceError && ['RESOURCE_UNAVAILABLE', 'FILE_NOT_FOUND', 'SPACE_UNAVAILABLE', 'DIRECTORY_NOT_AUTHORIZED'].includes(error.code))) {
     return { errorCode: 'RESOURCE_UNAVAILABLE', target: {}, result: {} }
+  }
   if (error instanceof ComposerDraftCommitConflictError || error instanceof ComposerDraftConflictError
     || (error instanceof BuddyServiceError && error.code === 'DRAFT_CONFLICT')) {
     return { errorCode: 'DRAFT_CONFLICT', target: {}, result: {} }
   }
   if (error instanceof TurnRequestConflictError || error instanceof CommandRequestConflictError)
     return { errorCode: 'SOURCE_CHANGED', target: {}, result: {} }
+  if (error instanceof AttachmentError && error.code === 'VALIDATION_FAILED')
+    return { errorCode: 'VALIDATION_FAILED', target: {}, result: {} }
   if (error instanceof BuddyServiceError && (error.code === 'VALIDATION_FAILED' || error.code === 'INPUT_DELIVERY_INCOMPATIBLE' || error.code === 'INPUT_DELIVERY_TARGET_UNAVAILABLE'))
     return { errorCode: error.code, target: {}, result: {} }
   return null

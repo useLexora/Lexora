@@ -49,7 +49,7 @@ export interface MutationToolOptions {
   mutations: MutationCoordinator
   getRunContext: () => BuddyExtensionRunContext | null
   getGrants: (run: BuddyExtensionRunContext, toolCallId: string) => readonly DirectoryGrant[]
-  getWorkspaceGrants: (run: BuddyExtensionRunContext) => readonly DirectoryGrant[]
+  getWorkspaceGrants: (run: BuddyExtensionRunContext, permit: ToolExecutionPermit) => readonly DirectoryGrant[]
   classify: (event: ToolCallEvent, run: BuddyExtensionRunContext) => Promise<BuddyToolClassificationResult>
   mutationEffect?: (event: ToolCallEvent, classification: BuddyToolClassification) => BuddyMutationEffect | null
   workspaceMutationTools: readonly string[]
@@ -244,10 +244,10 @@ async function resolveMutationPlan(event: ToolCallEvent, run: BuddyExtensionRunC
       ownedProcess: effect.kind !== 'linux-file' && effect.ownedProcess === true,
     }
   }
-  const grants = options.getGrants(run, event.toolCallId)
   if (effect.kind === 'paths') {
     if (!effect.paths.length)
       return null
+    const grants = options.getGrants(run, event.toolCallId)
     const resolutions = await Promise.all(effect.paths.map(path => resolveFilePath(path.path, path.mode, options.cwd)))
     if (resolutions.every(path => !path.isDirectory)) {
       return {
@@ -271,12 +271,8 @@ async function resolveMutationPlan(event: ToolCallEvent, run: BuddyExtensionRunC
 
   const host = effect.kind === 'host' || permit.executionProfile === 'full_access' || event.toolName === 'lexora_host_shell'
   const readOnly = !host && (permit.executionProfile === 'read_only' || classification.shellReadOnly === true)
-  const workspace = host || readOnly ? [] : options.getWorkspaceGrants(run)
-  for (const grant of workspace) {
-    const current = await resolveFilePath(grant.canonicalRoot, 'existing')
-    if (!current.isDirectory || current.canonicalPath !== grant.canonicalRoot)
-      throw new Error('DIRECTORY_GRANT_CHANGED')
-  }
+  // Pin the post-approval writable set for both capture phases and the final dispatch.
+  const workspace = host || readOnly ? [] : options.getWorkspaceGrants(run, permit)
   return {
     claims: host ? [{ kind: 'host' }] : workspace.map(grant => ({ kind: 'tree', canonicalPath: grant.canonicalRoot })),
     coordination: 'observe',

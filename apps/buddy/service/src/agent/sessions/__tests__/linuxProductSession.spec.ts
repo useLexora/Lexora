@@ -722,7 +722,7 @@ async function fixture(options: {
       finishInvocation: async () => ({ complete: true }),
       markPartial: unexpected,
     },
-    directoryGrants: { grant: unexpected, assertCurrent: unexpected },
+    directoryGrants: { grant: unexpected, currentGrantIds: unexpected },
     questions: { ask: unexpected, wait: unexpected },
     delegation: { execute: unexpected, pending: unexpected, assertShellExecutionAllowed: unexpected },
     shells: { snapshot: unexpected },

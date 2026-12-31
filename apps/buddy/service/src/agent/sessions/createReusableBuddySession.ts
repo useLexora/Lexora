@@ -219,6 +219,7 @@ export function createReusableBuddySession(
     convertToLlm: session.agent.convertToLlm,
     streamFunction: session.agent.streamFunction,
     getInputMetadata: options.getInputMetadata,
+    recoverMissingHistoryInput: options.recoverMissingHistoryInput,
     allowsNativeImages: options.allowsNativeImages,
     prepareInputImages: options.prepareInputImages,
     materializeInput: options.materializeInput,
@@ -232,7 +233,7 @@ export function createReusableBuddySession(
   session.agent.convertToLlm = (messages) => {
     if (!session.model)
       throw new Error('Missing input model')
-    return materializer.convert(messages, session.model)
+    return materializer.convert(messages, session.model, options.runContext.current?.inputMessageIds)
   }
   session.agent.streamFunction = (...input) => materializer.stream(...input)
   return {
@@ -258,15 +259,27 @@ export function createReusableBuddySession(
     getModelUsage: () => session.model ? { providerId: session.model.provider, modelId: session.model.id } : null,
     getInputContext: (target) => {
       const messages = [...session.messages]
+      const requiredInputIds = target ? new Set(options.runContext.current?.inputMessageIds) : undefined
+      let binding = target ? options.inputReferences.pending : null
       for (const message of messages) {
         const input = readBuddyInputReference(message)
-        if (input)
-          pendingInputs.delete(input.messageId)
+        if (!input)
+          continue
+        pendingInputs.delete(input.messageId)
+        if (binding?.messageId === input.messageId)
+          binding = null
       }
-      messages.push(...[...pendingInputs.values()].map(input => createBuddyInputReferenceMessage(input, Date.now())))
+      if (binding && !pendingInputs.has(binding.messageId)) {
+        requiredInputIds?.add(binding.messageId)
+        messages.push(createBuddyInputReferenceMessage(binding, Date.now()))
+      }
+      for (const input of pendingInputs.values()) {
+        requiredInputIds?.add(input.messageId)
+        messages.push(createBuddyInputReferenceMessage(input, Date.now()))
+      }
       if (target && options.tree)
         messages.push(...options.tree.previewPendingPublicInput(target.conversationId, target.branchId, messages))
-      return { messages }
+      return { messages, requiredInputIds }
     },
     steer: (prepare, skills) => enqueueInput('steer', prepare, skills),
     followUp: (prepare, skills) => enqueueInput('followUp', prepare, skills),

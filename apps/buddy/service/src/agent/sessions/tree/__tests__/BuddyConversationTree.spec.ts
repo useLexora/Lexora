@@ -1,7 +1,7 @@
 import type { AssistantMessage, Context } from '@earendil-works/pi-ai'
 import type { RunRecord } from '../../../../storage/runRecord'
 import type { BuddyTreeCommit, BuddyTreeFailure } from '../BuddyTreeEvents'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EXECUTION_MAILBOX_ENTRY_TYPE } from '../../../../../../shared/executions/executionApi'
 import { ArtifactService } from '../../../../artifacts/ArtifactService'
 import { AttachmentService } from '../../../../attachments/AttachmentService'
+import { createMutationRepository } from '../../../../changes/mutationRepository'
 import { projectConversationTree } from '../../../../conversations/projectConversationTree'
 import { searchConversationHistory } from '../../../../conversations/searchConversationHistory'
 import { SessionReferenceService } from '../../../../conversations/SessionReferenceService'
@@ -265,6 +266,39 @@ describe('native conversation tree', () => {
     expect(feedback.content).not.toContain('no matching completion')
     expect(f.events(run.id).map(event => event.type)).toEqual(['tool.completed', 'tool.completed'])
     await restored.session.shutdown('quit')
+  })
+
+  it('projects a sealed sandbox rejection into the next model request without inventing a receipt or exposing process identities', async () => {
+    const f = await createFixture()
+    const first = f.run('sandbox', 'b0', 'q1')
+    const original = await f.open(first)
+    await original.cursor.begin(original.session.session, first.id)
+    original.cursor.manager.appendMessage(user('q1', 'Continue the authorized work'))
+    const toolCall = { toolCallId: 'shell-call', toolName: 'powershell' }
+    new RunEventProjector(f.database).project([{ runId: first.id, sequence: 1, type: 'tool.started', createdAt: first.startedAt, payload: toolCall }])
+    const mutations = createMutationRepository(f.database)
+    const identity = { kind: 'sandbox-dispatch', platform: 'win32', version: 3, requestId: randomUUID(), executionId: randomUUID(), dispatchId: randomUUID() }
+    const processId = JSON.stringify(identity)
+    mutations.createLease({ runId: first.id, invocationId: 'invocation', segmentId: 'segment', lifetime: 'external', claims: [] }, toolCall)
+    mutations.recordProcess('invocation', processId, 'pending', { ...identity, launchState: 'prepared' })
+    mutations.recordProcess('invocation', processId, 'released', { ...identity, launchState: 'settled', notStarted: { requestId: identity.requestId, code: 'SANDBOX_DIRECTORY_CHANGED' } })
+    f.runs.bindSession(first.id, original.session.piSessionFile)
+    f.runs.reconcileTerminal(first.id, 'failed', first.startedAt, 'RUNTIME_RESTARTED')
+    await original.session.shutdown('quit')
+
+    const next = f.run('after-sandbox', 'b0', 'q2')
+    const resumed = await f.open(next)
+    await resumed.cursor.begin(resumed.session.session, next.id)
+    await resumed.session.session.prompt('What happened?')
+    const payload = f.requests.at(-1)!
+    expect(payload).toContain('not-started')
+    expect(payload).toContain('SANDBOX_DIRECTORY_CHANGED')
+    expect(payload).toContain('check the current directory binding')
+    expect(payload).toContain('Do not replay a non-idempotent action with an unknown outcome')
+    expect(payload).not.toContain(identity.executionId)
+    expect(f.events(first.id).map(event => event.type)).toEqual(['tool.started'])
+    expect(resumed.cursor.manager.getBranch().some(entry => entry.type === 'message' && entry.message.role === 'toolResult')).toBe(false)
+    await resumed.session.shutdown('quit')
   })
 
   it('resumes the latest checkpoint with a single branch read regardless of the number of past turns', async () => {

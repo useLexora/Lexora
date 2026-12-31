@@ -25,6 +25,7 @@ import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopNotificationInbox } from '../../../electron/main/notifications/DesktopNotificationInbox'
 import { ProductDesktopGateway } from '../../../electron/main/productProtocol/ProductDesktopGateway'
+import { ProductOutboxStore } from '../../../electron/main/productProtocol/ProductOutboxStore'
 import { DEFAULT_BUDDY_SETTINGS } from '../../../shared/buddies/buddySettings'
 
 import { createBuddyUserContent } from '../../../shared/conversation/buddyUserContent'
@@ -305,13 +306,15 @@ describe('buddy runtime cross-subsystem contract', () => {
     const service = await startBuddyService({ serviceInstanceId: 'desktop-instance', productIdentity: { serviceId: 'desktop-service', profileId: 'desktop-profile' }, buddyHome, database, eventLog, rpc: harness.rpc, builtinSkillsDirectories: [] })
     const product = createServiceConnection()
     service.connectClient('product', product.server)
+    const outbox = new ProductOutboxStore(join(root, 'outbox'))
+    const inbox = new DesktopNotificationInbox(join(root, 'attention.json'), () => {})
     const gateway = new ProductDesktopGateway({
       state: { status: 'ready' },
       onNotification: listener => product.client.onNotification((method, params) => listener({ method, params })),
       onStateChange: () => () => {},
       restart: async () => {},
       request: (method, params) => method === 'product.exchange' ? product.client.request(method, params) : harness.invoke(method, params),
-    }, join(root, 'outbox'), 'test', new DesktopNotificationInbox(join(root, 'attention.json'), () => {}), (error) => {
+    }, outbox.directory, 'test', inbox, (error) => {
       throw error
     })
     try {
@@ -328,31 +331,63 @@ describe('buddy runtime cross-subsystem contract', () => {
       const draft = await gateway.request('composerDrafts.save', { draftId: opened.draftId, expectedRevision: 0, content: createBuddyUserContent('Desktop committed input'), modelSelection: { modelId: 'offline-model', providerId: 'offline-provider', reasoning: null, serviceTier: null }, executionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' } }, { recoveryScope: scope }) as { draftId: string, revision: number }
       expect(draft.revision).toBe(1)
       const input = { draftId: draft.draftId, expectedRevision: draft.revision, requestId: 'desktop-start' }
-      const turn = await gateway.request('chat.startTurn', input) as LocalTurnStart
-      expect(turn).toMatchObject({ runId: expect.any(String), draftReceipt: { sourceRevision: 1, committedRevision: 2 }, userMessage: { id: expect.any(String), role: 'user' } })
+      const turn = await gateway.request('chat.startTurn', input) as LocalTurnStart & { recoveryId: string }
+      expect(turn).toMatchObject({ runId: expect.any(String), recoveryId: expect.stringMatching(/^[a-f0-9]{64}$/), draftReceipt: { draftId: draft.draftId, sourceRevision: 1, committedRevision: 2 }, userMessage: { id: expect.any(String), role: 'user' } })
       expect(turn.userMessage?.id).toBe(turn.run.triggeringMessageId)
+      expect(createComposerDraftRepository(database).findById(draft.draftId)).toMatchObject({
+        revision: 2,
+        scope: { kind: 'conversation_branch', conversationId: turn.conversationId, branchId: turn.branchId },
+        content: createBuddyUserContent(),
+      })
+      const active = await outbox.list()
+      expect(active).toMatchObject([{
+        commandId: input.requestId,
+        recovery: { draftId: draft.draftId, scope, editSequence: '1', content: createBuddyUserContent('Desktop committed input') },
+        receipt: { decision: 'accepted', target: { runId: turn.runId } },
+      }])
+      const [pending] = active
+      await gateway.acknowledgeRecovery(turn.recoveryId)
+      expect(await outbox.list()).toEqual([])
+      expect(await outbox.read(pending!.owner, input.requestId)).toMatchObject({ envelope: null, recovery: null, fingerprint: pending!.fingerprint, receipt: pending!.receipt })
       expect(await waitForTerminalRun(harness, turn.runId)).toMatchObject({ status: 'completed' })
-      expect(await gateway.request('chat.startTurn', input)).toMatchObject({ runId: turn.runId, userMessage: { id: turn.userMessage!.id } })
+      const replay = await gateway.request('chat.startTurn', input)
+      expect(replay).toMatchObject({ runId: turn.runId, draftReceipt: turn.draftReceipt, userMessage: { id: turn.userMessage!.id } })
+      expect(replay).not.toHaveProperty('recoveryId')
+      await expect(gateway.request('chat.startTurn', { ...input, expectedRevision: 2 })).rejects.toThrow('OUTBOX_COMMAND_ID_REUSED')
       expect(provider.requests).toHaveLength(1)
       const renamed = await gateway.request('conversations.rename', { conversationId: turn.conversationId, expectedTitleRevision: 0, title: 'Renamed via product' }) as { title: string }
       expect(renamed.title).toBe('Renamed via product')
-      await expect(gateway.request('conversations.rename', { conversationId: turn.conversationId, expectedTitleRevision: 0, title: 'Stale title' })).rejects.toMatchObject({ code: 'SOURCE_CHANGED' })
-      const recovery = await gateway.recover()
-      expect(recovery).toMatchObject([{ state: 'rejected', method: 'conversations.rename', canRestore: false }])
-      await gateway.acknowledgeRecovery(recovery[0]!.id)
+      const stale = { conversationId: turn.conversationId, expectedTitleRevision: 0, title: 'Stale title' }
+      const options = { requestId: 'desktop-stale-rename' }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(gateway.request('conversations.rename', stale, options)).rejects.toMatchObject({ code: 'SOURCE_CHANGED', disposition: 'not_applied', recoveryId: undefined })
+        expect(await outbox.list()).toEqual([])
+      }
+      expect(await outbox.read(pending!.owner, options.requestId)).toMatchObject({
+        envelope: null,
+        recovery: null,
+        fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+        receipt: { commandId: options.requestId, method: 'conversations.rename', decision: 'rejected', errorCode: 'SOURCE_CHANGED' },
+      })
+      await expect(gateway.request('conversations.rename', { ...stale, expectedTitleRevision: 1 }, options)).rejects.toThrow('OUTBOX_COMMAND_ID_REUSED')
+      expect(createConversationRepository(database).findById(turn.conversationId)?.title).toBe(renamed.title)
       expect(await gateway.recover()).toEqual([])
+      expect(await inbox.list()).toEqual([])
       await expect(gateway.request('composerDrafts.save', { draftId: draft.draftId, expectedRevision: 0, content: createBuddyUserContent('Recovered local input'), executionConfig: { approvalPolicy: 'policy', executionProfile: 'workspace_write' }, modelSelection: null }, { recoveryScope: scope })).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' })
       const [recoverable] = await gateway.recover()
-      expect(recoverable).toMatchObject({ state: 'rejected', canRestore: true })
+      expect(recoverable).toMatchObject({ method: 'composerDrafts.save', state: 'rejected', canRestore: true, content: createBuddyUserContent('Recovered local input') })
       const restoredId = await gateway.restoreRecovery(recoverable!.id)
       expect(createComposerDraftRepository(database).findById(restoredId)?.content.body).toEqual(createBuddyUserContent('Recovered local input').body)
       expect(await gateway.recover(recoverable!.id)).toHaveLength(1)
       expect(await gateway.restoreRecovery(recoverable!.id)).toBe(restoredId)
       await gateway.acknowledgeRecovery(recoverable!.id)
       expect(await gateway.recover()).toEqual([])
+      expect(await outbox.list()).toEqual([])
+      expect(provider.requests).toHaveLength(1)
     }
     finally {
       gateway.dispose()
+      inbox.dispose()
       product.close()
       await service.dispose()
       await eventLog.close()
@@ -1212,6 +1247,76 @@ describe('buddy runtime cross-subsystem contract', () => {
     }
   })
 
+  it('starts turns with only available Space roots and refreshes the model context when an extra root disappears and returns', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-space-turn-')))
+    directories.push(root)
+    const buddyHome = join(root, 'buddy')
+    const primary = join(root, 'primary')
+    const extra = join(root, 'private-extra-root')
+    const sibling = join(root, 'available-sibling')
+    await Promise.all([mkdir(primary), mkdir(extra), mkdir(sibling)])
+    await writeFile(join(primary, 'AGENTS.md'), 'TRUSTED_PRIMARY_INSTRUCTIONS')
+    await writeFile(join(sibling, 'AGENTS.md'), 'UNTRUSTED_SIBLING_INSTRUCTIONS')
+    const database = openTrackedDatabase(join(buddyHome, 'buddy.sqlite3'))
+    const spaces = createSpaceRepository(database)
+    const now = new Date().toISOString()
+    const binding = (id: string, root: string) => ({ id, root, canonicalRoot: root, accessGrantedAt: now })
+    const space = spaces.create({
+      id: 'turn-space',
+      name: 'Turn',
+      memoryScope: 'space_only',
+      createdAt: now,
+      primaryDirectory: { ...binding('primary', primary), resourcesTrustedAt: now },
+      additionalDirectories: [binding('extra', extra), binding('sibling', sibling)],
+    })
+    const eventLog = createRunEventLog({ conversationsDirectory: join(buddyHome, 'conversations'), database })
+    const provider = await startLocalModelProvider()
+    const harness = createRuntimeRpcHarness({ 'offline-provider': { key: 'test-api-key', type: 'api_key' } })
+    const service = await startBuddyService({ buddyHome, builtinSkillsDirectories: [], database, eventLog, rpc: harness.rpc })
+    try {
+      await harness.invoke('providers.upsertCustom', offlineProviderConfig(provider.baseUrl))
+      const first = await service.runtime.startTurn(await turnRequest(harness, { spaceId: space.id, content: 'First turn', requestId: 'space-first' }))
+      expect((await waitForTerminalRun(harness, first.runId)).status).toBe('completed')
+      expect(JSON.stringify(provider.requests[0])).toContain('private-extra-root')
+      const next = async (requestId: string) => {
+        const turn = await service.runtime.startTurn(await turnRequest(harness, {
+          conversationId: first.conversationId,
+          branchId: first.branchId,
+          content: 'Continue the same task',
+          requestId,
+        }))
+        return waitForTerminalRun(harness, turn.runId)
+      }
+
+      await rm(extra, { recursive: true })
+      const degraded = await next('space-degraded')
+      expect(degraded).toMatchObject({ status: 'completed', errorCode: null })
+      expect((await eventLog.read(degraded.id)).find(event => event.type === 'run.started')?.payload).toMatchObject({
+        spaceSnapshot: { additionalDirectoryBindings: [{ id: 'sibling', revision: 1 }] },
+      })
+      const request = JSON.stringify(provider.requests[1])
+      expect(request).toContain('TRUSTED_PRIMARY_INSTRUCTIONS')
+      expect(request).toContain('available-sibling')
+      expect(request).toContain('Unavailable additional directories this turn: 1')
+      expect(request).not.toContain('private-extra-root')
+      expect(request).not.toContain('UNTRUSTED_SIBLING_INSTRUCTIONS')
+      expect(spaces.findById(space.id)?.additionalDirectories).toEqual(space.additionalDirectories)
+
+      await mkdir(extra)
+      expect((await next('space-restored')).status).toBe('completed')
+      expect(JSON.stringify(provider.requests[2])).toContain('private-extra-root')
+      expect(JSON.stringify(provider.requests[2])).not.toContain('Unavailable additional directories this turn')
+      await rm(primary, { recursive: true })
+      expect(await next('space-no-primary')).toMatchObject({ status: 'failed', errorCode: 'WORKSPACE_DIRECTORY_UNAVAILABLE' })
+      expect(provider.requests).toHaveLength(3)
+      await expect(realpath(primary)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    finally {
+      await service.dispose()
+      await eventLog.close()
+    }
+  })
+
   it('continues the same Pi history in the new space without moving previous work files', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'lexora-buddy-move-space-')))
     directories.push(root)
@@ -1552,6 +1657,7 @@ async function turnRequest(harness: RuntimeRpcHarness, input: {
   conversationId?: string
   resourceIds?: readonly string[]
   requestId: string
+  spaceId?: string
 }) {
   const initialContent = {
     ...createBuddyUserContent(input.content),
@@ -1576,7 +1682,7 @@ async function turnRequest(harness: RuntimeRpcHarness, input: {
           conversationId: input.conversationId,
           kind: 'conversation_branch',
         }
-      : { kind: 'global' },
+      : input.spaceId ? { kind: 'space', spaceId: input.spaceId } : { kind: 'global' },
   }) as {
     draftId: string
     revision: number

@@ -10,13 +10,13 @@ import type { ComposerTarget } from '../composer/useComposerTarget'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatComposerSubmitPayload } from '@/modules/prompt-input'
 import type { ChatSession } from '@/modules/tasks/state/conversations/useChatSession'
-import type { ChatDrafts, TaskModelSelection } from '@/modules/tasks/state/drafts/typing'
+import type { ChatDrafts, ChatDraftSnapshot, TaskModelSelection } from '@/modules/tasks/state/drafts/typing'
 import type { ChatRunSync } from '@/modules/tasks/state/runs/typing'
 import type { TaskIndexData } from '@/modules/tasks/state/task-index/useTaskIndexData'
 import type { RuntimeSupervisorStore } from '@/platform/runtime/useRuntimeSupervisorStore'
 import { createBuddyUserContent } from '@buddy-shared/conversation/buddyUserContent'
 import { buddyComposerDraftScopeKey } from '@buddy-shared/conversation/composerDraft'
-import { computed, readonly, shallowReactive, shallowRef } from 'vue'
+import { computed, readonly, shallowRef } from 'vue'
 import { translateBuddy } from '@/i18n/buddyI18n'
 import {
   createRequestFingerprint,
@@ -71,8 +71,6 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
   const navigation = useChatBranchNavigation(options, isWritingBranch, refreshAcceptedBranchState)
   const isMutatingBranch = computed(() => isWritingBranch.value || navigation.isNavigating.value)
   const editingMessage = options.composerTarget.editing
-  const editRecoveries = shallowReactive(new Map<string, { recoveryId: string, message: string }>())
-  const editRecovery = computed(() => editingMessage.value ? editRecoveries.get(options.drafts.draftId.value) ?? null : null)
   const requestIds = createRequestIdRegistry()
   const canRunBranchMutation = computed(() =>
     options.runtimeSupervisor.runtimeState.value.status === 'ready'
@@ -132,12 +130,11 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
         isWritingBranch.value = false
       }
     }
-    const selectedModel = options.modelSelection.selectedModel.value
     if (
       !conversationId
       || !parentBranchId
       || sourceMessage?.role !== 'user'
-      || !selectedModel
+      || !options.canSendDraft.value
       || !canMutateBranch.value
     ) {
       return false
@@ -149,7 +146,9 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
     const editScopeKey = buddyComposerDraftScopeKey(target)
     if (!options.composerTarget.beginEdit(target, withoutResourceReferences(sourceUserContent)))
       return false
-    const editDraftId = options.drafts.draftId.value
+    const opened = options.drafts.snapshot(editScopeKey)
+    const resuming = opened.revision !== null || opened.editVersion > 0
+    const editDraftId = opened.draftId
     const navigationVersion = options.session.generation()
     const isSourceViewCurrent = () => options.session.isCurrent(
       navigationVersion,
@@ -168,6 +167,9 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
         options.composerTarget.cancel(editScopeKey)
         return false
       }
+      // Reopening a previously saved edit must not seed it from history again.
+      if (resuming || options.drafts.draftId.value !== editDraftId)
+        return true
       for (const snapshot of sourceContent?.resourceSnapshots ?? []) {
         const selected = await options.selectComposerSource({
           resourceId: snapshot.resourceId,
@@ -215,6 +217,7 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
       !editing
       || !canRunBranchMutation.value
       || !options.canSendDraft.value
+      || options.composerTarget.blockedSubmission.value
       || !options.modelSelection.selectedModel.value
     ) {
       return false
@@ -231,7 +234,7 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
     }
     const navigationVersion = options.session.generation()
     const isSourceViewCurrent = () => options.session.isCurrent(navigationVersion, conversationId, parentBranchId)
-    let submitted: { draftId: string, operationKey: string } | undefined
+    let submitted: { draft: ChatDraftSnapshot, operationKey: string } | undefined
     isWritingBranch.value = true
     options.setErrorMessage(null)
     try {
@@ -250,13 +253,14 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
       const operationKey = `edit:${await createRequestFingerprint(requestInput)}`
       if (options.activeConversation?.value?.archivedAt || !isSourceViewCurrent() || editingMessage.value !== editing)
         return false
-      submitted = { draftId: draft.draftId, operationKey }
+      submitted = { draft, operationKey }
       const requestId = requestIds.resolve(operationKey)
-      const turn = await options.api.chat.editUserMessage({ ...requestInput, requestId })
-      if (!turn.draftReceipt)
+      const turn = await options.composerTarget.submit(requestId, draft, () => options.api.chat.editUserMessage({ ...requestInput, requestId }))
+      if (turn && !turn.draftReceipt)
         throw new Error('Edited turn did not commit its Composer draft')
       requestIds.release(operationKey)
-      editRecoveries.delete(draft.draftId)
+      if (!turn?.draftReceipt)
+        return true
       const branch: LocalConversationBranch = {
         conversationId,
         createdAt: turn.run.startedAt,
@@ -264,14 +268,15 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
         id: turn.branchId,
         parentBranchId: forkedFromMessageId ? parentBranchId : null,
       }
-      if (!options.composerTarget.complete(
+      const stillEditing = isSourceViewCurrent() && editingMessage.value === editing
+      const completed = turn.conversationId === conversationId && options.composerTarget.complete(
         turn.draftReceipt,
         `conversation:${conversationId}:${turn.branchId}`,
         editScopeKey,
-      )) {
-        throw new Error('Edited Composer draft receipt did not match the active edit')
-      }
-      if (!isSourceViewCurrent()) {
+        draft,
+        turn.recoveryId,
+      )
+      if (!completed || !stillEditing) {
         void options.taskIndexData.refreshIndex().catch(() => {})
         return true
       }
@@ -291,15 +296,19 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
       const failure = readChatCommandFailure(error)
       if (submitted && failure?.disposition === 'not_applied') {
         requestIds.release(submitted.operationKey)
-        editRecoveries.delete(submitted.draftId)
+        if (options.composerTarget.pending.value?.draft.draftId === submitted.draft.draftId)
+          options.composerTarget.pending.value = null
       }
-      const message = submitted && failure?.disposition === 'indeterminate'
-        ? translateBuddy(options.language.value, 'desktop.recovery.editUnknown')
-        : resolveLocalChatErrorMessage(error, options.language.value)
-      if (submitted && failure?.recoveryId)
-        editRecoveries.set(submitted.draftId, { recoveryId: failure.recoveryId, message })
-      else if (isSourceViewCurrent() && editingMessage.value === editing)
-        options.setErrorMessage(message)
+      if (isSourceViewCurrent() && editingMessage.value === editing) {
+        if (submitted && failure?.disposition === 'indeterminate' && failure.recoveryId) {
+          const { draft, operationKey } = submitted
+          options.composerTarget.pending.value = { id: failure.recoveryId, draft, release: () => requestIds.release(operationKey) }
+          return false
+        }
+        options.setErrorMessage(submitted && failure?.disposition === 'indeterminate'
+          ? translateBuddy(options.language.value, 'desktop.recovery.editUnknown')
+          : resolveLocalChatErrorMessage(error, options.language.value))
+      }
       return false
     }
     finally {
@@ -409,7 +418,6 @@ export function useChatBranchMutations(options: UseChatBranchMutationsOptions) {
     cancelEditUserMessage,
     canMutateBranch: readonly(canMutateBranch),
     editUserMessage,
-    editRecovery: readonly(editRecovery),
     editingMessageId: computed(() => editingMessage.value?.userMessageId ?? null),
     isMutatingBranch: readonly(isMutatingBranch),
     regenerateAssistant,

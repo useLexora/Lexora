@@ -1,7 +1,7 @@
 import type { BuddyExtensionRunContext } from '../../agent/extensions/BuddyExtensionRunContext'
 import type { BuddyToolClassification } from '../../approvals/toolClassification'
 import type { ApprovalRecord, ApprovalRepository } from '../../storage/approvalRepository'
-import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -325,6 +325,47 @@ describe('harness tool authorization', () => {
     expect(f.grants.filter(grant => grant.root === outside)).toHaveLength(1)
     expect(f.executionPermissions.get(f.run, call.toolCallId)).toEqual([])
     expect(f.events.filter(event => event.type === 'approval.resolved')).toHaveLength(1)
+  })
+
+  it.each(['approved', 'approved_persistently'] as const)('binds %s outside writes to the physical parent reviewed before approval', async (resolution) => {
+    const f = fixture()
+    const saved: string[] = []
+    const authorization = new ToolAuthorizationService({
+      ...f.options,
+      applyGrant: (grant) => {
+        saved.push(grant.root)
+      },
+    })
+    const event = f.call('write', { path: join(outside, 'file'), content: 'fixture' })
+    const pending = authorization.authorize(event, f.run)
+    await vi.waitFor(() => expect(f.repository.listPending()).toHaveLength(1))
+    await rename(outside, join(root, 'old'))
+    await mkdir(outside)
+    if (resolution === 'approved_persistently') {
+      await expect(f.approve(resolution)).rejects.toThrow('DIRECTORY_GRANT_CHANGED')
+      await f.approve('denied')
+      await expect(pending).resolves.toBe('APPROVAL_DENIED')
+    }
+    else {
+      const blocked = expect(pending).rejects.toThrow('DIRECTORY_GRANT_CHANGED')
+      await f.approve(resolution)
+      await blocked
+    }
+    expect(saved).toEqual([])
+    expect(authorization.getExecutionPermit(event, f.run)).toBeNull()
+    expect(f.executionPermissions.get(f.run, event.toolCallId)).toEqual([])
+  })
+
+  it('revalidates the reviewed outside root again when consuming an approved permit', async () => {
+    const f = fixture()
+    const event = f.call('write', { path: join(outside, 'new', 'file'), content: 'fixture' })
+    const pending = f.authorization.authorize(event, f.run)
+    await f.approve('approved')
+    await expect(pending).resolves.toBeNull()
+    const permit = f.authorization.getExecutionPermit(event, f.run)!
+    await rename(outside, join(root, 'old'))
+    await mkdir(outside)
+    await expect(permit.classification.validateBeforeExecution!()).rejects.toThrow('DIRECTORY_GRANT_CHANGED')
   })
 
   it('does not turn a one-time path approval into a saved directory', async () => {

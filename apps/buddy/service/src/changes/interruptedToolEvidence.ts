@@ -1,7 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { isShellToolName } from '../agent/extensions/piBuiltinTools'
+import type { SandboxRejectionCode } from '../../../shared/permissions/shellSandbox'
+import { sandboxRejectionCodeSchema } from '../../../shared/permissions/shellSandbox'
+import { OPERATING_SYSTEM } from '../../../shared/platform/identifiers'
+import { isPiShellToolName, isShellToolName } from '../agent/extensions/piBuiltinTools'
 import { assertCommittedRead } from '../storage/transaction'
-import { UNSTARTED_LINUX_DISPATCH } from './mutationRepository'
+import { parseSandboxDispatch, SANDBOX_REJECTION_REASON, UNSTARTED_LINUX_DISPATCH } from './mutationRepository'
 
 export interface InterruptedToolCallEvidence {
   toolCallId: string
@@ -9,11 +12,16 @@ export interface InterruptedToolCallEvidence {
   paths: readonly string[]
   execution: 'unknown' | 'not-started' | 'dispatch-observed' | 'backend-started'
   process: 'none-recorded' | 'release-confirmed' | 'settlement-unconfirmed'
+  sandboxCode?: SandboxRejectionCode
 }
+
+type RecordedToolCompletion = Pick<InterruptedToolCallEvidence, 'toolCallId' | 'toolName' | 'paths'>
+  & Partial<Pick<InterruptedToolCallEvidence, 'execution' | 'process' | 'sandboxCode'>>
+  & { isError: boolean, receiptSequence: number }
 
 export interface InterruptedToolEvidence {
   calls: readonly InterruptedToolCallEvidence[]
-  recorded: readonly { toolCallId: string, toolName: string, isError: boolean, receiptSequence: number, paths: readonly string[] }[]
+  recorded: readonly RecordedToolCompletion[]
   hasUnattributed: boolean
   truncated: boolean
 }
@@ -27,7 +35,7 @@ interface Occurrence {
   executing?: boolean
   denied?: boolean
   linked: number
-  sealed?: boolean
+  sealed?: true | SandboxRejectionCode
   ambiguous?: boolean
   evidence: InterruptedToolCallEvidence
 }
@@ -72,12 +80,27 @@ export function createInterruptedToolEvidenceReader(database: DatabaseSync): (ru
     SELECT c.id, c.tool_call_id, c.tool_name, NULL, c.created_at FROM run_change_invocations c
       WHERE c.run_id = ? AND NOT EXISTS (SELECT 1 FROM run_mutation_leases l WHERE l.invocation_id = c.id)
     ORDER BY at DESC, invocation DESC LIMIT ?)
-    SELECT bindings.*, (SELECT min(p.settlement = 'released') FROM run_mutation_processes p WHERE p.invocation_id = bindings.invocation) AS released,
-      EXISTS(SELECT 1 FROM run_mutation_evidence e WHERE e.invocation_id = bindings.invocation AND e.kind = 'constructive'
-        AND e.outcome = 'applied' AND e.reason = ? AND e.process_id IS NOT NULL
-        AND (SELECT count(*) FROM run_mutation_processes p WHERE p.invocation_id = e.invocation_id) = 1
-        AND (SELECT count(*) FROM run_mutation_executions x WHERE x.invocation_id = e.invocation_id) = 1) AS sealed
+    SELECT bindings.*, (SELECT min(p.settlement = 'released') FROM run_mutation_processes p WHERE p.invocation_id = bindings.invocation) AS released
     FROM bindings`)
+  const sealedDispatch = database.prepare(`SELECT e.reason, e.process_id, x.execution_id, x.dispatch_id FROM run_mutation_evidence e
+    JOIN run_mutation_processes p ON p.invocation_id = e.invocation_id AND p.process_id = e.process_id
+    JOIN run_mutation_executions x ON x.invocation_id = e.invocation_id
+    WHERE e.invocation_id = ? AND e.kind = 'constructive' AND e.actor = 'system' AND e.outcome = 'applied'
+      AND e.related_run_id IS NULL AND p.settlement = 'released' AND x.launch_state = 'settled'
+      AND (SELECT count(*) FROM run_mutation_processes WHERE invocation_id = e.invocation_id) = 1
+      AND (SELECT count(*) FROM run_mutation_executions WHERE invocation_id = e.invocation_id) = 1
+    LIMIT 1`)
+  function readSeal(invocation: string) {
+    const row = sealedDispatch.get(invocation)
+    if (!row || typeof row.process_id !== 'string')
+      return
+    const dispatch = parseSandboxDispatch(row.process_id)
+    if (!dispatch || dispatch.executionId !== row.execution_id || dispatch.dispatchId !== row.dispatch_id)
+      return
+    if (row.reason === UNSTARTED_LINUX_DISPATCH && dispatch.platform === OPERATING_SYSTEM.Linux)
+      return true as const
+    return sandboxRejectionCodeSchema.options.find(code => SANDBOX_REJECTION_REASON[code] === row.reason)
+  }
   const captures = database.prepare(`SELECT DISTINCT substr(f.relative_path, 1, 1025) AS path
     FROM run_file_change_captures f JOIN run_change_invocations c ON f.invocation_id = c.id
     WHERE c.run_id = ? AND c.id = ? AND c.tool_call_id = ? AND c.tool_name = ?
@@ -86,7 +109,7 @@ export function createInterruptedToolEvidenceReader(database: DatabaseSync): (ru
   return (runId) => {
     assertCommittedRead(database)
     const history = events.all(runId, maxEvents + 1)
-    const bindings = invocations.all(runId, runId, maxInvocations + 1, UNSTARTED_LINUX_DISPATCH)
+    const bindings = invocations.all(runId, runId, maxInvocations + 1)
     const partialHistory = history.length > maxEvents
     let truncated = partialHistory || bindings.length > maxInvocations
     let hasUnattributed = false
@@ -166,11 +189,11 @@ export function createInterruptedToolEvidenceReader(database: DatabaseSync): (ru
         continue
       }
       const call = (anchor === null ? occurrences[0] : occurrences.find(item => !item.receipt || item.receipt > anchor)) ?? open(row.id, name, anchor ?? 0)
-      if (call.receipt)
+      if (call.receipt && (!call.isError || !isShellToolName(name)))
         continue
       call.linked++
-      if (anchor !== null && row.sealed === 1 && row.released === 1 && isShellToolName(name))
-        call.sealed = true
+      if (anchor !== null && row.released === 1 && (isPiShellToolName(name) || name === 'lexora_shell'))
+        call.sealed = readSeal(String(row.invocation))
       if (row.released === 0)
         call.evidence.process = 'settlement-unconfirmed'
       if (row.released === 1 && call.evidence.process === 'none-recorded')
@@ -200,25 +223,26 @@ export function createInterruptedToolEvidenceReader(database: DatabaseSync): (ru
       pathBudget -= path.length
       return true
     })
+    function project(item: Occurrence): InterruptedToolCallEvidence {
+      if (item.ambiguous)
+        return { ...item.evidence, paths: [], execution: 'unknown', process: 'none-recorded' }
+      const evidence = { ...item.evidence, paths: boundedPaths(item.evidence.paths) }
+      if (bindings.length > maxInvocations && evidence.process === 'release-confirmed')
+        evidence.process = 'settlement-unconfirmed'
+      if (!truncated && !hasUnattributed && !item.executing && evidence.execution === 'unknown'
+        && ((item.denied && !item.authorized && !item.linked) || (item.sealed && item.linked === 1))) {
+        evidence.execution = 'not-started'
+        if (typeof item.sealed === 'string')
+          evidence.sandboxCode = item.sealed
+      }
+      return evidence
+    }
     return {
-      calls: missing.slice(0, maxCalls).map((item) => {
-        if (item.ambiguous)
-          return { ...item.evidence, paths: [], execution: 'unknown', process: 'none-recorded' }
-        if (bindings.length > maxInvocations && item.evidence.process === 'release-confirmed')
-          item.evidence.process = 'settlement-unconfirmed'
-        if (!truncated && !hasUnattributed && !item.executing && item.evidence.execution === 'unknown'
-          && ((item.denied && !item.authorized && !item.linked) || (item.sealed && item.linked === 1))) {
-          item.evidence.execution = 'not-started'
-        }
-        return { ...item.evidence, paths: boundedPaths(item.evidence.paths) }
+      calls: missing.slice(0, maxCalls).map(project),
+      recorded: receipts.slice(0, maxRecorded).map((item) => {
+        const { toolCallId, toolName, paths, ...facts } = project(item)
+        return { toolCallId, toolName, isError: item.isError!, receiptSequence: item.receipt!, paths, ...item.isError && isShellToolName(toolName) ? facts : {} }
       }),
-      recorded: receipts.slice(0, maxRecorded).map(item => ({
-        toolCallId: item.evidence.toolCallId,
-        toolName: item.evidence.toolName,
-        isError: item.isError!,
-        receiptSequence: item.receipt!,
-        paths: item.ambiguous ? [] : boundedPaths(item.evidence.paths),
-      })),
       truncated: truncated || missing.length > maxCalls || receipts.length > maxRecorded || missing.some(item => item.ambiguous),
       hasUnattributed,
     }

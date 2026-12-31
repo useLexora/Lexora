@@ -16,7 +16,7 @@ import type { LocalApproval } from '@buddy-shared/permissions/approvalApi'
 import type { BuddyPermissionMode } from '@buddy-shared/permissions/permissionMode'
 import type { LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 import type { LocalRun, LocalRunEvent, LocalRunOutput } from '@buddy-shared/runs/runApi'
-import type { ProductRecoveryEditTarget, ProductRecoveryItem } from '@buddy-shared/runtime/productRecovery'
+import type { ProductRecoveryItem } from '@buddy-shared/runtime/productRecovery'
 import type { LocalBuddyServiceSupervisorState } from '@buddy-shared/runtime/serviceState'
 import type { LocalSpace } from '@buddy-shared/spaces/spaceApi'
 import type { JSONContent } from '@tiptap/core'
@@ -26,6 +26,7 @@ import type { ChatApprovalDecision, ChatContextUsage, ChatRunEventBuckets } from
 import type { ChatBlocker } from './model/status/typing'
 import type { RestoreHistoryInput } from './state/composer/restoreHistoryInput'
 import type { ChatComposerInteraction, ComposerContextLoader, ComposerResourcesState, ComposerResourceView } from './state/composer/typing'
+import type { AcceptedDraftSubmission, StoredDraftSubmission } from './state/drafts/submissionRecovery'
 import type { DraftRestorationChoice, DraftRestorationConflict, DraftRestorationState } from './state/drafts/typing'
 import type { UserQuestionsController } from './state/runs/useUserQuestions'
 import type { TaskSpaceInput } from './state/task-index/typing'
@@ -221,6 +222,11 @@ export interface TaskComposer {
 
 export type OpenTaskBranch = (conversationId: string, branchId: string, options: { sourceBranchId: string, editMessageId?: string, beside?: boolean, signal?: AbortSignal }) => Promise<boolean>
 
+export interface LegacySubmission {
+  item: ProductRecoveryItem
+  openTask?: (signal: AbortSignal) => Promise<boolean>
+}
+
 export interface TaskExecution {
   inputDelivery: State<BuddyInputDelivery | undefined>
   isActorInput: State<boolean>
@@ -240,7 +246,8 @@ export interface TaskExecution {
   canNavigateBranches: State<boolean>
   canSend: State<boolean>
   editingMessageId: State<string | null>
-  editRecovery: State<{ recoveryId: string, message: string } | null>
+  checkingSubmission: State<boolean>
+  blockedSubmission: State<Pick<LegacySubmission, 'openTask'> | null>
   isMutatingBranch: State<boolean>
   isSending: State<boolean>
   submissionRevision: State<number>
@@ -294,7 +301,6 @@ export interface TaskStatus {
 
 export interface TaskDraftRestoration {
   freshDraft?: State<boolean>
-  openSavedEdit: (target: ProductRecoveryEditTarget, isFocused: () => boolean) => Promise<boolean>
   state: State<DraftRestorationState>
   conflict: State<DraftRestorationConflict | null>
   restore: () => Promise<void>
@@ -353,6 +359,13 @@ export interface TaskChatWorkspace {
 }
 
 export interface TaskCapability {
+  submissionRecovery: {
+    pendingId: State<string | null>
+    setLegacy: (items: readonly LegacySubmission[]) => void
+    settle: (id: string, release: boolean) => void
+    finishStored: (stored: StoredDraftSubmission) => void
+    apply: (submission: AcceptedDraftSubmission, canFollow: () => boolean, current?: () => boolean) => Promise<boolean>
+  }
   contextTarget: Readonly<Ref<LocalContextUsageSnapshotRequest | null>>
   prepareClose: () => Promise<boolean>
   cancelClose: () => void

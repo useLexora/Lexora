@@ -50,6 +50,7 @@ export type BuddyServiceErrorCode
     | 'MODEL_INPUT_UNSUPPORTED'
     | 'MODEL_INPUT_TOO_LARGE'
     | 'FILE_NOT_FOUND'
+    | 'RESOURCE_UNAVAILABLE'
     | 'SPACE_UNAVAILABLE'
     | 'VALIDATION_FAILED'
 

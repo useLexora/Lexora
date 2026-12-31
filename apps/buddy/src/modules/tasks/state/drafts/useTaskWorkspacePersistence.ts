@@ -1,6 +1,7 @@
 import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
 import type { LocalComposerDraft } from '@buddy-shared/conversation/composerApi'
 import type { LocalConversation } from '@buddy-shared/conversation/conversationApi'
+import type { AcceptedDraftSubmission, StoredDraftSubmission } from './submissionRecovery'
 import type { ChatDraftSnapshot, ChatDraftVersion, DraftRestorationChoice, DraftRestorationConflict, DraftRestorationState } from './typing'
 
 import type { ChatSession } from '@/modules/tasks/state/conversations/useChatSession'
@@ -309,7 +310,7 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
       restorationState.value = 'conflict'
       throw new DraftRestorationConflictError()
     }
-    if (options.drafts.confirmOpen(snapshot, remote, targetKey.startsWith('message-edit:') || preserveRecoveryEdits))
+    if (options.drafts.confirmOpen(snapshot, remote, preserveRecoveryEdits))
       options.onDraftRestored?.(targetKey)
     snapshot = options.drafts.snapshot(targetKey)
     return snapshot
@@ -375,6 +376,22 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
     }
   }
 
+  async function finishSubmission(submission: Pick<AcceptedDraftSubmission, 'sourceKey' | 'receipt'>) {
+    const { sourceKey, receipt } = submission
+    recovery.recoveredTargets.delete(sourceKey)
+    await recovery.flush()
+    if (disposed)
+      return false
+    const blocked = conflict.value
+    if (blocked?.targetKey === sourceKey && blocked.remote.draftId === receipt.draftId
+      && blocked.remote.revision === receipt.committedRevision) {
+      conflict.value = null
+      restorationState.value = 'pending'
+      return restore()
+    }
+    return true
+  }
+
   function cancelScheduledSave() {
     clearTimeout(debounceTimer)
     clearTimeout(maxWaitTimer)
@@ -408,6 +425,16 @@ export function useTaskWorkspacePersistence(options: UseTaskWorkspacePersistence
     },
     restore,
     resolveConflict,
+    ownsSubmission: recovery.owns,
+    deliveryFlushed: recovery.deliveryFlushed,
+    finishStored(stored: StoredDraftSubmission) {
+      if (!disposed && recovery.finishStored(stored)) {
+        options.onDraftRestored?.(stored.submission.destinationKey)
+        persistIfHydrated()
+      }
+    },
+    finishSubmission,
+    flushLocalChanges: recovery.flush,
     persistLocalChanges: recovery.schedule,
     restorationConflict: readonly(restorationConflict),
     restorationState: readonly(restorationState),

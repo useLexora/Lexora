@@ -239,7 +239,7 @@ function createCompositionServices(
       },
     } as unknown as BuddyCapabilityServices),
     directoryGrants: {
-      assertCurrent: () => {},
+      currentGrantIds: () => new Set(),
       grant: async (input: { owner: { id: string, kind: string }, root: string }) => ({
         changed: true,
         coveredGrantIds: [],

@@ -43,7 +43,9 @@ export function useNotificationCenterStore(api: {
   let generation = 0
   let pendingMutations = 0
   let mutationQueue = Promise.resolve(true)
-  const stopChanges = api.notifications.onChanged(() => {
+  const stopChanges = api.notifications.onChanged((event) => {
+    if (event?.recoveryChanged)
+      return
     generation += 1
     refreshRequested = true
     if (!pendingMutations)
@@ -53,7 +55,7 @@ export function useNotificationCenterStore(api: {
   const hasNotifications = computed(() => items.value.length > 0)
 
   function apply(value: DeviceNotificationList) {
-    deviceItems.value = value.items
+    deviceItems.value = value.items.filter(item => item.kind !== 'operation.recovery' || item.revision === 'rejected' || item.revision === 'not_accepted')
   }
 
   function load(): Promise<boolean> {

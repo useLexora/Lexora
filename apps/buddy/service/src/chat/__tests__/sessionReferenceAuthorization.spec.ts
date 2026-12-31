@@ -34,9 +34,9 @@ describe('session reference authorization', () => {
       { id: 'ok', title: 'Old title' },
       { id: 'ok', title: 'Duplicate' },
     ], { findById })).toEqual([{ id: 'ok', title: 'Session' }])
-    expect(() => resolveAuthorizedSessionReferences([{ id: 'deleted', title: 'Session' }], { findById }))
-      .toThrow(expect.objectContaining({ code: 'VALIDATION_FAILED' }))
-    expect(() => resolveAuthorizedSessionReferences([{ id: 'missing', title: 'Session' }], { findById }))
-      .toThrow(expect.objectContaining({ code: 'VALIDATION_FAILED' }))
+    for (const id of ['deleted', 'missing']) {
+      expect(() => resolveAuthorizedSessionReferences([{ id, title: 'Session' }], { findById }))
+        .toThrow(expect.objectContaining({ code: 'RESOURCE_UNAVAILABLE' }))
+    }
   })
 })
