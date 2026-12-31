@@ -13,7 +13,7 @@ import DesktopFeedbackDialog from '@/app/shell/window/DesktopFeedbackDialog.vue'
 import DesktopWindowMenuBar from '@/app/shell/window/DesktopWindowMenuBar.vue'
 import { useDesktopWorkbenchContext } from '@/app/workbench/desktopWorkbenchContext'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { useDesktopUpdatesContext } from '@/modules/updates'
+import { describeUpdateCheckFailure, useDesktopUpdatesContext } from '@/modules/updates'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { desktopRouteLocations } from '@/shared/navigation/desktopRoutes'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
@@ -121,11 +121,10 @@ async function minimize() {
 
 async function checkForUpdates() {
   try {
-    await updates.check()
+    await updates.checkOrOpen()
   }
-  catch (error) {
-    console.error('Lexora Buddy update check failed', error)
-    message.error(t('desktop.update.failed'))
+  catch {
+    message.error(describeUpdateCheckFailure(updates.checkFailure.value, props.language))
   }
 }
 

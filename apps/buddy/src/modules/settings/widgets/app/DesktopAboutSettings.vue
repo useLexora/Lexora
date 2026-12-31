@@ -4,7 +4,7 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NButton, NTag, useMessage } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { useDesktopUpdatesContext } from '@/modules/updates'
+import { describeUpdateCheckFailure, useDesktopUpdatesContext } from '@/modules/updates'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { BRAND_ASSET_URLS } from '@/shared/branding/brandAssets'
 
@@ -16,19 +16,19 @@ const { t } = useBuddyI18n(() => props.language)
 const api = requireDesktopApi()
 const message = useMessage()
 const updates = useDesktopUpdatesContext()
-const checking = computed(() => updates.state.value?.checking ?? false)
-const updateResult = computed(() => updates.state.value?.result ?? null)
+const { available, checkFailure, state } = updates
+const checking = computed(() => updates.checking.value && !updates.hasLocalUpdate.value)
 const installedBeta = computed(() => /-beta\.\d+$/.test(props.appInfo?.version ?? ''))
-const availableBeta = computed(() => /-beta\.\d+$/.test(updateResult.value?.latestVersion ?? ''))
+const availableBeta = computed(() => /-beta\.\d+$/.test(available.value?.latestVersion ?? ''))
 
 async function checkForUpdates() {
   if (checking.value)
     return
   try {
-    await updates.check()
+    await updates.checkOrOpen()
   }
   catch {
-    message.error(t('desktop.update.failed'))
+    message.error(describeUpdateCheckFailure(checkFailure.value, props.language))
   }
 }
 
@@ -53,7 +53,7 @@ async function openLink(action: () => Promise<unknown>) {
           <NTag v-if="installedBeta" size="small" type="warning" :bordered="false" data-testid="installed-beta-tag">
             {{ t('desktop.update.betaTag') }}
           </NTag>
-          <NTag v-if="updateResult?.status === 'up_to_date' && !updates.state.value?.checkFailed" size="small" type="success" :bordered="false" role="status">
+          <NTag v-if="state?.result?.status === 'up_to_date' && !available && !checking && !checkFailure" size="small" type="success" :bordered="false" role="status">
             {{ t('desktop.update.latestTag') }}
           </NTag>
         </div>
@@ -73,9 +73,9 @@ async function openLink(action: () => Promise<unknown>) {
         {{ t('desktop.feedback.githubIssue') }}
       </NButton>
     </div>
-    <div v-if="updateResult?.status === 'update_available'" class="desktop-about-settings__update text-fg text-[0.8rem]" role="status">
-      <span>{{ t(updates.state.value?.ignoredVersion === updateResult.latestVersion ? 'desktop.update.skippedTag' : 'desktop.update.available') }}</span>
-      <span>{{ t('desktop.about.version', { version: updateResult.latestVersion }) }}</span>
+    <div v-if="available" class="desktop-about-settings__update text-fg text-[0.8rem]" role="status">
+      <span>{{ t(checkFailure ? 'desktop.update.cachedResult' : state?.ignoredVersion === available.latestVersion ? 'desktop.update.skippedTag' : 'desktop.update.available') }}</span>
+      <span>{{ t('desktop.about.version', { version: available.latestVersion }) }}</span>
       <NTag v-if="availableBeta" size="small" type="warning" :bordered="false">
         {{ t('desktop.update.betaTag') }}
       </NTag>

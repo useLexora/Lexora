@@ -6,7 +6,8 @@ import process from 'node:process'
 import { createWindowsSandboxEnvironment } from './sandboxEnvironment'
 import { runWindowsSandboxProcess } from './windowsSandboxProcess'
 
-export async function probeWindowsSandbox(executable: string, shell: string): Promise<boolean> {
+export async function probeWindowsSandbox(executable: string, shell: string, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted()
   const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT
   if (!systemRoot)
     return false
@@ -26,6 +27,7 @@ export async function probeWindowsSandbox(executable: string, shell: string): Pr
       return { path, inherit: path === directory, access: path === directory ? 'write' as const : 'read' as const, device: String(metadata.dev), inode: String(metadata.ino) }
     }))
     let output = ''
+    const timeout = AbortSignal.timeout(15_000)
     const exitCode = await runWindowsSandboxProcess(executable, {
       command: '$ErrorActionPreference=\'Stop\'; if (!$PWD.Path -or $PWD.Path -ne [IO.Path]::GetDirectoryName($env:HOME)) { throw \'cwd\' }; $file=Join-Path $env:TEMP \'roundtrip\'; Set-Content -LiteralPath $file -Value \'probe\'; if ((Get-Content -LiteralPath $file -Raw).Trim() -ne \'probe\') { throw \'read\' }; Remove-Item -LiteralPath $file; if (Test-Path -LiteralPath $file) { throw \'delete\' }; & $env:ComSpec /d /c \'exit 0\'; if ($LASTEXITCODE -ne 0) { throw \'child\' }; [Console]::Out.Write(\'SANDBOX_PROBE_OK\')',
       cwd: directory,
@@ -34,7 +36,7 @@ export async function probeWindowsSandbox(executable: string, shell: string): Pr
       proxyPort: address.port,
       grants,
       environment: createWindowsSandboxEnvironment({ SystemRoot: systemRoot, USERPROFILE: join(directory, 'home') }, { shell, systemRoot, privateRoot: directory, path: [dirname(shell), join(systemRoot, 'System32')].join(';') }),
-    }, { signal: AbortSignal.timeout(15_000), onData: (data) => { output = `${output}${data}`.slice(-4_096) }, onStarted: () => {} })
+    }, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, onData: (data) => { output = `${output}${data}`.slice(-4_096) }, onStarted: () => {} })
     return exitCode === 0 && output === 'SANDBOX_PROBE_OK'
   }
   finally {

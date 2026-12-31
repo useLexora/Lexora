@@ -18,7 +18,7 @@ interface DeliveryOptions {
   requestInstall: (prepare: () => Promise<(() => void) | void>) => Promise<boolean>
   launchInstaller: (path: string, update: DesktopUpdatePackage) => Promise<(() => void) | void>
   openPackage: (path: string) => Promise<void>
-  reportFailure: (error: unknown) => void
+  reportFailure: (error: unknown, stage?: 'install') => void
 }
 
 export class DesktopUpdateDelivery {
@@ -261,14 +261,14 @@ export class DesktopUpdateDelivery {
         if (this.#ready && this.#plan.reason === 'system-package') {
           this.#plan = { ...this.#plan, mode: 'manual', reason: 'installer-unavailable' }
           this.#setState({ status: 'ready', version: ready.update.version, progressPercent: 100 })
-          this.#options.reportFailure(error)
+          this.#options.reportFailure(error, 'install')
           return
         }
         if (this.#plan.fallback) {
           const fallback = this.#plan.fallback
           if (!this.#pendingPlan || this.#pendingPlan.update?.version === ready.update.version)
             this.#pendingPlan = { mode: 'open-package', reason: 'installer-unavailable', update: fallback, fallback: null }
-          this.#options.reportFailure(error)
+          this.#options.reportFailure(error, 'install')
           return
         }
         this.#setState({ status: this.#ready ? 'ready' : 'error', version: ready.update.version, progressPercent: this.#ready ? 100 : 0, ...(this.#ready ? {} : { failure: readDesktopUpdateFailure(error).kind }) })

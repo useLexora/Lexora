@@ -3,6 +3,7 @@ import type { DesktopUpdatesOptions } from '../DesktopUpdates'
 import type { DesktopUpdateRecord } from '../DesktopUpdateStore'
 import { deferred } from '@buddy-tests/deferred'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { checkForDesktopUpdate, DesktopUpdateCheckError } from '../../desktopUpdateService'
 import { DesktopUpdates, UPDATE_CHECK_INTERVAL, UPDATE_REMINDER_INTERVAL, UPDATE_STARTUP_DELAY } from '../DesktopUpdates'
 import { emptyUpdateRecord } from '../DesktopUpdateStore'
 
@@ -356,11 +357,96 @@ describe('desktop update ownership and notification policy', () => {
     expect(f.errors).toEqual(['background'])
     await vi.advanceTimersByTimeAsync(1)
     expect(f.errors).toEqual(['background', 'background'])
-    await expect(f.service.check()).rejects.toThrow('offline')
-    expect(f.service.state).toMatchObject({ checkFailed: true, lastSuccessfulCheckAt: initial.lastSuccessfulCheckAt, result: initial.result })
+    await expect(f.service.check()).rejects.toMatchObject({ code: 'UPDATE_CHECK_FAILED', message: 'Lexora Buddy update check failed', failure: { kind: 'unknown' } })
+    expect(f.service.state).toMatchObject({ checkFailed: true, checkFailure: { kind: 'unknown' }, lastSuccessfulCheckAt: initial.lastSuccessfulCheckAt, result: initial.result })
     f.input.check = async () => release('1.2.0')
     await f.service.check()
     expect(f.service.state).toMatchObject({ checkFailed: false, lastSuccessfulCheckAt: Date.now(), result: release('1.2.0') })
+  })
+
+  it('shares a failed request, preserves decisions and rejects retries without network, writes or repeated diagnostics until reset', async () => {
+    const now = Date.now()
+    const retryAt = now + 60_000
+    const initial = {
+      ...emptyUpdateRecord(),
+      result: release(),
+      lastSuccessfulCheckAt: now - 1000,
+      discoveredAt: now - 1000,
+      ignoredVersion: '1.0.9',
+      seenVersion: '1.1.0',
+      notifiedVersion: '1.1.0',
+      lastNotifiedAt: now - 500,
+      snoozedReminder: { version: '1.1.0', until: now + 120_000, reminded: false },
+    }
+    const failure = { kind: 'rate-limit', retryAt }
+    const reportFailure = vi.fn()
+    const fetchRelease = vi.fn(async () => new Response('private body', { status: 403, headers: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(retryAt / 1000) } }))
+    const f = await fixture({ reportFailure, check: (signal, channel) => checkForDesktopUpdate({ currentVersion: '1.0.0', channel, signal, fetchRelease }) }, initial)
+    const checking = f.service.check(false)
+    expect(f.service.check()).toBe(checking)
+    await expect(checking).rejects.toMatchObject({ code: 'UPDATE_CHECK_FAILED', failure })
+    expect(f.service.state).toMatchObject({ checking: false, checkFailed: true, checkFailure: failure, result: initial.result, lastSuccessfulCheckAt: initial.lastSuccessfulCheckAt, reminderDeferredUntil: initial.snoozedReminder.until })
+    const saved = f.saved()
+    expect(saved).toEqual({ ...initial, lastCheckedAt: now, checkFailed: true })
+    await vi.advanceTimersByTimeAsync(59_999)
+    await expect(f.service.check()).rejects.toMatchObject({ code: 'UPDATE_CHECK_FAILED', failure })
+    expect(f.saved()).toBe(saved)
+    expect(fetchRelease).toHaveBeenCalledOnce()
+    expect(reportFailure.mock.calls).toEqual([[failure]])
+    await vi.advanceTimersByTimeAsync(1)
+    f.input.check = async () => release()
+    await expect(f.service.check()).resolves.toEqual(release())
+    expect(f.service.state).toMatchObject({ checkFailed: false, checkFailure: null, lastSuccessfulCheckAt: retryAt, reminderDeferredUntil: initial.snoozedReminder.until })
+  })
+
+  it('shares an active endpoint limit across channels but not results, timestamps or stale failures', async () => {
+    const failure = { kind: 'rate-limit' as const, retryAt: Date.now() + 60_000 }
+    const channels: string[] = []
+    const f = await fixture({ check: async (_signal, channel) => {
+      channels.push(channel)
+      if (channel === 'stable')
+        throw new DesktopUpdateCheckError(failure)
+      return release('1.2.0-beta.1')
+    } }, { ...emptyUpdateRecord(), result: release(), lastSuccessfulCheckAt: Date.now() })
+    await expect(f.service.check()).rejects.toHaveProperty('failure', failure)
+    const switching = f.service.setChannel('beta')
+    expect(f.service.state).toMatchObject({ channel: 'beta', checkFailure: failure, result: null, lastCheckedAt: null, lastSuccessfulCheckAt: null })
+    await switching
+    await expect(f.service.check()).rejects.toHaveProperty('failure', failure)
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(channels).toEqual(['stable'])
+    expect(f.saved()).toMatchObject({ channel: 'beta', checkFailed: false, result: null, lastCheckedAt: null })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(channels).toEqual(['stable', 'beta'])
+    expect(f.service.state).toMatchObject({ checkFailed: false, checkFailure: null, result: release('1.2.0-beta.1') })
+    f.input.check = async () => {
+      throw new DesktopUpdateCheckError({ kind: 'network' })
+    }
+    await expect(f.service.check()).rejects.toHaveProperty('failure.kind', 'network')
+    expect(f.service.state.checkFailure).toEqual({ kind: 'network' })
+    await f.service.setChannel('stable')
+    expect(f.service.state).toMatchObject({ checkFailed: false, checkFailure: null, result: null })
+  })
+
+  it('discards a late rate limit after cancellation and never forwards raw observer errors as check failures', async () => {
+    const response = deferred<DesktopUpdateCheckResult>()
+    const reportFailure = vi.fn()
+    const f = await fixture({ automatic: false, check: () => response.promise, reportFailure })
+    const pending = f.service.check(false)
+    await vi.advanceTimersByTimeAsync(0)
+    f.service.setEnabled(false)
+    f.service.setEnabled(true)
+    response.reject(new DesktopUpdateCheckError({ kind: 'rate-limit', retryAt: Date.now() + 60_000 }))
+    await expect(pending).rejects.toThrow()
+    expect(f.service.state).toMatchObject({ checkFailed: false, checkFailure: null })
+    expect(reportFailure).not.toHaveBeenCalled()
+    f.input.check = async () => release()
+    await expect(f.service.check()).resolves.toEqual(release())
+    f.service.onDidChange(() => {
+      throw new Error('private details')
+    })
+    f.service.setEnabled(false)
+    expect(reportFailure.mock.calls).toEqual([[]])
   })
 
   it('does not mark a reminder delivered when persistence fails', async () => {

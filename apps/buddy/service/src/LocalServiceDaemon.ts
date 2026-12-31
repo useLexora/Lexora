@@ -21,6 +21,7 @@ import { writePlatformHostDiagnostic } from '../../platform/service/writePlatfor
 import { validateWindowsFilePath } from '../../platform/windows/filePath'
 import { APPLICATION_DIAGNOSTIC_METHOD, safeDiagnosticReporter } from '../../shared/diagnostics/applicationDiagnostic'
 import { ApplicationEvents } from '../../shared/observability/ApplicationEvents'
+import { isWindows } from '../../shared/platform/identifiers'
 import { desktopOpenIntentSchema, platformHostReadySchema, serviceIdentitySchema, serviceMaintenanceTicketSchema, serviceStopReasonSchema } from '../../shared/service/localServiceProtocol'
 import { writeServiceStderr } from './writeServiceStderr'
 
@@ -218,7 +219,9 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
       const phase = owner.discovery.phase
       if (stopping || !generation?.peer || (phase !== 'ready' && !(allowStarting && phase === 'starting')))
         throw new Error('SERVICE_NOT_READY')
-      return await generation.peer.request('host.openDesktop', intent, 25000, requestSignal)
+      // The foreground launcher already bounds the whole cold start. Keep its
+      // cancellation signal live through renderer readiness and target ACK.
+      return await generation.peer.request('host.openDesktop', intent, allowStarting ? 145_000 : 25_000, requestSignal)
     }
     catch (error) {
       if (desktopRequests.signal.aborted)
@@ -263,6 +266,15 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
         const input = z.object({ expectedServiceInstanceId: z.literal(identity.serviceInstanceId), intent: desktopOpenIntentSchema }).strict().parse(raw)
         return openDesktop(input.intent, signal)
       })
+      if (isWindows(currentPlatform.id)) {
+        peer.onRequest('service.quitForInstall', async (raw) => {
+          z.object({ expectedServiceInstanceId: z.literal(identity.serviceInstanceId) }).strict().parse(raw)
+          if (!host.available || stopping || recovering || maintenance || restartRequested || owner.discovery.phase !== 'ready')
+            throw new Error('SERVICE_NOT_READY')
+          // The Host must save drafts and admit the shutdown before it calls service.exitDesktop.
+          return host.request('host.quitForInstall', {}, 5000)
+        })
+      }
       peer.onRequest('service.stop', async (raw) => {
         return requestStop(raw)
       })
@@ -497,10 +509,16 @@ export async function startLocalServiceDaemon(config: ServiceLaunch, options: { 
         generation.intentional = true
         const current = generation
         await phase(async () => {
-          if (exitingHost === current.id)
+          if (exitingHost === current.id) {
             await current.child.exited
-          else if (current.peer && !current.peer.closed)
+          }
+          else if (current.peer && !current.peer.closed) {
             await current.peer.request('host.stop', {}, 10000)
+            // Windows schedules app.exit after replying. Do not race that exit
+            // with a fresh PID lookup and termination in stopAndVerify().
+            if (isWindows(currentPlatform.id))
+              await current.child.exited
+          }
         }, exitingHost === current.id ? 20000 : 11000)
         await phase(() => current.child.stopAndVerify(), 12000)
         host.detach(current.id)

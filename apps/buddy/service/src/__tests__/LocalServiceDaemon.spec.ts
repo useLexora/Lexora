@@ -71,6 +71,7 @@ vi.mock('../../../platform/currentPlatform', async (original) => {
   const { currentPlatform } = await original<typeof import('../../../platform/currentPlatform')>()
   return { currentPlatform: {
     ...currentPlatform,
+    get id() { return fixture.windowsShell ? 'win32' : currentPlatform.id },
     get shell() { return fixture.windowsShell ? 'powershell' : currentPlatform.shell },
   } }
 })
@@ -123,6 +124,9 @@ vi.mock('../../../platform/service/ServiceChildProcess', () => ({ ServiceChildPr
   exit!: () => void
   peer?: ServiceRpcChannel
   clean = false
+  verifying = false
+  holdExit = false
+  stopAcknowledged = false
   readyHost!: (id?: string) => Promise<unknown>
   readonly env: NodeJS.ProcessEnv
   constructor(options: { env: NodeJS.ProcessEnv }) {
@@ -142,7 +146,12 @@ vi.mock('../../../platform/service/ServiceChildProcess', () => ({ ServiceChildPr
     client.opposite = service
     this.peer = new ServiceRpcChannel(client as never)
     fixture.servers.find(server => server.options.endpoint.address === bootstrap.endpoint).options.connected(service)
-    this.peer.onRequest('host.stop', (() => ({ accepted: true })) satisfies RuntimeRequestHandler)
+    this.peer.onRequest('host.stop', () => {
+      this.stopAcknowledged = true
+      if (!this.holdExit)
+        this.exit()
+      return { stopped: true }
+    })
     this.peer.onRequest('host.openDesktop', (input, signal) => fixture.openDesktop?.(input, signal) ?? { visible: true })
     this.readyHost = (id = bootstrap.hostInstanceId) => this.peer!.request('host.ready', { hostInstanceId: id, windowsPowerShell: fixture.hostShell, preferences: { cacheWarming: 'off', codemode: 'off', codemodeWorkerLimit: 2, codemodeOverflow: 'wait', modelRetryLimit: 2, modelSnapshotAutoSync: false }, display: true, proxy: { httpProxy: 'http://127.0.0.1:10000', httpsProxy: 'http://127.0.0.1:10000', noProxy: '' } })
     if (!fixture.holdReady)
@@ -150,6 +159,7 @@ vi.mock('../../../platform/service/ServiceChildProcess', () => ({ ServiceChildPr
   }
 
   async stopAndVerify() {
+    this.verifying = true
     await fixture.cleanup
     if (fixture.cleanupFailures.has(this.ordinal))
       throw new Error('SERVICE_CHILD_CLEANUP_UNCONFIRMED')
@@ -287,6 +297,61 @@ it('holds the lease for an in-flight installation read on stop without launching
   }
   expect(fixture.accesses).toHaveLength(1)
   expect(fixture.ownerReleased).toBe(true)
+})
+
+it('waits for the Windows host to exit after acknowledging restart and still requires job cleanup', async () => {
+  fixture.windowsShell = true
+  daemon = await startLocalServiceDaemon(config)
+  const child = fixture.children[0]
+  child.holdExit = true
+  const guard = Promise.withResolvers<void>()
+  fixture.cleanup = guard.promise
+  const stopping = daemon.stop()
+  try {
+    await expect.poll(() => child.stopAcknowledged).toBe(true)
+    expect(fixture.ownerReleased).toBe(false)
+    expect(child.verifying).toBe(false)
+    child.exit()
+    await expect.poll(() => child.verifying).toBe(true)
+    expect(fixture.ownerReleased).toBe(false)
+  }
+  finally {
+    child.exit()
+    guard.resolve()
+    await stopping
+  }
+  expect(child.clean).toBe(true)
+  expect(fixture.ownerReleased).toBe(true)
+})
+
+it('requires the current desktop to admit an installer exit without preemptively stopping the service', async () => {
+  fixture.windowsShell = true
+  daemon = await startLocalServiceDaemon(config)
+  const client = new Frames()
+  const service = new Frames()
+  client.opposite = service
+  service.opposite = client
+  fixture.servers[0].options.connected(service)
+  const peer = new ServiceRpcChannel(client as never)
+  let busy = true
+  let attempts = 0
+  fixture.children[0].peer.onRequest('host.quitForInstall', () => {
+    attempts++
+    return { accepted: !busy }
+  })
+  const expectedServiceInstanceId = '09f1e2ae-4b53-4730-b4e9-160bd5b14da3'
+  try {
+    await expect(peer.request('service.quitForInstall', { expectedServiceInstanceId: 'another-service' })).rejects.toThrow()
+    expect(attempts).toBe(0)
+    await expect(peer.request('service.quitForInstall', { expectedServiceInstanceId })).resolves.toEqual({ accepted: false })
+    expect(await peer.request('service.status', {})).toMatchObject({ phase: 'ready' })
+    busy = false
+    await expect(peer.request('service.quitForInstall', { expectedServiceInstanceId })).resolves.toEqual({ accepted: true })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(fixture.phases).toEqual(['starting', 'ready'])
+    expect(fixture.disposed).toBe(false)
+  }
+  finally { peer.close(new Error('TEST_FINISHED')) }
 })
 
 it('opens the startup window while Core initializes and waits for initialization before stopping', async () => {

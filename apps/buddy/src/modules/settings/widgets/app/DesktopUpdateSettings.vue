@@ -4,7 +4,7 @@ import type { ApplicationSettingsProps } from './typing'
 import { NButton, NSpin, NTag, NTooltip, useDialog, useMessage } from 'naive-ui'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { useDesktopUpdatesContext } from '@/modules/updates'
+import { describeUpdateCheckFailure, useDesktopUpdatesContext } from '@/modules/updates'
 import DesktopSegmentedControl from '@/shared/ui/segmented-control/DesktopSegmentedControl.vue'
 import DesktopExperimentalTag from '@/shared/ui/tag/DesktopExperimentalTag.vue'
 import { useSettingMutation } from '../../state/useSettingMutation'
@@ -16,6 +16,7 @@ import DesktopUpdateCacheSettings from './DesktopUpdateCacheSettings.vue'
 const props = defineProps<ApplicationSettingsProps & { capabilities?: DesktopUpdateCapabilities, currentVersion?: string }>()
 const { t } = useBuddyI18n(() => props.language)
 const updates = useDesktopUpdatesContext()
+const { checking, checkFailure } = updates
 const message = useMessage()
 const dialog = useDialog()
 let disposed = false
@@ -54,15 +55,16 @@ onScopeDispose(() => {
 const restoring = shallowRef(false)
 const ignoredVersion = computed(() => updates.state.value?.ignoredVersion ?? null)
 const downloadDirectory = computed(() => updates.state.value?.downloadDirectory ?? null)
+const noCheckTime = computed(() => t(checkFailure.value ? 'desktop.update.checkIncomplete' : 'desktop.update.neverChecked'))
 const checkedAt = computed(() => {
   const timestamp = updates.state.value?.lastSuccessfulCheckAt
-  if (updates.state.value?.checking)
+  if (checking.value)
     return t('desktop.update.checking')
-  return timestamp == null ? t('desktop.update.neverChecked') : t('desktop.update.checkedAt', { time: new Intl.DateTimeFormat(props.language, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(timestamp) })
+  return timestamp == null ? noCheckTime.value : t('desktop.update.checkedAt', { time: new Intl.DateTimeFormat(props.language, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(timestamp) })
 })
 const checkedAtDescription = computed(() => {
   const timestamp = updates.state.value?.lastSuccessfulCheckAt
-  return timestamp == null ? t('desktop.update.neverChecked') : t('desktop.update.successfulCheckAt', { time: new Intl.DateTimeFormat(props.language, { dateStyle: 'medium', timeStyle: 'short' }).format(timestamp) })
+  return timestamp == null ? noCheckTime.value : t('desktop.update.successfulCheckAt', { time: new Intl.DateTimeFormat(props.language, { dateStyle: 'medium', timeStyle: 'short' }).format(timestamp) })
 })
 
 function selectChannel(updateChannel: DesktopUpdateChannel) {
@@ -106,7 +108,7 @@ async function retryCheck() {
     await updates.check()
   }
   catch {
-    message.error(t('desktop.update.failed'))
+    message.error(describeUpdateCheckFailure(checkFailure.value, props.language))
   }
 }
 </script>
@@ -149,9 +151,9 @@ async function retryCheck() {
             {{ checkedAtDescription }}
           </NTooltip>
         </template>
-        <template v-if="updates.state.value?.checkFailed && !updates.state.value.checking" #hint>
-          <small class="text-muted text-[0.7rem] leading-[1.5]" role="status">
-            {{ t('desktop.update.cachedResultDescription') }}
+        <template v-if="checkFailure && !checking" #hint>
+          <small class="text-muted text-[0.75rem] leading-[1.5]" role="status">
+            {{ describeUpdateCheckFailure(checkFailure, language, !!updates.available.value) }}
             <NButton text size="tiny" type="primary" @click="retryCheck">{{ t('desktop.update.retryCheck') }}</NButton>
           </small>
         </template>

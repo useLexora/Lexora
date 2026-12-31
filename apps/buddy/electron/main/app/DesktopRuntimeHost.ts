@@ -61,6 +61,7 @@ import { createBuddyServiceEnvironment, resolveBuddySearchToolsDirectory } from 
 import { forkBuddyServiceProcess } from '../runtime/buddyServiceProcess'
 import { BuddyServiceSupervisor } from '../runtime/BuddyServiceSupervisor'
 import { RemoteServiceClient } from '../runtime/RemoteServiceClient'
+import { DesktopSandboxLifecycle } from '../sandbox/DesktopSandboxLifecycle'
 import { registerSandboxHostRpc } from '../sandbox/registerSandboxHostRpc'
 import { verifySandboxInstallation } from '../sandbox/verifySandboxInstallation'
 import { createCredentialVault } from '../secrets/CredentialVault'
@@ -83,6 +84,7 @@ export class DesktopRuntimeHost {
   readonly imagePreviews: ImagePreviewSessions = new Map()
   readonly contextPanel: ContextPanelHost
   readonly configStore: LexoraConfigStore
+  readonly sandbox: DesktopSandboxLifecycle
   readonly #environment: DesktopEnvironment
   readonly #browser: BrowserIntegration
   #credentials: CredentialVault | null = null
@@ -92,14 +94,16 @@ export class DesktopRuntimeHost {
   #webHost: HostWebService | null = null
   #windowsPowerShell: string | undefined
   readonly #subscriptions: Array<() => void> = []
-  #prepareSandbox: (() => void) | undefined
-  readonly #sandboxCleanup = new Set<Promise<void>>()
-  #sandboxCheck: ReturnType<typeof checkSandboxEnvironment> | null = null
-  #sandboxSetup: ReturnType<typeof setupWindowsSandbox> | null = null
+  #unbindPlatformHost?: () => void
 
   constructor(environment: DesktopEnvironment, browser: BrowserIntegration) {
     this.#environment = environment
     this.#browser = browser
+    this.sandbox = new DesktopSandboxLifecycle(error => environment.events.publish({
+      event: 'sandbox.cleanup_failed',
+      level: 'warn',
+      errorCode: error instanceof Error && error.message === 'SANDBOX_CLEANUP_TIMEOUT' ? 'SANDBOX_CLEANUP_TIMEOUT' : 'SANDBOX_CLEANUP_FAILED',
+    }))
     this.performance = new DesktopPerformanceMonitor(() => ({ metrics: app.getAppMetrics(), proxy: this.network.activity }), environment.events.publish)
     this.configStore = new LexoraConfigStore({ configPath: environment.paths.configPath })
     const configDiagnostics = this.configStore.onDidChange(change => environment.events.publish({ event: `settings.${change.kind.replaceAll('-', '_')}`, component: 'desktop.settings', level: change.kind.endsWith('failed') ? 'warn' : 'info', revision: change.revision, operationId: change.operationId, count: change.groups.length }))
@@ -135,10 +139,7 @@ export class DesktopRuntimeHost {
   }
 
   getSandboxStatus(): ReturnType<typeof checkSandboxEnvironment> {
-    this.#sandboxCheck ??= checkSandboxEnvironment(this.#sandboxOptions()).finally(() => {
-      this.#sandboxCheck = null
-    })
-    return this.#sandboxCheck
+    return this.sandbox.check(signal => checkSandboxEnvironment(this.#sandboxOptions(), signal))
   }
 
   async verifyInstallation(): Promise<void> {
@@ -148,15 +149,7 @@ export class DesktopRuntimeHost {
   }
 
   setupSandbox(): ReturnType<typeof setupWindowsSandbox> {
-    this.#sandboxSetup ??= setupWindowsSandbox(this.#sandboxExecutable()).then((result) => {
-      if (result === 'ready')
-        this.#prepareSandbox?.()
-      return result
-    }).finally(() => {
-      this.#sandboxSetup = null
-      this.#sandboxCheck = null
-    })
-    return this.#sandboxSetup
+    return this.sandbox.setup(() => setupWindowsSandbox(this.#sandboxExecutable()))
   }
 
   #sandboxExecutable(): string | undefined {
@@ -174,6 +167,10 @@ export class DesktopRuntimeHost {
       windowsShell: this.#windowsPowerShell,
       processControl: resolveBuddyProcessControl({ appPath: app.getAppPath(), isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
     }
+  }
+
+  get canRequestInstallationExit(): boolean {
+    return this.#service?.state.status === 'ready' && !this.#service.lifecycleState.maintenance
   }
 
   get service(): Pick<BuddyServiceSupervisor, keyof BuddyServiceSupervisor> {
@@ -237,12 +234,7 @@ export class DesktopRuntimeHost {
         protectionScope: environment.storage.bootstrapRoot,
         proxyUrl: this.#network!.sandboxProxyUrl,
         ...this.#sandboxOptions(),
-      })
-      const prepareSandbox = () => {
-        sandbox.prepare()
-        peer.notify('host.sandbox.ready', {})
-      }
-      this.#prepareSandbox = prepareSandbox
+      }, this.sandbox.paused)
       sandbox.onDidChange(event => environment.events.publish({
         event: `sandbox.supervisor.${event.kind}`,
         level: event.kind === 'cleanup_failed' ? 'warn' : 'info',
@@ -254,6 +246,21 @@ export class DesktopRuntimeHost {
           throw new Error('EXTENSION_SERVICE_UNAVAILABLE')
         return this.inspectExtension(id)
       }, () => this.#config?.desktop.pluginAuthor ?? '')
+      const unbindSandbox = this.sandbox.bind({
+        get active() { return sandbox.active },
+        pause: sandbox.pause,
+        resume: sandbox.resume,
+        prepare: () => {
+          sandbox.prepare()
+          peer.notify('host.sandbox.ready', {})
+        },
+        dispose: async () => {
+          const results = await Promise.allSettled([sandbox.dispose(), stopAuthoring()])
+          const failures = results.filter(result => result.status === 'rejected').map(result => result.reason)
+          if (failures.length)
+            throw new AggregateError(failures, 'RUNTIME_CLEANUP_FAILED')
+        },
+      })
       const disposers = [
         peer.onRequest('host.openDesktop', (raw, signal) => {
           if (!this.openDesktop)
@@ -327,15 +334,8 @@ export class DesktopRuntimeHost {
         this.sshPasswords.register(peer),
       ]
       return () => {
+        unbindSandbox()
         this.extensionAgent?.releaseAllRuns()
-        if (this.#prepareSandbox === prepareSandbox)
-          this.#prepareSandbox = undefined
-        const cleanup = Promise.allSettled([sandbox.dispose(), stopAuthoring()]).then((results) => {
-          const failures = results.filter(result => result.status === 'rejected').map(result => result.reason)
-          if (failures.length)
-            throw new AggregateError(failures, 'RUNTIME_CLEANUP_FAILED')
-        }).finally(() => this.#sandboxCleanup.delete(cleanup))
-        this.#sandboxCleanup.add(cleanup)
         disposers.forEach(dispose => dispose())
       }
     }
@@ -359,7 +359,7 @@ export class DesktopRuntimeHost {
       }),
     } satisfies ConstructorParameters<typeof BuddyServiceSupervisor>[0]
     if (environment.platformHost) {
-      this.#subscriptions.push(bindPeer(environment.platformHost.peer))
+      this.#unbindPlatformHost = bindPeer(environment.platformHost.peer)
       this.#service = new RemoteServiceClient(environment.platformHost.bootstrap, environment.platformHost.peer, {
         reportDesktop: environment.events.publish,
         recordCore: supervisorOptions.onDiagnostic,
@@ -440,13 +440,15 @@ export class DesktopRuntimeHost {
   }
 
   async stop(): Promise<void> {
+    this.sandbox.beginStop()
     this.performance.stop()
     const failures: unknown[] = []
     for (const cleanup of [
       () => this.contextPanel.dispose(),
       () => this.configStore.dispose(),
       () => this.#service instanceof RemoteServiceClient ? this.#service.disconnect() : this.#service?.stop(),
-      () => Promise.all(this.#sandboxCleanup),
+      () => this.#unbindPlatformHost?.(),
+      () => this.sandbox.waitForCleanup(),
       () => this.#webHost?.dispose(),
       () => this.#network?.stop(),
       ...this.#subscriptions.splice(0),

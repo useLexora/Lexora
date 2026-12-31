@@ -136,7 +136,8 @@ export class ServiceChildProcess {
           fail(error)
         }
       })
-      guard.once('exit', (code) => {
+      // The guard can exit before Node has read the final clean line from its pipe.
+      guard.once('close', (code) => {
         clearTimeout(timeout)
         if (code === 0 && output === 'ready\nclean\n') {
           resolve()

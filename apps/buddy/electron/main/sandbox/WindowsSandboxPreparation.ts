@@ -12,23 +12,29 @@ import { SHELL_SANDBOX_BACKEND } from '../../../shared/platform/identifiers'
 
 export class WindowsSandboxPreparation {
   readonly #options: SandboxHostOptions
-  readonly #controller = new AbortController()
+  #controller = new AbortController()
   readonly #pending = new Map<string, Promise<void>>()
   #background: Promise<void> | undefined
   #queue: Promise<void> = Promise.resolve()
 
-  constructor(options: SandboxHostOptions) {
+  constructor(options: SandboxHostOptions, paused = false) {
     this.#options = options
-    this.start()
+    if (paused)
+      this.#controller.abort()
+    else
+      this.start()
   }
 
   start(): void {
-    if (this.#background || this.#controller.signal.aborted)
+    const { signal } = this.#controller
+    if (this.#background || signal.aborted)
       return
-    this.#background = this.#initialize().catch(() => {
+    this.#background = this.#initialize(signal).catch(() => {
       this.#background = undefined
-      if (!this.#controller.signal.aborted)
+      if (!signal.aborted)
         console.error('SANDBOX_BACKGROUND_PREPARATION_FAILED')
+      else if (!this.#controller.signal.aborted)
+        this.start()
     })
   }
 
@@ -40,9 +46,11 @@ export class WindowsSandboxPreparation {
     const existing = this.#pending.get(key)
     if (existing)
       return existing
+    const { signal } = this.#controller
     const work = this.#queue.then(async () => {
-      this.#controller.signal.throwIfAborted()
-      const executable = await resolveWindowsSandbox(this.#options.windowsSandbox)
+      signal.throwIfAborted()
+      const executable = await resolveWindowsSandbox(this.#options.windowsSandbox, signal)
+      signal.throwIfAborted()
       const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT
       if (!systemRoot || !this.#options.windowsShell)
         throw new Error('SANDBOX_UNAVAILABLE')
@@ -59,23 +67,33 @@ export class WindowsSandboxPreparation {
         searchDirectory: this.#options.searchDirectory,
         path: process.env.PATH ?? '',
         backend: { kind: SHELL_SANDBOX_BACKEND.Windows, executable, shell: this.#options.windowsShell, systemRoot, protectionScope: this.#options.protectionScope ?? this.#options.buddyHome },
-      }, this.#controller.signal)
-      await prepareWindowsSandboxFilesystem(executable, policy.grants, AbortSignal.any([this.#controller.signal, AbortSignal.timeout(60_000)]), {
+      }, signal)
+      await prepareWindowsSandboxFilesystem(executable, policy.grants, AbortSignal.any([signal, AbortSignal.timeout(60_000)]), {
         denyReadScope: this.#options.protectionScope ?? this.#options.buddyHome,
       })
-    }).finally(() => this.#pending.delete(key))
+    }).finally(() => {
+      if (this.#pending.get(key) === work)
+        this.#pending.delete(key)
+    })
     this.#pending.set(key, work)
     this.#queue = work.catch(() => {})
     return work
   }
 
-  async dispose(): Promise<void> {
+  async pause(): Promise<void> {
     this.#controller.abort()
+    this.#pending.clear()
     await Promise.allSettled([this.#background, this.#queue])
   }
 
-  async #initialize(): Promise<void> {
-    const executable = await resolveWindowsSandbox(this.#options.windowsSandbox)
+  resume(): void {
+    this.#controller = new AbortController()
+    this.start()
+  }
+
+  async #initialize(signal: AbortSignal): Promise<void> {
+    const executable = await resolveWindowsSandbox(this.#options.windowsSandbox, signal)
+    signal.throwIfAborted()
     const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT
     if (!systemRoot || !this.#options.windowsShell)
       throw new Error('SANDBOX_UNAVAILABLE')
@@ -86,10 +104,13 @@ export class WindowsSandboxPreparation {
       }),
       ...await existingSandboxPaths(this.#options.protectedRoots ?? []),
     ]
+    signal.throwIfAborted()
     const grants = await Promise.all(protectedPaths.map(path => inspectSandboxPath(path, 'denyRead')))
-    for (const home of await existingSandboxPaths(resolveUserHomePaths()))
+    for (const home of await existingSandboxPaths(resolveUserHomePaths())) {
+      signal.throwIfAborted()
       grants.push(await inspectSandboxPath(home, 'read'))
-    await prepareWindowsSandboxFilesystem(executable, grants, AbortSignal.any([this.#controller.signal, AbortSignal.timeout(900_000)]), {
+    }
+    await prepareWindowsSandboxFilesystem(executable, grants, AbortSignal.any([signal, AbortSignal.timeout(900_000)]), {
       denyReadScope: this.#options.protectionScope ?? this.#options.buddyHome,
       synchronizeDenials: true,
       background: true,
