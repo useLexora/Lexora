@@ -129,9 +129,13 @@ impl Terminal {
     }
 
     fn exit(&mut self) -> u64 {
+        self.exit_within(TIMEOUT)
+    }
+
+    fn exit_within(&mut self, timeout: Duration) -> u64 {
         let start = Instant::now();
         loop {
-            let e = self.next(TIMEOUT.saturating_sub(start.elapsed()));
+            let e = self.next(timeout.saturating_sub(start.elapsed()));
             if e["type"] == "exit" {
                 assert!(self.child.wait().unwrap().success());
                 assert!(self.lines.recv_timeout(Duration::from_secs(1)).is_err());
@@ -440,7 +444,8 @@ fn cleanup_job(eof: bool) {
     } else {
         terminal.send(json!({"type":"close"}));
     }
-    terminal.exit();
+    // Finish well before DesktopTerminalSession's 12s SIGKILL fallback; a hung shell must fail here.
+    terminal.exit_within(Duration::from_secs(10));
     let start = Instant::now();
     while pids.iter().any(|p| live(*p)) {
         assert!(
