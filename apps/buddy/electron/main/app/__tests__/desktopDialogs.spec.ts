@@ -36,13 +36,13 @@ describe('sandbox quit confirmation on Windows', () => {
     expect(await confirmDesktopQuit(hidden, { restart: true }, sandbox)).toBe(false)
     expect(native.prompts).toHaveLength(2)
     for (const prompt of native.prompts)
-      expect(prompt.message).toBe('Windows 沙盒正在安装或修复，请等待完成后再试。')
+      expect(prompt.message).toBe('Windows 沙盒正在安装或修复，请等操作完成后再试。')
   })
 
   it('preserves the installation warning and asks before interrupting a sandbox command on restart', async () => {
     const sandbox = { maintaining: false, active: true }
     expect(await confirmDesktopQuit(host, { reason: 'installation' }, sandbox)).toBe(false)
-    expect(native.prompts[0]).toMatchObject({ message: '关闭 Lexora 并继续安装？', cancelId: 0, defaultId: 0 })
+    expect(native.prompts[0]).toMatchObject({ message: '退出 Lexora 并继续安装？', buttons: ['取消', '退出并继续'], cancelId: 0, defaultId: 0 })
     const inactive = { ...host, isBusy: async () => false }
     expect(await confirmDesktopQuit(inactive, { restart: true }, sandbox)).toBe(false)
     expect(native.prompts[1]).toMatchObject({ buttons: ['取消', '重启'], cancelId: 0, defaultId: 0 })

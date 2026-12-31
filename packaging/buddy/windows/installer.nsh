@@ -55,12 +55,12 @@ Var /GLOBAL BuddyInstallMutex
 
     buddy_probe_failed:
       SetErrorLevel 1603
-      StrCpy $1 "无法确认此安装中的 Buddy 是否已退出，操作已停止。请检查系统状态后重试，或取消。$\r$\n$\r$\nUnable to check whether this installation is running. Retry after checking your system, or cancel."
+      StrCpy $1 "无法确认 Lexora Buddy 是否已完全退出。请先从系统托盘退出应用，再选择“重试”。$\r$\n$\r$\nCould not confirm that Lexora Buddy has quit. Quit the app from the system tray, then select Retry."
       Goto buddy_blocked
 
     buddy_probe_timeout:
       SetErrorLevel 1460
-      StrCpy $1 "检查 Buddy 运行状态超时，操作已停止。请重试，或取消。$\r$\n$\r$\nChecking whether Buddy is running timed out. Retry or cancel."
+      StrCpy $1 "检查 Lexora Buddy 运行状态时超时。请选择“重试”重新检查。$\r$\n$\r$\nThe check for running copies of Lexora Buddy timed out. Select Retry to check again."
       Goto buddy_blocked
 
     buddy_running:
@@ -78,7 +78,7 @@ Var /GLOBAL BuddyInstallMutex
           Goto buddy_wait_updated
         ${EndIf}
         SetErrorLevel 33
-        StrCpy $1 "Windows 沙盒仍在使用中。请等命令、安装或修复结束后再重试。$\r$\n$\r$\nThe sandbox helper is in use. Wait for sandbox commands, setup or repair to finish, then retry."
+        StrCpy $1 "Windows 沙盒仍在使用中。请等沙盒中的命令或沙盒维护操作结束后再选择“重试”。$\r$\n$\r$\nThe Windows sandbox is in use. Wait for sandbox commands, setup or repairs to finish, then select Retry."
         Goto buddy_blocked
       ${EndIf}
       StrCmp $4 "1" buddy_manual_exit
@@ -93,7 +93,7 @@ Var /GLOBAL BuddyInstallMutex
         Goto buddy_wait_updated
       ${EndIf}
       IfSilent buddy_blocked
-      MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "安装需要退出此安装中的 Lexora。选择是以关闭应用并继续，选择否后从托盘手动退出，或取消安装。$\r$\n$\r$\nLexora must exit before installation can continue. Choose Yes to close it and continue, No to quit manually from the tray, or Cancel." IDYES buddy_request_exit IDNO buddy_manual_exit
+      MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "需要先退出 Lexora Buddy 才能继续。是否现在退出？$\r$\n选择“是”请求应用退出，选择“否”从系统托盘手动退出。$\r$\n$\r$\nLexora Buddy must quit before you can continue. Quit now?$\r$\nSelect Yes to ask the app to quit, or No to quit manually from the system tray." IDYES buddy_request_exit IDNO buddy_manual_exit
       SetErrorLevel 1602
       Quit
 
@@ -110,7 +110,7 @@ Var /GLOBAL BuddyInstallMutex
 
     buddy_manual_exit:
       StrCpy $4 0
-      StrCpy $1 "Lexora 组件仍在使用中（$5）。请从系统托盘选择退出，等待退出完成后重试。$\r$\n$\r$\nLexora is still in use ($5). Quit from the system tray, then retry after it exits."
+      StrCpy $1 "Lexora Buddy 的组件仍被占用（$5）。请从系统托盘退出应用，等应用完全退出后再选择“重试”。$\r$\n$\r$\nA Lexora Buddy component is still in use ($5). Quit the app from the system tray. Once it has closed, select Retry."
 
     buddy_blocked:
       IfSilent 0 +2

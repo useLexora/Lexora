@@ -4,7 +4,7 @@ import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { NButton, NTag, useMessage } from 'naive-ui'
 import { computed } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
-import { describeUpdateCheckFailure, useDesktopUpdatesContext } from '@/modules/updates'
+import { describeUpdateCheckFailure, isInstallationUnconfirmed, useDesktopUpdatesContext } from '@/modules/updates'
 import { requireDesktopApi } from '@/platform/desktop/desktopApi'
 import { BRAND_ASSET_URLS } from '@/shared/branding/brandAssets'
 
@@ -20,6 +20,17 @@ const { available, checkFailure, state } = updates
 const checking = computed(() => updates.checking.value && !updates.hasLocalUpdate.value)
 const installedBeta = computed(() => /-beta\.\d+$/.test(props.appInfo?.version ?? ''))
 const availableBeta = computed(() => /-beta\.\d+$/.test(available.value?.latestVersion ?? ''))
+const updateLabel = computed(() => {
+  const version = available.value?.latestVersion
+  const installation = state.value?.installation
+  if (installation?.outcome === 'failed' && installation.version === version)
+    return t(isInstallationUnconfirmed(installation) ? 'desktop.update.unconfirmedInstall' : 'desktop.update.installationIncomplete')
+  if (state.value?.delivery?.reason === 'installer-unavailable' && state.value.delivery.version === version)
+    return t('desktop.update.installationIncomplete')
+  if (state.value?.ignoredVersion === version)
+    return t('desktop.update.skippedTag')
+  return t(checkFailure.value ? 'desktop.update.previousVersion' : 'desktop.update.available')
+})
 
 async function checkForUpdates() {
   if (checking.value)
@@ -74,8 +85,8 @@ async function openLink(action: () => Promise<unknown>) {
       </NButton>
     </div>
     <div v-if="available" class="desktop-about-settings__update text-fg text-[0.8rem]" role="status">
-      <span>{{ t(checkFailure ? 'desktop.update.cachedResult' : state?.ignoredVersion === available.latestVersion ? 'desktop.update.skippedTag' : 'desktop.update.available') }}</span>
-      <span>{{ t('desktop.about.version', { version: available.latestVersion }) }}</span>
+      <span>{{ updateLabel }}</span>
+      <span>v{{ available.latestVersion }}</span>
       <NTag v-if="availableBeta" size="small" type="warning" :bordered="false">
         {{ t('desktop.update.betaTag') }}
       </NTag>

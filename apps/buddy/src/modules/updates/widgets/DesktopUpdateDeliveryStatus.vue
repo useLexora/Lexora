@@ -23,15 +23,13 @@ const failureDescription = computed(() => {
   return t(keys[kind])
 })
 const installationDescription = computed(() => props.installationFailure && current.value?.status !== 'installing'
-  ? describeInstallationFailure(props.installationFailure, props.language, true, current.value)
+  ? describeInstallationFailure(props.installationFailure, props.language, 'dialog', current.value)
   : '')
 const description = computed(() => {
-  if (installationDescription.value && current.value?.status !== 'error')
-    return ''
   if (props.delivery?.reason === 'metadata-required')
     return t(props.checking ? 'desktop.update.checkingPackage' : 'desktop.update.packageInfoRequired')
   const state = current.value
-  if (!state || state.mode === 'release')
+  if (!state || state.mode === 'release' || state.status === 'idle')
     return t('desktop.update.releaseFallback')
   if (state.status === 'error')
     return failureDescription.value
@@ -41,10 +39,18 @@ const description = computed(() => {
     return t(state.reason === 'system-package' ? 'desktop.update.linuxInstallingDescription' : 'desktop.update.installingDescription')
   if (state.status === 'downloading')
     return state.totalBytes ? t('desktop.update.downloadProgress', { received: formatFileSize(state.downloadedBytes ?? 0), total: formatFileSize(state.totalBytes) }) : t('desktop.update.downloading')
-  if (state.mode === 'open-package')
-    return t(state.reason === 'portable-package' ? 'desktop.update.portableInstallation' : 'desktop.update.manualInstallation')
-  if (state.mode === 'manual')
-    return t(state.reason === 'installer-unavailable' && state.status === 'ready' ? 'desktop.update.installStepsFailed' : 'desktop.update.systemPackage')
+  if (state.mode === 'open-package') {
+    if (state.reason === 'portable-package')
+      return t('desktop.update.portableInstallation')
+    return t(state.status === 'ready' ? 'desktop.update.openReady' : 'desktop.update.manualInstallation')
+  }
+  if (installationDescription.value)
+    return ''
+  if (state.mode === 'manual') {
+    if (state.status !== 'ready')
+      return t('desktop.update.systemPackage')
+    return t(state.reason === 'installer-unavailable' ? 'desktop.update.installStepsFailed' : 'desktop.update.manualReady')
+  }
   if (state.status === 'ready')
     return t(state.reason === 'system-package' ? 'desktop.update.linuxReadyDescription' : 'desktop.update.readyDescription')
   return state.totalBytes ? t('desktop.update.packageSize', { size: formatFileSize(state.totalBytes) }) : ''

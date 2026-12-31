@@ -38,7 +38,7 @@ const verifying = computed(() => supported.value && props.delivery?.status === '
     {{ t('desktop.update.manualDownload') }}
   </NButton>
   <NButton v-if="delivery?.reason === 'metadata-required'" data-testid="update-recheck" :aria-labelledby="labelId" type="primary" :disabled="pending || checking" :loading="checking" @click="emit('check')">
-    <span :id="labelId">{{ t(checking ? 'desktop.update.checking' : 'desktop.update.retryCheck') }}</span>
+    <span :id="labelId">{{ t(checking ? 'desktop.update.checking' : 'desktop.update.checkAgain') }}</span>
   </NButton>
   <NButton v-else-if="verifying" :aria-labelledby="labelId" disabled loading>
     <span :id="labelId">{{ t('desktop.update.verifying') }}</span>
@@ -47,7 +47,7 @@ const verifying = computed(() => supported.value && props.delivery?.status === '
     <span :id="labelId">{{ t('desktop.update.cancelDownload') }}</span>
   </NButton>
   <NButton v-else-if="ready && delivery?.mode === 'restart'" :aria-labelledby="labelId" type="primary" :disabled="pending" :loading="delivery?.status === 'installing'" @click="emit('install')">
-    <span :id="labelId">{{ t(delivery.status === 'installing' ? 'desktop.update.installing' : delivery.reason === 'system-package' ? 'desktop.update.installUpdate' : 'desktop.update.restart') }}</span>
+    <span :id="labelId">{{ t(delivery.status === 'installing' ? 'desktop.update.installing' : 'desktop.update.installUpdate') }}</span>
   </NButton>
   <NButton v-else-if="ready && delivery?.mode === 'manual'" type="primary" :disabled="pending" @click="emit('showInstallation')">
     {{ t('desktop.update.viewInstallSteps') }}
