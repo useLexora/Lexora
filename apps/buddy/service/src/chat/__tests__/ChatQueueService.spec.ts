@@ -531,6 +531,35 @@ describe('persistent chat queue scheduling', () => {
     expect(f.queue.list(f.scope)[0]?.buddyId).toBe(other.id)
   })
 
+  it('acknowledges Stop once and keeps queue protection through delayed cleanup', async () => {
+    const f = fixture()
+    const cleanup = Promise.withResolvers<void>()
+    let calls = 0
+    f.turns.cancel = async (runId, onAccepted) => {
+      calls++
+      onAccepted?.()
+      await cleanup.promise
+      return toPublicRun(f.runs.findById(runId)!, null)
+    }
+    try {
+      const receipt = f.service.cancelRun('run-initial')
+      expect(f.service.cancelRun('run-initial')).toBe(receipt)
+      expect(await receipt).toMatchObject({ id: 'run-initial', status: 'running' })
+      expect(calls).toBe(1)
+      expect(f.service.hasPendingOperations).toBe(true)
+      const prepared = f.input('B')
+      f.turns.prepareStart = async () => ({ prepared, stagedAttachments: { validate: () => {}, bindings: [], commit: async () => {}, rollback: async () => {}, retain: async () => {} } })
+      await f.service.enqueue({ draftId: 'draft', expectedRevision: prepared.draft.expectedRevision, requestId: prepared.requestId })
+      expect(f.queue.list(f.scope)).toMatchObject([{ id: 'B', state: 'paused' }])
+    }
+    finally {
+      cleanup.resolve()
+      await f.service.drain()
+    }
+    expect(f.service.hasPendingOperations).toBe(false)
+    expect(f.queue.list(f.scope)).toMatchObject([{ id: 'B', state: 'paused' }])
+  })
+
   it('pauses old and new inputs before cancellation settles and requires explicit continuation', async () => {
     const f = fixture()
     f.queue.enqueue(f.input('A'))

@@ -24,7 +24,7 @@ export const AUTOMATION_SESSION_STARTUP_TIMEOUT_MS = 60_000
 type PiTurnSessions = Pick<
   BuddySessionRegistry<ReusableBuddySession>,
   'getOrCreate' | 'invalidateSession' | 'acknowledgeRecovery'
->
+> & Partial<Pick<BuddySessionRegistry<ReusableBuddySession>, 'reclaimSession'>>
 
 export interface PiTurnExecutorOptions {
   automationSessionStartupTimeoutMs?: number
@@ -90,9 +90,12 @@ export class PiTurnExecutor implements RunExecutionBackend {
     signal.throwIfAborted()
 
     let acceptingInput = false
+    const reclaimController = new AbortController()
+    const sessionClaim = { owned: true }
     execution.onSessionActivated({
       abort: () => binding.session.abort(),
       abortCompaction: () => binding.session.abortCompaction(),
+      reclaim: () => this.#reclaimTurnSession(binding, identity, run.id, reclaimController, sessionClaim),
       steer: (prepare, skills) => acceptingInput && execution.continuation.acceptInput(() => binding.session.steer?.(prepare, skills) ?? false),
       followUp: (prepare, skills) => acceptingInput && execution.continuation.acceptInput(() => binding.session.followUp?.(prepare, skills) ?? false),
     })
@@ -141,8 +144,8 @@ export class PiTurnExecutor implements RunExecutionBackend {
       let outcome: RunExecutionOutcome
       try {
         signal.throwIfAborted()
-        await diagnosticContext.run({ ...diagnosticContext.getStore(), runId: run.id, conversationId: run.conversationId, branchId: run.branchId }, operation)
-        await binding.session.waitForIdle()
+        await diagnosticContext.run({ ...diagnosticContext.getStore(), runId: run.id, conversationId: run.conversationId, branchId: run.branchId }, () => abortableOnReclaim(operation(), reclaimController.signal))
+        await abortableOnReclaim(binding.session.waitForIdle(), reclaimController.signal)
         await piEvents.flush()
         outcome = readTurnOutcome(piEvents, signal)
       }
@@ -204,8 +207,13 @@ export class PiTurnExecutor implements RunExecutionBackend {
       acceptingInput = false
       releaseInputs()
       unsubscribe()
-      if (await releaseTurn() === 'degraded')
-        execution.markCleanupDegraded('turn')
+      try {
+        if (await releaseTurn() === 'degraded')
+          execution.markCleanupDegraded('turn')
+      }
+      finally {
+        sessionClaim.owned = false
+      }
     }
   }
 
@@ -233,7 +241,13 @@ export class PiTurnExecutor implements RunExecutionBackend {
     if (!binding.session.canCompact())
       throw new BuddyAgentRunError('CONTEXT_COMPACTION_NOT_NEEDED')
 
-    execution.onSessionActivated(binding.session)
+    const reclaimController = new AbortController()
+    const sessionClaim = { owned: true }
+    execution.onSessionActivated({
+      abort: () => binding.session.abort(),
+      abortCompaction: () => binding.session.abortCompaction(),
+      reclaim: () => this.#reclaimTurnSession(binding, identity, run.id, reclaimController, sessionClaim),
+    })
     const releaseTurn = await binding.session.activateTurn({
       branchId: run.branchId,
       contextWindow: run.contextWindow,
@@ -263,9 +277,9 @@ export class PiTurnExecutor implements RunExecutionBackend {
 
     try {
       signal.throwIfAborted()
-      const result = await diagnosticContext.run({ ...diagnosticContext.getStore(), runId: run.id, conversationId: run.conversationId, branchId: run.branchId }, () => binding.session.compact(
+      const result = await diagnosticContext.run({ ...diagnosticContext.getStore(), runId: run.id, conversationId: run.conversationId, branchId: run.branchId }, () => abortableOnReclaim(binding.session.compact(
         input.customInstructions?.trim() || undefined,
-      ))
+      ), reclaimController.signal))
       await binding.session.finishTurn()
       await piEvents.flush()
       await piEvents.recordCompactionResult(result)
@@ -281,8 +295,13 @@ export class PiTurnExecutor implements RunExecutionBackend {
     }
     finally {
       unsubscribe()
-      if (await releaseTurn() === 'degraded')
-        execution.markCleanupDegraded('turn')
+      try {
+        if (await releaseTurn() === 'degraded')
+          execution.markCleanupDegraded('turn')
+      }
+      finally {
+        sessionClaim.owned = false
+      }
     }
 
     if (signal.aborted)
@@ -298,6 +317,29 @@ export class PiTurnExecutor implements RunExecutionBackend {
       await this.#invalidateSessionContinuity(input.identity, input.runId)
     else if (errorCode === 'AUTOMATION_RUN_TIMEOUT' || input.error instanceof CodemodeCleanupIncompleteError)
       await this.#sessions.invalidateSession(input.identity)
+  }
+
+  #reclaimTurnSession(
+    binding: BuddySessionBinding<ReusableBuddySession>,
+    identity: BuddySessionIdentity,
+    runId: string,
+    reclaimController: AbortController,
+    sessionClaim: { owned: boolean },
+  ): void {
+    if (!sessionClaim.owned || reclaimController.signal.aborted)
+      return
+    reclaimController.abort(new DOMException('Cancelled Pi session did not settle in time', 'AbortError'))
+    try {
+      binding.session.reclaim?.()
+    }
+    catch {}
+    try {
+      if (this.#sessions.reclaimSession)
+        void this.#sessions.reclaimSession(identity, binding.session, runId).catch(() => {})
+      else
+        void this.#sessions.invalidateSession(identity).catch(() => {})
+    }
+    catch {}
   }
 
   async #recordSessionRecovery(
@@ -464,6 +506,19 @@ async function settlePiEventsAfterFailure(
   if (fatalError)
     throw fatalError
   return settlement
+}
+
+function abortableOnReclaim<T>(operation: T | PromiseLike<T>, signal: AbortSignal): Promise<T> {
+  const task = Promise.resolve(operation)
+  if (signal.aborted) {
+    void task.catch(() => {})
+    return Promise.reject(signal.reason)
+  }
+  const result = Promise.withResolvers<T>()
+  const onAbort = () => result.reject(signal.reason)
+  signal.addEventListener('abort', onAbort, { once: true })
+  void task.then(result.resolve, result.reject)
+  return result.promise.finally(() => signal.removeEventListener('abort', onAbort))
 }
 
 function isAbortError(error: unknown): boolean {

@@ -3,7 +3,7 @@ import type { DesktopComposerInputDelivery } from './typing'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { ArrowUp20Regular, Stop20Filled } from '@vicons/fluent'
 import { NButton } from 'naive-ui'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useBuddyI18n } from '@/i18n/buddyI18n'
 import { ContentWindowTooltip } from '@/platform/desktop/contentWindowOverlays'
 import DesktopIcon from '@/shared/ui/icon/DesktopIcon.vue'
@@ -23,6 +23,17 @@ const props = defineProps<{
 const emit = defineEmits<{ submit: [], stop: [] }>()
 
 const { t } = useBuddyI18n(() => props.language)
+const showStopLoading = ref(false)
+watch([() => props.isStopping, () => props.isRunning], ([stopping, running], _oldValue, onCleanup) => {
+  showStopLoading.value = false
+  if (!stopping || !running)
+    return
+  const timer = setTimeout(() => {
+    showStopLoading.value = true
+  }, 300)
+  onCleanup(() => clearTimeout(timer))
+}, { immediate: true })
+
 const submitLabel = computed(() => {
   if (props.isLocalCommand)
     return t('desktop.command.run')
@@ -37,7 +48,7 @@ const actions = computed(() => [
     label: t(props.isStopping ? 'desktop.chat.progressStopping' : 'desktop.chat.stop'),
     hint: t(props.isStopping ? 'desktop.chat.progressStopping' : 'desktop.chat.stop'),
     disabled: props.isStopping,
-    loading: props.isStopping,
+    loading: showStopLoading.value,
     type: 'error' as const,
   },
   {

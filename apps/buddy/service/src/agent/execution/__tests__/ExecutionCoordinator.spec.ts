@@ -90,6 +90,24 @@ function delegationService(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe('execution coordination', () => {
+  it('acknowledges after signalling the owner but before cleanup finishes', async () => {
+    const f = await fixture()
+    const cleanup = Promise.withResolvers<boolean>()
+    const accepted = Promise.withResolvers<void>()
+    const signals: string[] = []
+    const finished = f.coordinator.cancel('root', 'RUN_CANCELLED', (id) => {
+      signals.push(id)
+      return cleanup.promise
+    }, accepted.resolve)
+    await accepted.promise
+    expect(signals).toEqual(['root'])
+    expect(f.executions.find('root')?.cancelRequestedAt).toBeTruthy()
+    expect(f.executions.find('root')?.phase).not.toBe('closed')
+    cleanup.resolve(false)
+    await finished
+    expect(f.executions.find('root')?.phase).toBe('closed')
+  })
+
   it('rejects new work while allowing cancellation to settle a task behind its mutation gate', async () => {
     const f = await fixture()
     f.blockedAdmissions.add('root')

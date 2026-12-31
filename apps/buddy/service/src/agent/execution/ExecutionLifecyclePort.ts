@@ -9,6 +9,6 @@ export interface ExecutionLifecyclePort {
     outcome: RunExecutionOutcome
     cleanup: 'completed' | 'degraded'
   }) => Promise<RunRecord>
-  cancel: (runId: string, errorCode: string, stop: (runId: string) => Promise<boolean>) => Promise<boolean>
+  cancel: (runId: string, errorCode: string, stop: (runId: string) => Promise<boolean>, onAccepted?: () => void) => Promise<boolean>
   cancelAll: (filter: { conversationId?: string, runIds?: readonly string[] }, stop: (runId: string) => Promise<boolean>) => Promise<number>
 }
