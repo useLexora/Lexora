@@ -217,6 +217,8 @@ jobs:
         run: pnpm exec eslint .playwright/scripts apps/buddy packaging/buddy
 
       - name: Type-check workspace
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: pnpm --filter @uselexora/lexora-buddy type-check
 
       - name: Test workspace unit
