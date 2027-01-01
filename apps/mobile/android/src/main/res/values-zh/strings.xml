@@ -356,6 +356,8 @@
     <string name="no_share_app">没有可用的分享应用 · 可以保存到文件</string>
     <string name="file_followup">继续修改</string>
     <string name="preview_file_info">文件信息</string>
+    <string name="preview_original">查看原图（%1$s）</string>
+    <string name="preview_image_unsupported">暂无预览图，可直接查看原图</string>
     <string name="preview_no_viewer">没有可以打开此文件的应用，可以保存或分享文件。</string>
     <string name="opening_file">正在打开文件…</string>
     <string name="quote_selection">引用选中内容继续修改</string>

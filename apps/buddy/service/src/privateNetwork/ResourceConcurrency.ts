@@ -12,8 +12,8 @@ export class ResourceConcurrency {
     this.#shutdown.abort()
   }
 
-  prepare<T>(work: () => Promise<T>) {
-    return this.#run(this.#preparations, work)
+  prepare<T>(work: (signal: AbortSignal) => Promise<T>) {
+    return this.#run(this.#preparations, () => work(this.#shutdown.signal))
   }
 
   async transfer<T>(actorId: string, signal: AbortSignal, work: () => Promise<T>) {

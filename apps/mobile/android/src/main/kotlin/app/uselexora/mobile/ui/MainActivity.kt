@@ -39,6 +39,8 @@ import app.uselexora.mobile.BuildConfig
 import app.uselexora.mobile.MobileApplication
 import app.uselexora.mobile.update.AppUpdateService
 import app.uselexora.mobile.notifications.NotificationSettings
+import app.uselexora.mobile.network.ImageVariant
+import app.uselexora.mobile.preview.PreviewKind
 import app.uselexora.mobile.preview.PreviewPolicy
 import app.uselexora.mobile.preview.PreviewActivity
 import androidx.core.content.FileProvider
@@ -411,6 +413,12 @@ class MainActivity : ComponentActivity() {
                                     resource.getString("resourceId"), resource.getString("revision"))]?.let(downloadActions::preview)
                             },
                             inputThumbnail = { ui.inputThumbnails?.cached(it) }, previewEpoch = ui.previewEpoch, savedCopies = localDownloads.keys,
+                            loadThumbnail = { client, resource, check ->
+                                files.withImage(client, resource, ImageVariant.THUMBNAIL, check) { file, _ -> renderThumbnail(this, file) }
+                            },
+                            openGallery = { resource, gallery, more ->
+                                if (more) resourceActions(resource, gallery) else openResource(resource, gallery)
+                            },
                         ) { connection, resource ->
                             val owner = connection.identity?.partition ?: throw ProtocolFailure("NOT_CONNECTED")
                             taskFileCopies.forThumbnail(owner, resource) ?: files.download(connection, resource, previewOnly = true)
@@ -2456,25 +2464,34 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    private fun openResource(resource: JSONObject) {
+    private fun openResource(resource: JSONObject, gallery: JSONObject? = null) {
         val smallEnough = resource.optString("sizeBytes").toLongOrNull()?.let { it <= PreviewPolicy.MAX_FILE_BYTES } != false
         val active = ui.downloadRecords.orEmpty().any { it.resourceId == resource.optString("resourceId") && it.revision == resource.optString("revision") &&
             it.state !in setOf(app.uselexora.mobile.network.DownloadState.COMPLETED, app.uselexora.mobile.network.DownloadState.CANCELLED) }
-        if (!active && smallEnough && PreviewPolicy.kind(resource.getString("name"), resource.optString("mimeType")) != null) downloadFile(resource, R.string.preview_action)
-        else resourceActions(resource)
+        if (!active && smallEnough && PreviewPolicy.kind(resource.getString("name"), resource.optString("mimeType")) != null) downloadFile(resource, R.string.preview_action, gallery)
+        else resourceActions(resource, gallery)
     }
-    private fun resourceActions(resource: JSONObject) {
+    private fun resourceActions(resource: JSONObject, gallery: JSONObject? = null) {
         val owner = operationOwner()
         ui.resourceMenu = ResourceMenuUi(resource) { action ->
             if (isCurrent(owner)) when (action) {
                 R.string.download_file, R.string.download_choose_folder -> downloadActions.download(resource, action == R.string.download_choose_folder)
-                else -> downloadFile(resource, action)
+                else -> downloadFile(resource, action, gallery)
             }
         }
     }
-    private fun downloadFile(resource: JSONObject, action: Int) {
+    private fun downloadFile(resource: JSONObject, action: Int, images: JSONObject? = null) {
         val owner = operationOwner()
         val resourceId = resource.getString("resourceId")
+        val followup = if (selectedTask != null && composer.isEnabled) JSONObject().put("id", store.newId()).put("partition", partition).put("scope", scope) else null
+        if (action == R.string.preview_action && PreviewPolicy.kind(resource.getString("name"), resource.optString("mimeType")) == PreviewKind.IMAGE) {
+            val gallery = images ?: ReaderMessagePhotos.gallery(ui.messages, resource)
+                ?: ui.taskFiles?.let { ReaderMessagePhotos.artifacts(it.items, resource) } ?: ReaderMessagePhotos.single(resource)
+            val intent = Intent(this, PreviewActivity::class.java).putExtra("name", resource.getString("name")).putExtra("mime", resource.getString("mimeType"))
+                .putExtra("gallery", gallery.put("partition", owner.partition).toString())
+            launchPreview(intent, followup, true)
+            return
+        }
         val saved = downloadActions.completedFor(resource)
         if (saved != null && action != R.string.preview_action) { downloadActions.use(saved, action); return }
         val request = "${owner.partition}:$resourceId:${resource.getString("revision")}"
@@ -2482,8 +2499,6 @@ class MainActivity : ComponentActivity() {
         val panel = ui.taskFiles?.takeIf { it.items.any { item -> item.optString("resourceId") == resourceId } }
         if (panel != null) ui.taskFiles = panel.copy(transfers = panel.transfers + (resourceId to (panel.transfers[resourceId] ?: TaskFileTransferState()).copy(loading = true, error = null, retryAction = action)))
         val preparingNotice = if (panel == null) mobileText(R.string.file_preparing_copy).also(::showNotice) else null
-        val followup = if (selectedTask != null && composer.isEnabled) JSONObject().put("id", store.newId()).put("partition", partition).put("scope", scope) else null
-        val gallery = if (action == R.string.preview_action) ReaderMessagePhotos.gallery(ui.messages, resource) else null
         work {
             val result = runCatching {
                 taskFileCopies.forAction(owner.partition, resource, retain = action != R.string.preview_action) ?: saved?.let(downloadActions::preview) ?: run {
@@ -2503,7 +2518,7 @@ class MainActivity : ComponentActivity() {
                 if (!isCurrent(owner) || panel != null && ui.taskFiles?.id != panel.id) return@onUi
                 result.fold({ file ->
                     if (action == R.string.preview_action) ui.previewEpoch++
-                    useFile(file, resource.getString("name"), resource.optString("mimeType").takeUnless { it.isBlank() || it == "null" } ?: "application/octet-stream", action, followup, gallery)
+                    useFile(file, resource.getString("name"), resource.optString("mimeType").takeUnless { it.isBlank() || it == "null" } ?: "application/octet-stream", action, followup)
                 }, {
                     if (panel == null) MobileDialog.showMessage(
                         activity = this,
@@ -2517,18 +2532,20 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    private fun useFile(file: File, name: String, mime: String, action: Int, followup: JSONObject? = null, gallery: JSONObject? = null) {
+    private fun launchPreview(intent: Intent, followup: JSONObject?, gallery: Boolean) {
+        if (followup == null && !gallery) startActivity(intent)
+        else {
+            pendingPreview = (followup ?: JSONObject()).put("gallery", gallery)
+            startActivityForResult(intent.putExtra("canFollowup", followup != null), PREVIEW_REQUEST)
+        }
+    }
+    private fun useFile(file: File, name: String, mime: String, action: Int, followup: JSONObject? = null) {
         if (action != R.string.share_file_title && action != R.string.save_to_files && action != R.string.preview_action && ApkInstall.matches(name, mime)) { installFile(file, name); return }
         val uri = FileProvider.getUriForFile(this, "$packageName.files", file, name)
         when (action) {
             R.string.preview_action -> {
                 val intent = Intent(this, PreviewActivity::class.java).putExtra("path", file.absolutePath).putExtra("name", name).putExtra("mime", mime)
-                if (followup == null && gallery == null) startActivity(intent)
-                else {
-                    if (gallery != null) intent.putExtra("gallery", gallery.put("partition", partition).toString())
-                    pendingPreview = (followup ?: JSONObject()).put("gallery", gallery != null)
-                    startActivityForResult(intent.putExtra("canFollowup", followup != null), PREVIEW_REQUEST)
-                }
+                launchPreview(intent, followup, false)
             }
             R.string.save_to_files -> {
                 pendingSave = JSONObject().put("path", file.absolutePath)

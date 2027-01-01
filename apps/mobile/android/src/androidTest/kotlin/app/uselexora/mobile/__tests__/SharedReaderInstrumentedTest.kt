@@ -320,6 +320,36 @@ class SharedReaderInstrumentedTest {
         }
     }
 
+    @Test fun tappingPublishedImagesPassesOnlyTheirOrderedSiblingsToTheGallery() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val schemas = MobileApplication.schemas(context)
+        val items = JSONArray(listOf("first.png", "report.txt", "second.png").map { name ->
+            JSONObject().put("resourceId", "artifact:$name").put("kind", "artifact").put("name", name)
+                .put("mimeType", if (name.endsWith("png")) "image/png" else "text/plain").put("sizeBytes", "400")
+                .put("revision", "rev").put("availability", "export_required")
+        })
+        val selections = java.util.concurrent.LinkedBlockingQueue<JSONObject>()
+        SyntheticProductService(schemas, listOf("runs.listOutputs")) { call ->
+            call.reply(JSONObject().put("items", items).put("nextCursor", JSONObject.NULL))
+        }.use { service ->
+            val client = service.connect()
+            try {
+                messages = listOf(message("answer", "Three files"))
+                runs = listOf(JSONObject().put("status", "completed"))
+                artifactContext = ReaderArtifactContext(client.identity!!.partition, "branch", client, schemas,
+                    openGallery = { _, album, more -> if (!more) selections.add(album) },
+                ) { _, _ -> error("Opening the gallery must not fetch the original") }
+                show()
+                until("document.querySelectorAll('.artifact-open').length === 3")
+                tap(".artifact-card:last-child .artifact-open")
+                val gallery = requireNotNull(selections.poll(5, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals(1, gallery.getInt("index"))
+                val photos = gallery.getJSONArray("photos")
+                assertEquals(listOf("first.png", "second.png"), List(photos.length()) { photos.getJSONObject(it).getString("name") })
+            } finally { client.close() }
+        }
+    }
+
     @Test fun sameModeSkinChangesUpdateReaderWithoutReplacingContentOrScroll() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val original = app.uselexora.mobile.ui.MobileAppearance.skinId

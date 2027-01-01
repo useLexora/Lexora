@@ -2,7 +2,7 @@ import type { Buffer } from 'node:buffer'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import type { z } from 'zod'
-import type { resourcePrepareSchema } from '../../../shared/privateNetwork/resources'
+import type { resourcePrepareImageSchema, resourcePrepareSchema } from '../../../shared/privateNetwork/resources'
 import type { ArtifactService } from '../artifacts/ArtifactService'
 import type { TrustedCommandPrincipal } from '../commands/CommandAdmissionService'
 import type { ProductReadViews } from '../productProtocol/ProductReadViews'
@@ -12,15 +12,20 @@ import { mkdir, open, stat, statfs, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileStorage } from '../../../platform/filesystem/fileStorage'
+import { fileReadErrorCode } from '../../../shared/files/fileReadError'
 import { PRIVATE_NETWORK_LIMITS as limits } from '../../../shared/privateNetwork/limits'
 import { PrivateNetworkError } from '../../../shared/privateNetwork/pairing'
-import { resourceDownloadSchema } from '../../../shared/privateNetwork/resources'
+import { resourceDownloadSchema, resourceImageDownloadSchema } from '../../../shared/privateNetwork/resources'
 import { ProductProtocolError } from '../../../shared/productProtocol/errors'
 import { createAttachmentPersistenceRepository } from '../storage/attachmentPersistenceRepository'
 import { createAttachmentRepository } from '../storage/attachmentRepository'
 import { withTransaction } from '../storage/transaction'
 import { ResourceConcurrency } from './ResourceConcurrency'
+import { prepareResourceImage } from './resourceImage'
 import { indexSnapshot, snapshotFile, snapshotIdentity, verifiedRange } from './resourceSnapshot'
+
+type PrepareRequest = z.infer<typeof resourcePrepareSchema>
+type PrepareImageRequest = z.infer<typeof resourcePrepareImageSchema>
 
 interface ExportRow {
   id: string
@@ -45,6 +50,9 @@ interface Options {
   views: (actorId: string) => ProductReadViews
   artifacts: Pick<ArtifactService, 'locate'>
 }
+// 图片按需读取，保留短时重试窗口与一组显式下载名额。
+const imageLifetimeMs = 60_000
+const imageExportLimit = limits.resourceExportsPerDevice - limits.resourceStreamsPerDevice
 const invalidExportGrant = `e.data_generation <> (SELECT data_generation FROM storage_profile WHERE id = 1)
   OR NOT EXISTS (SELECT 1 FROM storage_actors a WHERE a.id = e.actor_id AND a.state = 'active')
   OR EXISTS (SELECT 1 FROM remote_devices d WHERE d.id = e.actor_id AND (d.state <> 'active' OR d.grant_generation <> e.grant_generation))`
@@ -59,7 +67,6 @@ export class RemoteResourceService {
   readonly #controllers = new Set<AbortController>()
   readonly #timer: ReturnType<typeof setInterval>
   readonly #concurrency = new ResourceConcurrency()
-  #closed = false
 
   constructor(options: Options) {
     this.#options = options
@@ -79,8 +86,28 @@ export class RemoteResourceService {
     return (this.#reviews.get(`${actorId}:review:${approvalId}:${version}`) ?? 0) > this.#now()
   }
 
-  prepare(input: z.infer<typeof resourcePrepareSchema>, principal: TrustedCommandPrincipal) {
-    const operation = this.#concurrency.prepare(() => this.#prepare(input, principal))
+  async prepare(input: PrepareRequest, principal: TrustedCommandPrincipal) {
+    const { download } = await this.#schedule(input, principal)
+    return resourceDownloadSchema.parse(download)
+  }
+
+  async prepareImage(input: PrepareImageRequest, principal: TrustedCommandPrincipal) {
+    try {
+      const { download, variant } = await this.#schedule(input, principal, input.variant)
+      return resourceImageDownloadSchema.parse({ ...download, variant })
+    }
+    catch (error) {
+      const code = fileReadErrorCode(error)
+      if (code === 'FILE_CHANGED')
+        throw new PrivateNetworkError('VERSION_CHANGED')
+      if (code === 'FILE_NOT_FOUND' || code === 'FILE_ACCESS_DENIED')
+        throw new PrivateNetworkError('RESOURCE_UNAVAILABLE')
+      throw error
+    }
+  }
+
+  #schedule(input: PrepareRequest, principal: TrustedCommandPrincipal, variant?: PrepareImageRequest['variant']) {
+    const operation = this.#concurrency.prepare(signal => this.#prepare(input, principal, signal, variant))
       .finally(() => this.#operations.delete(operation))
     this.#operations.add(operation)
     return operation
@@ -223,16 +250,26 @@ export class RemoteResourceService {
   }
 
   async close(): Promise<void> {
-    this.#closed = true
     this.#concurrency.close()
     clearInterval(this.#timer)
     for (const controller of this.#controllers) controller.abort()
     await Promise.allSettled(this.#operations)
   }
 
-  async #prepare(input: z.infer<typeof resourcePrepareSchema>, principal: TrustedCommandPrincipal) {
+  #assertCapacity(actorId: string, size: number, countLimit: number) {
+    const totals = this.#options.database.prepare('SELECT COALESCE(SUM(size_bytes),0) AS bytes, COALESCE(SUM(actor_id = ?),0) AS count FROM remote_exports WHERE state IN (\'preparing\',\'ready\')').get(actorId)!
+    if (Number(totals.count) >= countLimit || Number(totals.bytes) + size > limits.resourceReservedBytes)
+      throw new ProductProtocolError('RESOURCE_EXPORT_LIMIT')
+  }
+
+  async #prepare(input: PrepareRequest, principal: TrustedCommandPrincipal, signal: AbortSignal, variant?: PrepareImageRequest['variant']) {
+    const check = () => {
+      if (signal.aborted)
+        throw new PrivateNetworkError('RESOURCE_UNAVAILABLE')
+      principal.assertAuthenticated()
+    }
     this.sweep()
-    principal.assertAuthenticated()
+    check()
     const { database } = this.#options
     const views = this.#options.views(principal.actorId)
     const resource = views.resource(input.resourceId)
@@ -240,70 +277,84 @@ export class RemoteResourceService {
       throw new PrivateNetworkError('RESOURCE_UNAVAILABLE')
     if (resource.revision !== input.expectedVersion)
       throw new PrivateNetworkError('VERSION_CHANGED')
-    const size = Number(resource.sizeBytes)
-    const maxBytes = resource.kind === 'artifact' || resource.kind === 'attachment' ? limits.resourceFileBytes : limits.resourceDocumentBytes
-    if (!Number.isSafeInteger(size) || size < 0 || size > maxBytes)
+    const sourceSize = Number(resource.sizeBytes)
+    const isFile = resource.kind === 'artifact' || resource.kind === 'attachment'
+    if (variant && !isFile)
+      throw new ProductProtocolError('CONTENT_UNSUPPORTED')
+    const maxBytes = isFile ? limits.resourceFileBytes : limits.resourceDocumentBytes
+    if (!Number.isSafeInteger(sourceSize) || sourceSize < 0 || sourceSize > maxBytes)
       throw new ProductProtocolError('FILE_TOO_LARGE')
     const directory = join(this.#options.root, 'managed-files', 'exports')
     await mkdir(directory, { recursive: true, mode: 0o700 })
     const id = randomUUID()
-    const isAttachment = input.resourceId.startsWith('attachment:')
-    const selected = isAttachment ? createAttachmentRepository(database).findVisibleById(input.resourceId.slice('attachment:'.length)) : null
+    const selected = resource.kind === 'attachment' ? createAttachmentRepository(database).findVisibleById(input.resourceId.slice('attachment:'.length)) : null
+    if (resource.kind === 'attachment' && !selected)
+      throw new PrivateNetworkError('RESOURCE_UNAVAILABLE')
     let sourcePath: string | undefined
-    let document: ReturnType<ProductReadViews['document']>
-    if (input.resourceId.startsWith('artifact:')) {
+    let document: ReturnType<ProductReadViews['document']> = null
+    if (resource.kind === 'artifact') {
       const location = await this.#options.artifacts.locate(input.resourceId.slice('artifact:'.length))
       if (location.kind !== 'file')
         throw new PrivateNetworkError('RESOURCE_UNAVAILABLE')
       sourcePath = location.path
     }
-    else if (!isAttachment) {
+    else if (!selected) {
       document = views.document(input.resourceId)
-      if (!document || document.revision !== input.expectedVersion || document.bytes.length !== size)
+      if (!document || document.revision !== input.expectedVersion || document.bytes.length !== sourceSize)
         throw new PrivateNetworkError('VERSION_CHANGED')
     }
+    const assertSource = () => {
+      check()
+      const current = views.resource(input.resourceId)
+      if (current?.revision !== input.expectedVersion)
+        throw new PrivateNetworkError('VERSION_CHANGED')
+      if (current.availability === 'unavailable')
+        throw new PrivateNetworkError('RESOURCE_UNAVAILABLE')
+    }
+    if (variant) {
+      assertSource()
+      // 满额时不启动转换；按产物实际字节数在下方事务内预留。
+      this.#assertCapacity(principal.actorId, 1, imageExportLimit)
+    }
+    const image = variant ? await prepareResourceImage(resource, sourcePath ?? selected!.storedPath, variant, check, signal) : null
+    // 自动看图即便复用小原件的字节，也不要让导出票据占用会话附件、阻挡任务清理。
+    const attachment = image ? null : selected
+    const size = image?.bytes.length ?? sourceSize
     const capacity = await statfs(directory)
     const available = Math.min(Number.MAX_SAFE_INTEGER, capacity.bavail * capacity.bsize)
     const row = withTransaction(database, () => {
-      principal.assertAuthenticated()
-      if (views.resource(input.resourceId)?.revision !== input.expectedVersion)
-        throw new PrivateNetworkError('VERSION_CHANGED')
-      const totals = database.prepare('SELECT COALESCE(SUM(size_bytes),0) AS bytes, COALESCE(SUM(actor_id = ?),0) AS count FROM remote_exports WHERE state IN (\'preparing\',\'ready\')').get(principal.actorId)!
-      if (Number(totals.count) >= limits.resourceExportsPerDevice || Number(totals.bytes) + size > limits.resourceReservedBytes)
-        throw new ProductProtocolError('RESOURCE_EXPORT_LIMIT')
-      const file = selected ? this.#files.get(selected.storedPath)! : this.#files.prepare({ actorId: principal.actorId, operationId: id, availableBytes: available, stagingDirectory: join(directory, 'staging'), ownerInstance: this.#options.instanceId, kind: 'export', targetOwnerId: id, path: join(directory, id), sizeBytes: size })
-      if (selected && (!file || file.state !== 'ready' || file.sha256 !== input.expectedVersion))
+      assertSource()
+      this.#assertCapacity(principal.actorId, size, image ? imageExportLimit : limits.resourceExportsPerDevice)
+      const file = attachment ? this.#files.get(attachment.storedPath)! : this.#files.prepare({ actorId: principal.actorId, operationId: id, availableBytes: available, stagingDirectory: join(directory, 'staging'), ownerInstance: this.#options.instanceId, kind: 'export', targetOwnerId: id, path: join(directory, id), sizeBytes: size })
+      if (attachment && (!file || file.state !== 'ready' || file.sha256 !== input.expectedVersion))
         throw new PrivateNetworkError('RESOURCE_UNAVAILABLE')
       const generation = database.prepare('SELECT data_generation FROM storage_profile WHERE id = 1').get()!.data_generation
       const grant = Number(database.prepare('SELECT grant_generation FROM remote_devices WHERE id = ?').get(principal.actorId)?.grant_generation ?? 0)
       database.prepare(`INSERT INTO remote_exports (id,actor_id,data_generation,grant_generation,source_id,source_version,file_id,name,mime_type,size_bytes,state,expires_ms)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, principal.actorId, generation, grant, input.resourceId, input.expectedVersion, file.id, resource.name, resource.mimeType, size, selected ? 'ready' : 'preparing', this.#now() + limits.resourceLifetimeMs)
-      if (selected)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, principal.actorId, generation, grant, input.resourceId, input.expectedVersion, file.id, image?.name ?? resource.name, image?.mimeType ?? resource.mimeType, size, attachment ? 'ready' : 'preparing', this.#now() + (image ? imageLifetimeMs : limits.resourceLifetimeMs))
+      if (attachment)
         this.#files.reference(file.id, { kind: 'export', ownerId: id, bindingId: id })
       return this.#row(id)
     })
     this.#active.set(id, 1)
     try {
-      if (!selected) {
+      if (!attachment) {
         await mkdir(dirname(row.temporary_path!), { recursive: true, mode: 0o700 })
-        const fileProof = sourcePath
-          ? await snapshotFile(sourcePath, row.temporary_path!, size, () => {
-              if (this.#closed)
-                throw new PrivateNetworkError('RESOURCE_UNAVAILABLE')
-              principal.assertAuthenticated()
-            })
-          : undefined
-        const digest = fileProof?.sha256 ?? await snapshotDocument(document!.bytes, row.temporary_path!)
-        principal.assertAuthenticated()
+        const fileProof = sourcePath && !image ? await snapshotFile(sourcePath, row.temporary_path!, size, check) : undefined
+        const digest = fileProof?.sha256 ?? await snapshotDocument((image ?? document)!.bytes, row.temporary_path!, image?.sourceDigest)
+        check()
         if (sourcePath && (await this.#options.artifacts.locate(input.resourceId.slice('artifact:'.length))).path !== sourcePath)
           throw new PrivateNetworkError('VERSION_CHANGED')
         await fileStorage.replace(row.temporary_path!, row.path)
         const identity = fileProof && snapshotIdentity(await stat(row.path, { bigint: true }))
         await fileStorage.syncDirectory(dirname(row.path))
         await fileStorage.syncDirectory(dirname(row.temporary_path!))
+        if (image)
+          await image.assertCurrent()
         withTransaction(database, () => {
           this.#authorize(row, principal)
-          if (this.#row(id).state !== 'preparing' || views.resource(input.resourceId)?.revision !== input.expectedVersion)
+          assertSource()
+          if (this.#row(id).state !== 'preparing')
             throw new PrivateNetworkError('VERSION_CHANGED')
           this.#files.publish(row.path, { sizeBytes: size, sha256: digest, durability: fileStorage.durability })
           this.#files.reference(row.file_id, { kind: 'export', ownerId: id, bindingId: id })
@@ -314,7 +365,8 @@ export class RemoteResourceService {
           this.#proofs.set(id, { identity, blocks: fileProof.blocks })
       }
       const current = this.#row(id)
-      return resourceDownloadSchema.parse({ downloadId: id, resourceId: current.source_id, contentVersion: current.sha256, sizeBytes: String(size), mimeType: current.mime_type, name: current.name, expiresAt: new Date(current.expires_ms).toISOString() })
+      const download = { downloadId: id, resourceId: current.source_id, contentVersion: current.sha256, sizeBytes: String(size), mimeType: current.mime_type, name: current.name, expiresAt: new Date(current.expires_ms).toISOString() }
+      return { download, variant: image?.variant ?? 'original' }
     }
     catch (error) {
       withTransaction(database, () => database.prepare('UPDATE remote_exports SET state = \'failed\' WHERE id = ? AND state = \'preparing\'').run(id))
@@ -346,7 +398,7 @@ export class RemoteResourceService {
   #now() { return Math.max(Date.now(), Number(this.#options.database.prepare('SELECT last_observed_ms FROM private_network_state WHERE id = 1').get()!.last_observed_ms)) }
 }
 
-async function snapshotDocument(bytes: Buffer, path: string) {
+async function snapshotDocument(bytes: Buffer, path: string, verifiedDigest?: string) {
   await writeFile(path, bytes, { flag: 'wx', mode: 0o600, flush: true })
-  return createHash('sha256').update(bytes).digest('hex')
+  return verifiedDigest ?? createHash('sha256').update(bytes).digest('hex')
 }

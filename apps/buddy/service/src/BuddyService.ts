@@ -37,7 +37,7 @@ import { ServiceHost } from '../../shared/lifecycle/ServiceHost'
 import { ServiceLifecycleSource } from '../../shared/lifecycle/ServiceLifecycleSource'
 import { ApplicationEvents as EventPublisher } from '../../shared/observability/ApplicationEvents'
 import { observeLifecycleDiagnostics } from '../../shared/observability/lifecycleDiagnostics'
-import { resourcePrepareSchema } from '../../shared/privateNetwork/resources'
+import { resourcePrepareImageSchema, resourcePrepareSchema } from '../../shared/privateNetwork/resources'
 import { ProductProtocolError } from '../../shared/productProtocol/errors'
 import { PRODUCT_LIMITS } from '../../shared/productProtocol/limits'
 import { PRODUCT_METHODS } from '../../shared/productProtocol/methods'
@@ -1987,6 +1987,7 @@ export async function startBuddyService(
           'browser.privateAccounts': { handle: (input, _, client) => privateBrowser(client).accounts(PRODUCT_METHODS['browser.privateAccounts'].input.parse(input)) },
           'browser.respondPrivate': { handle: (input, _, client) => privateBrowser(client).respond(PRODUCT_METHODS['browser.respondPrivate'].input.parse(input), principal.actorId) },
           'resources.prepare': { handle: input => remoteResources!.prepare(resourcePrepareSchema.parse(input), principal) },
+          'resources.prepareImage': { handle: input => remoteResources!.prepareImage(resourcePrepareImageSchema.parse(input), principal) },
           ...actorScope.queries.handlers(),
           ...(getFollowUpBehavior && { 'chat.getInputDelivery': { handle: input => readProductInputDelivery(options.database, PRODUCT_METHODS['chat.getInputDelivery'].input.parse(input), getFollowUpBehavior) } }),
           ...createProductModelQueries(providerService, id => id ? conversationMetadata.getModelControls(id).next.modelSelection : buddies.get(buddies.defaultBuddyId).settings.model, options.platform.getDefaultPermissionMode),

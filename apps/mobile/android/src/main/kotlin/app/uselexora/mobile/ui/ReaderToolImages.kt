@@ -99,7 +99,13 @@ internal class ReaderToolImages(
 
     private fun allowed(id: ReaderToolImageId) = candidates(id).isNotEmpty()
 
-    fun resource(id: ReaderToolImageId): JSONObject? = states[id]?.resource?.takeIf { allowed(id) && MobileReadingPolicy.resource(it).available }
+    private fun resource(id: ReaderToolImageId): JSONObject? = states[id]?.resource?.takeIf { allowed(id) && MobileReadingPolicy.resource(it).available }
+
+    fun open(id: ReaderToolImageId, fallback: (JSONObject) -> Unit) {
+        val item = resource(id) ?: return
+        val siblings = states.keys.filter { it.runId == id.runId && it.toolCallId == id.toolCallId && it.kind == id.kind }.mapNotNull(::resource)
+        images.open(item, siblings, false, fallback)
+    }
 
     fun request(id: ReaderToolImageId, retry: Boolean) {
         val candidates = candidates(id)
@@ -128,7 +134,7 @@ internal class ReaderToolImages(
                 if (resource == null) { states[id] = State(loading = false, failed = true); publish(); return@post }
                 states[id] = State(resource)
                 publish()
-                val localOnly = transcripts == null
+                val localOnly = connection?.supports("resources.prepareImage") != true
                 images.thumbnailResource(resource, retry, localOnly = localOnly) { thumbnail ->
                     if (captured == generation && allowed(id)) {
                         states[id] = State(resource, loading = false, failed = thumbnail == null && !localOnly)

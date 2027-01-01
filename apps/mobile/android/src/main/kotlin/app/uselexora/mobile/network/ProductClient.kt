@@ -118,10 +118,10 @@ class ProductClient(private val transport: PinnedTransport, private val credenti
     fun exchange(method: String, params: JSONObject): JSONObject = exchangeValue(method, params) as? JSONObject ?: throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
     private fun exchangeValue(method: String, params: JSONObject, timeoutSeconds: Long = 30): Any = try { exchangeAsync(method, params, timeoutSeconds).get(timeoutSeconds, TimeUnit.SECONDS) }
         catch (error: java.util.concurrent.ExecutionException) { throw error.cause ?: error }
-    internal fun prepareDownload(params: JSONObject, check: () -> Unit): JSONObject {
-        val method = "resources.prepare"
+    internal fun prepareDownload(params: JSONObject, check: () -> Unit, timeoutSeconds: Long = 600): JSONObject {
+        val method = if (params.has("variant")) "resources.prepareImage" else "resources.prepare"
         check(); validateRequest(method, params)
-        val future = exchangeAsync(method, params, 600)
+        val future = exchangeAsync(method, params, timeoutSeconds)
         try {
             while (true) {
                 check()

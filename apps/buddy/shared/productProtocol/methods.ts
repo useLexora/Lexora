@@ -7,7 +7,7 @@ import { conversationRequestSchemas, modelSelectionSchema } from '../conversatio
 import { conversationArchivePolicySchema, conversationArchiveTargetSchema } from '../conversation/conversationArchiveApi'
 import { submitInputIntentSchema } from '../conversation/submittedInput'
 import { taskMarkClearSchema, taskMarkInputSchema, taskMarkReadSchema, taskResultReadSchema } from '../conversation/taskMarkApi'
-import { resourceDownloadSchema, resourcePrepareSchema } from '../privateNetwork/resources'
+import { resourceDownloadSchema, resourceImageDownloadSchema, resourcePrepareImageSchema, resourcePrepareSchema } from '../privateNetwork/resources'
 import { uploadCommandIntents, uploadGetSchema, uploadStateSchema } from '../privateNetwork/uploads'
 import { userQuestionRpc } from '../questions/userQuestionApi'
 import { desktopOpenIntentSchema } from '../service/localServiceProtocol'
@@ -94,6 +94,7 @@ export const PRODUCT_METHODS = {
     ready: true,
   },
   'resources.prepare': { input: resourcePrepareSchema, output: resourceDownloadSchema, role: 'reader', command: false, ready: true },
+  'resources.prepareImage': { input: resourcePrepareImageSchema, output: resourceImageDownloadSchema, role: 'reader', command: false, ready: true },
   'uploads.get': { input: uploadGetSchema, output: uploadStateSchema, role: 'owner', command: false, ready: true },
   ...Object.fromEntries(Object.entries(productCommandIntents).map(([method, intent]) => [method, command(intent)])) as { [M in ProductCommandMethod]: ReturnType<typeof command> },
   'commands.get': { input: z.object({ dataGeneration: id, commandId: id }).strict(), output: productCommandLookupSchema, role: 'owner', command: false, ready: false },

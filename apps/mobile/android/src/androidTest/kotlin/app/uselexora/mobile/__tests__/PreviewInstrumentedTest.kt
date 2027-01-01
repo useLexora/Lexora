@@ -26,6 +26,10 @@ import app.uselexora.mobile.preview.*
 import app.uselexora.mobile.i18n.mobileText
 import app.uselexora.mobile.ui.MobileAppearance
 import app.uselexora.mobile.network.MobileFiles
+import app.uselexora.mobile.network.ImageVariant
+import app.uselexora.mobile.storage.LocalStore
+import okhttp3.mockwebserver.MockResponse
+import okio.Buffer
 import app.uselexora.mobile.protocol.MobileContentAdapter
 import app.uselexora.mobile.protocol.ProductIdentity
 import app.uselexora.mobile.storage.SecretStore
@@ -91,7 +95,6 @@ class PreviewInstrumentedTest {
         }.use { service ->
             val credential = service.credential()
             val partition = ProductIdentity.partition(credential)
-            val monitor = instrumentation.addMonitor(PreviewActivity::class.java.name, null, false)
             try {
                 context.resources.openRawResource(R.mipmap.ic_lexora).use { input -> image.outputStream().use { input.copyTo(it) } }
                 val version = MobileFiles.hash(image)
@@ -114,12 +117,16 @@ class PreviewInstrumentedTest {
                     MobileUiTestDriver.waitUntil { MobileUiTestDriver.contains(name) }
                     val connectedBeforePreview = service.connectionCount
                     fun preview(): Activity {
-                        MobileUiTestDriver.clickContaining(name)
-                        val activity = requireNotNull(monitor.waitForActivityWithTimeout(5000))
-                        MobileUiTestDriver.waitUntil { scenario.state == Lifecycle.State.CREATED && MobileUiTestDriver.existsTag("preview-ready") }
-                        return activity
+                        waitFor { var focused = false; scenario.onActivity { focused = it.hasWindowFocus() }; focused }
+                        val monitor = instrumentation.addMonitor(PreviewActivity::class.java.name, null, false)
+                        try {
+                            MobileUiTestDriver.clickContaining(name)
+                            val activity = requireNotNull(monitor.waitForActivityWithTimeout(5000))
+                            MobileUiTestDriver.waitUntil { scenario.state == Lifecycle.State.CREATED && MobileUiTestDriver.existsTag("preview-ready") }
+                            return activity
+                        } finally { instrumentation.removeMonitor(monitor) }
                     }
-                    preview()
+                    val first = preview()
                     val message = JSONObject().put("id", "reply").put("conversationId", "task").put("branchId", "branch").put("runId", "run")
                         .put("role", "assistant").put("createdAt", "2026-10-01T00:00:00.000Z").put("resources", JSONArray())
                         .put("body", JSONObject().put("kind", "text").put("text", "预览期间的新回复").put("interrupted", false).put("truncated", false))
@@ -127,7 +134,7 @@ class PreviewInstrumentedTest {
                         .put("changes", JSONArray().put(JSONObject().put("kind", "upsert").put("item", JSONObject().put("entity", "message").put("value", message)))))
                     assertEquals(id, updated.get(5, TimeUnit.SECONDS))
                     MobileUiTestDriver.click(mobileText(R.string.label_back))
-                    MobileUiTestDriver.waitUntil { scenario.state == Lifecycle.State.RESUMED && MobileUiTestDriver.contains("预览期间的新回复") }
+                    MobileUiTestDriver.waitUntil { first.isDestroyed && scenario.state == Lifecycle.State.RESUMED && MobileUiTestDriver.contains("预览期间的新回复") }
                     assertFalse(stopped.isDone)
                     assertEquals("Preview replaced connection ${initial.connection}", connectedBeforePreview, service.connectionCount)
                     val second = preview()
@@ -137,7 +144,6 @@ class PreviewInstrumentedTest {
                     } finally { instrumentation.runOnMainSync { second.finish() } }
                 }
             } finally {
-                instrumentation.removeMonitor(monitor)
                 secrets.clearIfMatches(credential)
                 TransferStore(context).use { it.writableDatabase.delete("transfers", "id=?", arrayOf(fileId)) }
                 image.delete()
@@ -311,7 +317,8 @@ class PreviewInstrumentedTest {
             SystemClock.sleep(16)
         }
         val start = if (pinch) .4f else if (left) .82f else .18f
-        val end = if (left) .18f else .82f
+        // A narrow display still needs a large enough span beyond Android's pinch threshold.
+        val end = if (pinch) .05f else if (left) .18f else .82f
         send(MotionEvent.ACTION_DOWN, start)
         val pointer = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
         if (pinch) send(MotionEvent.ACTION_POINTER_DOWN or pointer, start, 1 - start)
@@ -321,6 +328,153 @@ class PreviewInstrumentedTest {
         }
         if (pinch) send(MotionEvent.ACTION_POINTER_UP or pointer, end, 1 - end)
         send(MotionEvent.ACTION_UP, end)
+    }
+
+    @Test fun olderCoreWaitsForAnExplicitOriginalRequest() {
+        assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val secrets = SecretStore(context)
+        assumeTrue(secrets.devices { it.savedDevices().isEmpty() && it.pending() == null && it.cloudSession == null })
+        val requested = CompletableFuture<SyntheticProductService.Call>()
+        SyntheticProductService(MobileApplication.schemas(context), listOf("resources.prepare")) { call ->
+            requested.complete(call)
+            call.disconnect()
+        }.use { service ->
+            val credential = service.credential()
+            val photo = JSONObject().put("resourceId", "artifact:legacy").put("revision", "v1").put("name", "legacy.png")
+                .put("mimeType", "image/png").put("sizeBytes", "90016")
+            val album = ReaderMessagePhotos.single(photo).put("partition", ProductIdentity.partition(credential))
+            val intent = Intent(context, PreviewActivity::class.java).putExtra("name", "legacy.png").putExtra("mime", "image/png")
+                .putExtra("gallery", album.toString())
+            try {
+                secrets.write(credential)
+                ActivityScenario.launch<PreviewActivity>(intent).use {
+                    val driver = MobileUiTestDriver
+                    driver.waitUntil { driver.exists(mobileText(R.string.preview_image_unsupported)) && driver.existsTag("preview-original") }
+                    assertFalse(requested.isDone)
+                    driver.clickTag("preview-original")
+                    val call = requested.get(5, TimeUnit.SECONDS)
+                    assertEquals("resources.prepare", call.method)
+                    assertEquals("artifact:legacy", call.params.getString("resourceId"))
+                    assertEquals("v1", call.params.getString("expectedVersion"))
+                }
+            } finally { secrets.clearIfMatches(credential) }
+        }
+    }
+
+    @Test fun artifactGalleryFetchesOnlyRequestedSizesAndKeepsZoomAndOriginalActions() {
+        assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val secrets = SecretStore(context)
+        assumeTrue(secrets.devices { it.savedDevices().isEmpty() && it.pending() == null && it.cloudSession == null })
+        fun png(width: Int, height: Int, color: Int): ByteArray {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            return try {
+                bitmap.eraseColor(color)
+                java.io.ByteArrayOutputStream().also { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray()
+            } finally { bitmap.recycle() }
+        }
+        val original = png(1360, 920, Color.BLUE)
+        val preview = png(680, 460, Color.RED)
+        val thumbnail = png(136, 92, Color.GREEN)
+        val bytes = mapOf("preview" to preview, "original" to original, "thumbnail" to thumbnail)
+        val received = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val failOriginal = java.util.concurrent.atomic.AtomicBoolean(true)
+        val items = (1..2).map { JSONObject().put("resourceId", "artifact:$it").put("name", "screen-$it.png")
+            .put("mimeType", "image/png").put("sizeBytes", original.size.toString()).put("revision", "v$it")
+            .put("kind", "artifact").put("availability", "export_required") }
+        SyntheticProductService(MobileApplication.schemas(context), listOf("resources.prepareImage", "resources.prepare")) { call ->
+            val id = call.params.getString("resourceId")
+            val number = id.substringAfter(':')
+            val variant = if (call.method == "resources.prepareImage") call.params.getString("variant") else "original"
+            val body = bytes.getValue(variant)
+            val ticket = JSONObject().put("resourceId", id).put("downloadId", "$variant-$number").put("sizeBytes", body.size.toString())
+                .put("mimeType", "image/png").put("name", "screen-$number.png").put("contentVersion", MobileFiles.hash(body))
+                .put("expiresAt", java.time.Instant.now().plusSeconds(60).toString())
+            if (variant != "original") ticket.put("variant", variant)
+            call.reply(ticket)
+        }.use { service ->
+            val credential = service.credential()
+            val partition = ProductIdentity.partition(credential)
+            service.resource = { request ->
+                val key = request.path!!.substringAfterLast('/')
+                val body = bytes.getValue(key.substringBefore('-'))
+                val tag = "\"${MobileFiles.hash(body)}\""
+                val range = "0-${body.size - 1}"
+                received.add(key)
+                if (request.getHeader("Range") != "bytes=$range" || request.getHeader("If-Match") != tag) MockResponse().setResponseCode(412)
+                else MockResponse().setResponseCode(206).setHeader("ETag", tag).setHeader("Content-Range", "bytes $range/${body.size}")
+                    .setBody(Buffer().write(if (key == "original-1" && failOriginal.getAndSet(false)) ByteArray(body.size) else body))
+            }
+            val driver = MobileUiTestDriver
+            try {
+                secrets.write(credential)
+                val connection = (context.applicationContext as MobileApplication).connection
+                connection.withPreviewClient(partition) { client ->
+                    LocalStore(context).use { store -> TransferStore(context).use { transfers ->
+                        MobileFiles(context, transfers, store, connection).withImage(client, items.first(), ImageVariant.THUMBNAIL, {}) { file, full ->
+                            assertFalse(full); assertArrayEquals(thumbnail, file.readBytes())
+                        }
+                        assertTrue(transfers.list(partition).isEmpty())
+                    } }
+                }
+                val album = requireNotNull(ReaderMessagePhotos.artifacts(items, items.first())).put("partition", partition)
+                val intent = Intent(context, PreviewActivity::class.java).putExtra("gallery", album.toString()).putExtra("canFollowup", true)
+                    .putExtra("name", "screen-1.png").putExtra("mime", "image/png")
+                ActivityScenario.launchActivityForResult<PreviewActivity>(intent).use { scenario ->
+                    fun ready(page: Int) = driver.waitUntil { driver.existsTag("preview-ready") && driver.exists("$page / 2") && driver.exists("screen-$page.png") }
+                    ready(1)
+                    assertTrue(driver.existsTag("preview-original")); assertFalse(driver.exists(mobileText(R.string.file_followup)))
+                    assertEquals(listOf("thumbnail-1", "preview-1"), received.toList())
+                    capture("image-artifact-preview.png")
+                    var view: ZoomImageView? = null
+                    var width = 0f
+                    scenario.onActivity {
+                        view = it.findViewById<ZoomImageView>(PreviewActivity.IMAGE_ID).apply {
+                            assertEquals(680, drawable.intrinsicWidth); zoomBy(2f)
+                            width = imageMatrix.mapRadius(drawable.intrinsicWidth.toFloat())
+                        }
+                    }
+                    driver.clickTag("preview-original")
+                    val failure = mobileText(R.string.mobile_content_changed_or_verification_failed_load_it_again)
+                    driver.waitUntil { driver.exists(failure) && driver.existsTag("preview-original") && driver.existsTag("preview-ready") }
+                    assertEquals(1, received.count { it == "original-1" })
+                    scenario.onActivity { assertEquals(680, view!!.drawable.intrinsicWidth) }
+                    capture("image-artifact-retry.png")
+                    driver.clickTag("preview-original")
+                    waitFor {
+                        var width = 0
+                        scenario.onActivity { width = it.findViewById<ZoomImageView>(PreviewActivity.IMAGE_ID).drawable.intrinsicWidth }
+                        width == 1360
+                    }
+                    driver.waitUntil { !driver.existsTag("preview-original") && driver.existsTag("preview-ready") }
+                    scenario.onActivity {
+                        val current = it.findViewById<ZoomImageView>(PreviewActivity.IMAGE_ID)
+                        assertSame(view, current); assertEquals(1360, current.drawable.intrinsicWidth)
+                        assertEquals(width, current.imageMatrix.mapRadius(current.drawable.intrinsicWidth.toFloat()), 1f)
+                        current.zoomBy(.5f)
+                    }
+                    drag(left = true); ready(2)
+                    assertTrue(driver.existsTag("preview-original"))
+                    drag(left = false); ready(1)
+                    assertFalse(driver.existsTag("preview-original"))
+                    drag(left = true); ready(2)
+                    assertEquals(listOf("thumbnail-1", "preview-1", "original-1", "original-1", "preview-2"), received.toList())
+                    driver.clickTag("preview-more"); driver.click(mobileText(R.string.file_followup))
+                    assertEquals(Activity.RESULT_OK, scenario.result.resultCode)
+                    assertEquals("screen-2.png", scenario.result.resultData.getStringExtra("name"))
+                    assertArrayEquals(original, File(scenario.result.resultData.getStringExtra("path")!!).readBytes())
+                    assertEquals("original-2", received.last())
+                }
+            } finally {
+                secrets.clearIfMatches(credential)
+                TransferStore(context).use { store ->
+                    store.list(partition).forEach { record ->
+                        val file = File(context.filesDir, "exports/${record.getString("id")}.part")
+                        file.delete(); record.optString("path").takeIf { it.isNotBlank() }?.let { File(it).delete() }
+                    }
+                    store.writableDatabase.delete("transfers", "partition=?", arrayOf(partition))
+                }
+            }
+        }
     }
 
     @Test fun imageSwipesStayInPlaceAndZoomedPansNeverChangePhotos() = gallery { scenario, _ ->
@@ -410,7 +564,8 @@ class PreviewInstrumentedTest {
             val open = action(R.string.open_other_app)
             assertEquals(Intent.ACTION_VIEW, open.action)
             assertEquals(uri, open.data)
-            MobileUiTestDriver.clickTag("preview-followup")
+            MobileUiTestDriver.clickTag("preview-more")
+            MobileUiTestDriver.click(mobileText(R.string.file_followup))
             assertEquals(Activity.RESULT_OK, scenario.result.resultCode)
             assertEquals(last.canonicalPath, scenario.result.resultData.getStringExtra("path"))
             assertEquals("photo-3.png", scenario.result.resultData.getStringExtra("name"))
@@ -495,13 +650,13 @@ class PreviewInstrumentedTest {
                 MobileUiTestDriver.click("关闭")
                 instrumentation.runOnMainSync { MobileAppearance.selectTheme(context, "dark"); MobileAppearance.selectLanguage(context, "en") }
                 scenario.recreate()
-                MobileUiTestDriver.waitUntil { MobileUiTestDriver.existsTag("preview-ready") && MobileUiTestDriver.exists("Continue editing") }
+                MobileUiTestDriver.waitUntil { MobileUiTestDriver.existsTag("preview-ready") }
+                assertFalse(MobileUiTestDriver.exists("Continue editing") || MobileUiTestDriver.existsTag("preview-original"))
                 capture("image-preview-dark.png")
                 MobileUiTestDriver.clickTag("preview-more")
                 MobileUiTestDriver.waitUntil { MobileUiTestDriver.exists("File info") }
                 assertTrue(MobileUiTestDriver.exists("Open in another app"))
-                instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
-                MobileUiTestDriver.clickTag("preview-followup")
+                MobileUiTestDriver.click("Continue editing")
                 assertEquals(android.app.Activity.RESULT_OK, scenario.result.resultCode)
                 assertEquals("", scenario.result.resultData.getStringExtra("quote"))
                 assertArrayEquals(original, source.readBytes())
