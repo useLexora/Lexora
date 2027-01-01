@@ -472,15 +472,18 @@ class ReaderView(context: Context) : FrameLayout(context) {
             if (runId !in turnRunIds && runs.none { it.optString("id") == runId }) return
             when (data.getString("action")) {
                 "outputs" -> artifacts?.request(runId, data.optString("retry") == "true")
-                "artifact-thumbnail" -> artifacts?.thumbnail(runId, data.optString("resourceId"), localOnly = turn.enabled)
-                else -> artifacts?.resource(runId, data.optString("resourceId"))?.let { if (data.getString("action") == "artifact") resourceAction(it) else resourceOptions(it) }
+                "artifact-thumbnail" -> artifacts?.thumbnail(runId, data.optString("resourceId"))
+                else -> {
+                    val more = data.getString("action") == "artifact-actions"
+                    artifacts?.open(runId, data.optString("resourceId"), more, if (more) resourceOptions else resourceAction)
+                }
             }
             return
         }
         if (data.optString("action") in setOf("tool-image", "tool-image-preview")) {
             val id = ReaderToolImageId.from(data)
             if (data.getString("action") == "tool-image") toolImages?.request(id, data.optString("retry") == "true")
-            else toolImages?.resource(id)?.let(resourceAction)
+            else toolImages?.open(id, resourceAction)
             return
         }
         val message = messages.firstOrNull { it.optString("id") == data.optString("id") }

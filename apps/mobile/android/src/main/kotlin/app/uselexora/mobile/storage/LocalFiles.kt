@@ -72,7 +72,7 @@ class LocalFiles(private val context: Context, private val transfers: TransferSt
         directories.flatMap { (directory, parent) -> FileBudget.ownedFiles(directory, parent).filter { file ->
             val name = file.name
             val id = TRANSFER_NAME.find(name)?.groupValues?.get(1)
-            val recognized = if (directory == context.cacheDir) name.startsWith("preview-") && name.endsWith(".pixels") else when (directory.name) {
+            val recognized = if (directory == context.cacheDir) name.startsWith("preview-") && (name.endsWith(".pixels") || name.endsWith(".image")) else when (directory.name) {
                 "staging" -> id != null && name in setOf(id, "$id.part")
                 "exports" -> id != null && (name == "$id.part" || name.startsWith("$id-"))
                 else -> id != null && name == "$id.jpg"

@@ -3,7 +3,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { open, stat } from 'node:fs/promises'
+import { lstat, open, stat } from 'node:fs/promises'
 import { PrivateNetworkError } from '../../../shared/privateNetwork/pairing'
 
 const blockBytes = 1024 * 1024
@@ -15,8 +15,8 @@ export interface SnapshotProof {
   blocks: string[]
 }
 
-async function readBlock(file: FileHandle, position: number, size: number) {
-  const block = Buffer.allocUnsafe(Math.min(blockBytes, size - position))
+async function readBlock(file: FileHandle, position: number, size: number, target?: Buffer) {
+  const block = target ?? Buffer.allocUnsafe(Math.min(blockBytes, size - position))
   let offset = 0
   while (offset < block.length) {
     const { bytesRead } = await file.read(block, offset, block.length - offset, position + offset)
@@ -50,6 +50,28 @@ export async function* verifiedRange(input: FileHandle, size: number, blocks: re
       corrupt()
     yield block.subarray(Math.max(0, start - position), Math.min(block.length, end + 1 - position))
   }
+}
+
+export async function readSnapshotBytes(source: string, size: number, check: () => void) {
+  const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const before = await input.stat({ bigint: true })
+    if (!before.isFile() || before.size !== BigInt(size))
+      throw new PrivateNetworkError('VERSION_CHANGED')
+    const bytes = Buffer.allocUnsafe(size)
+    for (let position = 0; position < size; position += blockBytes) {
+      check()
+      await readBlock(input, position, size, bytes.subarray(position, position + blockBytes))
+    }
+    const identity = snapshotIdentity(before)
+    const assertCurrent = async () => {
+      if (snapshotIdentity(await lstat(source, { bigint: true })) !== identity)
+        throw new PrivateNetworkError('VERSION_CHANGED')
+    }
+    await assertCurrent()
+    return { bytes, assertCurrent }
+  }
+  finally { await input.close() }
 }
 
 export async function snapshotFile(source: string, target: string, size: number, check: () => void) {

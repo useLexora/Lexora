@@ -358,6 +358,8 @@
     <string name="no_share_app">No sharing app available. Save the file instead.</string>
     <string name="file_followup">Continue editing</string>
     <string name="preview_file_info">File info</string>
+    <string name="preview_original">View original (%1$s)</string>
+    <string name="preview_image_unsupported">Preview unavailable. You can view the original instead.</string>
     <string name="preview_no_viewer">No app can open this file. You can save or share it.</string>
     <string name="opening_file">Opening file…</string>
     <string name="quote_selection">Continue with selected text</string>

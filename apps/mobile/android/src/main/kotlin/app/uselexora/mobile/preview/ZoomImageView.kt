@@ -3,6 +3,7 @@ package app.uselexora.mobile.preview
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.graphics.drawable.BitmapDrawable
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -39,6 +40,11 @@ class ZoomImageView(context: Context) : ImageView(context) {
         ViewCompat.addAccessibilityAction(this, mobileText(R.string.zoom_out)) { _, _ -> zoomBy(0.75f); true }
     }
     fun display(bitmap: Bitmap?) { setImageBitmap(bitmap); zoom = 1f; offsetX = 0f; offsetY = 0f; updateTransform() }
+    fun replaceImage(bitmap: Bitmap) {
+        if ((drawable as? BitmapDrawable)?.bitmap === bitmap) return
+        setImageBitmap(bitmap)
+        updateTransform()
+    }
     fun zoomBy(factor: Float) { zoom = (zoom * factor).coerceIn(1f, 4f); updateTransform() }
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { super.onSizeChanged(w, h, oldw, oldh); updateTransform() }
     override fun onTouchEvent(event: MotionEvent): Boolean {

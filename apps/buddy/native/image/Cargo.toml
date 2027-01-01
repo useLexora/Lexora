@@ -17,6 +17,10 @@ path = "__tests__/image_transform.rs"
 name = "image-validation"
 path = "__tests__/image_validation.rs"
 
+[[test]]
+name = "image-preview"
+path = "__tests__/image_preview.rs"
+
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = [
   "png",

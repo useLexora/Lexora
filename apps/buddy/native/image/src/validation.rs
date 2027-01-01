@@ -20,7 +20,25 @@ struct ImageInfo<'a> {
 }
 
 pub fn validate(bytes: &[u8], options: &ValidationOptions) -> Result<Vec<u8>, ImageError> {
-    let format = match options.mime_type.as_str() {
+    let decoder = checked_decoder(bytes, &options.mime_type)?;
+    let (width, height) = decoder.dimensions();
+    let size = usize::try_from(decoder.total_bytes()).map_err(|_| ImageError::InputTooLarge)?;
+    decoder
+        .read_image(&mut vec![0; size])
+        .map_err(decode_error)?;
+    serde_json::to_vec(&ImageInfo {
+        width,
+        height,
+        mime_type: &options.mime_type,
+    })
+    .map_err(|_| ImageError::Failed)
+}
+
+pub(super) fn checked_decoder<'a>(
+    bytes: &'a [u8],
+    mime_type: &str,
+) -> Result<impl ImageDecoder + 'a, ImageError> {
+    let format = match mime_type {
         "image/png" => ImageFormat::Png,
         "image/jpeg" => ImageFormat::Jpeg,
         "image/gif" => ImageFormat::Gif,
@@ -50,18 +68,10 @@ pub fn validate(bytes: &[u8], options: &ValidationOptions) -> Result<Vec<u8>, Im
     let decoder = reader.into_decoder().map_err(decode_error)?;
     let (width, height) = decoder.dimensions();
     check_dimensions(width, height)?;
-    let size = decoder.total_bytes();
-    if size > MAX_DECODE_BYTES {
+    if decoder.total_bytes() > MAX_DECODE_BYTES {
         return Err(ImageError::InputTooLarge);
     }
-    let mut pixels = vec![0; usize::try_from(size).map_err(|_| ImageError::InputTooLarge)?];
-    decoder.read_image(&mut pixels).map_err(decode_error)?;
-    serde_json::to_vec(&ImageInfo {
-        width,
-        height,
-        mime_type: &options.mime_type,
-    })
-    .map_err(|_| ImageError::Failed)
+    Ok(decoder)
 }
 
 fn check_dimensions(width: u32, height: u32) -> Result<(), ImageError> {
@@ -74,7 +84,7 @@ fn check_dimensions(width: u32, height: u32) -> Result<(), ImageError> {
     Ok(())
 }
 
-fn decode_error(error: image::ImageError) -> ImageError {
+pub(super) fn decode_error(error: image::ImageError) -> ImageError {
     match error {
         image::ImageError::Limits(_) => ImageError::InputTooLarge,
         _ => ImageError::InvalidImage,

@@ -47,6 +47,7 @@ internal class SyntheticProductService(
 
     val connectionCount get() = connections.get()
     @Volatile var revoked = false
+    @Volatile var resource: ((RecordedRequest) -> MockResponse)? = null
     val endpoint get() = server.url("/").toString().trimEnd('/')
     fun credential() = JSONObject().put("stage", "active").put("endpoint", endpoint)
         .put("serviceId", serviceId).put("profileId", "fixture-profile").put("dataGeneration", "fixture-generation")
@@ -56,6 +57,7 @@ internal class SyntheticProductService(
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 if (revoked) return MockResponse().setResponseCode(401)
+                if (request.path?.startsWith("/v1/resources/") == true) resource?.let { return it(request) }
                 if (request.path != "/v1/rpc") return MockResponse().setResponseCode(404)
                 val connection = connections.incrementAndGet()
                 return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {

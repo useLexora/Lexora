@@ -43,23 +43,25 @@ import androidx.compose.foundation.BorderStroke
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun PreviewScreen(
-    source: PreviewFile?, kind: PreviewKind, content: FrameLayout, image: Bitmap?, gallery: PreviewGallery?, toggleChrome: () -> Unit,
+    info: PreviewInfo?, kind: PreviewKind, content: FrameLayout, image: Bitmap?, gallery: PreviewGallery?, toggleChrome: () -> Unit,
+    originalAvailable: Boolean, originalProgress: Int?, loadOriginal: () -> Unit,
     loading: Boolean, error: String?, notice: String?, empty: Boolean,
     page: Int, pageCount: Int, chromeVisible: Boolean, canFollowup: Boolean,
     feedback: String?, feedbackShown: (String) -> Unit,
     back: () -> Unit, retry: () -> Unit, navigate: (Int) -> Unit,
     save: () -> Unit, share: () -> Unit, openWith: () -> Unit, followup: () -> Unit,
 ) {
-    val pager = if (gallery != null) rememberPagerState(initialPage = page) { pageCount } else null
+    val pager = if (gallery != null && pageCount > 1) rememberPagerState(initialPage = page) { pageCount } else null
     val scope = rememberCoroutineScope()
     if (pager != null) LaunchedEffect(pager.settledPage) {
         if (pager.settledPage != page) navigate(pager.settledPage)
     }
     val settled = pager == null || !pager.isScrollInProgress && pager.settledPage == page
-    val canAct = source != null && settled
-    val showActions = source != null || loading && gallery?.pages?.containsKey(page) == true
-    var menu by remember(source) { mutableStateOf(false) }
-    var information by remember(source) { mutableStateOf(false) }
+    val photo = kind == PreviewKind.IMAGE
+    val canAct = info != null && settled && originalProgress == null
+    val showActions = originalAvailable || image != null || loading && gallery?.pages?.containsKey(page) == true
+    var menu by remember(page) { mutableStateOf(false) }
+    var information by remember(page) { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(feedback) {
         feedback?.let { snackbar.showSnackbar(it); feedbackShown(it) }
@@ -74,10 +76,10 @@ internal fun PreviewScreen(
                     ) {
                         HeaderAction(mobileText(R.string.label_back), Icons.AutoMirrored.Outlined.ArrowBack, action = back)
                         Box(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled = canAct, role = Role.Button) { information = true }.padding(horizontal = 8.dp),
-                            contentAlignment = if (gallery != null) Alignment.Center else Alignment.CenterStart) {
-                            if (gallery != null) Text("${page + 1} / $pageCount", Modifier.testTag("preview-page").semantics { liveRegion = LiveRegionMode.Polite },
+                            contentAlignment = if (pager != null) Alignment.Center else Alignment.CenterStart) {
+                            if (pager != null) Text("${page + 1} / $pageCount", Modifier.testTag("preview-page").semantics { liveRegion = LiveRegionMode.Polite },
                                 style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                            else Text(source?.name.orEmpty(), Modifier.testTag("preview-title"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            else Text(info?.name.orEmpty(), Modifier.testTag("preview-title"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Box(Modifier.size(48.dp)) {
                             if (showActions) HeaderAction(mobileText(R.string.more_options), Icons.Outlined.MoreHoriz, Modifier.testTag("preview-more")) { if (canAct) menu = true }
@@ -85,6 +87,10 @@ internal fun PreviewScreen(
                                 DropdownMenuItem(text = { Text(mobileText(R.string.save_file)) }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) }, onClick = { menu = false; save() })
                                 DropdownMenuItem(text = { Text(mobileText(R.string.share_file)) }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { menu = false; share() })
                                 DropdownMenuItem(text = { Text(mobileText(R.string.open_other_app)) }, leadingIcon = { Icon(Icons.Outlined.OpenInNew, null) }, onClick = { menu = false; openWith() })
+                                if (photo && canFollowup) DropdownMenuItem(
+                                    text = { Text(mobileText(R.string.file_followup)) }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                    modifier = Modifier.testTag("preview-followup"), onClick = { menu = false; if (canAct) followup() },
+                                )
                                 DropdownMenuItem(text = { Text(mobileText(R.string.preview_file_info)) }, leadingIcon = { Icon(Icons.Outlined.Info, null) }, onClick = { menu = false; information = true })
                             }
                         }
@@ -94,13 +100,13 @@ internal fun PreviewScreen(
                     notice, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Box(Modifier.weight(1f).fillMaxWidth().then(if (!loading && error == null && settled) Modifier.testTag("preview-ready") else Modifier)) {
+                Box(Modifier.weight(1f).fillMaxWidth().then(if (!loading && originalProgress == null && error == null && settled) Modifier.testTag("preview-ready") else Modifier)) {
                     if (pager != null && gallery != null) {
                         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), pageSpacing = 12.dp) { index ->
                             val cached = gallery.pages[index]?.bitmap
                             when {
-                                index == page && image != null && source != null ->
-                                    PreviewPhoto(image, source.name, toggleChrome, index, pageCount) { target ->
+                                index == page && image != null && info != null ->
+                                    PreviewPhoto(image, info.name, toggleChrome, index, pageCount) { target ->
                                         scope.launch { pager.animateScrollToPage(target) }
                                     }
                                 cached != null && (index != page || error == null) ->
@@ -112,9 +118,10 @@ internal fun PreviewScreen(
                             }
                         }
                     } else if (kind == PreviewKind.IMAGE) {
-                        if (image != null && source != null) PreviewPhoto(image, source.name, toggleChrome)
+                        if (image != null && info != null) PreviewPhoto(image, info.name, toggleChrome)
                     } else AndroidView(factory = { content }, modifier = Modifier.fillMaxSize().padding(horizontal = if (kind == PreviewKind.TEXT) 0.dp else 12.dp))
                     if (pager == null && (loading || error != null || empty)) PreviewStatus(loading, error, retry)
+                    if (photo) MobileMessageHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
                 }
                 if (kind == PreviewKind.PDF) Row(
                     Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
@@ -127,7 +134,19 @@ internal fun PreviewScreen(
                         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, mobileText(R.string.next_page))
                     }
                 }
-                if (canFollowup) Box(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(12.dp), contentAlignment = Alignment.Center) {
+                if (photo && gallery != null) Box(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(12.dp), contentAlignment = Alignment.Center) {
+                    if (chromeVisible && info != null && (originalProgress != null || !originalAvailable && !loading)) {
+                        FilledTonalButton(onClick = loadOriginal, enabled = canAct, modifier = Modifier.heightIn(min = 48.dp).testTag("preview-original"),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
+                            if (originalProgress != null) {
+                                if (originalProgress == 0 || originalProgress == 100) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                else CircularProgressIndicator(progress = { originalProgress / 100f }, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(mobileText(R.string.preview_original, Formatter.formatFileSize(LocalContext.current, info.size)))
+                        }
+                    }
+                } else if (!photo && canFollowup) Box(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(12.dp), contentAlignment = Alignment.Center) {
                     if (chromeVisible && showActions) FilledTonalButton(onClick = { if (canAct) followup() }, modifier = Modifier.heightIn(min = 48.dp).testTag("preview-followup"), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
                         Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -135,10 +154,10 @@ internal fun PreviewScreen(
                     }
                 }
             }
-            MobileMessageHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+            if (!photo) MobileMessageHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
         }
     }
-    if (information && source != null) {
+    if (information && info != null) {
         val skin = rememberMobileDialogSkin()
         val colors = MaterialTheme.colorScheme
         SkinnedAlertDialog(
@@ -157,9 +176,9 @@ internal fun PreviewScreen(
                         border = BorderStroke(1.dp, colors.outlineVariant),
                     ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(source.name, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
-                            Text(Formatter.formatFileSize(LocalContext.current, source.size), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                            if (source.mime.isNotBlank()) Text(source.mime, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            Text(info.name, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                            Text(Formatter.formatFileSize(LocalContext.current, info.size), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                            if (info.mime.isNotBlank()) Text(info.mime, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         }
                     }
                 }
@@ -187,9 +206,10 @@ private fun PreviewPhoto(
     image: Bitmap, name: String, toggleChrome: () -> Unit,
     index: Int = 0, count: Int = 1, navigate: (Int) -> Unit = {},
 ) {
-    key(image) {
+    key(index) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
+            update = { it.replaceImage(image) },
             factory = { context ->
                 ZoomImageView(context).apply {
                     id = PreviewActivity.IMAGE_ID

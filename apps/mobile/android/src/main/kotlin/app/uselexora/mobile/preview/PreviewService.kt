@@ -4,14 +4,13 @@ import android.app.Service
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorSpace
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
 import android.os.*
 import java.io.InputStreamReader
-import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 
 class PreviewService : Service() {
@@ -36,9 +35,11 @@ class PreviewService : Service() {
         val result = Bundle().apply { putInt("uid", Process.myUid()); putInt("pages", 1) }
         try {
             require(message.what == 1 && input != null && output != null && input.statSize in 0..PreviewPolicy.MAX_FILE_BYTES)
-            when (PreviewKind.valueOf(message.data.getString("kind") ?: "")) {
+            val kind = PreviewKind.valueOf(message.data.getString("kind") ?: "")
+            val budget = PreviewPolicy.budget(kind, message.data.getBoolean("original"))
+            when (kind) {
                 PreviewKind.TEXT -> text(input, result)
-                PreviewKind.IMAGE -> image(input).let { bitmap -> try { pixels(bitmap, output, result) } finally { bitmap.recycle() } }
+                PreviewKind.IMAGE -> image(input, budget).let { bitmap -> try { pixels(bitmap, output, result, budget) } finally { bitmap.recycle() } }
                 PreviewKind.PDF -> ParcelFileDescriptor.dup(input.fileDescriptor).use { descriptor ->
                     PdfRenderer(descriptor).use { pdf ->
                         val index = message.data.getInt("page")
@@ -47,7 +48,7 @@ class PreviewService : Service() {
                         pdf.openPage(index).use { page ->
                             val (width, height) = PreviewPolicy.dimensions(page.width, page.height)
                             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                            try { bitmap.eraseColor(Color.WHITE); page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY); pixels(bitmap, output, result) }
+                            try { bitmap.eraseColor(Color.WHITE); page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY); pixels(bitmap, output, result, budget) }
                             finally { bitmap.recycle() }
                         }
                     }
@@ -72,13 +73,15 @@ class PreviewService : Service() {
             result.putString("text", text); result.putBoolean("truncated", count > length)
         }
     }
-    private fun image(input: ParcelFileDescriptor): Bitmap {
+    private fun image(input: ParcelFileDescriptor, budget: PreviewBudget): Bitmap {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFileDescriptor(input.fileDescriptor, null, bounds)
-        require(bounds.outWidth > 0 && bounds.outHeight > 0 && bounds.outWidth.toLong() * bounds.outHeight <= 100_000_000L)
-        var sample = 1
-        while (bounds.outWidth.toLong() / sample * (bounds.outHeight.toLong() / sample) > PreviewPolicy.MAX_PIXELS || maxOf(bounds.outWidth, bounds.outHeight) / sample > PreviewPolicy.MAX_EDGE) sample *= 2
-        val decoded = BitmapFactory.decodeFileDescriptor(input.fileDescriptor, null, BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }) ?: error("Unsupported image")
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = budget.imageSampleSize(bounds.outWidth, bounds.outHeight)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+        }
+        val decoded = BitmapFactory.decodeFileDescriptor(input.fileDescriptor, null, options) ?: error("Unsupported image")
         val orientation = runCatching {
             ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(input.fileDescriptor)).use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
@@ -95,19 +98,22 @@ class PreviewService : Service() {
         }
         var oriented: Bitmap? = null
         try {
-            oriented = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            val (width, height) = PreviewPolicy.dimensions(oriented.width, oriented.height)
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            try { Canvas(bitmap).drawBitmap(oriented, null, android.graphics.Rect(0, 0, width, height), null) }
-            catch (failure: Throwable) { bitmap.recycle(); throw failure }
-            return bitmap
-        } finally { if (oriented !== decoded) oriented?.recycle(); decoded.recycle() }
+            require(budget.fits(decoded.width, decoded.height))
+            oriented = if (matrix.isIdentity) decoded else Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            return oriented
+        } finally { if (oriented !== decoded) decoded.recycle() }
     }
-    private fun pixels(bitmap: Bitmap, output: ParcelFileDescriptor, result: Bundle) {
-        require(bitmap.width.toLong() * bitmap.height <= PreviewPolicy.MAX_PIXELS)
-        val buffer = ByteBuffer.allocate(bitmap.byteCount)
-        bitmap.copyPixelsToBuffer(buffer); buffer.flip()
-        ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(output.fileDescriptor)).use { it.write(buffer.array()) }
+    private fun pixels(bitmap: Bitmap, output: ParcelFileDescriptor, result: Bundle, budget: PreviewBudget) {
+        val expected = budget.pixelBytes(bitmap.width, bitmap.height)
+        ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(output.fileDescriptor)).use { stream ->
+            bitmap.forEachArgbBlock { y, rows, colors, bytes ->
+                val count = bitmap.width * rows
+                bitmap.getPixels(colors, 0, bitmap.width, 0, y, bitmap.width, rows)
+                bytes.asIntBuffer().put(colors, 0, count)
+                stream.write(bytes.array(), 0, count * Int.SIZE_BYTES)
+            }
+        }
+        require(output.statSize == expected.toLong())
         result.putInt("width", bitmap.width); result.putInt("height", bitmap.height)
     }
 }

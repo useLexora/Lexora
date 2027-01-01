@@ -18,12 +18,27 @@ import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.UUID
 
+internal enum class ImageVariant(val wire: String, val maxBytes: Long, val maxOriginal: Long) {
+    THUMBNAIL("thumbnail", 512 * 1024L, 32 * 1024L),
+    PREVIEW("preview", 5 * 1024 * 1024L, 256 * 1024L);
+
+    fun parse(resource: JSONObject, prepared: JSONObject): DownloadSpec {
+        val spec = DownloadSpec.parse(prepared)
+        val original = prepared.getString("variant") == "original"
+        if (spec.resource != resource.getString("resourceId") || spec.size !in 1..maxBytes ||
+            (original && (spec.size > maxOriginal || spec.size != resource.getString("sizeBytes").toLongOrNull() || spec.mime != resource.getString("mimeType"))) ||
+            (!original && (prepared.getString("variant") != wire || spec.mime !in setOf("image/png", "image/webp", "image/jpeg"))))
+            throw ProtocolFailure("PROTOCOL_INCOMPATIBLE")
+        return spec
+    }
+}
+
 class MobileFiles(private val context: Context, private val transfers: TransferStore, private val store: LocalStore, private val connection: MobileConnection) {
     private fun <T> localIO(operation: () -> T): T = try { operation() }
         catch (error: IOException) { throw ProtocolFailure("LOCAL_STORAGE_FAILED", error) }
         catch (error: SecurityException) { throw ProtocolFailure("LOCAL_STORAGE_FAILED", error) }
     private val localFiles = LocalFiles(context, transfers, store)
-    private val policy = JSONObject(context.assets.open("protocol-schema.json").bufferedReader().use { it.readText() }).getJSONObject("uploadPolicy")
+    private val policy by lazy { JSONObject(context.assets.open("protocol-schema.json").bufferedReader().use { it.readText() }).getJSONObject("uploadPolicy") }
     fun stage(uri: Uri, partition: String, scope: String, targetScope: JSONObject, inputId: String? = null, selectionId: String? = null): JSONObject = synchronized(TransferStore.fileLock) {
         val selection = selectionId?.let { id ->
             transfers.get(id)?.takeIf { LocalFiles.validId(id) && it.optString("kind") == "upload" && it.optString("partition") == partition &&
@@ -411,12 +426,44 @@ class MobileFiles(private val context: Context, private val transfers: TransferS
         if (receipt.getString("decision") != "accepted") throw ProtocolFailure(receipt.optString("errorCode", "COMMAND_REJECTED"))
         return receipt
     }
-    fun download(client: ProductClient, resource: JSONObject, previewOnly: Boolean = false): File = synchronized(TransferStore.fileLock) { downloadLocked(client, resource, previewOnly) }
-    private fun downloadLocked(client: ProductClient, resource: JSONObject, previewOnly: Boolean): File {
+    // Derivatives are only decoder inputs. They never become downloadable, shareable or reusable as originals.
+    internal fun <T> withImage(client: ProductClient, resource: JSONObject, variant: ImageVariant, check: () -> Unit, read: (File, Boolean) -> T): T {
+        val identity = client.identity ?: throw ProtocolFailure("NOT_CONNECTED")
+        if (!client.supports("resources.prepareImage")) throw ProtocolFailure("IMAGE_PREVIEW_UNSUPPORTED")
+        val params = JSONObject().put("resourceId", resource.getString("resourceId")).put("expectedVersion", resource.getString("revision")).put("variant", variant.wire)
+        val prepared = client.prepareDownload(params, check, timeoutSeconds = 40)
+        check()
+        val spec = variant.parse(resource, prepared)
+        if (prepared.getString("variant") == "original") {
+            val original = synchronized(TransferStore.fileLock) { downloadLocked(client, resource, true, prepared, check) }
+            return read(original, true)
+        }
+        val file = File.createTempFile("preview-", ".image", context.cacheDir)
+        try {
+            connection.http(identity, client) { transport, credential ->
+                file.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var offset = 0L
+                    while (offset < spec.size) {
+                        check()
+                        DownloadBytes.fetch(transport, credential, prepared.getString("downloadId"), spec, offset, output, buffer, check)
+                        offset += DownloadBytes.length(offset, spec.size)
+                    }
+                }
+            }
+            if (!file.inputStream().use { DownloadBytes.verify(it, spec.size, spec.version, check) }) throw ProtocolFailure("CONTENT_HASH_MISMATCH")
+            return read(file, false)
+        } finally { file.delete() }
+    }
+    fun download(client: ProductClient, resource: JSONObject, previewOnly: Boolean = false, check: () -> Unit = {}, progress: (Int) -> Unit = {}): File =
+        synchronized(TransferStore.fileLock) { downloadLocked(client, resource, previewOnly, null, check, progress) }
+    private fun downloadLocked(client: ProductClient, resource: JSONObject, previewOnly: Boolean, original: JSONObject?, check: () -> Unit, progress: (Int) -> Unit = {}): File {
+        check()
         val identity = client.identity ?: throw ProtocolFailure("NOT_CONNECTED")
         val existing = transfers.list(identity.partition).firstOrNull { it.optString("kind") == "download" && it.optString("resourceId") == resource.getString("resourceId") && it.optString("expectedVersion") == resource.getString("revision") }
         val reusable = existing?.optJSONObject("prepared")?.takeIf { runCatching { java.time.Instant.parse(it.getString("expiresAt")) > client.serverNow() }.getOrDefault(false) }
-        val prepared = reusable ?: client.call("resources.prepare", JSONObject().put("resourceId", resource.getString("resourceId")).put("expectedVersion", resource.getString("revision")))
+        val prepared = original ?: reusable ?: client.prepareDownload(JSONObject().put("resourceId", resource.getString("resourceId")).put("expectedVersion", resource.getString("revision")), check, timeoutSeconds = 30)
+        check()
         val size = prepared.getString("sizeBytes").toLong()
         if (size !in 0..MAX_BYTES) throw ProtocolFailure("FILE_TOO_LARGE")
         val version = prepared.getString("contentVersion")
@@ -448,12 +495,14 @@ class MobileFiles(private val context: Context, private val transfers: TransferS
             localIO { RandomAccessFile(partial, "rw") }.use { output ->
                 localIO { output.seek(offset) }
                 while (offset < size) {
+                    check()
                     val end = minOf(size - 1, offset + CHUNK_BYTES - 1)
                     transport.request("/v1/resources/${prepared.getString("downloadId")}", credential = credential, headers = mapOf("If-Match" to "\"$version\"", "Range" to "bytes=$offset-$end")).use { response ->
                         val bytes = DownloadBytes.rangeBody(response, version, offset, end, size).bytes()
                         if (bytes.size.toLong() != end - offset + 1) throw ProtocolFailure("RESOURCE_UNAVAILABLE")
                         localIO { output.write(bytes); output.fd.sync() }; offset += bytes.size
                         record.put("confirmedBytes", offset); transfers.save(record)
+                        progress((offset * 100 / size).toInt())
                     }
                 }
                 localIO { output.fd.sync() }

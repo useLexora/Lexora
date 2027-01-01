@@ -6,12 +6,26 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 
 class DownloadBytesTest {
     private val hash = "a".repeat(64)
+    @Test fun imageTicketsBindResourceAndSizeAndRejectSilentOriginalUpgrades() {
+        val item = JSONObject().put("resourceId", "artifact:photo").put("sizeBytes", "90016").put("mimeType", "image/png")
+        fun ticket(variant: String, size: Long) = JSONObject(item.toString()).put("variant", variant).put("sizeBytes", size.toString())
+            .put("contentVersion", hash).put("name", "photo.png")
+        assertEquals(40519L, ImageVariant.PREVIEW.parse(item, ticket("preview", 40519)).size)
+        assertEquals(90016L, ImageVariant.PREVIEW.parse(item, ticket("original", 90016)).size)
+        assertThrows(ProtocolFailure::class.java) { ImageVariant.THUMBNAIL.parse(item, ticket("original", 90016)) }
+        for (bad in listOf(ticket("thumbnail", 4096), ticket("original", 40519), ticket("preview", ImageVariant.PREVIEW.maxBytes + 1),
+            ticket("preview", 40519).put("resourceId", "artifact:other"), ticket("preview", 40519).put("mimeType", "text/html"))) {
+            assertThrows(ProtocolFailure::class.java) { ImageVariant.PREVIEW.parse(item, bad) }
+        }
+    }
+
     @Test fun largeRangeUsesLongOffsetsAndChecksExactPinnedResponseBeforeWriting() {
         val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
         MockWebServer().use { server ->

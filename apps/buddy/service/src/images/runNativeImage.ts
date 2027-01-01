@@ -4,7 +4,8 @@ import { isAbsolute } from 'node:path'
 import process from 'node:process'
 import { IMAGE_TRANSFORM_ERROR_CODES, ImageTransformError } from './ImageTransformError'
 
-const MAX_IMAGE_BYTES = 32 * 1024 * 1024
+export const MAX_IMAGE_BYTES = 32 * 1024 * 1024
+export const MAX_PREVIEW_BYTES = { thumbnail: 512 * 1024, preview: 5 * 1024 * 1024 } as const
 
 export interface ChromaOptions {
   color: string
@@ -16,6 +17,7 @@ export interface ChromaOptions {
 type NativeImageRequest
   = | { operation: 'chroma', options: ChromaOptions }
     | { operation: 'validate', options: { mimeType: string } }
+    | { operation: 'preview', options: { mimeType: string, variant: keyof typeof MAX_PREVIEW_BYTES } }
 
 export async function runNativeImage(bytes: Uint8Array, request: NativeImageRequest, signal?: AbortSignal): Promise<Buffer> {
   signal?.throwIfAborted()
@@ -24,6 +26,7 @@ export async function runNativeImage(bytes: Uint8Array, request: NativeImageRequ
     throw new ImageTransformError('IMAGE_TRANSFORM_UNAVAILABLE')
   if (bytes.byteLength > MAX_IMAGE_BYTES)
     throw new ImageTransformError('IMAGE_TRANSFORM_INPUT_TOO_LARGE')
+  const maxOutputBytes = request.operation === 'validate' ? 1024 : request.operation === 'preview' ? MAX_PREVIEW_BYTES[request.options.variant] : MAX_IMAGE_BYTES
   const metadata = Buffer.from(JSON.stringify(request))
   if (metadata.length > 1024)
     throw new ImageTransformError('VALIDATION_FAILED')
@@ -48,7 +51,7 @@ export async function runNativeImage(bytes: Uint8Array, request: NativeImageRequ
     timeout.unref()
     child.stdout.on('data', (chunk: Buffer) => {
       size += chunk.length
-      if (size > (request.operation === 'validate' ? 1024 : MAX_IMAGE_BYTES)) {
+      if (size > maxOutputBytes) {
         failure ??= new ImageTransformError('IMAGE_TRANSFORM_OUTPUT_TOO_LARGE')
         stop()
       }

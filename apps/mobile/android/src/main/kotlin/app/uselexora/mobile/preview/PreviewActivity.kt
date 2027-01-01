@@ -39,6 +39,7 @@ class PreviewActivity : ComponentActivity() {
     private lateinit var kind: PreviewKind
     private lateinit var content: FrameLayout
     private var loading by mutableStateOf(true)
+    private var originalProgress by mutableStateOf<Int?>(null)
     private var error by mutableStateOf<String?>(null)
     private var notice by mutableStateOf<String?>(null)
     private var feedback by mutableStateOf<String?>(null)
@@ -67,7 +68,7 @@ class PreviewActivity : ComponentActivity() {
             if (kind == PreviewKind.IMAGE) gallery = intent.getStringExtra("gallery")?.let { PreviewGallery(JSONObject(it)) }
             pageCount = gallery?.count ?: 1
             page = state?.getInt("page") ?: gallery?.initial ?: 0
-            if (gallery == null || state == null) {
+            if (gallery == null || state == null && intent.hasExtra("path")) {
                 val initial = PreviewFile(this, intent.getStringExtra("path").orEmpty(), name, mime)
                 held = PreviewUse.open(initial.file)
                 source = initial
@@ -80,7 +81,9 @@ class PreviewActivity : ComponentActivity() {
         setContent {
             LexoraTheme {
                 PreviewScreen(
-                    source = source, kind = kind, content = content, image = image, gallery = gallery, toggleChrome = { chromeVisible = !chromeVisible },
+                    info = source?.info ?: gallery?.info(page), kind = kind, content = content, image = image, gallery = gallery,
+                    originalAvailable = source != null, originalProgress = originalProgress, loadOriginal = { render(page, original = true) },
+                    toggleChrome = { chromeVisible = !chromeVisible },
                     loading = loading, error = error, notice = notice, empty = empty,
                     page = page, pageCount = pageCount, chromeVisible = chromeVisible,
                     canFollowup = intent.getBooleanExtra("canFollowup", false),
@@ -97,9 +100,9 @@ class PreviewActivity : ComponentActivity() {
         active = true
         render(page)
     }
-    private fun render(index: Int) {
+    private fun render(index: Int, original: Boolean = false, action: ((PreviewFile) -> Unit)? = null) {
         val album = gallery
-        if (!active || index < 0 || album != null && index >= album.count) return
+        if (!active || index < 0 || album != null && index >= album.count || original && originalProgress != null) return
         val renderer = client?.takeUnless { it.isClosed } ?: PreviewClient(this).also { client = it }
         val request = ++generation
         if (album != null && page != index) {
@@ -107,28 +110,40 @@ class PreviewActivity : ComponentActivity() {
             album.pages.keys.removeAll { it !in index - 1..index + 1 }
             source = null; image = null; page = index
         }
-        loading = true; error = null; notice = null; empty = false
+        if (original || index != retryPage) feedback = null
+        originalProgress = if (original) 0 else null
+        loading = image == null || kind != PreviewKind.IMAGE
+        error = null; notice = null; empty = false
         retryPage = index
         val existing = source
         val cached = album?.pages?.get(index)
         io.execute {
             if (request != generation) return@execute
             try {
-                val current = existing ?: requireNotNull(album).load(applicationContext, index) { request == generation }
+                val loaded = if (existing != null) LoadedPhoto(source = existing) else requireNotNull(album).load(
+                    applicationContext, index, renderer, cached, original,
+                    check = { check(request == generation) },
+                    progress = { percent -> runOnUiThread { if (request == generation) originalProgress = percent } },
+                )
                 if (request != generation) return@execute
-                if (existing == null) {
+                val current = loaded.source
+                if (current != null && existing == null) {
                     val lease = PreviewUse.open(current.file)
                     runOnUiThread {
                         if (!active || request != generation) lease.close()
-                        else { held = lease; source = current }
+                        else {
+                            held = lease; source = current
+                            if (action != null) retainThen(action)
+                        }
                     }
                 }
-                val name = current.name
-                val mime = current.mime
-                val rendered = cached ?: renderer.render(current.file, kind, if (album == null) index else 0)
+                val info = current?.info ?: requireNotNull(album).info(index)
+                val name = info.name
+                val mime = info.mime
+                val rendered = loaded.preview ?: renderer.render(requireNotNull(current).file, kind, if (album == null) index else 0, original = kind == PreviewKind.IMAGE)
                 runOnUiThread {
                     if (!active || request != generation) {
-                        if (cached == null) rendered.bitmap?.recycle()
+                        if (rendered !== cached) rendered.bitmap?.recycle()
                         return@runOnUiThread
                     }
                     page = index; pageCount = album?.count ?: rendered.pageCount
@@ -163,22 +178,26 @@ class PreviewActivity : ComponentActivity() {
                     }
                     notice = if (rendered.truncated) mobileText(R.string.preview_truncated, PreviewPolicy.MAX_TEXT_CHARS) else null
                     empty = rendered.text?.isEmpty() == true
-                    loading = false
+                    loading = false; originalProgress = null
                     if (album != null) {
-                        album.pages[index] = rendered
+                        // Keep only bounded previews off screen, never a gallery of full-resolution bitmaps.
+                        if (loaded.preview != null) album.pages[index] = rendered
                         prepareNeighbors(album, index, renderer, request)
                     }
                 }
             } catch (error: Exception) { runOnUiThread {
                 if (active && request == generation) {
                     chromeVisible = true
-                    this.error = if (source == null) MobileFailurePresentation.message(MobileOperationFailure.from(error))
-                    else when ((error as? PreviewFailure)?.reason) {
-                        "protected" -> mobileText(R.string.protected_file)
-                        "timeout" -> mobileText(R.string.preview_timeout)
+                    val failure = MobileOperationFailure.from(error)
+                    val message = when {
+                        source == null && !original && (error is PreviewFailure || failure.code in setOf("IMAGE_PREVIEW_UNSUPPORTED", "CONTENT_UNSUPPORTED", "FILE_TOO_LARGE")) -> mobileText(R.string.preview_image_unsupported)
+                        source == null -> MobileFailurePresentation.fileMessage(failure)
+                        error is PreviewFailure && error.reason == "protected" -> mobileText(R.string.protected_file)
+                        error is PreviewFailure && error.reason == "timeout" -> mobileText(R.string.preview_timeout)
                         else -> mobileText(R.string.preview_failed)
                     }
-                    loading = false
+                    if (original && image != null) feedback = message else this.error = message
+                    loading = false; originalProgress = null
                 }
             } }
         }
@@ -240,7 +259,7 @@ class PreviewActivity : ComponentActivity() {
         super.onSaveInstanceState(state)
     }
     private fun retainThen(action: (PreviewFile) -> Unit) {
-        val current = source ?: return
+        val current = source ?: return render(page, original = true, action = action)
         val request = generation
         io.execute {
             val kept = runCatching { TransferStore(this).use { LocalFiles.retain(this, it, current.file) } }.isSuccess
@@ -260,7 +279,7 @@ class PreviewActivity : ComponentActivity() {
         documentView?.release(); documentView = null
         active = false; generation++; client?.close(); client = null
         if (::content.isInitialized) content.removeAllViews()
-        image = null
+        image = null; originalProgress = null
         gallery?.pages?.clear()
         super.onStop()
     }

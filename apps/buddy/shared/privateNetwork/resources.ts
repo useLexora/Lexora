@@ -12,3 +12,7 @@ export const resourceDownloadSchema = z.object({
   name: z.string().max(512),
   expiresAt: z.iso.datetime(),
 }).strict()
+
+const imageVariant = z.enum(['thumbnail', 'preview'])
+export const resourcePrepareImageSchema = resourcePrepareSchema.extend({ variant: imageVariant })
+export const resourceImageDownloadSchema = resourceDownloadSchema.extend({ variant: z.enum([...imageVariant.options, 'original']) })

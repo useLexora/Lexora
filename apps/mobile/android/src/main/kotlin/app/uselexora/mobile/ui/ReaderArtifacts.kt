@@ -28,6 +28,8 @@ class ReaderArtifactContext(
     val localFile: (String, JSONObject) -> File? = { _, _ -> null },
     val inputThumbnail: (ReaderArtifactKey) -> ByteArray? = { null },
     val previewEpoch: Int = 0, val savedCopies: Set<ReaderArtifactKey> = emptySet(),
+    val openGallery: ((resource: JSONObject, gallery: JSONObject, more: Boolean) -> Unit)? = null,
+    val loadThumbnail: ((ProductClient, JSONObject, check: () -> Unit) -> ByteArray)? = null,
     val download: (ProductClient, JSONObject) -> File,
 )
 
@@ -142,7 +144,18 @@ internal class ReaderArtifacts(private val context: Context, private val changed
         }
     }
 
-    fun resource(runId: String, id: String): JSONObject? = outputs[runId]?.items?.firstOrNull { it.optString("resourceId") == id }
+    private fun resource(runId: String, id: String): JSONObject? = outputs[runId]?.items?.firstOrNull { it.optString("resourceId") == id }
+
+    fun open(runId: String, id: String, more: Boolean, fallback: (JSONObject) -> Unit) {
+        val item = resource(runId, id) ?: return
+        open(item, outputs.getValue(runId).items, more, fallback)
+    }
+
+    fun open(item: JSONObject, items: List<JSONObject>, more: Boolean, fallback: (JSONObject) -> Unit) {
+        val gallery = ReaderMessagePhotos.artifacts(items, item)
+        val open = source?.openGallery
+        if (gallery != null && open != null) open(item, gallery, more) else fallback(item)
+    }
 
     private fun imageKey(resource: JSONObject) = "${ReaderView.ORIGIN}/artifacts/${AvatarCache.hash("$owner:${resource.getString("resourceId")}:${resource.getString("revision")}".toByteArray())}.png"
 
@@ -168,8 +181,8 @@ internal class ReaderArtifacts(private val context: Context, private val changed
         if (status == "idle" || (retry && status == "failed")) thumbnailResource(resource, retry, localOnly = true) {}
     }
 
-    fun thumbnail(runId: String, id: String, localOnly: Boolean) {
-        resource(runId, id)?.let { thumbnailResource(it, localOnly = localOnly) {} }
+    fun thumbnail(runId: String, id: String) {
+        resource(runId, id)?.let { thumbnailResource(it) {} }
     }
 
     fun thumbnailResource(resource: JSONObject, retry: Boolean = false, localOnly: Boolean = false, complete: (String?) -> Unit) {
@@ -179,8 +192,11 @@ internal class ReaderArtifacts(private val context: Context, private val changed
         val key = imageKey(resource)
         imageWaiters[key]?.let { it.add(complete); return }
         if (!retry && images.containsKey(key)) { complete(key); return }
-        if (localOnly && !retry && key in localMisses) { complete(null); return }
-        if (!localOnly && !imagesRequested.add(key) && !retry) { complete(null); return }
+        val load = source.loadThumbnail?.takeIf {
+            !localOnly && connection?.supports("resources.prepareImage") == true && connection.identity?.partition == source.partition
+        }
+        if (load == null && !retry && key in localMisses) { complete(null); return }
+        if (load != null && !imagesRequested.add(key) && !retry) { complete(null); return }
         if (retry) images = images - key
         imageWaiters[key] = mutableListOf(complete)
         publishImages()
@@ -190,17 +206,15 @@ internal class ReaderArtifacts(private val context: Context, private val changed
             val bytes = runCatching {
                 val cached = source.inputThumbnail(ReaderArtifactKey(source.partition, resource.getString("resourceId"), resource.getString("revision")))
                 if (cached != null) return@runCatching cached
-                val file = when {
-                    localOnly -> source.localFile(source.partition, resource) ?: return@runCatching null
-                    connection?.identity?.partition == source.partition -> source.download(connection, resource)
-                    else -> return@runCatching null
-                }
+                val file = source.localFile(source.partition, resource)
                 if (captured != generation) return@execute
-                renderThumbnail(context, file)
+                if (file != null) renderThumbnail(context, file)
+                else if (load != null && connection != null) load(connection, resource) { check(captured == generation) }
+                else null
             }.getOrNull()
             main.post {
                 if (captured != generation) return@post
-                if (bytes == null && localOnly && this.source?.previewEpoch == source.previewEpoch && this.source?.savedCopies == source.savedCopies) localMisses.add(key)
+                if (bytes == null && this.source?.previewEpoch == source.previewEpoch && this.source?.savedCopies == source.savedCopies) localMisses.add(key)
                 if (bytes != null) {
                     localMisses.remove(key)
                     val next = LinkedHashMap(images)

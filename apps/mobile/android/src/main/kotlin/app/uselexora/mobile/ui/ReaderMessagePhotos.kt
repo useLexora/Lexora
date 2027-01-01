@@ -29,13 +29,30 @@ internal object ReaderMessagePhotos {
         for (message in messages) {
             val items = galleryItems(message)
             val index = items.indexOfFirst { it === selected }
-            if (index >= 0 && items.size > 1) {
-                val fields = arrayOf("resourceId", "revision", "name", "mimeType", "sizeBytes", "bindingId", "localInputId", "localScope")
-                val photos = JSONArray(items.map { JSONObject(it, fields) })
-                return JSONObject().put("index", index).put("photos", photos)
-            }
+            if (index >= 0 && items.size > 1) return snapshot(items, index)
         }
         return null
+    }
+
+    fun artifacts(items: List<JSONObject>, selected: JSONObject): JSONObject? {
+        if (selected.optString("kind") != "artifact") return null
+        val photos = items.filter { item ->
+            item.optString("kind") == "artifact" && item.optString("availability") in setOf("ready", "export_required") &&
+                item.optString("revision").isNotBlank() && item.optString("sizeBytes").toLongOrNull()?.let { it in 1..PreviewPolicy.MAX_FILE_BYTES } == true &&
+                PreviewPolicy.kind(item.optString("name"), item.optString("mimeType")) == PreviewKind.IMAGE
+        }
+        val index = photos.indexOfFirst { it === selected }
+        return if (index >= 0 && photos.size > 1) snapshot(photos, index) else null
+    }
+
+    fun single(selected: JSONObject) = snapshot(listOf(selected), 0)
+
+    private fun snapshot(items: List<JSONObject>, index: Int): JSONObject {
+        // A run can publish thousands of files. Keep the Activity intent below the Binder transaction limit.
+        val start = (index - 50).coerceIn(0, maxOf(0, items.size - 100))
+        val fields = arrayOf("resourceId", "revision", "name", "mimeType", "sizeBytes", "bindingId", "localInputId", "localScope")
+        val photos = JSONArray(items.subList(start, minOf(items.size, start + 100)).map { JSONObject(it, fields) })
+        return JSONObject().put("index", index - start).put("photos", photos)
     }
 
     fun resolve(message: JSONObject?, action: JSONObject): JSONObject? {

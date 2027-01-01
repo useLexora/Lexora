@@ -4,6 +4,7 @@ use std::io::{self, Cursor, Read, Write};
 
 use serde::Deserialize;
 
+mod preview;
 mod validation;
 
 pub const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
@@ -42,6 +43,7 @@ pub struct ChromaOptions {
 )]
 enum ImageRequest {
     Chroma(ChromaOptions),
+    Preview(preview::PreviewOptions),
     Validate(validation::ValidationOptions),
 }
 
@@ -93,6 +95,7 @@ pub fn run(mut input: impl Read, mut output: impl Write) -> Result<(), ImageErro
     }
     let transformed = match options {
         ImageRequest::Chroma(options) => transform_png(&bytes, &options)?,
+        ImageRequest::Preview(options) => preview::transform(&bytes, &options)?,
         ImageRequest::Validate(options) => validation::validate(&bytes, &options)?,
     };
     output
@@ -219,19 +222,25 @@ fn color_distance(pixel: &[u8; 4], key: [u8; 3]) -> f64 {
 }
 
 fn encode_png(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>, ImageError> {
-    let mut output = BoundedOutput {
-        bytes: Vec::new(),
-        exceeded: false,
-    };
-    let result = (|| {
-        let mut encoder = png::Encoder::new(&mut output, width, height);
+    encode_bounded(|output| {
+        let mut encoder = png::Encoder::new(output, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
         let mut writer = encoder.write_header()?;
         writer.write_image_data(pixels)?;
         writer.finish()
-    })();
+    })
+}
+
+fn encode_bounded<E>(
+    encode: impl FnOnce(&mut BoundedOutput) -> Result<(), E>,
+) -> Result<Vec<u8>, ImageError> {
+    let mut output = BoundedOutput {
+        bytes: Vec::new(),
+        exceeded: false,
+    };
+    let result = encode(&mut output);
     if output.exceeded {
         return Err(ImageError::OutputTooLarge);
     }

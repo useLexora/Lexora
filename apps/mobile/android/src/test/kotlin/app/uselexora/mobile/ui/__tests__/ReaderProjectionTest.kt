@@ -31,6 +31,24 @@ class ReaderProjectionTest {
         (0 until array.length()).map(array::getString)
     }
 
+    @Test fun artifactPhotosFollowThePublishedOrderAndNeverMixAttachmentsOrOtherRuns() {
+        fun photo(id: String) = JSONObject().put("resourceId", "artifact:$id").put("kind", "artifact").put("name", "$id.png")
+            .put("mimeType", "image/png").put("sizeBytes", "90016").put("revision", "v$id").put("availability", "export_required")
+        val selected = photo("second")
+        val items = listOf(photo("first"), photo("attachment").put("kind", "attachment"), photo("text").put("mimeType", "text/plain"),
+            photo("gone").put("availability", "unavailable"), selected, photo("large").put("sizeBytes", "100000000"), photo("third"))
+        val album = requireNotNull(ReaderMessagePhotos.artifacts(items, selected))
+        val photos = album.getJSONArray("photos")
+        assertEquals(1, album.getInt("index"))
+        assertEquals(listOf("first.png", "second.png", "third.png"), (0 until photos.length()).map { photos.getJSONObject(it).getString("name") })
+        assertEquals("vsecond", photos.getJSONObject(1).getString("revision"))
+        assertNull(ReaderMessagePhotos.artifacts(items, photo("second")))
+        assertNull(ReaderMessagePhotos.artifacts(listOf(selected), selected))
+        val large = (0..500).map { photo(it.toString()) }
+        val tail = requireNotNull(ReaderMessagePhotos.artifacts(large, large.last()))
+        assertEquals("500.png", tail.getJSONArray("photos").getJSONObject(tail.getInt("index")).getString("name"))
+    }
+
     @Test fun skinChangesPublishAppearanceWithoutResettingMessagesOrHistory() {
         val projection = ReaderProjection()
         val base = snapshot("task:branch", listOf(message("reply", "Preserve the current reply")))
