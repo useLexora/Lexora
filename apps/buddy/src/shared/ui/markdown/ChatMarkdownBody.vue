@@ -14,6 +14,7 @@ const props = withDefaults(defineProps<{
   content: string
   customId?: string
   allowImages?: boolean
+  assistantImageLayout?: boolean
   remoteImages?: MarkdownRemoteImagePolicy
   codeOverflow?: 'wrap' | 'scroll'
   final?: boolean
@@ -23,6 +24,34 @@ const props = withDefaults(defineProps<{
 }>(), { allowImages: true, remoteImages: 'block', final: true, animate: true })
 
 const resolvedCustomId = computed(() => props.customId ?? safeMarkdownCustomId)
+// Keep image-only paragraphs together without touching inline images or nested Markdown.
+const groupAssistantImages: NonNullable<NodeRendererProps['customMarkdownIt']> = (md) => {
+  md.core.ruler.push('assistant_image_groups', ({ tokens }) => {
+    let group: typeof tokens[number] | undefined
+    for (let i = 0; i < tokens.length; i++) {
+      const open = tokens[i]
+      const inline = tokens[i + 1]
+      const children: { type: string }[] | undefined = open.level === 0 && open.type === 'paragraph_open' && inline?.type === 'inline'
+        ? inline.children?.filter((t: { type: string, content: string }) => t.type !== 'softbreak' && t.type !== 'hardbreak' && !(t.type === 'text' && !t.content.trim()))
+        : undefined
+      if (!children?.length || !children.every(t => t.type === 'image') || tokens[i + 2]?.type !== 'paragraph_close') {
+        group = undefined
+        continue
+      }
+      if (group) {
+        group.children?.push(...children)
+        tokens.splice(i, 3)
+        i--
+      }
+      else {
+        inline.children = children
+        group = inline
+        i += 2
+      }
+    }
+  })
+  return md
+}
 const disableImages: NonNullable<NodeRendererProps['customMarkdownIt']> = md => md.disable('image')
 const codeBlockProps = computed<NonNullable<NodeRendererProps['codeBlockProps']>>(() => ({
   clipboardWriter: props.writeClipboardText,
@@ -75,10 +104,11 @@ const animateStreaming = computed(() => (
     <MarkdownRender
       :style="themeVariables"
       class="buddy-chat-markdown"
+      :class="{ 'assistant-image-layout': assistantImageLayout }"
       :batch-rendering="animateStreaming"
       :content="content"
       :custom-id="resolvedCustomId"
-      :custom-markdown-it="allowImages ? undefined : disableImages"
+      :custom-markdown-it="!allowImages ? disableImages : assistantImageLayout ? groupAssistantImages : undefined"
       :code-block-options="codeOverflow ? { overflow: codeOverflow } : undefined"
       :code-block-props="codeBlockProps"
       :fade="false"
@@ -104,6 +134,50 @@ const animateStreaming = computed(() => (
 .buddy-chat-markdown {
   width: 100%;
   min-width: 0;
+}
+
+.assistant-image-layout :deep(.paragraph-node:has(> .desktop-markdown-image):not(:has(> :not(.desktop-markdown-image, .desktop-markdown-image-status, .desktop-markdown-image-blocked)))) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  container-type: inline-size;
+  --image-gap: 8px;
+  gap: var(--image-gap);
+
+  > .desktop-markdown-image {
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: min(50vh, 400px);
+    border-radius: var(--buddy-radius-micro);
+  }
+
+  // Keep four images in two rows without adding a spacer row between them.
+  &:has(> :nth-child(4):last-child) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, auto));
+    justify-items: center;
+  }
+
+  @container (width < 400px) {
+    > .desktop-markdown-image {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @container (min-width: 400px) {
+    &:where(:not(:has(> :nth-child(4):last-child))) > .desktop-markdown-image:not(:only-child) {
+      max-width: calc((100% - var(--image-gap)) / 2);
+    }
+  }
+
+  @container (min-width: 600px) {
+    &:has(> :nth-child(3):last-child) > .desktop-markdown-image,
+    &:has(> :nth-child(5)) > .desktop-markdown-image {
+      max-width: calc((100% - 2 * var(--image-gap)) / 3);
+    }
+  }
 }
 
 .buddy-chat-markdown-host :deep(.markstream-vue) {
