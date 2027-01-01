@@ -15,7 +15,7 @@ import { useTaskComposer } from './useTaskComposer'
 const props = defineProps<TaskComposerHostProps>()
 defineSlots<{ leadingContext?: () => unknown, decoration?: () => unknown }>()
 const router = useRouter()
-const { chat, mentionMultiSelectShortcut, platform } = useDesktopUi()
+const { chat, mentionShortcuts } = useDesktopUi()
 const { browser, preferredBrowserSource } = useTaskEnvironment()
 const browserMentions = computed(() => {
   const target = props.composer.target.value
@@ -64,8 +64,7 @@ function manageSkills() {
     :speech-enabled="focusReady"
     :paste-text-as-attachment="chat.pasteTextAsAttachment"
     :chinese-input-triggers="chat.chineseInputTriggers"
-    :mention-multi-select-shortcut="mentionMultiSelectShortcut"
-    :mention-platform="platform"
+    :mention-shortcuts="mentionShortcuts"
     :deep-search="chat.deepSearch"
     :manage-skills="manageSkills"
     :has-queued-messages="execution.queuedMessages.value.length > 0"

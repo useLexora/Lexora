@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ComposerMentionShortcutLabels } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import type { MentionSelection } from '../../model/composer/composerMentionMultiSelect'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import type { ChatPromptContextOption } from '@/modules/prompt-input'
@@ -22,7 +23,7 @@ const props = defineProps<{
   canGoBack: boolean
   reediting?: boolean
   selectedMentions?: MentionSelection
-  shortcutLabel?: string
+  shortcutLabels?: ComposerMentionShortcutLabels
 }>()
 const emit = defineEmits<{
   toggleSelection: [option: ChatPromptContextOption]
@@ -60,11 +61,11 @@ const shortcuts = computed(() => {
     hints.push(['Enter', t(props.reediting ? 'common.confirm' : enterGroup.value ? 'desktop.chat.sourcePickerEnterDirectory' : props.active.kind === 'file' ? 'desktop.chat.sourcePickerReference' : 'desktop.chat.sourcePickerChoose')])
   if (enterDirectory.value || enterGroup.value || completeFile.value)
     hints.push(['Tab', t(completeFile.value ? 'desktop.chat.mentionComplete' : 'desktop.chat.sourcePickerEnterDirectory')])
-  if (props.canGoBack)
-    hints.push(['Alt ←', t('desktop.chat.sourcePickerBack')])
+  if (props.canGoBack && props.shortcutLabels?.back)
+    hints.push([props.shortcutLabels.back, t('desktop.chat.sourcePickerBack')])
   if (props.selectedMentions && props.active && canSelectMention(props.active)) {
-    if (props.shortcutLabel)
-      hints.push([props.shortcutLabel, t('desktop.chat.sourcePickerToggleSelect')])
+    if (props.shortcutLabels?.multiSelect)
+      hints.push([props.shortcutLabels.multiSelect, t('desktop.chat.sourcePickerToggleSelect')])
     hints.push(['Shift ↑↓', t('desktop.chat.sourcePickerRangeSelect')])
   }
   if (!selecting.value)
@@ -103,8 +104,8 @@ useEventListener(() => reviewing.value ? reviewButton.value?.ownerDocument : nul
             <template v-for="[key, action] in shortcuts" :key="key">
               <kbd>{{ key }}</kbd><span>{{ action }}</span>
             </template>
-            <template v-if="!reediting">
-              <kbd>Alt ↑↓</kbd><span>{{ t('desktop.chat.mentionSwitch') }}</span>
+            <template v-if="!reediting && shortcutLabels?.switchTab">
+              <kbd>{{ shortcutLabels.switchTab }}</kbd><span>{{ t('desktop.chat.mentionSwitch') }}</span>
             </template>
             <template v-if="selecting">
               <kbd>Enter</kbd><span>{{ confirmation }}</span>

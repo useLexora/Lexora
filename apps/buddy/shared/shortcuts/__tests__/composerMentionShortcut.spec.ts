@@ -1,32 +1,36 @@
 import { describe, expect, it } from 'vitest'
-import {
-  COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID,
-  composerMentionShortcutNotices,
-  DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT,
-  isComposerMentionShortcutAllowed,
-  resolveComposerMentionShortcut,
-} from '../composerMentionShortcut'
+import { composerMentionShortcutNotices, composerMentionShortcuts } from '../composerMentionShortcut'
 
-describe('composer mention shortcut preferences', () => {
-  it('defaults to Mod+Enter when no custom binding is stored', () => {
-    expect(COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID).toBe('composer.mentionMultiSelect')
-    expect(DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT).toBe('Mod+Enter')
-    expect(resolveComposerMentionShortcut(undefined)).toBe('Mod+Enter')
-    expect(resolveComposerMentionShortcut({})).toBe('Mod+Enter')
-    expect(resolveComposerMentionShortcut({ [COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID]: 'Mod+Alt+K' })).toBe('Mod+Alt+K')
-    expect(resolveComposerMentionShortcut({ [COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID]: 'Alt+ArrowLeft' })).toBe('Mod+Enter')
+describe('composer mention shortcuts', () => {
+  it('keeps the default hints and formats custom bindings for the current platform', () => {
+    expect(composerMentionShortcuts().labels).toEqual({
+      multiSelect: 'Ctrl + Enter',
+      back: 'Alt ←',
+      switchTab: 'Alt ↑↓',
+      switchKeys: 'Alt+ArrowUp Alt+ArrowDown',
+    })
+    const bindings = {
+      'composer.mentionPreviousTab': ['Mod+Alt+P'],
+      'composer.mentionNextTab': ['Mod+Alt+N'],
+      'composer.mentionBack': ['Mod+Alt+B'],
+    }
+    expect(composerMentionShortcuts(bindings, 'win32').labels).toMatchObject({
+      switchTab: 'Ctrl Alt P / Ctrl Alt N',
+      switchKeys: 'Control+Alt+P Control+Alt+N',
+    })
+    expect(composerMentionShortcuts(bindings, 'darwin').labels.back).toBe('Alt ⌘ B')
   })
 
-  it('accepts shortcuts that do not collide with composer directory navigation', () => {
-    expect(isComposerMentionShortcutAllowed('Mod+Space')).toBe(true)
-    expect(isComposerMentionShortcutAllowed('Mod+Enter')).toBe(true)
-    expect(isComposerMentionShortcutAllowed('Mod+Alt+M')).toBe(true)
-    expect(isComposerMentionShortcutAllowed('F5')).toBe(true)
-    expect(isComposerMentionShortcutAllowed('')).toBe(false)
-    expect(isComposerMentionShortcutAllowed('M')).toBe(false)
-    expect(isComposerMentionShortcutAllowed('Alt+ArrowLeft')).toBe(false)
-    expect(isComposerMentionShortcutAllowed('Alt+ArrowUp')).toBe(false)
-    expect(isComposerMentionShortcutAllowed('Alt+ArrowDown')).toBe(false)
+  it('omits cleared keys from visible and accessible hints without restoring defaults', () => {
+    const bindings = {
+      'composer.mentionMultiSelect': [''],
+      'composer.mentionPreviousTab': [''],
+      'composer.mentionNextTab': ['F8'],
+      'composer.mentionBack': [''],
+    }
+    expect(composerMentionShortcuts(bindings).labels).toEqual({ multiSelect: '', back: '', switchTab: 'F8', switchKeys: 'F8' })
+    bindings['composer.mentionNextTab'] = ['']
+    expect(composerMentionShortcuts(bindings).labels).toEqual({ multiSelect: '', back: '', switchTab: '', switchKeys: undefined })
   })
 
   it('reports input method and system conflicts without blocking them', () => {

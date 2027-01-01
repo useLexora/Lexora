@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ComposerMentionShortcutLabels } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import type { MentionEntryKindFilter, MentionTab } from '../../model/composer/mentionTypeFilter'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
 import { Chat20Regular, Filter16Regular, Folder20Regular, Globe20Regular, Grid20Regular, People20Regular, TextQuote20Regular } from '@vicons/fluent'
@@ -14,6 +15,7 @@ const props = defineProps<{
   panelId: string
   tab: MentionTab
   filter?: MentionEntryKindFilter
+  shortcutLabels: ComposerMentionShortcutLabels
 }>()
 const emit = defineEmits<{
   changeTab: [tab: MentionTab]
@@ -74,7 +76,7 @@ watch([list, () => props.tab], () => {
       <button
         v-for="item in mentionTabs" :id="`${panelId}-${item}`" :key="item" type="button" role="tab" tabindex="-1"
         :aria-label="t(`desktop.chat.mentionTab.${item}`)"
-        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+        :aria-keyshortcuts="shortcutLabels.switchKeys"
         :aria-selected="tab === item" :aria-controls="panelId"
         class="mention-tab relative inline-flex flex-none items-center justify-center border-0 bg-transparent cursor-pointer whitespace-nowrap text-muted ui-focus-ring"
         @click="emit('changeTab', item)"
@@ -84,7 +86,9 @@ watch([list, () => props.tab], () => {
           <template #trigger>
             <span class="mention-tab__icon absolute inset-0 items-center justify-center"><DesktopIcon :component="icons[item]" :size="16" /></span>
           </template>
-          {{ t(`desktop.chat.mentionTab.${item}`) }} · Alt ↑↓ {{ t('desktop.chat.mentionSwitch') }}
+          {{ t(`desktop.chat.mentionTab.${item}`) }}<template v-if="shortcutLabels.switchTab">
+            · {{ shortcutLabels.switchTab }} {{ t('desktop.chat.mentionSwitch') }}
+          </template>
         </ContentWindowTooltip>
       </button>
     </div>
@@ -116,8 +120,8 @@ watch([list, () => props.tab], () => {
         </button>
       </div>
     </ContentWindowPopover>
-    <span class="mention-switch-hint inline-flex flex-none items-center gap-1.5 mb-1 px-1 whitespace-nowrap text-muted text-[11px] leading-[18px]">
-      <kbd class="font-[inherit]">Alt ↑↓</kbd>{{ t('desktop.chat.mentionSwitch') }}
+    <span v-if="shortcutLabels.switchTab" class="mention-switch-hint inline-flex flex-none items-center gap-1.5 mb-1 px-1 whitespace-nowrap text-muted text-[11px] leading-[18px]">
+      <kbd class="font-[inherit]">{{ shortcutLabels.switchTab }}</kbd>{{ t('desktop.chat.mentionSwitch') }}
     </span>
   </div>
 </template>

@@ -1,81 +1,80 @@
-import type { BuddyI18nKey } from '@/i18n/buddyI18n'
 import type { ApplicationSettings, ShortcutSettings } from '@/modules/settings/contracts'
+import type { WorkbenchCommand } from '@/workbench/common/workbench'
 import type { ContributionRegistry } from '@/workbench/services/ContributionRegistry'
-import { COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID, composerMentionShortcutNotices, DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT, isComposerMentionShortcutAllowed } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { COMPOSER_MENTION_SHORTCUTS, composerMentionShortcutNotices } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import { conflictingShortcuts, isKeybinding } from '@buddy-shared/shortcuts/keybinding'
 import { computed, onScopeDispose, shallowRef } from 'vue'
 import { translateBuddy } from '@/i18n/buddyMessages'
 import { commandKeybinding, commandLabel } from '@/workbench/common/workbench'
 
-const FIXED_SHORTCUTS = [{
-  id: COMPOSER_MENTION_MULTISELECT_SHORTCUT_ID,
-  labelKey: 'desktop.shortcuts.composerMentionMultiSelect' as BuddyI18nKey,
-  scope: 'main' as const,
-  defaultBinding: DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT,
-  isAllowed: isComposerMentionShortcutAllowed,
-  notices: composerMentionShortcutNotices,
-}]
+type ShortcutCommand = Pick<WorkbenchCommand, 'id' | 'label' | 'keybinding' | 'alternateKeybindings' | 'shortcutScope' | 'hidden'>
 
 export function useDesktopKeybindings(registry: ContributionRegistry, settings: ApplicationSettings, platform: () => string): ShortcutSettings {
   const revision = shallowRef(0)
   onScopeDispose(registry.subscribe(() => revision.value++))
   const configured = () => settings.config.value?.desktop.keybindings ?? {}
-  function fixedBinding(id: string, isAllowed: (binding: string) => boolean, fallback: string): string {
-    const binding = configured()[id]
-    return binding && isAllowed(binding) ? binding : fallback
-  }
-  const bindings = computed(() => {
+  // Mention actions are handled by the active editor, not by the window command dispatcher.
+  const mentions = Object.entries(COMPOSER_MENTION_SHORTCUTS).map(([id, { keybinding, labelKey }]) => ({
+    id,
+    keybinding,
+    label: () => translateBuddy(settings.language.value, labelKey),
+    shortcutScope: 'main' as const,
+  }))
+  const commands = computed<ShortcutCommand[]>(() => {
     void revision.value
-    return {
-      ...Object.fromEntries([...registry.commands.values()].map(command => [command.id, Object.hasOwn(configured(), command.id) ? [configured()[command.id]!] : [commandKeybinding(command) ?? '', ...command.alternateKeybindings ?? []]])),
-      ...Object.fromEntries(FIXED_SHORTCUTS.map(entry => [entry.id, [fixedBinding(entry.id, entry.isAllowed, entry.defaultBinding)]])),
-    }
+    return [...registry.commands.values(), ...mentions]
   })
-  const entries = computed(() => {
-    void revision.value
-    const commands = [...registry.commands.values()].filter(command => !command.hidden).map(command => ({
+  const bindings = computed(() => {
+    const overrides = configured()
+    return Object.fromEntries(commands.value.map(command => [
+      command.id,
+      Object.hasOwn(overrides, command.id) ? [overrides[command.id]!] : [commandKeybinding(command) ?? '', ...command.alternateKeybindings ?? []],
+    ]))
+  })
+  const entries = computed(() => commands.value.filter(command => !command.hidden).map((command) => {
+    const [binding = '', ...alternatives] = bindings.value[command.id]!
+    const note = Object.hasOwn(COMPOSER_MENTION_SHORTCUTS, command.id)
+      ? composerMentionShortcutNotices(binding, platform()).map(code => translateBuddy(settings.language.value, `desktop.shortcuts.composerMentionNotice.${code}`)).join(' ')
+      : ''
+    return {
       id: command.id,
       label: commandLabel(command),
-      binding: bindings.value[command.id]?.[0] ?? '',
-      alternatives: bindings.value[command.id]?.slice(1) ?? [],
+      binding,
+      alternatives,
       defaultBinding: commandKeybinding(command) ?? '',
       scope: command.shortcutScope ?? 'workbench',
       modified: Object.hasOwn(configured(), command.id),
-    }))
-    const fixed = FIXED_SHORTCUTS.map((entry) => {
-      const binding = fixedBinding(entry.id, entry.isAllowed, entry.defaultBinding)
-      const note = entry.notices(binding, platform())
-        .map(code => translateBuddy(settings.language.value, `desktop.shortcuts.composerMentionNotice.${code}` as BuddyI18nKey))
-        .join(' ')
-      return {
-        id: entry.id,
-        label: translateBuddy(settings.language.value, entry.labelKey),
-        binding,
-        alternatives: [],
-        defaultBinding: entry.defaultBinding,
-        scope: entry.scope,
-        modified: Object.hasOwn(configured(), entry.id),
-        ...note ? { note } : {},
-      }
-    })
-    return [...commands, ...fixed]
-  })
+      ...note ? { note } : {},
+    }
+  }))
+  function check(id: string, binding: string | null) {
+    const command = commands.value.find(item => item.id === id)
+    const defaultBinding = commandKeybinding(command) ?? ''
+    const alternatives = command?.alternateKeybindings ?? []
+    const candidates = binding === null ? [defaultBinding, ...alternatives] : [binding]
+    return {
+      valid: !!command && candidates.every(isKeybinding),
+      conflicts: [...new Set(candidates.flatMap(candidate => conflictingShortcuts(entries.value, id, candidate, platform())))],
+      useDefault: binding === defaultBinding && !alternatives.length,
+    }
+  }
   async function set(id: string, binding: string | null): Promise<boolean> {
-    const command = registry.commands.get(id)
-    const fixed = FIXED_SHORTCUTS.find(entry => entry.id === id)
-    if (!command && !fixed)
-      return false
-    const isAllowed = fixed ? fixed.isAllowed : isKeybinding
-    const defaultBinding = fixed ? fixed.defaultBinding : commandKeybinding(command) ?? ''
-    const candidates = binding === null ? [defaultBinding, ...command?.alternateKeybindings ?? []] : [binding]
-    if (candidates.some(candidate => !isAllowed(candidate) || conflictingShortcuts(entries.value, id, candidate, platform()).length))
+    const result = check(id, binding)
+    if (!result.valid || result.conflicts.length)
       return false
     const next = { ...configured() }
-    if (binding === null || (binding === defaultBinding && !command?.alternateKeybindings?.length))
+    if (binding === null || result.useDefault)
       delete next[id]
     else
       next[id] = binding
     return settings.updateSettings({ desktop: { keybindings: next } })
   }
-  return { entries, bindings, platform: computed(platform), set, reset: () => settings.updateSettings({ desktop: { keybindings: {} } }) }
+  return {
+    entries,
+    bindings,
+    platform: computed(platform),
+    conflicts: (id, binding) => check(id, binding).conflicts,
+    set,
+    reset: () => settings.updateSettings({ desktop: { keybindings: {} } }),
+  }
 }

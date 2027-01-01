@@ -5,6 +5,7 @@ import type { BuddySessionReference } from '@buddy-shared/conversation/buddyUser
 import type { BuddyServiceTier, BuddyThinkingLevel } from '@buddy-shared/conversation/modelSelection'
 import type { BuddyPermissionMode } from '@buddy-shared/permissions/permissionMode'
 import type { LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
+import type { ComposerMentionShortcuts } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import type { JSONContent } from '@tiptap/core'
 import type { Ref } from 'vue'
 import type { ChatContextUsage } from '../../model/runs/typing'
@@ -26,8 +27,7 @@ export interface UseChatComposerOptions {
   pasteTextAsAttachment: Readonly<Ref<boolean>>
   chineseInputTriggers: Readonly<Ref<boolean>>
   deepSearch: Readonly<Ref<boolean>>
-  mentionMultiSelectShortcut?: Readonly<Ref<string>>
-  mentionPlatform?: Readonly<Ref<string>>
+  mentionShortcuts?: Readonly<Ref<ComposerMentionShortcuts | undefined>>
   canSend: Readonly<Ref<boolean>>
   composerContent: Readonly<Ref<JSONContent>>
   draft: Readonly<Ref<string>>
@@ -94,8 +94,7 @@ export interface DesktopChatComposerProps {
   isUpdatingModel?: boolean
   pasteTextAsAttachment: boolean
   chineseInputTriggers: boolean
-  mentionMultiSelectShortcut?: string
-  mentionPlatform?: string
+  mentionShortcuts?: ComposerMentionShortcuts
   manageSkills?: () => void
   hasQueuedMessages?: boolean
   inlineMaterials?: boolean

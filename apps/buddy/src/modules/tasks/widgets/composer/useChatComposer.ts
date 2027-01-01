@@ -9,6 +9,8 @@ import { BUDDY_ATTACHMENT_COUNT_LIMIT, BUDDY_ATTACHMENT_TOTAL_BYTES_LIMIT } from
 import { getBuddyChatCommandDefinition, isBuddyRunChatCommand, parseBuddyChatCommand } from '@buddy-shared/conversation/buddyChatCommands'
 import { BUDDY_SESSION_REFERENCE_LIMIT } from '@buddy-shared/conversation/buddyUserContent'
 import { composerReferencePath } from '@buddy-shared/conversation/composerReferencePath'
+import { composerMentionShortcuts } from '@buddy-shared/shortcuts/composerMentionShortcut'
+import { matchesKeybinding } from '@buddy-shared/shortcuts/keybinding'
 import { computed, inject, onScopeDispose, shallowRef, watch } from 'vue'
 import { CHAT_PROMPT_DIRECTIVE_NODE_NAME, getChatComposerResourceIds, serializeChatComposerContent, shouldSubmitChatComposerKey } from '@/modules/prompt-input'
 import { addChatComposerQuote, insertChatComposerActorReference, insertChatComposerQuoteReference, insertChatComposerResources, insertChatComposerSessionReferences, removeChatComposerPanelResource, removeChatComposerQuote, removeChatComposerResource, removeChatComposerSessionReference, replaceChatComposerRangeWithMentions, resolveChatComposerRange } from '@/modules/prompt-input/ui'
@@ -37,6 +39,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
   const selectionSlow = shallowRef(false)
   const sessionLimitReached = shallowRef(false)
   const resourceById = computed(() => new Map(options.resources.value.map(entry => [entry.resource.resourceId, entry])))
+  const mentionShortcuts = computed(() => options.mentionShortcuts?.value ?? composerMentionShortcuts())
   const query = useChatComposerSuggestions(options, selectSuggestion, getImageLabel, selectSuggestions, getEditor)
   watch(pendingSelection, (request, _, onCleanup) => {
     selectionSlow.value = false
@@ -96,7 +99,8 @@ export function useChatComposer(options: UseChatComposerOptions) {
       event.preventDefault()
       return true
     }
-    if (event.key === 'ArrowLeft' && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey && query.activeTrigger.value?.kind === 'mention') {
+    const shortcuts = mentionShortcuts.value
+    if (query.activeTrigger.value?.kind === 'mention' && matchesKeybinding(event, shortcuts.back, shortcuts.platform)) {
       if (query.sessionScope.value) {
         event.preventDefault()
         changeSessionScope()
@@ -107,7 +111,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
         return true
       }
     }
-    return query.handleKeydown(event)
+    return query.handleKeydown(event, shortcuts)
   }
 
   function handleEditKeydown(event: KeyboardEvent) {
@@ -681,6 +685,7 @@ export function useChatComposer(options: UseChatComposerOptions) {
       query.closeSuggestions()
     },
     mentionTab: query.mentionTab,
+    mentionShortcutLabels: computed(() => mentionShortcuts.value.labels),
     setMentionTab: query.setMentionTab,
     mentionFilter: query.mentionFilter,
     setMentionFilter: query.setMentionFilter,

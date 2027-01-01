@@ -73,14 +73,8 @@ export function useComposerMentionPicker(options: MentionPickerOptions) {
       choose('files', kind)
   }
 
-  function switchTab(event: KeyboardEvent) {
-    if (options.trigger.value?.kind !== 'mention' || isReediting.value
-      || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
-      || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) {
-      return false
-    }
+  function switchTab(delta: -1 | 1) {
     const index = mentionTabs.indexOf(mentionTab.value)
-    const delta = event.key === 'ArrowDown' ? 1 : -1
     setMentionTab(mentionTabs[(index + delta + mentionTabs.length) % mentionTabs.length]!)
     return true
   }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ComposerMentionShortcutLabels } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import type { MentionSelection } from '../../model/composer/composerMentionMultiSelect'
 import type { MentionEntryKindFilter, MentionTab } from '../../model/composer/mentionTypeFilter'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
@@ -25,7 +26,7 @@ const props = defineProps<{
   canManageSkills: boolean
   selectedMentions: MentionSelection
   sessionLimitReached: boolean
-  shortcutLabel: string
+  shortcutLabels: ComposerMentionShortcutLabels
   mentionTab: MentionTab
   mentionFilter?: MentionEntryKindFilter
   reediting: boolean
@@ -119,7 +120,7 @@ const suggestionEmptyLabel = computed(() => {
     :session-scope="sessionScope"
     :has-more-sessions="contextOptions.hasMoreSessions"
     :selected-mentions="reediting || trigger?.kind === 'mention' ? selectedMentions : undefined"
-    :shortcut-label="shortcutLabel" :tab="showTabs ? mentionTab : undefined" :filtered="Boolean(mentionFilter)"
+    :shortcut-labels="shortcutLabels" :tab="showTabs ? mentionTab : undefined" :filtered="Boolean(mentionFilter)"
     @toggle-selection="(option, range) => emit('toggleSelection', option, range)"
     @confirm-selection="emit('confirmSelection')" @clear-selection="emit('clearSelection')"
     @leave-sessions="emit('leaveSessions')"
@@ -152,6 +153,7 @@ const suggestionEmptyLabel = computed(() => {
       </div>
       <ComposerMentionTabs
         v-else :panel-id="panelId" :language="language" :tab="mentionTab" :filter="mentionFilter"
+        :shortcut-labels="shortcutLabels"
         @change-tab="emit('changeTab', $event)" @change-filter="emit('changeFilter', $event)"
       />
     </template>

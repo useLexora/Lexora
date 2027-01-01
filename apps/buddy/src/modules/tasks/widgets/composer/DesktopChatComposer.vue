@@ -8,8 +8,6 @@ import type { DesktopChatComposerProps } from './typing'
 import type { ChatComposerSubmitPayload, ChatPromptContextOption } from '@/modules/prompt-input'
 import type { WorkbenchMenuSelection } from '@/shared/ui/contributions/workbenchUiContext'
 import { getBuddyUserContentActorReferences } from '@buddy-shared/conversation/buddyUserContent'
-import { DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT } from '@buddy-shared/shortcuts/composerMentionShortcut'
-import { formatKeybinding } from '@buddy-shared/shortcuts/keybinding'
 import { EditorContent } from '@tiptap/vue-3'
 import { useEventListener } from '@vueuse/core'
 import { computed, h, shallowRef, toRef, useTemplateRef, watch } from 'vue'
@@ -55,10 +53,6 @@ defineSlots<{
 }>()
 
 const deepSearch = defineModel<boolean>('deepSearch', { required: true })
-const mentionPlatform = computed(() => props.mentionPlatform ?? 'linux')
-const mentionMultiSelectShortcut = computed(() => props.mentionMultiSelectShortcut ?? DEFAULT_COMPOSER_MENTION_MULTISELECT_SHORTCUT)
-const mentionShortcutLabel = computed(() => formatKeybinding(mentionMultiSelectShortcut.value, mentionPlatform.value))
-
 const { t } = useBuddyI18n(() => props.language)
 const resourceStrip = useTemplateRef('resourceStrip')
 const inputSurface = useTemplateRef<HTMLElement>('inputSurface')
@@ -104,6 +98,7 @@ const {
   toggleMentionSelection,
   confirmMentionSelection,
   mentionTab,
+  mentionShortcutLabels,
   setMentionTab,
   mentionFilter,
   setMentionFilter,
@@ -125,8 +120,7 @@ const {
   isLinuxWorkspace: computed(() => Boolean(props.isLinuxWorkspace)),
   pasteTextAsAttachment: toRef(props, 'pasteTextAsAttachment'),
   chineseInputTriggers: toRef(props, 'chineseInputTriggers'),
-  mentionMultiSelectShortcut,
-  mentionPlatform,
+  mentionShortcuts: toRef(props, 'mentionShortcuts'),
   deepSearch,
   canSend: computed(() => props.canSend && !speech.busy.value),
   composerContent: toRef(props, 'composerContent'),
@@ -340,7 +334,7 @@ function captureDraft(): WorkbenchMenuSelection {
             :context-options="contextOptions" :visited-directories="visitedDirectories" :suggestion-options="suggestionOptions" :loading="isLoadingContext"
             :selection-slow="selectionSlow"
             :context-load-failed="contextLoadFailed" :browser-notice="browserNotice" :deep-search="deepSearch" :session-scope="sessionScope" :can-manage-skills="Boolean(manageSkills)"
-            :selected-mentions="selectedMentions" :shortcut-label="mentionShortcutLabel" :session-limit-reached="sessionLimitReached"
+            :selected-mentions="selectedMentions" :shortcut-labels="mentionShortcutLabels" :session-limit-reached="sessionLimitReached"
             :mention-tab="mentionTab" :mention-filter="mentionFilter" :reediting="isReediting" :editing-pending="referenceEditPending"
             @edit-path="updateReferencePath" @edit-keydown="handleEditKeydown" @cancel-edit="cancelReferenceEdit"
             @change-tab="setMentionTab" @change-filter="setMentionFilter"

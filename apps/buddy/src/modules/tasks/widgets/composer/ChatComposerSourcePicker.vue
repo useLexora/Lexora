@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { BuddyComposerDirectory } from '@buddy-shared/conversation/composerResource'
+import type { ComposerMentionShortcutLabels } from '@buddy-shared/shortcuts/composerMentionShortcut'
 import type { MentionSelection } from '../../model/composer/composerMentionMultiSelect'
 import type { MentionTab } from '../../model/composer/mentionTypeFilter'
 import type { BuddyLocale } from '@/i18n/buddyI18n'
@@ -37,7 +38,7 @@ const props = withDefaults(defineProps<{
   sessionScope?: ChatComposerSessionScope
   hasMoreSessions?: boolean
   selectedMentions?: MentionSelection
-  shortcutLabel?: string
+  shortcutLabels?: ComposerMentionShortcutLabels
   tab?: MentionTab
   filtered?: boolean
   reediting?: boolean
@@ -136,7 +137,7 @@ const keyboardNavigation = computed(() => props.keyboardNavigation ?? props.acti
 const canGoBack = computed(() => Boolean(props.sessionScope || (props.directory && composerParentDirectory(props.directory) !== null)))
 const showShortcuts = computed(() => keyboardNavigation.value && (props.selectedMentions || visibleOptions.value.length > 0 || canGoBack.value))
 const selecting = computed(() => Boolean(props.selectedMentions?.size))
-const toggleLabel = computed(() => `${t('desktop.chat.sourcePickerToggleSelect')} · ${props.shortcutLabel}`)
+const toggleLabel = computed(() => [t('desktop.chat.sourcePickerToggleSelect'), props.shortcutLabels?.multiSelect].filter(Boolean).join(' · '))
 function isOptionSelected(option: ChatPromptContextOption): boolean {
   return Boolean(props.selectedMentions?.has(suggestionOptionKey(option)))
 }
@@ -223,6 +224,7 @@ function highlight(index: number, fromPointer = false) {
         <template v-for="group in groupedOptions" :key="group.category">
           <ChatComposerDirectoryHeader
             v-if="group.directory" :directory="group.directory" :visited-directories="visitedDirectories" :language="language" :deep-search="deepSearch"
+            :back-shortcut="shortcutLabels?.back"
             @navigate="emit('navigate', $event)" @deep-search-change="emit('deepSearchChange', $event)"
           />
           <div v-else-if="group.category && (!tab || tab === 'all' || tab === 'files')" class="chat-composer-source-picker__group flex items-baseline gap-[0.65rem] text-muted text-[0.62rem] font-600 pt-[0.35rem] pr-[0.4rem] pb-[0.15rem] pl-[0.4rem]">
@@ -311,7 +313,7 @@ function highlight(index: number, fromPointer = false) {
       v-if="showShortcuts || $slots.extra"
       :language="language" :active="options[activeIndex]" :has-options="Boolean(visibleOptions.length)"
       :can-go-back="canGoBack" :reediting="reediting"
-      :selected-mentions="selectedMentions" :shortcut-label="shortcutLabel"
+      :selected-mentions="selectedMentions" :shortcut-labels="shortcutLabels"
       @toggle-selection="emit('toggleSelection', $event)" @clear-selection="emit('clearSelection')"
       @confirm-selection="emit('confirmSelection')"
     >
