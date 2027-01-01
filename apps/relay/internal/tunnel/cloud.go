@@ -23,11 +23,33 @@ var errUnavailable = errors.New("control unavailable")
 
 type lease struct {
 	generation int32
-	ExpiresAt  time.Time `json:"expiresAt"`
-	Role       string    `json:"role"`
-	Route      string    `json:"route"`
-	SessionID  string    `json:"sessionId"`
-	AccountID  string    `json:"accountId"`
+	ExpiresAt  time.Time      `json:"expiresAt"`
+	Role       string         `json:"role"`
+	Route      string         `json:"route"`
+	SessionID  string         `json:"sessionId"`
+	AccountID  string         `json:"accountId"`
+	Limits     *accountLimits `json:"limits"`
+}
+
+type accountLimits struct {
+	Revision int32
+	Bps      int64
+	Tunnels  int
+}
+
+// Zero removes the extra account cap. A missing field must not do that.
+func (l *accountLimits) UnmarshalJSON(data []byte) error {
+	var v struct {
+		Revision *int32 `json:"revision"`
+		Bps      *int64 `json:"bps"`
+		Tunnels  *int   `json:"tunnels"`
+	}
+	if json.Unmarshal(data, &v) != nil || v.Revision == nil || *v.Revision < 0 ||
+		v.Bps == nil || *v.Bps < 0 || *v.Bps > 2_000_000_000 || v.Tunnels == nil || *v.Tunnels < 0 || *v.Tunnels > 1024 {
+		return errUnavailable
+	}
+	*l = accountLimits{Revision: *v.Revision, Bps: *v.Bps, Tunnels: *v.Tunnels}
+	return nil
 }
 
 type control struct {
@@ -69,6 +91,9 @@ func (c control) consume(ctx context.Context, ticket string) (lease, error) {
 	var l lease
 	if err := c.post(ctx, "consume", map[string]string{"ticket": ticket}, &l, 4096); err != nil {
 		return lease{}, err
+	}
+	if l.Limits == nil {
+		return lease{}, errUnavailable
 	}
 	if !l.ExpiresAt.After(time.Now()) || !routePattern.MatchString(l.Route) || (l.Role != "host" && l.Role != "client") || l.SessionID == "" || l.AccountID == "" {
 		return lease{}, errDenied
