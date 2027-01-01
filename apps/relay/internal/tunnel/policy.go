@@ -25,18 +25,20 @@ type report struct {
 	BytesOut          string   `json:"bytesOut"`
 	Rejected          uint64   `json:"rejected"`
 	Sessions          []string `json:"sessions"`
+	LimitRevisions    []int32  `json:"limitRevisions"`
 }
 
 type policy struct {
-	DisconnectGeneration int32    `json:"disconnectGeneration"`
-	State                string   `json:"state"`
-	Revoked              []string `json:"revoked"`
-	RevokedRoutes        []string `json:"revokedRoutes"`
-	MaxTunnels           int      `json:"maxTunnels"`
-	MaxAccountTunnels    int      `json:"maxAccountTunnels"`
-	NodeBps              int64    `json:"nodeBps"`
-	AccountBps           int64    `json:"accountBps"`
-	SessionBps           int64    `json:"sessionBps"`
+	DisconnectGeneration int32                    `json:"disconnectGeneration"`
+	State                string                   `json:"state"`
+	Revoked              []string                 `json:"revoked"`
+	RevokedRoutes        []string                 `json:"revokedRoutes"`
+	MaxTunnels           int                      `json:"maxTunnels"`
+	MaxAccountTunnels    int                      `json:"maxAccountTunnels"`
+	NodeBps              int64                    `json:"nodeBps"`
+	AccountBps           int64                    `json:"accountBps"`
+	SessionBps           int64                    `json:"sessionBps"`
+	AccountLimits        map[string]accountLimits `json:"accountLimits"`
 }
 
 func startHub(c control) *Hub {
@@ -91,12 +93,14 @@ func (h *Hub) report() (report, map[string]*link) {
 	defer h.mu.Unlock()
 	h.sweepLocked(time.Now())
 	sessions := make([]string, 0, len(h.sessions))
+	revisions := make([]int32, 0, len(h.sessions))
 	idle := make([]string, 0, h.node.clients)
 	for id, q := range h.sessions {
 		if q.unused() {
 			continue
 		}
 		sessions = append(sessions, id)
+		revisions = append(revisions, h.accounts[q.accountID].limits.Load().Revision)
 		if q.controls == 0 && q.tunnels == 0 && q.clients > 0 {
 			idle = append(idle, id)
 		}
@@ -113,6 +117,7 @@ func (h *Hub) report() (report, map[string]*link) {
 		Routes:            routes,
 		Tunnels:           h.node.tunnels,
 		Sessions:          sessions,
+		LimitRevisions:    revisions,
 		IdleSessions:      idle,
 		AppliedGeneration: h.policy.DisconnectGeneration,
 		PolicyAgeMs:       h.policyAgeLocked(),
@@ -131,6 +136,7 @@ func (p policy) valid() bool {
 	}
 	return (p.State == "online" || p.State == "draining") && p.Revoked != nil && len(p.Revoked) <= maxSessions &&
 		p.RevokedRoutes != nil && len(p.RevokedRoutes) <= maxControls &&
+		p.AccountLimits != nil && len(p.AccountLimits) <= maxSessions &&
 		p.MaxTunnels >= 0 && p.MaxAccountTunnels >= 0 && p.NodeBps >= 0 && p.AccountBps >= 0 && p.SessionBps >= 0
 }
 
@@ -166,8 +172,17 @@ func (h *Hub) heartbeat(ctx context.Context) {
 		}
 	})
 	ratesChanged := p.NodeBps != h.policy.NodeBps || p.AccountBps != h.policy.AccountBps || p.SessionBps != h.policy.SessionBps
+	limited := p.NodeBps > 0 || p.AccountBps > 0 || p.SessionBps > 0
+	if limited {
+		h.limited.Store(true)
+	}
+	for id, limits := range p.AccountLimits {
+		if q := h.accounts[id]; q != nil && q.applyLimitsLocked(&limits, now) {
+			ratesChanged = true
+		}
+	}
+	p.AccountLimits = nil
 	h.policy = p
-	h.limited.Store(p.NodeBps > 0 || p.AccountBps > 0 || p.SessionBps > 0)
 	for id, expiry := range h.revoked {
 		if !now.Before(expiry) {
 			delete(h.revoked, id)
@@ -195,6 +210,9 @@ func (h *Hub) heartbeat(ctx context.Context) {
 	}
 	if ratesChanged {
 		h.dispatchLocked(time.Now())
+	}
+	if !limited {
+		h.limited.Store(false)
 	}
 }
 

@@ -109,7 +109,7 @@ func (h *Hub) openStream(c *link, front *yamux.Stream) {
 	status = h.allowStreamLocked(c)
 	if err != nil || h.node.tunnels >= h.policy.MaxTunnels {
 		status = http.StatusServiceUnavailable
-	} else if c.account.tunnels >= h.policy.MaxAccountTunnels {
+	} else if c.account.tunnels >= c.account.tunnelLimit(h.policy) {
 		status = http.StatusTooManyRequests
 	}
 	if status != 0 {

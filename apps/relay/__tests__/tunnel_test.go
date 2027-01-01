@@ -47,20 +47,27 @@ var hostB = grant("host", "b", "desktop-b", "two")
 var clientA = grant("client", "a", "phone-a", "one")
 var clientB = grant("client", "b", "phone-b", "two")
 
+type accountLimits struct {
+	Revision int32 `json:"revision"`
+	Bps      int64 `json:"bps"`
+	Tunnels  int   `json:"tunnels"`
+}
+
 type policy struct {
-	DisconnectGeneration int32    `json:"disconnectGeneration"`
-	State                string   `json:"state"`
-	Revoked              []string `json:"revoked"`
-	RevokedRoutes        []string `json:"revokedRoutes"`
-	MaxTunnels           int      `json:"maxTunnels"`
-	MaxAccountTunnels    int      `json:"maxAccountTunnels"`
-	NodeBps              int      `json:"nodeBps"`
-	AccountBps           int      `json:"accountBps"`
-	SessionBps           int      `json:"sessionBps"`
+	DisconnectGeneration int32                    `json:"disconnectGeneration"`
+	State                string                   `json:"state"`
+	Revoked              []string                 `json:"revoked"`
+	RevokedRoutes        []string                 `json:"revokedRoutes"`
+	MaxTunnels           int                      `json:"maxTunnels"`
+	MaxAccountTunnels    int                      `json:"maxAccountTunnels"`
+	NodeBps              int                      `json:"nodeBps"`
+	AccountBps           int                      `json:"accountBps"`
+	SessionBps           int                      `json:"sessionBps"`
+	AccountLimits        map[string]accountLimits `json:"accountLimits"`
 }
 
 func online() policy {
-	return policy{State: "online", Revoked: []string{}, RevokedRoutes: []string{}, MaxTunnels: 128, MaxAccountTunnels: 64}
+	return policy{State: "online", Revoked: []string{}, RevokedRoutes: []string{}, MaxTunnels: 128, MaxAccountTunnels: 64, AccountLimits: map[string]accountLimits{}}
 }
 
 type heartbeat struct {
@@ -74,6 +81,7 @@ type heartbeat struct {
 	BytesOut          string   `json:"bytesOut"`
 	Rejected          int      `json:"rejected"`
 	Sessions          []string `json:"sessions"`
+	LimitRevisions    []int32  `json:"limitRevisions"`
 }
 
 type fixture struct {
@@ -102,7 +110,7 @@ func relay(t *testing.T, config policy) *fixture {
 		switch req.URL.Path {
 		case "/internal/relay/heartbeat":
 			var h heartbeat
-			if dec.Decode(&h) != nil || h.Version != "2" || h.Sessions == nil || h.IdleSessions == nil || h.Routes == nil || len(h.Routes) > 1024 || len(h.Sessions) > 4096 || len(h.IdleSessions) > 1024 {
+			if dec.Decode(&h) != nil || h.Version != "2" || h.Sessions == nil || h.LimitRevisions == nil || len(h.LimitRevisions) != len(h.Sessions) || h.IdleSessions == nil || h.Routes == nil || len(h.Routes) > 1024 || len(h.Sessions) > 4096 || len(h.IdleSessions) > 1024 {
 				t.Error("invalid relay heartbeat")
 				w.WriteHeader(400)
 				return
@@ -122,7 +130,7 @@ func relay(t *testing.T, config policy) *fixture {
 			case "unavailable":
 				w.WriteHeader(http.StatusServiceUnavailable)
 			case "missing-generation":
-				io.WriteString(w, `{"state":"online","revoked":[],"revokedRoutes":[],"maxTunnels":32,"maxAccountTunnels":8,"nodeBps":0,"accountBps":0,"sessionBps":0}`)
+				io.WriteString(w, `{"state":"online","revoked":[],"revokedRoutes":[],"accountLimits":{},"maxTunnels":32,"maxAccountTunnels":8,"nodeBps":0,"accountBps":0,"sessionBps":0}`)
 			case "denied":
 				w.WriteHeader(http.StatusForbidden)
 			default:
@@ -146,7 +154,7 @@ func relay(t *testing.T, config policy) *fixture {
 				w.WriteHeader(503)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"role": l.Role, "route": l.Route, "accountId": l.AccountID, "sessionId": l.SessionID, "expiresAt": l.ExpiresAt})
+			json.NewEncoder(w).Encode(map[string]any{"role": l.Role, "route": l.Route, "accountId": l.AccountID, "sessionId": l.SessionID, "expiresAt": l.ExpiresAt, "limits": f.policy.AccountLimits[l.AccountID]})
 		default:
 			w.WriteHeader(404)
 		}

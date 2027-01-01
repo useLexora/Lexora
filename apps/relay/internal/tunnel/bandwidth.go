@@ -44,7 +44,7 @@ func (b *bucket) refill(now time.Time, rate int64) {
 
 func (q streamQuotas) prepare(now time.Time, p policy) {
 	q.node.traffic.refill(now, p.NodeBps)
-	q.account.traffic.refill(now, p.AccountBps)
+	q.account.traffic.refill(now, q.account.rate(p))
 	for _, session := range q.sessions {
 		session.traffic.refill(now, p.SessionBps)
 	}
@@ -182,7 +182,7 @@ func (q *bandwidthQueue) remove(w *allowance) {
 }
 
 func (h *Hub) permit(s *stream, w *allowance, size int, first bool) int {
-	if !h.limited.Load() {
+	if !h.limited.Load() && s.quotas.account.limits.Load().Bps == 0 {
 		select {
 		case <-s.done:
 			return 0
@@ -291,7 +291,9 @@ func (p policy) slices(accounts, directions int, onlyShort bool) (turn, piece in
 // front; local limits, in contrast, must not block other accounts.
 func (h *Hub) serveAccount(a *quota, accounts int, now time.Time) bool {
 	q := &h.bandwidth
-	turn, piece := h.policy.slices(accounts, a.waiting.Len(), q.short.Len() == q.deadlines.Len())
+	p := h.policy
+	p.AccountBps = a.rate(p)
+	turn, piece := p.slices(accounts, a.waiting.Len(), q.short.Len() == q.deadlines.Len())
 	if a.deficit > 0 {
 		turn = min(turn, a.deficit)
 	}
