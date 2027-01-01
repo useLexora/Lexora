@@ -27,6 +27,13 @@ describe('buddyChatMessageContent', () => {
     expect(document.querySelector('a, strong')).toBeNull()
   })
 
+  it('only enables grouped image layout in assistant replies', async () => {
+    const text = '![a](https://example.com/a.png)\n\n![b](https://example.com/b.png)'
+    const reply = parseHtml(await renderMessage('assistant', text))
+    expect(reply.querySelectorAll('.assistant-image-layout .paragraph-node')).toHaveLength(1)
+    expect(await renderMessage('user', text)).not.toContain('assistant-image-layout')
+  })
+
   it('renders assistant Markdown links and substitutes alt text for remote HTML images', async () => {
     const message = createMessage('assistant', '参考 **说明** 和 [版本](https://example.com)，不要加载 <img src="https://example.com/pixel.png" alt="像素">')
     const root = document.createElement('div')

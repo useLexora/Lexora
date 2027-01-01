@@ -18,6 +18,7 @@ const props = withDefaults(defineProps<{
   webLinkMenu?: FileLinkMenuProvider
   onLinkError?: (error: unknown) => void
   allowImages?: boolean
+  assistantImageLayout?: boolean
   remoteImages?: MarkdownRemoteImagePolicy
   resolveImage?: MarkdownImageResolver
   imageReference?: MarkdownImageReference
@@ -60,6 +61,7 @@ const themeVariables = computed(() => markdownThemeVariables(desktopThemeSnapsho
       :content="content"
       :custom-id="markdownCustomId"
       :allow-images="allowImages"
+      :assistant-image-layout="assistantImageLayout"
       :remote-images="remoteImages"
       :code-overflow="codeOverflow"
       :final="final"

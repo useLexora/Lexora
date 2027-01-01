@@ -222,6 +222,7 @@ function handleWebLink(url: string, mode?: WebLinkOpenMode) {
       v-else-if="hasText"
       class="buddy-chat-message-content__text"
       :content="text"
+      :assistant-image-layout="message.role === 'assistant'"
       :final="final"
       :language="language"
       :write-clipboard-text="writeClipboardText"

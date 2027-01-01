@@ -65,6 +65,7 @@ function key(target: EventTarget, value: string, shiftKey = false) {
 }
 
 async function mount(options: {
+  assistantImageLayout?: boolean
   provider?: FileLinkMenuProvider
   webProvider?: FileLinkMenuProvider
   noProvider?: boolean
@@ -92,6 +93,7 @@ async function mount(options: {
     setup: () => () => h('section', { onContextmenu: () => bubbled++ }, [
       h(DesktopMarkdownContent, {
         content: content.value,
+        assistantImageLayout: options.assistantImageLayout,
         final: true,
         language: options.language ?? 'en-US',
         writeClipboardText: async () => {},
@@ -127,6 +129,23 @@ async function mount(options: {
     link: (label: string) => [...root.querySelectorAll<HTMLAnchorElement>('a')].find(anchor => anchor.textContent === label)!,
   }
 }
+
+it('groups only consecutive standalone reply images and preserves inline text', async () => {
+  const { root, content } = await mount({ assistantImageLayout: true })
+  const image = '![a](lexora-file://media/?path=image.png)'
+  content.value = `${image} ${image}\n${image}\n\n${image}\n\ncaption ${image}\n\n${image}`
+  await vi.waitFor(() => expect(root.querySelectorAll('img')).toHaveLength(6))
+  const paragraphs = [...root.querySelectorAll('.paragraph-node')]
+  expect(paragraphs.map(p => p.querySelectorAll('img').length)).toEqual([4, 1, 1])
+  expect(paragraphs[1]?.textContent).toContain('caption')
+})
+
+it('keeps image paragraphs separate outside assistant replies', async () => {
+  const { root, content } = await mount()
+  content.value = '![a](lexora-file://media/?path=a.png)\n\n![b](lexora-file://media/?path=b.png)'
+  await vi.waitFor(() => expect(root.querySelectorAll('img')).toHaveLength(2))
+  expect(root.querySelectorAll('.paragraph-node')).toHaveLength(2)
+})
 
 describe('markdown local file menus', () => {
   it('requires a real menu selection and binds the action to the href at invocation', async () => {
