@@ -402,7 +402,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
     }
   }
 
-  async cancel(runId: string, errorCode: string, stop: (runId: string) => Promise<boolean>): Promise<boolean> {
+  async cancel(runId: string, errorCode: string, stop: (runId: string) => Promise<boolean>, onAccepted?: () => void): Promise<boolean> {
     const source = this.#options.executions.find(runId)
     if (!source || source.phase === 'closed')
       return false
@@ -428,7 +428,7 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       this.#changed(source.run.rootRunId)
       return records.filter(record => record.phase !== 'closed')
     })
-    const stopped = await Promise.allSettled(affected.map(async (record) => {
+    const stopping = Promise.allSettled(affected.map(async (record) => {
       const preparation = this.#preparations.get(record.run.id)
       const owned = await stop(record.run.id)
       if (preparation)
@@ -436,6 +436,9 @@ export class ExecutionCoordinator implements ExecutionLifecyclePort {
       if (!owned)
         await this.#children.get(record.run.id)
     }))
+    // The cancellation is recorded and every owner has been signalled. Cleanup retains ownership.
+    onAccepted?.()
+    const stopped = await stopping
     const failures = stopped.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
     if (failures.length)
       throw new AggregateError(failures, 'Execution cleanup could not stop all owners')

@@ -138,6 +138,39 @@ describe('chat composer prop updates', () => {
     expect(flow.root.querySelector('[role="tab"][aria-label="网页"]')).toBeNull()
   })
 
+  it('disables Stop immediately and only spins after 300 ms of continuous stopping', async () => {
+    const { props, root } = await mountComposer()
+    vi.useFakeTimers()
+    try {
+      props.isRunning = true
+      props.isStopping = true
+      await nextTick()
+      const stop = () => root.querySelector<HTMLButtonElement>('button.composer-submit-action[aria-busy="true"]')!
+      expect(stop().disabled).toBe(true)
+      await vi.advanceTimersByTimeAsync(299)
+      expect(stop().classList.contains('n-button--loading')).toBe(false)
+
+      props.isStopping = false
+      await nextTick()
+      props.isStopping = true
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(299)
+      expect(stop().classList.contains('n-button--loading')).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(stop().classList.contains('n-button--loading')).toBe(true)
+
+      props.isRunning = false
+      await nextTick()
+      expect(stop()).toBeNull()
+      props.isRunning = true
+      await nextTick()
+      expect(stop().classList.contains('n-button--loading')).toBe(false)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('prunes rejected resources without discarding a later valid import', async () => {
     const flow = await mountComposer()
     flow.dropFile()

@@ -1,5 +1,5 @@
 import type { OwnedProcessSettlement } from '../supervisedShellProcess'
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -93,6 +93,36 @@ describe.skipIf(process.platform !== 'linux')('durable native launch gate', () =
       await f.dispose()
     }
   })
+
+  it('settles cancellation after supervisor exit even with an inherited stdout pipe', async () => {
+    const f = await fixture()
+    const controller = new AbortController()
+    const executable = join(f.root, 'supervisor')
+    try {
+      await writeFile(executable, `#!/usr/bin/env node
+const { spawn } = require('node:child_process')
+const { executionId, dispatchId } = JSON.parse(process.argv[3])
+console.error(JSON.stringify({ type: 'ready', protocol: 2, identity: { version: 3, executionId, dispatchId, pid: process.pid, startTime: '1' } }))
+process.stdin.once('data', () => {
+  const holder = spawn('/bin/sh', ['-c', 'i=0; while test -e held && test $i -lt 200; do sleep 0.05; i=$((i+1)); done'], { stdio: ['ignore', 'inherit', 'ignore'] })
+  holder.unref()
+  console.log('started')
+})
+process.stdin.on('end', () => console.error(JSON.stringify({ type: 'released', protocol: 1 })))
+`, { mode: 0o700 })
+      await writeFile(join(f.root, 'held'), '')
+      await expect(runSupervisedShellProcess({ shell: '/bin/bash', args: [], command: 'true', cwd: f.root, environment: {} }, {
+        executable,
+        signal: controller.signal,
+        onData: () => controller.abort(new Error('test cancellation')),
+        onSettlement: (record) => { f.records.push(record) },
+      })).rejects.toThrow('test cancellation')
+      expect(f.records.at(-1)?.settlement).toBe('released')
+    }
+    finally {
+      await f.dispose()
+    }
+  }, 5000)
 
   it('can import the native receipt after final persistence fails', async () => {
     const f = await fixture()

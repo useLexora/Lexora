@@ -135,8 +135,8 @@ export class BuddyAgentRunner {
     return this.#activeRuns.cancel(runId, errorCode)
   }
 
-  async cancel(runId: string, errorCode = 'RUN_CANCELLED'): Promise<boolean> {
-    return this.#executions.cancel(runId, errorCode, id => this.#activeRuns.cancel(id, errorCode))
+  async cancel(runId: string, errorCode = 'RUN_CANCELLED', onAccepted?: () => void): Promise<boolean> {
+    return this.#executions.cancel(runId, errorCode, id => this.#activeRuns.cancel(id, errorCode), onAccepted)
   }
 
   cancelAndWaitForConversation(conversationId: string): Promise<number> {

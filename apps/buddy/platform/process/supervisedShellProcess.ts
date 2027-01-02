@@ -106,11 +106,13 @@ export async function runSupervisedShellProcess(input: {
     const cannotDispatch = () => closed || exited || cancelled || options.signal?.aborted || timedOut || launchError !== undefined
       || child.stdin.destroyed || child.stdin.writableEnded || child.stderr.readableEnded
     const closeUnknownOutput = () => {
-      if (exited && child.stderr.readableEnded && !released)
+      // A cancelled command may leave stdout open after the supervisor exits.
+      if (exited && child.stderr.readableEnded && (cancelled || !released))
         child.stdout.destroy()
     }
     const cancel = () => {
       cancelled = true
+      closeUnknownOutput()
       child.stdin.end()
       if (!closed) {
         forceKill ??= setTimeout(() => child.kill(), 10_000)

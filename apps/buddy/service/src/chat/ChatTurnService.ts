@@ -455,8 +455,8 @@ export class ChatTurnService {
     })
   }
 
-  async cancel(runId: string) {
-    await this.#options.runner.cancel(runId)
+  async cancel(runId: string, onAccepted?: () => void) {
+    await this.#options.runner.cancel(runId, 'RUN_CANCELLED', onAccepted)
     return this.#publicRun(this.#requireRun(runId))
   }
 

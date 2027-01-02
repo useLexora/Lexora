@@ -420,7 +420,8 @@ export function useChatTurnExecution(options: UseChatTurnExecutionOptions) {
       && options.session.isCurrent(navigationVersion)
     try {
       const cancelled = await (run.generation === undefined ? options.api.chat.cancel(run.id) : options.api.chat.cancel(run.id, run.generation))
-      if (isSourceViewCurrent())
+      // A running acknowledgement can arrive after the terminal event.
+      if (isSourceViewCurrent() && cancelled.status !== 'running' && cancelled.status !== 'queued')
         options.runSync.upsertRuns([cancelled])
     }
     catch (error) {

@@ -620,8 +620,9 @@ describe('buddy runtime cross-subsystem contract', () => {
           await expect.poll(() => provider.requests.length).toBe(beforeRequests + 2)
           const queued = await harness.invoke('chat.queue.enqueue', await turnRequest(harness, { ...scope, content: 'Do not replay this queued input', requestId: 'retained-queue' })) as { id: string }
           queuedId = queued.id
-          expect(await harness.invoke('chat.cancel', { runId: cancelled.runId })).toMatchObject({ status: 'cancelled' })
+          expect(await harness.invoke('chat.cancel', { runId: cancelled.runId })).toMatchObject({ id: cancelled.runId })
           response.resolve()
+          expect(await waitForTerminalRun(harness, cancelled.runId)).toMatchObject({ status: 'cancelled' })
           expect(await harness.invoke('chat.queue.list', scope)).toEqual([expect.objectContaining({ id: queuedId, state: 'paused' })])
         }
         await expect.poll(() => harness.invoke('runs.isBusy', {})).toBe(false)
@@ -1053,7 +1054,7 @@ describe('buddy runtime cross-subsystem contract', () => {
       expect(JSON.stringify(SessionManager.open(held.piSessionFile!).getBranch())).toContain('WORKING_CHILD_INPUT')
       const completedFacts = await eventLog.read(fast.id)
       const completedRun = runs.findById(fast.id)
-      expect(await harness.invoke('chat.cancel', { runId: turn.runId })).toMatchObject({ status: 'cancelled' })
+      expect(await harness.invoke('chat.cancel', { runId: turn.runId })).toMatchObject({ id: turn.runId })
       expect(await waitForTerminalRun(harness, turn.runId)).toMatchObject({ status: 'cancelled' })
       expect(runs.findById(held.id)).toMatchObject({ status: 'cancelled' })
       releaseResponse.resolve()

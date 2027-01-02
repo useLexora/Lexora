@@ -263,6 +263,17 @@ export class BuddySessionRegistry<TSession extends DisposableBuddySession> {
     return this.#invalidate(candidate => createSessionKey(candidate) === sessionKey)
   }
 
+  reclaimSession(identity: BuddySessionIdentity, expectedSession: TSession, runId?: string): Promise<void> {
+    const sessionKey = createSessionKey(identity)
+    const entry = this.#sessions.get(sessionKey)
+    if (!entry || entry.binding?.session !== expectedSession)
+      return Promise.resolve()
+    if (runId !== undefined && this.#activeRuns.get(createThreadKey(entry.identity))?.runId !== runId)
+      return Promise.resolve()
+    // Detach synchronously so new runs cannot reuse the wedged session and active-run release does not await its shutdown.
+    return this.#settleSessionDisposal(sessionKey, 'invalidate', entry)
+  }
+
   async withConversationRun<TResult>(
     identity: BuddySessionIdentity,
     runId: string,

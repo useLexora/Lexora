@@ -17,11 +17,14 @@ export interface ExecutionSettled {
   readonly stopping: boolean
 }
 
+export const CANCEL_FALLBACK_TIMEOUT_MS = 5_000
+
 export interface ActiveRunSession {
   steer?: (prepare: () => BuddyInputReferenceV1, skills?: readonly SkillReference[]) => boolean
   followUp?: (prepare: () => BuddyInputReferenceV1, skills?: readonly SkillReference[]) => boolean
   abort: () => Promise<void>
   abortCompaction: () => void
+  reclaim?: () => void | Promise<void>
 }
 
 export interface ActiveRunContext {
@@ -36,6 +39,8 @@ export interface ActiveRunContext {
 }
 
 interface ActiveRunState {
+  fallbackTimer: ReturnType<typeof setTimeout> | null
+  fallbackTriggered: boolean
   cancellationCode: string | null
   controller: AbortController
   identity: BuddySessionIdentity
@@ -101,6 +106,8 @@ export class ActiveRunRegistry {
     let cleanup: ExecutionSettled['cleanup'] = 'completed'
     let runtimeCleanupFailed = false
     const state: ActiveRunState = {
+      fallbackTimer: null,
+      fallbackTriggered: false,
       cancellationCode: null,
       controller: new AbortController(),
       identity: { ...input.identity },
@@ -127,6 +134,7 @@ export class ActiveRunRegistry {
         throw error
       })
       .finally(() => {
+        this.#clearCancelFallback(state)
         const execution = this.#executions.get(state.runId)
         if (execution?.state === state)
           this.#executions.delete(state.runId)
@@ -162,7 +170,9 @@ export class ActiveRunRegistry {
     if (!execution)
       return false
     this.#requestCancellation(execution.state, errorCode)
-    await this.#abortSession(execution.state.session)
+    this.#scheduleCancelFallback(execution.state)
+    // The SDK abort may never resolve. The execution owns finalization and mutation leases.
+    void this.#abortSession(execution.state.session)
     await execution.completion.catch(() => {})
     return true
   }
@@ -170,12 +180,7 @@ export class ActiveRunRegistry {
   async dispose(): Promise<void> {
     this.#disposed = true
     const executions = [...this.#executions.values()]
-    for (const execution of executions)
-      this.#requestCancellation(execution.state, 'RUN_CANCELLED')
-    await Promise.allSettled(
-      executions.map(execution => this.#abortSession(execution.state.session)),
-    )
-    await Promise.allSettled(executions.map(execution => execution.completion))
+    await Promise.allSettled(executions.map(execution => this.cancel(execution.state.runId)))
     this.#executions.clear()
     this.#degradedCleanup.clear()
     this.#settled.dispose()
@@ -183,6 +188,8 @@ export class ActiveRunRegistry {
 
   #activateSession(state: ActiveRunState, session: ActiveRunSession): void {
     state.session = session
+    if (state.fallbackTriggered)
+      this.#reclaimSession(session)
     if (state.controller.signal.aborted)
       void this.#abortSession(session)
   }
@@ -196,6 +203,43 @@ export class ActiveRunRegistry {
     catch {}
     try {
       await session.abort()
+    }
+    catch {}
+  }
+
+  #scheduleCancelFallback(state: ActiveRunState): void {
+    if (state.fallbackTimer || state.fallbackTriggered)
+      return
+    state.fallbackTimer = setTimeout(() => {
+      state.fallbackTimer = null
+      this.#triggerCancelFallback(state)
+    }, CANCEL_FALLBACK_TIMEOUT_MS)
+    state.fallbackTimer.unref?.()
+  }
+
+  #clearCancelFallback(state: ActiveRunState): void {
+    if (state.fallbackTimer) {
+      clearTimeout(state.fallbackTimer)
+      state.fallbackTimer = null
+    }
+  }
+
+  #triggerCancelFallback(state: ActiveRunState): void {
+    if (state.fallbackTriggered)
+      return
+    if (this.#executions.get(state.runId)?.state !== state) {
+      this.#clearCancelFallback(state)
+      return
+    }
+    state.fallbackTriggered = true
+    // Reclaiming a wedged SDK session is safe once disposed; real shutdown or mutation hazards drive degradation.
+    if (state.session)
+      this.#reclaimSession(state.session)
+  }
+
+  #reclaimSession(session: ActiveRunSession): void {
+    try {
+      void Promise.resolve(session.reclaim?.()).catch(() => {})
     }
     catch {}
   }
