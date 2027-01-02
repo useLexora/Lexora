@@ -152,6 +152,7 @@ components.d.ts
 .agents
 .claude
 .codex
+/.evals/
 __tests__
 .playwright/*
 !.playwright/scripts/

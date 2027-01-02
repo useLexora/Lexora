@@ -10,7 +10,7 @@ import { z } from 'zod'
 import { publicWebUrl } from '../../../platform/network/publicWebTransport'
 import { WebError, webError } from '../../../shared/network/webProtocol'
 import { throwIfNetworkAuthorizationFailed } from '../network/networkAuthorizationContext'
-import { githubWebFetch } from './githubWebFetch'
+import { GitHubApiRateLimit, githubWebFetch } from './githubWebFetch'
 import { LOCAL_ADMISSION_ERRORS } from './WebCapabilityEvents'
 import { extractHtml, extractWebResource } from './webContent'
 import { webTextPage, webTextWindow } from './WebContentCache'
@@ -124,7 +124,11 @@ export class WebDocumentOperation {
         if (LOCAL_ADMISSION_ERRORS.has(failure.code))
           throw failure
         const durationMs = Date.now() - started
-        attempts.push({ provider, code: failure.code, durationMs, ...(failure.status && { status: failure.status }) })
+        attempts.push({
+          provider, code: failure.code, durationMs,
+          ...(failure.status && { status: failure.status }),
+          ...(failure instanceof GitHubApiRateLimit && { rateLimitScope: 'github-api' }),
+        })
         publish({ phase: 'attempt-finished', provider, mode: this.#mode, attempt, errorCode: failure.code, durationMs })
         if (STOP_FALLBACK.has(failure.code))
           throw failure

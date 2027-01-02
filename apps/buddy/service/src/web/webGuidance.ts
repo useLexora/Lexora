@@ -5,7 +5,7 @@ export interface WebHintItem {
   readonly code?: string
   readonly quality?: string
   readonly reason?: string
-  readonly attempts?: readonly { readonly provider: string, readonly code: string | null }[]
+  readonly attempts?: readonly { readonly provider: string, readonly code: string | null, readonly rateLimitScope?: 'github-api' }[]
   readonly availableProviders?: readonly string[]
   readonly provider?: string | null
   readonly found?: boolean
@@ -66,7 +66,7 @@ export function webPolicyBlock(toolName: string, code: string) {
 
 const stopHints = new Map([
   ['WEB_URL_BLOCKED', 'This target is blocked. Do not retry, rewrite the URL or switch tools to bypass the block. Continue with permitted evidence.'],
-  ['WEB_ACCESS_DENIED', 'The site, document or provider refused access. Do not retry or bypass it. Never assume even an authorized sign-in will help.'],
+  ['WEB_ACCESS_DENIED', 'The site, document or provider refused access. Do not retry or bypass it. Never assume even an authorized sign-in will help. Continue with independent permitted evidence, such as local records.'],
   ['WEB_CHALLENGE', 'Stop at the challenge. Do not retry or automate verification. Leave human verification to the user.'],
   ['WEB_CANCELLED', 'The operation was cancelled. Stop this request; do not retry or switch tools.'],
   ['WEB_RATE_LIMITED', 'Respect the rate limit. Do not retry before it clears. Never switch providers or tools to bypass it.'],
@@ -103,7 +103,7 @@ export function webRecoveryHint(code: string, operation?: WebOperation, context:
     case 'WEB_NETWORK_ERROR':
       return context.windingDown
         ? 'Transport failed. Skip retries.'
-        : 'Check prior attempts. If the failure looks temporary and the item is still needed, retry at most once after a pause. Otherwise report the gap.'
+        : 'Check prior attempts. If the failure looks temporary and the item is still needed, retry at most once after a pause. Otherwise use a distinct authorized source if available.'
     case 'WEB_HTTP_ERROR':
       return 'Verify the exact URL and available status information. Do not guess the cause or repeat the same request; use a confirmed alternative within scope.'
     case 'WEB_RENDER_REQUIRED':
@@ -187,6 +187,14 @@ function canTryProvider(operation: WebOperation, item: WebHintItem, context: Web
 }
 
 export function webResultHint(operation: WebOperation, item: WebHintItem, context: WebHintContext = {}): string | undefined {
+  const attempt = item.attempts?.[0]
+  if (operation === 'fetch' && !item.ok && item.code === 'WEB_RATE_LIMITED' && item.attempts?.length === 1
+    && attempt?.provider === 'local' && attempt.code === item.code && attempt.rateLimitScope === 'github-api') {
+    const limit = 'The GitHub REST API is rate limited. Do not retry it, including through a CLI or another provider.'
+    return context.canBrowse && !context.requiredProvider && !context.windingDown
+      ? `${limit} The original public webpage is separate. If permitted, open its supplied URL directly with lexora_browser_open and inspect it yourself. Respect any access barrier there.`
+      : `${limit} Continue with independent evidence already available within scope.`
+  }
   const stop = stopHints.get(item.code ?? '')
   if (stop)
     return stop

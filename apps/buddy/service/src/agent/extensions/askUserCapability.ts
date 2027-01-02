@@ -17,7 +17,7 @@ export function createAskUserCapability(options: { service: Pick<UserQuestionSer
           executionMode: 'sequential',
           description: 'Ask the human for missing information or a decision. Returns a request receipt immediately; the same agent can continue independent work. Answers arrive separately as user input. Supports single choice, multiple choices and free text. The UI always allows a custom answer. Available to both actors and NPCs. Call directly, outside CodeMode.',
           promptGuidelines: [
-            'Ask only when missing user information materially affects the work. Reuse facts and authorization already provided; resolve routine choices yourself.',
+            'Ask for a consequential fact or decision only the user can supply, or when explicitly asked to consult them. First use available context and authorized capabilities. A failed lookup alone is not a reason to request materials or manual work. Never guess a required user choice.',
             'Ask 1–3 related, independent questions together. Offer 2–4 meaningful options with short labels and concise tradeoffs. Use stable IDs. Do not add an Other option: custom text is built in. A recommended option is a suggestion, never an answer or consent.',
             'Before calling this tool, present any necessary background, analysis, plan, report or detailed scope in a normal assistant message so it remains in conversation history. Do not copy that message into the question panel.',
             'Each question must be a concise, single-sentence decision prompt. Keep option labels short and descriptions to one short sentence of essential consequences or tradeoffs. Include material effects such as pushing, merging or deleting; never hide them in background alone.',
