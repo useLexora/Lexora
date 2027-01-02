@@ -39,8 +39,9 @@ export async function githubWebFetch(get: PublicWebGet, url: URL, signal: AbortS
     const { status, headers, bytes, url: finalUrl } = await get(endpoint, signal, 8 * 1024 * 1024)
     // A generic refusal, challenge or redirect cannot establish an API-only limit.
     if (finalUrl === endpoint && headers.get('cf-mitigated')?.toLowerCase() !== 'challenge'
-      && (status === 429 || (status === 403 && exhaustedQuota(headers, bytes))))
+      && (status === 429 || (status === 403 && exhaustedQuota(headers, bytes)))) {
       throw new GitHubApiRateLimit(status)
+    }
     requireWebSuccess(status, headers, bytes)
     try {
       return JSON.parse(new TextDecoder().decode(bytes)) as unknown

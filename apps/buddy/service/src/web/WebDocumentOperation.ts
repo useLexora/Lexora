@@ -125,7 +125,9 @@ export class WebDocumentOperation {
           throw failure
         const durationMs = Date.now() - started
         attempts.push({
-          provider, code: failure.code, durationMs,
+          provider,
+          code: failure.code,
+          durationMs,
           ...(failure.status && { status: failure.status }),
           ...(failure instanceof GitHubApiRateLimit && { rateLimitScope: 'github-api' }),
         })
