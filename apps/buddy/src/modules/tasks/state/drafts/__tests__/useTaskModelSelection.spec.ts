@@ -1,12 +1,20 @@
 import type { LexoraDesktopApi } from '@buddy-electron/shared/desktopApi'
-import type { LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
+import type { LocalDefaultModel, LocalProvider, LocalRuntimeModelOption } from '@buddy-shared/providers/providerApi'
 
 import { buddyComposerDraftSchema } from '@buddy-shared/conversation/composerDraft'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, shallowRef } from 'vue'
 import { useModelProvidersStore } from '@/modules/models'
 import { useChatDrafts } from '../useChatDrafts'
 import { useTaskModelSelection } from '../useTaskModelSelection'
+
+beforeEach(() => {
+  vi.stubGlobal('localStorage', createMemoryStorage())
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 describe('useTaskModelSelection', () => {
   it('keeps a selected model draft sendable after the Runtime schema confirms its save', async () => {
@@ -159,6 +167,99 @@ describe('useTaskModelSelection', () => {
     selection.dispose()
     catalog.dispose()
   })
+
+  it('remembers manually selected effort independently per provider and model, including off', async () => {
+    const { catalog, selection } = await createReasoningCatalog()
+
+    await selection.selectModel('anthropic:claude-a')
+    await selection.setSelectedEffort('high')
+
+    await selection.selectModel('anthropic:claude-b')
+    expect(selection.selectedEffort.value).toBe('medium')
+    await selection.setSelectedEffort('off')
+
+    await selection.selectModel('openrouter:claude-a')
+    expect(selection.selectedEffort.value).toBe('low')
+    await selection.setSelectedEffort('max')
+
+    await selection.selectModel('anthropic:claude-a')
+    expect(selection.selectedEffort.value).toBe('high')
+    await selection.selectModel('anthropic:claude-b')
+    expect(selection.selectedEffort.value).toBe('off')
+    await selection.selectModel('openrouter:claude-a')
+    expect(selection.selectedEffort.value).toBe('max')
+
+    selection.dispose()
+    catalog.dispose()
+  })
+
+  it('only remembers supported manual choices, ignoring restored conversations and fallback values', async () => {
+    const { catalog, selection } = await createReasoningCatalog()
+    await selection.selectModel('anthropic:claude-a')
+    expect(localStorage.length).toBe(0)
+    await selection.setSelectedEffort('high')
+    selection.restoreConversationModelSelection({ providerId: 'anthropic', modelId: 'claude-a', reasoning: 'low', serviceTier: null })
+    expect(selection.selectedEffort.value).toBe('low')
+    await selection.setSelectedEffort(null)
+    await selection.setSelectedEffort('max')
+    await selection.selectModel('anthropic:claude-a')
+    expect(selection.selectedEffort.value).toBe('high')
+    selection.dispose()
+    catalog.dispose()
+  })
+
+  it('restores remembered effort after rebuilding the catalog and selection', async () => {
+    const first = await createReasoningCatalog()
+    const selection = first.selection
+    await selection.selectModel('anthropic:claude-a')
+    await selection.setSelectedEffort('high')
+    await selection.selectModel('anthropic:claude-b')
+    await selection.setSelectedEffort('off')
+    expect(first.state.defaultModel).toEqual({
+      modelId: 'claude-b',
+      providerId: 'anthropic',
+      reasoning: 'off',
+    })
+    selection.dispose()
+    first.catalog.dispose()
+
+    const second = await createReasoningCatalog({ defaultModel: first.state.defaultModel })
+    expect(second.selection.selectedModelId.value).toBe('anthropic:claude-b')
+    expect(second.selection.selectedEffort.value).toBe('off')
+
+    await second.selection.selectModel('anthropic:claude-a')
+    expect(second.selection.selectedEffort.value).toBe('high')
+    await second.selection.selectModel('anthropic:claude-b')
+    expect(second.selection.selectedEffort.value).toBe('off')
+
+    second.selection.dispose()
+    second.catalog.dispose()
+  })
+
+  it('falls back when a saved effort is no longer supported or storage fails', async () => {
+    const storage = localStorage
+    const { catalog, selection } = await createReasoningCatalog()
+    await selection.selectModel('openrouter:claude-a')
+    await selection.setSelectedEffort('max')
+    storage.setItem(storage.key(0)!, 'high')
+    await selection.selectModel('openrouter:claude-a')
+    expect(selection.selectedEffort.value).toBe('low')
+
+    vi.spyOn(storage, 'getItem').mockImplementation(() => {
+      throw new Error('read failed')
+    })
+    await selection.selectModel('anthropic:claude-b')
+    expect(selection.selectedEffort.value).toBe('medium')
+
+    vi.spyOn(storage, 'setItem').mockImplementation(() => {
+      throw new Error('write failed')
+    })
+    await expect(selection.setSelectedEffort('off')).resolves.toBe(true)
+    expect(selection.selectedEffort.value).toBe('off')
+
+    selection.dispose()
+    catalog.dispose()
+  })
 })
 
 function provider(
@@ -220,5 +321,71 @@ function model(providerId: string): LocalRuntimeModelOption {
     sourceContextWindow: 4096,
     sourceMaxTokens: 1024,
     sourceParametersUpdated: false,
+  }
+}
+
+function createMemoryStorage(): Storage {
+  const values = new Map<string, string>()
+  return {
+    get length() {
+      return values.size
+    },
+    clear: () => values.clear(),
+    getItem: key => values.get(key) ?? null,
+    key: index => [...values.keys()][index] ?? null,
+    removeItem: (key) => {
+      values.delete(key)
+    },
+    setItem: (key, value) => {
+      values.set(key, value)
+    },
+  }
+}
+
+function reasoningModel(
+  providerId: string,
+  modelId: string,
+  reasoningOptions: LocalRuntimeModelOption['reasoningOptions'],
+): LocalRuntimeModelOption {
+  return {
+    ...model(providerId),
+    capabilities: ['text', 'reasoning'],
+    displayName: `${providerId}:${modelId}`,
+    modelId,
+    reasoningOptions: [...reasoningOptions],
+  }
+}
+
+async function createReasoningCatalog(options: { defaultModel?: LocalDefaultModel | null } = {}) {
+  const state: { defaultModel: LocalDefaultModel | null } = {
+    defaultModel: options.defaultModel === undefined
+      ? { modelId: 'claude-a', providerId: 'anthropic', reasoning: 'medium' }
+      : options.defaultModel,
+  }
+  const api = {
+    getDefaultModel: async () => state.defaultModel,
+    list: async () => [
+      provider('anthropic', true, 'available'),
+      provider('openrouter', true, 'available'),
+    ],
+    listBuiltinPresets: async () => [],
+    listModels: async () => [
+      reasoningModel('anthropic', 'claude-a', ['off', 'low', 'medium', 'high']),
+      reasoningModel('anthropic', 'claude-b', ['off', 'medium']),
+      reasoningModel('openrouter', 'claude-a', ['off', 'low', 'max']),
+    ],
+    onChanged: () => () => {},
+    onAuthChallenge: () => () => {},
+    setDefaultModel: async (value: LocalDefaultModel | null) => {
+      state.defaultModel = value
+      return value
+    },
+  } as unknown as LexoraDesktopApi['localChat']['providers']
+  const catalog = useModelProvidersStore({ api, language: shallowRef('zh-CN') })
+  await catalog.loadModelCatalog()
+  return {
+    catalog,
+    selection: useTaskModelSelection(catalog),
+    state,
   }
 }
