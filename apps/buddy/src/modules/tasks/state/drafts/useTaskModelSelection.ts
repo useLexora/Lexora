@@ -4,6 +4,7 @@ import type { TaskModelSelection } from './typing'
 import type { ModelProvidersStore } from '@/modules/models'
 import { computed, readonly, shallowRef } from 'vue'
 import { modelKey, resolveConcreteEffort } from '@/modules/models'
+import { readTaskModelEffort, rememberTaskModelEffort } from './taskModelEffortMemory'
 
 type ConversationModelSelection = LocalConversation['modelSelection']
 
@@ -40,10 +41,11 @@ export function useTaskModelSelection(catalog: ModelProvidersStore, options: { r
     const model = catalog.chatModelCatalog.models.value.find(item => modelKey(item) === value)
     if (!model)
       return false
+    const rememberedEffort = readTaskModelEffort(model)
     override.value = {
       modelId: model.modelId,
       providerId: model.providerId,
-      reasoning: resolveConcreteEffort(model, null),
+      reasoning: resolveConcreteEffort(model, rememberedEffort),
       serviceTier: null,
     }
     return rememberSelection()
@@ -54,6 +56,8 @@ export function useTaskModelSelection(catalog: ModelProvidersStore, options: { r
     if (!model || !configuration.value)
       return false
     override.value = { ...configuration.value, reasoning: resolveConcreteEffort(model, value) }
+    if (value !== null && model.reasoningOptions.includes(value))
+      rememberTaskModelEffort(model, value)
     return rememberSelection()
   }
 
