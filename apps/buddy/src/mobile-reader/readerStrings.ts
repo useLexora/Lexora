@@ -64,6 +64,7 @@ const en = {
   retryArtifacts: 'Files unavailable · Retry',
   loadingImage: 'Loading image…',
   unavailableImage: 'Image unavailable',
+  previewFailed: 'Could not load preview',
   openImage: 'View image',
   loadImage: 'Tap to load',
 }
@@ -128,6 +129,7 @@ const zh: Record<keyof typeof en, string> = {
   retryArtifacts: '产物暂未载入 · 重试',
   loadingImage: '图片加载中…',
   unavailableImage: '图片暂不可用',
+  previewFailed: '预览加载失败',
   openImage: '查看图片',
   loadImage: '点击加载',
 }

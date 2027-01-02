@@ -5,6 +5,7 @@ import type { ReaderActionInput, ReaderMessage } from '../readerProtocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import MobileReader from '../MobileReader.vue'
+import { readerActionSchema, readerOutputSchema } from '../readerProtocol'
 
 let bridge: ReturnType<typeof useReaderBridge>
 const actions: ReaderActionInput[] = []
@@ -41,6 +42,75 @@ function mountReader(height = 600) {
   bridge.runs.value = [run]
   return root
 }
+
+it('resolves only visible inline images from their own run, upgrades thumbnails and retries a failed preview', async () => {
+  const observers = new Map<Element, (visible: boolean) => void>()
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly notify: (entries: { isIntersecting: boolean }[]) => void) {}
+    observe(element: Element) { observers.set(element, visible => this.notify([{ isIntersecting: visible }])) }
+    disconnect() {}
+  })
+  const root = mountReader()
+  const text = [
+    '[![Canvas](artifact-image:canvas)](https://example.invalid/redirect)',
+    '![Unrelated](artifact-image:other)',
+    '![External](https://example.invalid/remote.png)',
+    '![Injected](https://appassets.androidplatform.net/previews/bogus.png)',
+    '<img src="https://example.invalid/raw.png">',
+    '`![Code](artifact-image:canvas)`',
+  ].join('\n\n')
+  bridge.entries.value = [
+    { id: 'first', continuation: false, messages: [{ ...message('first', text, 'assistant'), markdown: true }] },
+    { id: 'last', continuation: true, messages: [message('last', 'Done', 'assistant')] },
+  ]
+  const body = () => root.querySelector<HTMLElement>('[data-message-id="first"] .message-body')!
+  await vi.waitFor(() => expect(body()?.querySelectorAll('.reader-inline-image')).toHaveLength(2))
+  expect(body().querySelector('img')).toBeNull()
+  expect(body().querySelectorAll('a')).toHaveLength(1)
+  expect(body().textContent).toContain('External')
+  const thumbnail = `https://appassets.androidplatform.net/artifacts/${'a'.repeat(64)}.png`
+  const src = thumbnail.replace('/artifacts/', '/previews/')
+  const item = { id: 'artifact:canvas', name: 'canvas.png', revision: 'v1', available: true, image: true, thumbnail, description: 'PNG' }
+  bridge.outputs.value = {
+    [run.id]: { failed: false, items: [item] },
+    another: { failed: false, items: [{ ...item, id: 'artifact:other' }] },
+  }
+  await nextTick()
+  expect(root.querySelectorAll('[data-output-run-id="run"]')).toHaveLength(1)
+  expect(body().querySelector('img')?.src).toBe(thumbnail)
+  const requests = () => actions.filter(action => action.action === 'artifact-preview')
+  expect(requests()).toEqual([])
+  body().querySelectorAll('.reader-inline-image').forEach(element => observers.get(element)!(true))
+  await nextTick()
+  const target = { runId: run.id, resourceId: item.id, revision: item.revision }
+  expect(requests()).toEqual([{ action: 'artifact-preview', ...target }])
+  bridge.outputs.value = { [run.id]: { failed: false, items: [{ ...item, preview: { status: 'failed' } }] } }
+  await vi.waitFor(() => expect(body().querySelector('.inline-error button')).not.toBeNull())
+  body().querySelector<HTMLButtonElement>('.inline-error button')!.click()
+  expect(requests().at(-1)).toEqual({ action: 'artifact-preview', ...target, retry: true })
+  bridge.outputs.value = { [run.id]: { failed: false, items: [{ ...item, preview: { status: 'ready', src } }] } }
+  await nextTick()
+  expect([...body().querySelectorAll('img')].map(img => img.src)).toEqual([src])
+  body().querySelector('img')!.click()
+  expect(actions.at(-1)).toEqual({ action: 'artifact', ...target })
+  expect(actions.some(action => action.action === 'link')).toBe(false)
+  for (const action of [...requests(), actions.at(-1)])
+    expect(readerActionSchema.safeParse({ ...action, topic: 'branch' }).success).toBe(true)
+  expect(readerOutputSchema.safeParse(bridge.outputs.value[run.id]).success).toBe(true)
+  expect(readerOutputSchema.safeParse({ failed: false, items: [{ ...item, preview: { status: 'ready', src: 'https://example.invalid/fake' } }] }).success).toBe(false)
+  body().querySelector('img')!.dispatchEvent(new Event('error'))
+  await nextTick()
+  expect(body().querySelector('img')?.src).toBe(thumbnail)
+  expect(body().querySelector('.inline-error')?.textContent).toContain('Canvas')
+  bridge.outputs.value = { [run.id]: { failed: false, items: [{ ...item, revision: 'v2', thumbnail: null }] } }
+  await nextTick()
+  expect(requests().at(-1)).toEqual({ action: 'artifact-preview', ...target, revision: 'v2' })
+  expect(body().querySelector('img')).toBeNull()
+  bridge.outputs.value = { [run.id]: { failed: false, items: [{ ...item, available: false }] } }
+  await nextTick()
+  expect(body().querySelector('img')).toBeNull()
+  expect(body().querySelector('.inline-open')).toBeNull()
+})
 
 it.each([180, 600])('uses one latest control for a previous window at height %i, retrying only on intent', async (height) => {
   const root = mountReader(height)

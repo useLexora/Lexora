@@ -7,6 +7,7 @@ import ChatMarkdownBody from '../shared/ui/markdown/ChatMarkdownBody.vue'
 import ReaderArtifacts from './ReaderArtifacts.vue'
 import ReaderAuthor from './ReaderAuthor.vue'
 import ReaderLiveBody from './ReaderLiveBody.vue'
+import { provideReaderMarkdown, readerMarkdownId } from './readerMarkdown'
 import ReaderMessageActions from './ReaderMessageActions.vue'
 import ReaderMessageFile from './ReaderMessageFile.vue'
 import ReaderMessagePhoto from './ReaderMessagePhoto.vue'
@@ -23,6 +24,7 @@ const props = defineProps<{
 const emit = defineEmits<{ interact: [] }>()
 const labels = useReaderStrings()
 const navigator = useReaderBranch(() => props.message)
+provideReaderMarkdown(() => props.message.runId, action => props.send(action))
 const resultRun = computed(() => props.message.role === 'assistant' && (props.message.resultCandidate ?? props.message.canRegenerate) ? props.message.runId : undefined)
 function action(value: Extract<ReaderActionInput, { action: 'message' | 'detail' | 'copy' | 'resource' | 'edit' | 'branch' }>) {
   emit('interact')
@@ -80,7 +82,7 @@ async function copy(text: string) {
     </div>
     <div v-if="message.text || message.error || message.notice || message.needsDetail || message.role !== 'user'" class="message-body" :data-result-run-id="resultRun" :data-result-message-id="message.id">
       <ReaderLiveBody v-if="message.role === 'assistant' && message.textRange && message.textRange.start > 0" :message="message" :send="send" @interact="emit('interact')" />
-      <ChatMarkdownBody v-else-if="message.role === 'assistant' && message.text && message.markdown" :animate="false" :content="message.text" :is-dark="dark" :final="message.final" :allow-images="false" code-overflow="scroll" :write-clipboard-text="copy" />
+      <ChatMarkdownBody v-else-if="message.role === 'assistant' && message.text && message.markdown" :animate="false" :content="message.text" :is-dark="dark" :final="message.final" :custom-id="readerMarkdownId" allow-images="markdown-only" code-overflow="scroll" :write-clipboard-text="copy" />
       <p v-else-if="message.text" class="plain-message">
         {{ message.text }}
       </p>

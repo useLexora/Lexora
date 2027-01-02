@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, provide, shallowRef, useTemplateRef, watch } from 'vue'
 import { provideChatTranscriptPresentation } from '../modules/tasks/reader'
 import ReaderActivityGroup from './ReaderActivityGroup.vue'
 import { useReaderBridge } from './readerBridge'
 import ReaderHistoryState from './ReaderHistoryState.vue'
+import { readerImageOutputsKey } from './readerInlineImages'
 import ReaderMessage from './ReaderMessage.vue'
 import ReaderProgress from './ReaderProgress.vue'
 import ReaderReturnToLatest from './ReaderReturnToLatest.vue'
@@ -20,6 +21,7 @@ import { useReaderViewport } from './useReaderViewport'
 
 const { entries: messages, composerActivity, history, turnWindow, canLoadTranscript, runs, buddyNames, transcripts, outputs, branches, selectedBranchId, topic, dark, fontScale, appearance, typography, language, resultRunId, resultReadToken, anchor, hasLaterMessages, latestState, send } = useReaderBridge()
 provideReaderBranches(messages, runs, branches, selectedBranchId)
+provide(readerImageOutputsKey, outputs)
 const labels = useReaderStrings(language)
 const entries = useReaderTurns(messages, runs, transcripts, topic, anchor, turnWindow, outputs)
 const legacyActivity = computed(() => !turnWindow.value && !hasLaterMessages.value && composerActivity.value
@@ -71,6 +73,8 @@ function toggle(id: string, initial = false) {
   expanded.value = next
 }
 function click(event: MouseEvent) {
+  if (event.target instanceof Element && event.target.closest('.reader-inline-image button'))
+    return
   const link = event.target instanceof Element ? event.target.closest('a[href]') : null
   if (!link)
     return

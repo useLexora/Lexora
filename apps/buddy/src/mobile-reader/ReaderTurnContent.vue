@@ -8,6 +8,7 @@ import ChatMarkdownBody from '../shared/ui/markdown/ChatMarkdownBody.vue'
 import ReaderArtifacts from './ReaderArtifacts.vue'
 import ReaderAuthor from './ReaderAuthor.vue'
 import ReaderBranchNavigation from './ReaderBranchNavigation.vue'
+import { provideReaderMarkdown, readerMarkdownId } from './readerMarkdown'
 import ReaderMessage from './ReaderMessage.vue'
 import { useReaderStrings } from './readerStrings'
 import ReaderTerminal from './ReaderTerminal.vue'
@@ -50,6 +51,7 @@ async function copy(text: string) {
   const message = props.messages.find(message => message.role === 'assistant' || message.role === 'tool')
   props.send({ action: 'copy', id: message?.id ?? '', runId: props.turn.runId, text })
 }
+provideReaderMarkdown(() => props.turn.runId, action => props.send(action))
 provide(readerToolImageHostKey, { runId: computed(() => props.turn.runId), send: action => props.send(action) })
 useProvideChatContent({ terminalRenderer: ReaderTerminal, toolImageRenderer: ReaderToolImages, canPreviewFile: () => false, previewFile: () => {}, openWebLink: href => props.send({ action: 'link', href }), writeClipboardText: copy })
 </script>
@@ -63,7 +65,7 @@ useProvideChatContent({ terminalRenderer: ReaderTerminal, toolImageRenderer: Rea
         <BuddyChatPanelGroup v-else-if="row.kind === 'panel-group'" :group="row" :language="locale" />
         <BuddyChatCompactionRow v-else-if="row.kind === 'compaction'" :node="row" :language="locale" />
         <div v-else-if="row.kind === 'text'" class="reader-narration">
-          <ChatMarkdownBody :animate="false" :content="row.text" :final="turn.status !== 'running'" :is-dark="dark" :allow-images="false" :write-clipboard-text="copy" />
+          <ChatMarkdownBody :animate="false" :content="row.text" :final="turn.status !== 'running'" :is-dark="dark" :custom-id="readerMarkdownId" allow-images="markdown-only" :write-clipboard-text="copy" />
         </div>
       </template>
     </div>

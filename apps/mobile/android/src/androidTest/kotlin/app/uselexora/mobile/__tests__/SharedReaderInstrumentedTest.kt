@@ -34,6 +34,8 @@ import app.uselexora.mobile.notifications.locateResultNotification
 import app.uselexora.mobile.protocol.ConversationTarget
 import app.uselexora.mobile.protocol.ProtocolSchemas
 import app.uselexora.mobile.ui.ReaderArtifactContext
+import app.uselexora.mobile.ui.renderReaderImage
+import app.uselexora.mobile.network.ImageVariant
 import app.uselexora.mobile.ui.InputThumbnails
 import app.uselexora.mobile.ui.MobileAttachmentItem
 import app.uselexora.mobile.ui.AttachmentRetry
@@ -116,8 +118,7 @@ class SharedReaderInstrumentedTest {
         fail("Reader condition failed: $script; page=${js("document.body.innerText")}")
     }
 
-    private fun snapshot(name: String, paintedOnScreen: (android.graphics.Bitmap) -> Boolean = { true }) {
-        if (InstrumentationRegistry.getArguments().getString("captureScreenshots") != "true") return
+    private fun awaitReaderPaint() {
         until("!document.getAnimations().some(a => a.playState === 'running' && Number.isFinite(a.effect?.getTiming().iterations))")
         val painted = CountDownLatch(1)
         compose.runOnUiThread {
@@ -127,6 +128,11 @@ class SharedReaderInstrumentedTest {
             })
         }
         assertTrue(painted.await(5, TimeUnit.SECONDS))
+    }
+
+    private fun snapshot(name: String, paintedOnScreen: (android.graphics.Bitmap) -> Boolean = { true }) {
+        if (InstrumentationRegistry.getArguments().getString("captureScreenshots") != "true") return
+        awaitReaderPaint()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val deadline = android.os.SystemClock.uptimeMillis() + 5_000
         do {
@@ -139,7 +145,7 @@ class SharedReaderInstrumentedTest {
             } finally { bitmap.recycle() }
             Thread.sleep(100)
         } while (android.os.SystemClock.uptimeMillis() < deadline)
-        fail("The system screenshot never contained both the group and composer phase: $name")
+        fail("Expected reader content was not painted: $name")
     }
 
     private fun tap(selector: String) {
@@ -317,6 +323,69 @@ class SharedReaderInstrumentedTest {
                 tap(".artifact-open"); compose.waitUntil(5_000) { actions.contains("resource:artifact:report") }
                 assertEquals("true", js("document.querySelector('.artifact-heading').getAttribute('aria-expanded') === 'true'"))
             } finally { client.close() }
+        }
+    }
+
+    @Test fun inlineOutputsUseBoundedPreviewsAndOpenTheirOwnGallery() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val schemas = MobileApplication.schemas(context)
+        val file = File.createTempFile("inline-", ".png", context.cacheDir)
+        context.resources.openRawResource(R.mipmap.ic_lexora).use { input -> file.outputStream().use { input.copyTo(it) } }
+        val items = JSONArray(listOf("first", "second").map { id ->
+            JSONObject().put("resourceId", "artifact:$id").put("kind", "artifact").put("name", "$id.png")
+                .put("mimeType", "image/png").put("sizeBytes", file.length().toString())
+                .put("revision", "v1").put("availability", "export_required")
+        })
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val selections = java.util.concurrent.LinkedBlockingQueue<JSONObject>()
+        SyntheticProductService(schemas, listOf("runs.listOutputs", "resources.prepareImage")) { call ->
+            check(call.method == "runs.listOutputs")
+            call.reply(JSONObject().put("items", items).put("nextCursor", JSONObject.NULL))
+        }.use { service ->
+            val client = service.connect()
+            try {
+                turn = ReaderTurnContext(ConversationTarget("task", "branch"), enabled = true)
+                messages = listOf(message("answer", "![本机图片](artifact-image:first)\n\n![预览图片](artifact-image:second)\n\n![外链](https://example.invalid/blocked.png)"))
+                runs = listOf(JSONObject().put("status", "completed"))
+                artifactContext = ReaderArtifactContext(client.identity!!.partition, "branch", client, schemas,
+                    localFile = { _, item -> file.takeIf { item.getString("resourceId") == "artifact:first" } },
+                    loadThumbnail = { _, _, _ -> renderReaderImage(context, file, ImageVariant.THUMBNAIL) },
+                    loadPreview = { _, item, current ->
+                        current()
+                        check(item.getString("resourceId") == "artifact:second")
+                        if (attempts.incrementAndGet() == 1) error("Temporary preview failure")
+                        renderReaderImage(context, file, ImageVariant.PREVIEW)
+                    },
+                    openGallery = { _, gallery, _ -> selections.add(gallery) },
+                ) { _, _ -> error("No full download expected") }
+                show()
+                until("document.querySelector('.inline-error button') != null && document.querySelectorAll('.artifact-open').length === 2 && document.querySelector('.message-body img[alt=本机图片]')?.naturalWidth > 320 && document.querySelector('.message-body img[alt=预览图片]')?.naturalWidth === 320")
+                awaitReaderPaint()
+                tap(".inline-error button")
+                compose.waitUntil(5_000) { attempts.get() >= 2 }
+                until("Array.from(document.querySelectorAll('.message-body img')).filter(i=>i.complete && i.naturalWidth>320 && i.src.startsWith('https://appassets.androidplatform.net/previews/')).length === 2")
+                assertEquals(2, attempts.get())
+                assertEquals("true", js("""(() => {
+                    const images = Array.from(document.querySelectorAll('.message-body img')), [a,b] = images.map(i=>i.getBoundingClientRect());
+                    return images.length===2 && a.width>0 && a.bottom<=b.top && Math.abs(b.width-b.height)<1 && b.right<=innerWidth &&
+                        !document.querySelector('.message-body a') && !performance.getEntriesByType('resource').some(r=>r.name.includes('example.invalid'))
+                })()"""))
+                val rows = JSONArray(js("""Array.from(document.querySelectorAll('.message-body img'), i => {
+                    const r=i.getBoundingClientRect(); return (Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/(2*innerHeight)
+                })"""))
+                snapshot("inline-output-images") { screen ->
+                    // Both copies of the multicolour fixture must have reached the compositor, not just the DOM.
+                    (0..1).all { index ->
+                        val y = (screen.height * rows.getDouble(index)).toInt().coerceIn(0, screen.height - 1)
+                        (2..8).map { screen.getPixel(screen.width * it / 10, y) }.distinct().size >= 3
+                    }
+                }
+                tap(".message-body img[alt=预览图片]")
+                val gallery = requireNotNull(selections.poll(5, TimeUnit.SECONDS))
+                assertEquals(1, gallery.getInt("index"))
+                assertEquals(2, gallery.getJSONArray("photos").length())
+                assertTrue(actions.isEmpty())
+            } finally { client.close(); file.delete() }
         }
     }
 
@@ -809,7 +878,8 @@ class SharedReaderInstrumentedTest {
         assertEquals("false", js("window.readerInjected === true"))
         assertEquals("0", js("document.querySelectorAll('.markstream-vue img').length"))
         assertEquals("false", js("performance.getEntriesByType('resource').some(x => x.name.includes('example.invalid'))"))
-        assertEquals("true", js("document.body.innerText.includes('<script>window.readerInjected=true</script>')"))
+        assertEquals("true", js("document.body.innerText.includes('远程图片') && !document.querySelector('.markstream-vue a, .markstream-vue script')"))
+        assertEquals("false", js("document.body.innerText.includes('window.readerInjected')"))
         assertEquals("true", js("document.documentElement.scrollWidth <= innerWidth"))
         js("Array.from(document.querySelectorAll('button')).find(x => /copy|复制/i.test((x.getAttribute('aria-label')||'')+' '+x.textContent) && x.closest('.markstream-vue')).click()")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
