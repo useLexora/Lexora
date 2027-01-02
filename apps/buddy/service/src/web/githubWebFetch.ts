@@ -5,9 +5,25 @@ import { z } from 'zod'
 import { WebError } from '../../../shared/network/webProtocol'
 import { requireWebSuccess } from '../../../shared/network/webTransport'
 
+const quotaSchema = z.object({ message: z.string().regex(/^API rate limit exceeded\b/i) })
 const contentSchema = z.object({ type: z.string().optional(), content: z.string(), encoding: z.literal('base64'), size: z.number() })
 const issueSchema = z.object({ title: z.string(), body: z.string().nullable(), comments: z.number(), state: z.string(), user: z.object({ login: z.string() }) })
 const commentsSchema = z.array(z.object({ body: z.string(), user: z.object({ login: z.string() }).nullable(), html_url: z.string() }))
+
+export class GitHubApiRateLimit extends WebError {
+  constructor(status: number) {
+    super('WEB_RATE_LIMITED', status)
+  }
+}
+
+function exhaustedQuota(headers: Headers, bytes: Uint8Array) {
+  if (headers.get('x-ratelimit-remaining') !== '0' || bytes.byteLength > 8192)
+    return false
+  try {
+    return quotaSchema.safeParse(JSON.parse(new TextDecoder().decode(bytes))).success
+  }
+  catch { return false }
+}
 
 export async function githubWebFetch(get: PublicWebGet, url: URL, signal: AbortSignal): Promise<WebDocument | null> {
   if (url.hostname !== 'github.com')
@@ -19,10 +35,16 @@ export async function githubWebFetch(get: PublicWebGet, url: URL, signal: AbortS
     return null
   const base = `https://api.github.com/repos/${owner}/${repo}`
   const getJson = async (path: string): Promise<unknown> => {
-    const resource = await get(`${base}${path}`, signal, 8 * 1024 * 1024)
-    requireWebSuccess(resource.status, resource.headers, resource.bytes)
+    const endpoint = `${base}${path}`
+    const { status, headers, bytes, url: finalUrl } = await get(endpoint, signal, 8 * 1024 * 1024)
+    // A generic refusal, challenge or redirect cannot establish an API-only limit.
+    if (finalUrl === endpoint && headers.get('cf-mitigated')?.toLowerCase() !== 'challenge'
+      && (status === 429 || (status === 403 && exhaustedQuota(headers, bytes)))) {
+      throw new GitHubApiRateLimit(status)
+    }
+    requireWebSuccess(status, headers, bytes)
     try {
-      return JSON.parse(new TextDecoder().decode(resource.bytes)) as unknown
+      return JSON.parse(new TextDecoder().decode(bytes)) as unknown
     }
     catch { throw new WebError('WEB_INVALID_RESPONSE') }
   }

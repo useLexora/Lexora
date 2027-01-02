@@ -103,6 +103,8 @@ async function fixture() {
   onTestFinished(async () => {
     gateway.dispose()
     connection.close()
+    // Queue behind any read-state cleanup triggered by withdrawing a notification.
+    await inbox.list()
     inbox.dispose()
     await rm(root, { recursive: true, force: true })
   })

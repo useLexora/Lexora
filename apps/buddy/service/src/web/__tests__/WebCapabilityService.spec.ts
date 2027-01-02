@@ -11,6 +11,7 @@ import { SessionToolResults } from '../../toolResults/SessionToolResults'
 import { observeWebDiagnostics } from '../observeWebDiagnostics'
 import { WebCapabilityService } from '../WebCapabilityService'
 import { WebContentCache, WebContentPages } from '../WebContentCache'
+import { webResultHint } from '../webGuidance'
 
 const directories: string[] = []
 afterEach(async () => {
@@ -174,6 +175,38 @@ describe('web capability routing', () => {
     const result = await new WebCapabilityService(options).fetch({ url: 'https://example.com/text', conversationId: 'conversation' })
     expect(result).toMatchObject({ ok: true, provider: 'tavily', attempts: [{ provider: 'local', code: 'WEB_NETWORK_ERROR' }, { provider: 'tavily', code: null }] })
     expect(settings.search.find(source => source.provider === 'tavily')!.enabled).toBe(false)
+  })
+  it.each([
+    { status: 403, remaining: '0', message: 'API rate limit exceeded for test', expected: 'WEB_RATE_LIMITED' },
+    { status: 429, remaining: '1', message: 'Too many requests', expected: 'WEB_RATE_LIMITED' },
+    { status: 403, remaining: '0', message: 'Forbidden', expected: 'WEB_ACCESS_DENIED' },
+    { status: 403, remaining: '0', message: { message: 'API rate limit exceeded' }, expected: 'WEB_ACCESS_DENIED' },
+    { status: 403, remaining: '0', message: 'API rate limit exceeded', malformed: true, expected: 'WEB_ACCESS_DENIED' },
+    { status: 403, remaining: '1', message: 'API rate limit exceeded', expected: 'WEB_ACCESS_DENIED' },
+    { status: 403, remaining: '0', message: 'API rate limit exceeded', challenge: true, expected: 'WEB_CHALLENGE' },
+    { status: 403, remaining: '0', message: 'API rate limit exceeded', redirect: true, expected: 'WEB_ACCESS_DENIED' },
+  ])('distinguishes a GitHub API quota from a refusal: %o', async ({ status, remaining, message, malformed, challenge, redirect, expected }) => {
+    const { options, settings, requests } = await fixture()
+    settings.fetch.remote = true
+    options.settings.getTavilyKey = async () => 'fixture-key'
+    options.host.get = async (url) => {
+      requests.push(url)
+      const headers = new Headers({ 'x-ratelimit-remaining': remaining })
+      if (challenge)
+        headers.set('cf-mitigated', 'challenge')
+      const bytes = new TextEncoder().encode(malformed ? '<html>Forbidden</html>' : JSON.stringify({ message }))
+      return { url: redirect ? 'https://example.org/' : url, status, headers, bytes }
+    }
+    const result = await new WebCapabilityService(options).fetch({ url: 'https://github.com/example/project/pull/12', conversationId: 'conversation' })
+    expect(requests).toEqual(['https://api.github.com/repos/example/project/issues/12'])
+    expect(result).toMatchObject({ ok: false, code: expected, attempts: [{ provider: 'local', code: expected, status }] })
+    expect(result.attempts).toHaveLength(1)
+    const limited = expected === 'WEB_RATE_LIMITED'
+    expect(result.attempts[0]?.rateLimitScope).toBe(limited ? 'github-api' : undefined)
+    const hint = webResultHint('fetch', result, { canBrowse: true })
+    expect(hint?.includes('lexora_browser_open')).toBe(limited)
+    for (const context of [{}, { canBrowse: true, requiredProvider: true }, { canBrowse: true, windingDown: true }])
+      expect(webResultHint('fetch', result, context)).not.toMatch(/browser/i)
   })
   it('does not send a denied page to remote extraction', async () => {
     const { options, settings } = await fixture()

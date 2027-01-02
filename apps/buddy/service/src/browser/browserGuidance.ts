@@ -4,7 +4,7 @@ import type { BrowserToolFailureCode, BrowserToolOperation } from './browserTool
 
 export const browserDiscoveryGuideline = [
   'Use the interactive browser for existing tabs, interaction, login, visual checks, or when reading falls short. Load missing tools together with lexora_tool_search using toolNames.',
-  'For a new page call lexora_browser_open directly. For an existing user page call lexora_browser_task_tabs {"action":"use","intent":"original"} with its supplied referenceId, tabId and browser (forward a browser reference’s originalTab object unchanged), or the requested browser if there is no reference; to continue a task tab use intent:"resume". No preliminary list is needed. Never substitute a copy, public lookup or different browser for the specified page or session.',
+  'For a new page call lexora_browser_open directly. A URL or “use the browser” alone does not require an existing tab: open the known URL yourself when permitted. For an existing user page call lexora_browser_task_tabs {"action":"use","intent":"original"} with its supplied referenceId, tabId and browser (forward a browser reference’s originalTab object unchanged), or the requested browser if there is no reference; to continue a task tab use intent:"resume". No preliminary list is needed. Never substitute a copy, public lookup or different browser for the specified page or session.',
   'Use the returned tabId for lexora_browser_snapshot, lexora_browser_read and lexora_browser_act. Inspect each result before deciding the next step. Personal Chromium pages are read-only. Firefox uses a separate window, never an existing profile. A new external Chromium page is temporary, not for login, display or handoff.',
 ].join(' ')
 
@@ -98,7 +98,7 @@ export function browserRecoveryHint(code: BrowserToolFailureCode, reason: Browse
     case 'BROWSER_TARGET_AMBIGUOUS':
       return 'Several targets match. Ask the user to identify the exact tab or instance. Do not choose by order or open a copy.'
     case 'BROWSER_TARGET_NOT_FOUND':
-      return 'No matching authorized page was found. Check the requested reference with the user. Do not open a replacement or infer that another browser is disconnected.'
+      return 'No matching authorized page was found. If the task requires an original tab, reference or session, ask the user to identify it; do not open a replacement. If only a URL was requested and access is allowed, open it directly instead of asking the user. Do not infer that another browser is disconnected.'
     case 'BROWSER_TARGET_UNAUTHORIZED':
       return 'This browser or tab is not authorized for this execution. Only the user can enable or select it locally. Stop; never retry a denial or substitute another page.'
     case 'BROWSER_SOURCE_UNAVAILABLE':

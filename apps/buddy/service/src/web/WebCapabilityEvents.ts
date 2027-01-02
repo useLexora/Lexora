@@ -5,6 +5,7 @@ export type WebAttempt = JsonObject & {
   provider: string
   code: WebErrorCode | null
   durationMs: number
+  rateLimitScope?: 'github-api'
   quality?: 'weak'
   reason?: WebSearchWeakReason
 }
