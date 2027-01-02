@@ -7,6 +7,7 @@ import { productActivityGroupSchema, productActivityStepSchema, productTurnMessa
 import { publicRunEventSchema } from '../../shared/runs/publicRunEvent'
 
 const id = schema.string().min(1)
+const thumbnailUrl = schema.string().regex(/^https:\/\/appassets\.androidplatform\.net\/artifacts\/[0-9a-f]{64}\.png$/)
 export const readerMessageSchema = schema.object({
   id,
   runId: id.nullable(),
@@ -57,7 +58,7 @@ export const readerMessageSchema = schema.object({
     photo: schema.object({
       revision: id,
       status: schema.enum(['idle', 'loading', 'ready', 'failed', 'unavailable']),
-      thumbnail: schema.string().regex(/^https:\/\/appassets\.androidplatform\.net\/artifacts\/[0-9a-f]{64}\.png$/).optional(),
+      thumbnail: thumbnailUrl.optional(),
     }).strict().optional(),
   }).strict()),
 }).strict()
@@ -67,7 +68,20 @@ export const readerEntrySchema = schema.object({ id, continuation: schema.boolea
 export const readerTranscriptSchema = schema.object({ events: schema.array(publicRunEventSchema), loaded: schema.boolean().optional(), error: schema.string().nullable().optional(), append: schema.boolean().optional() }).strict()
 export const readerOutputSchema = schema.object({
   failed: schema.boolean(),
-  items: schema.array(schema.object({ id, revision: schema.string(), name: schema.string(), description: schema.string(), available: schema.boolean(), image: schema.boolean(), thumbnail: schema.string().nullable(), downloadLevel: schema.number().min(0).max(1).optional() }).strict()),
+  items: schema.array(schema.object({
+    id,
+    revision: schema.string(),
+    name: schema.string(),
+    description: schema.string(),
+    available: schema.boolean(),
+    image: schema.boolean(),
+    thumbnail: thumbnailUrl.nullable(),
+    preview: schema.object({
+      status: schema.enum(['loading', 'ready', 'failed', 'unavailable']),
+      src: schema.string().regex(/^https:\/\/appassets\.androidplatform\.net\/previews\/[0-9a-f]{64}\.png$/).optional(),
+    }).strict().optional(),
+    downloadLevel: schema.number().min(0).max(1).optional(),
+  }).strict()),
 }).strict()
 const toolImageIdentity = { runId: id, toolCallId: id, kind: schema.enum(['reference', 'artifact']), id }
 export const readerToolImageSchema = schema.object({
@@ -136,7 +150,8 @@ export const readerActionSchema = schema.discriminatedUnion('action', [
   action('read-result', { runId: id, token: id.optional(), messageId: id.optional(), hidden: schema.literal(true).optional() }),
   action('transcript', { runId: id, retry: schema.literal('true').optional() }),
   action('outputs', { runId: id, retry: schema.literal('true').optional() }),
-  action('artifact', { runId: id, resourceId: id }),
+  action('artifact', { runId: id, resourceId: id, revision: id.optional() }),
+  action('artifact-preview', { runId: id, resourceId: id, revision: id, retry: schema.literal(true).optional() }),
   action('artifact-actions', { runId: id, resourceId: id }),
   action('artifact-thumbnail', { runId: id, resourceId: id }),
   action('tool-image', { ...toolImageIdentity, retry: schema.literal('true').optional() }),

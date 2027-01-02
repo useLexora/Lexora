@@ -13,7 +13,7 @@ const props = withDefaults(defineProps<{
   themeVariables?: Record<string, string>
   content: string
   customId?: string
-  allowImages?: boolean
+  allowImages?: boolean | 'markdown-only'
   remoteImages?: MarkdownRemoteImagePolicy
   codeOverflow?: 'wrap' | 'scroll'
   final?: boolean
@@ -48,7 +48,7 @@ const nestedRendererProps = computed<Partial<NodeRendererProps>>(() => ({
   typewriter: false,
 }))
 provide(markdownHtmlContextKey, {
-  allowImages: computed(() => props.allowImages),
+  allowImages: computed(() => props.allowImages === true),
   remoteImages: computed(() => props.remoteImages),
   nestedRendererProps,
 })

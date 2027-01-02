@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.core.graphics.scale
+import app.uselexora.mobile.network.ImageVariant
 import app.uselexora.mobile.network.MobileFiles
 import app.uselexora.mobile.preview.PreviewClient
 import app.uselexora.mobile.preview.PreviewKind
@@ -15,15 +16,15 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 
-internal fun renderThumbnail(context: Context, file: File): ByteArray = PreviewClient(context).use { preview ->
+internal fun renderReaderImage(context: Context, file: File, variant: ImageVariant): ByteArray = PreviewClient(context).use { preview ->
     val bitmap = checkNotNull(preview.render(file, PreviewKind.IMAGE).bitmap)
     try {
-        val scale = minOf(1.0, 320.0 / maxOf(bitmap.width, bitmap.height))
-        val small = bitmap.scale(maxOf(1, (bitmap.width * scale).toInt()), maxOf(1, (bitmap.height * scale).toInt()))
+        val scale = if (variant == ImageVariant.THUMBNAIL) minOf(1.0, 320.0 / maxOf(bitmap.width, bitmap.height)) else 1.0
+        val image = if (scale == 1.0) bitmap else bitmap.scale(maxOf(1, (bitmap.width * scale).toInt()), maxOf(1, (bitmap.height * scale).toInt()))
         try {
-            ByteArrayOutputStream().also { check(small.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-                .toByteArray().also { check(it.size <= 512 * 1024) }
-        } finally { if (small !== bitmap) small.recycle() }
+            ByteArrayOutputStream().also { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                .toByteArray().also { check(it.size <= variant.maxBytes) }
+        } finally { if (image !== bitmap) image.recycle() }
     } finally { bitmap.recycle() }
 }
 
@@ -51,7 +52,7 @@ internal class InputThumbnails(private val context: Context, private val transfe
             if (record.optBoolean("localCopyRemoved") || InputFile.from(record)?.copy(attachmentId = null) != key) return@withContext null
             val source = MobileFiles.stagedFile(context, record) ?: return@withContext null
             if (source.length() != file.size || MobileFiles.hash(source) != file.sha256) return@withContext null
-            renderThumbnail(context, source).also { png ->
+            renderReaderImage(context, source, ImageVariant.THUMBNAIL).also { png ->
                 synchronized(this@InputThumbnails) {
                     images[key] = png
                     while (images.size > 32 || images.values.sumOf { it.size } > 8 * 1024 * 1024) images.remove(images.keys.first())

@@ -414,7 +414,10 @@ class MainActivity : ComponentActivity() {
                             },
                             inputThumbnail = { ui.inputThumbnails?.cached(it) }, previewEpoch = ui.previewEpoch, savedCopies = localDownloads.keys,
                             loadThumbnail = { client, resource, check ->
-                                files.withImage(client, resource, ImageVariant.THUMBNAIL, check) { file, _ -> renderThumbnail(this, file) }
+                                files.withImage(client, resource, ImageVariant.THUMBNAIL, check) { file, _ -> renderReaderImage(this, file, ImageVariant.THUMBNAIL) }
+                            },
+                            loadPreview = { client, resource, check ->
+                                files.withImage(client, resource, ImageVariant.PREVIEW, check) { file, _ -> renderReaderImage(this, file, ImageVariant.PREVIEW) }
                             },
                             openGallery = { resource, gallery, more ->
                                 if (more) resourceActions(resource, gallery) else openResource(resource, gallery)

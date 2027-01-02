@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.webkit.WebResourceResponse
+import app.uselexora.mobile.network.ImageVariant
 import app.uselexora.mobile.network.ProductClient
 import app.uselexora.mobile.preview.PreviewKind
 import app.uselexora.mobile.preview.PreviewPolicy
@@ -30,6 +31,7 @@ class ReaderArtifactContext(
     val previewEpoch: Int = 0, val savedCopies: Set<ReaderArtifactKey> = emptySet(),
     val openGallery: ((resource: JSONObject, gallery: JSONObject, more: Boolean) -> Unit)? = null,
     val loadThumbnail: ((ProductClient, JSONObject, check: () -> Unit) -> ByteArray)? = null,
+    val loadPreview: ((ProductClient, JSONObject, check: () -> Unit) -> ByteArray)? = null,
     val download: (ProductClient, JSONObject) -> File,
 )
 
@@ -60,12 +62,13 @@ internal class ReaderArtifacts(private val context: Context, private val changed
     private val imageWaiters = mutableMapOf<String, MutableList<(String?) -> Unit>>()
     private val outputs = mutableMapOf<String, Output>()
     @Volatile private var images = emptyMap<String, ByteArray>()
+    @Volatile private var previews = emptyMap<String, ByteArray>()
 
     fun update(topic: String, source: ReaderArtifactContext, runs: List<JSONObject>, history: Set<String> = emptySet()) {
         val owner = "${source.partition}:$topic:${source.branchId}"
         if (owner != this.owner || source.client !== this.source?.client) {
             generation++; loading.clear(); imagesRequested.clear(); localMisses.clear(); imageWaiters.clear(); refreshQueued.clear(); refreshAfter.clear(); main.removeCallbacksAndMessages(null)
-            if (owner != this.owner) { requested.clear(); outputs.clear(); images = emptyMap() }
+            if (owner != this.owner) { requested.clear(); outputs.clear(); images = emptyMap(); previews = emptyMap() }
             else outputs.replaceAll { _, output -> output.copy(sequence = null, failed = false) }
             this.owner = owner
             publishImages()
@@ -146,9 +149,19 @@ internal class ReaderArtifacts(private val context: Context, private val changed
 
     private fun resource(runId: String, id: String): JSONObject? = outputs[runId]?.items?.firstOrNull { it.optString("resourceId") == id }
 
-    fun open(runId: String, id: String, more: Boolean, fallback: (JSONObject) -> Unit) {
-        val item = resource(runId, id) ?: return
-        open(item, outputs.getValue(runId).items, more, fallback)
+    private fun inlineImage(runId: String, id: String, revision: String): JSONObject? = resource(runId, id)?.takeIf {
+        it.optString("kind") == "artifact" && it.optString("revision") == revision && isImage(it) &&
+            it.optString("availability") in setOf("ready", "export_required")
+    }
+
+    fun preview(runId: String, id: String, revision: String, retry: Boolean) {
+        val item = inlineImage(runId, id, revision) ?: return
+        loadImage(item, ImageVariant.PREVIEW, retry, localOnly = false) {}
+    }
+
+    fun open(runId: String, id: String, more: Boolean, fallback: (JSONObject) -> Unit, revision: String? = null) {
+        val item = if (revision == null) resource(runId, id) else inlineImage(runId, id, revision)
+        if (item != null) open(item, outputs.getValue(runId).items, more, fallback)
     }
 
     fun open(item: JSONObject, items: List<JSONObject>, more: Boolean, fallback: (JSONObject) -> Unit) {
@@ -158,6 +171,21 @@ internal class ReaderArtifacts(private val context: Context, private val changed
     }
 
     private fun imageKey(resource: JSONObject) = "${ReaderView.ORIGIN}/artifacts/${AvatarCache.hash("$owner:${resource.getString("resourceId")}:${resource.getString("revision")}".toByteArray())}.png"
+
+    private fun previewKey(thumbnail: String) = thumbnail.replace("/artifacts/", "/previews/")
+
+    private fun previewState(resource: JSONObject, thumbnail: String): JSONObject? {
+        val key = previewKey(thumbnail)
+        val status = when {
+            !withinThumbnailLimit(resource) -> "unavailable"
+            key in previews -> "ready"
+            key in imageWaiters -> "loading"
+            key in imagesRequested -> "failed"
+            key in localMisses -> "unavailable"
+            else -> return null
+        }
+        return JSONObject().put("status", status).putOpt("src", key.takeIf { status == "ready" })
+    }
 
     fun isImage(resource: JSONObject) = PreviewPolicy.kind(resource.getString("name"), resource.optString("mimeType")) == PreviewKind.IMAGE
 
@@ -185,47 +213,60 @@ internal class ReaderArtifacts(private val context: Context, private val changed
         resource(runId, id)?.let { thumbnailResource(it) {} }
     }
 
-    fun thumbnailResource(resource: JSONObject, retry: Boolean = false, localOnly: Boolean = false, complete: (String?) -> Unit) {
+    fun thumbnailResource(resource: JSONObject, retry: Boolean = false, localOnly: Boolean = false, complete: (String?) -> Unit) =
+        loadImage(resource, ImageVariant.THUMBNAIL, retry, localOnly, complete)
+
+    private fun loadImage(resource: JSONObject, variant: ImageVariant, retry: Boolean, localOnly: Boolean, complete: (String?) -> Unit) {
         val source = source
         val connection = source?.client
         if (source == null || !isImage(resource) || !withinThumbnailLimit(resource)) { complete(null); return }
-        val key = imageKey(resource)
+        val preview = variant == ImageVariant.PREVIEW
+        val thumbnail = imageKey(resource)
+        val key = if (preview) previewKey(thumbnail) else thumbnail
         imageWaiters[key]?.let { it.add(complete); return }
-        if (!retry && images.containsKey(key)) { complete(key); return }
-        val load = source.loadThumbnail?.takeIf {
+        if (!retry && key in (if (preview) previews else images)) { complete(key); return }
+        val load = (if (preview) source.loadPreview else source.loadThumbnail)?.takeIf {
             !localOnly && connection?.supports("resources.prepareImage") == true && connection.identity?.partition == source.partition
         }
         if (load == null && !retry && key in localMisses) { complete(null); return }
         if (load != null && !imagesRequested.add(key) && !retry) { complete(null); return }
-        if (retry) images = images - key
+        if (retry) {
+            if (preview) previews = previews - key else images = images - key
+        }
         imageWaiters[key] = mutableListOf(complete)
-        publishImages()
+        if (preview) publish() else publishImages()
         val captured = generation
         imageWorker.execute {
             if (captured != generation) return@execute
-            val bytes = runCatching {
-                val cached = source.inputThumbnail(ReaderArtifactKey(source.partition, resource.getString("resourceId"), resource.getString("revision")))
-                if (cached != null) return@runCatching cached
+            val result = runCatching {
+                if (!preview) {
+                    val cached = source.inputThumbnail(ReaderArtifactKey(source.partition, resource.getString("resourceId"), resource.getString("revision")))
+                    if (cached != null) return@runCatching cached
+                }
                 val file = source.localFile(source.partition, resource)
                 if (captured != generation) return@execute
-                if (file != null) renderThumbnail(context, file)
+                if (file != null) renderReaderImage(context, file, variant)
                 else if (load != null && connection != null) load(connection, resource) { check(captured == generation) }
                 else null
-            }.getOrNull()
+            }
             main.post {
                 if (captured != generation) return@post
+                val bytes = result.getOrNull()
+                if (preview && result.isFailure) imagesRequested.add(key)
                 if (bytes == null && this.source?.previewEpoch == source.previewEpoch && this.source?.savedCopies == source.savedCopies) localMisses.add(key)
                 if (bytes != null) {
                     localMisses.remove(key)
-                    val next = LinkedHashMap(images)
+                    val next = LinkedHashMap(if (preview) previews else images)
                     next[key] = bytes
-                    while (next.size > 32 || next.values.sumOf { it.size } > 8 * 1024 * 1024) {
+                    val maxEntries = if (preview) 12 else 32
+                    val maxBytes = (if (preview) 16 else 8) * 1024 * 1024
+                    while (next.size > maxEntries || next.values.sumOf { it.size } > maxBytes) {
                         val removed = next.keys.first(); next.remove(removed); imagesRequested.remove(removed)
                     }
-                    images = next
+                    if (preview) previews = next else images = next
                 }
                 imageWaiters.remove(key)?.forEach { it(key.takeIf { bytes != null }) }
-                publishImages()
+                if (preview) publish() else publishImages()
             }
         }
     }
@@ -242,10 +283,13 @@ internal class ReaderArtifacts(private val context: Context, private val changed
                 val id = resource.getString("resourceId")
                 val revision = resource.getString("revision")
                 val level = partition?.let { downloadLevels[ReaderArtifactKey(it, id, revision)] }
+                val image = isImage(resource)
+                val thumbnail = imageKey(resource)
                 JSONObject().put("id", id).put("revision", revision).put("name", label.name)
                     .put("description", listOfNotNull(label.type, label.size).joinToString(" · "))
-                    .put("available", label.available).put("image", isImage(resource))
-                    .put("thumbnail", imageSource(resource) ?: JSONObject.NULL)
+                    .put("available", label.available).put("image", image)
+                    .put("thumbnail", thumbnail.takeIf { it in images } ?: JSONObject.NULL)
+                    .putOpt("preview", if (image && label.available) previewState(resource, thumbnail) else null)
                     .putOpt("downloadLevel", level?.takeIf { it in 0.0..1.0 })
             }))
         })
@@ -253,9 +297,9 @@ internal class ReaderArtifacts(private val context: Context, private val changed
         return value
     }
 
-    fun asset(uri: Uri): WebResourceResponse? = images[uri.toString()]?.let {
+    fun asset(uri: Uri): WebResourceResponse? = (images[uri.toString()] ?: previews[uri.toString()])?.let {
         WebResourceResponse("image/png", null, 200, "OK", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(it))
     }
 
-    fun close() { generation++; main.removeCallbacksAndMessages(null); images = emptyMap(); worker.shutdownNow(); imageWorker.shutdownNow() }
+    fun close() { generation++; main.removeCallbacksAndMessages(null); images = emptyMap(); previews = emptyMap(); worker.shutdownNow(); imageWorker.shutdownNow() }
 }

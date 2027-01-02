@@ -467,15 +467,16 @@ class ReaderView(context: Context) : FrameLayout(context) {
             }
             return
         }
-        if (data.optString("action") in setOf("outputs", "artifact", "artifact-actions", "artifact-thumbnail")) {
+        if (data.optString("action") in setOf("outputs", "artifact", "artifact-actions", "artifact-thumbnail", "artifact-preview")) {
             val runId = data.optString("runId")
             if (runId !in turnRunIds && runs.none { it.optString("id") == runId }) return
             when (data.getString("action")) {
                 "outputs" -> artifacts?.request(runId, data.optString("retry") == "true")
                 "artifact-thumbnail" -> artifacts?.thumbnail(runId, data.optString("resourceId"))
+                "artifact-preview" -> artifacts?.preview(runId, data.getString("resourceId"), data.getString("revision"), data.optBoolean("retry"))
                 else -> {
                     val more = data.getString("action") == "artifact-actions"
-                    artifacts?.open(runId, data.optString("resourceId"), more, if (more) resourceOptions else resourceAction)
+                    artifacts?.open(runId, data.optString("resourceId"), more, if (more) resourceOptions else resourceAction, data.opt("revision") as? String)
                 }
             }
             return
